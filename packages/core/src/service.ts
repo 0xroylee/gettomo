@@ -415,9 +415,10 @@ const dispatch = (
       runtime.validateSession &&
       (!prior || prior.status === "failed")
     ) {
-      // An explicit follow-up may start from an older task. Compare the session
-      // head against its latest delivered turn, not against the selected task.
-      for (const row of (yield* ledger.listTasks()).toReversed()) {
+      // A retry keeps its old task number, so task order cannot tell us
+      // which message ran last. Let the runtime reconcile all delivered IDs.
+      const messages: string[] = [];
+      for (const row of yield* ledger.listTasks()) {
         if (
           row._tag !== "Task" ||
           row.task.agentId !== input.session.agentId ||
@@ -436,12 +437,11 @@ const dispatch = (
         if (previous.status === "failed") continue;
         if (previous.status !== "delivered")
           return yield* failWith("conflict", unsettledMessage(row.task));
-        lastMessageId = previous.messageId;
-        break;
+        messages.push(previous.messageId);
       }
-      if (!lastMessageId)
+      if (!messages.length)
         return yield* failWith("blocked", "No verified delivery for this session.");
-      yield* runtime.validateSession(input.session.agentId, lastMessageId);
+      lastMessageId = yield* runtime.validateSession(input.session.agentId, messages);
     }
     const claim = yield* ledger.claim({
       scope: input.scope,

@@ -242,3 +242,22 @@ test("a rejected model before launch allows a corrected explicit retry", () => {
   expect(s.ok(ask).task.id).toBe(1);
   expect(s.calls()).toHaveLength(1);
 });
+
+test("a late successful retry advances the session even when its task number is lower", () => {
+  const s = ready();
+  s.ok(["ask", "max", "one"]);
+  const args = ["resume", "1", "retry A", "--request-id", "retry-a"];
+  expect(s.run(args, { REJECT: "yes" }).exitCode).not.toBe(0);
+  expect(s.ok(["resume", "1", "turn B"]).task.id).toBe(3);
+  expect(s.ok(args).task.id).toBe(2);
+  const path = join(s.home, "rex.db");
+  const snapshot = readFileSync(path);
+  const db = new Database(path);
+  db.run("DELETE FROM turns WHERE seq=(SELECT MAX(seq) FROM turns)");
+  db.close();
+  expect(s.run(["resume", "2", "stale"]).exitCode).toBe(4);
+  expect(s.calls()).toHaveLength(3);
+  writeFileSync(path, snapshot);
+  expect(s.ok(["resume", "2", "current"]).task.id).toBe(4);
+  expect(s.calls()).toHaveLength(4);
+}, 20000);

@@ -209,9 +209,28 @@ export function makeTerminalRuntime({
             };
           }),
       ),
-    validateSession: (agent, message) =>
+    validateSession: (agent, messages) =>
       use((s) => {
-        if (s.latest(agent)?.message !== message) throw invalidStore();
+        const history = s.db
+          .query<Turn, [string, string]>(
+            "SELECT * FROM turns WHERE agent=? AND host=? ORDER BY seq DESC",
+          )
+          .all(agent, s.host);
+        const head = history[0];
+        const expected = new Set(messages);
+        if (!head || expected.size !== messages.length || history.length !== messages.length)
+          throw invalidStore();
+        for (const row of history) {
+          checked(row);
+          if (
+            !expected.delete(row.message) ||
+            row.session !== head.session ||
+            row.model !== head.model ||
+            row.cwd !== head.cwd
+          )
+            throw invalidStore();
+        }
+        return head.message;
       }),
     start: (input) => use((s) => dispatch(s, input)),
     send: (input) => use((s) => dispatch(s, input)),
