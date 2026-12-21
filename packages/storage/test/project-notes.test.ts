@@ -142,6 +142,30 @@ describe("project identity", () => {
     expect(await run(notes.list((await run(notes.project(worktree))).id))).toHaveLength(1);
   });
 
+  test("separate Git metadata cannot redirect linked worktree notes", async () => {
+    const root = temp();
+    const main = join(root, "main");
+    const separate = join(temp(), "metadata");
+    const upstream = join(root, "upstream.git");
+    git(root, "init", "-q", "--bare", upstream);
+    git(root, "init", "-q", "--separate-git-dir", separate, main);
+    git(main, "commit", "-q", "--allow-empty", "-m", "init");
+    git(main, "remote", "add", "origin", "../upstream.git");
+    const linked = join(temp(), "linked");
+    git(main, "worktree", "add", "-q", "--detach", linked);
+    const home = temp();
+    const { notes } = open(home);
+    expect(await code(notes.project(linked))).toBe("blocked");
+    const a = await run(notes.project(main));
+    expect(a.label).toBe("local:" + realpathSync(upstream));
+    await run(notes.add(a.id, "main checkout note", NOW));
+    notes.close();
+    const next = open(home).notes;
+    expect(await run(next.project(linked))).toEqual(a);
+    expect(await run(next.list(a.id))).toHaveLength(1);
+    next.close();
+  });
+
   test("non-default ports keep projects apart and their notes separate", async () => {
     const one = repo("https://git.example:8443/team/app.git");
     const two = repo("https://git.example:9443/team/app.git");

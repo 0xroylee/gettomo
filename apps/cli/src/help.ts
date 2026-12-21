@@ -175,7 +175,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "checkouts never see them. Outside a Git checkout there is no project and no notes.",
     "The project is its credential-free origin address, or the local repository path.",
     "Notes never include a Friend's memory or transcripts. Up to 2000 characters each.",
-    "An unreadable note is kept and blocks new work in its project until you update or remove it.",
+    "An unreadable note is kept and blocks new work in its project until you restore the database or remove that note.",
   ],
   run: [
     `Usage: ${NAME} run add @group "<prompt>" [--limit 1-8] [--request-id <id>]`,
@@ -203,7 +203,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "Turns the edits of a completed --edit task into one branch and one GitHub pull request.",
     "preview changes nothing. It shows the repository, base, branch, the exact files that would",
     "be published, the paths kept out (environment, key, credential and local database files,",
-    "and new MEMORY.md, ROLE.md or friend.yaml files) and the ignored files left in place, with",
+    "Friends state, and MEMORY.md, ROLE.md or friend.yaml files) and the ignored files left in place, with",
     "an approval code. publish needs that code and refuses if anything it covers changed: the",
     "files, remote, repository, base or its head, branch, title or checks.",
     "publish runs every check on the exact commit in a disposable worktree, then pushes a new",

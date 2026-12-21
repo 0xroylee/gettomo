@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,7 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
 const expectedFiles = ["package/README.md", "package/friends.js", "package/package.json"];
@@ -140,7 +141,19 @@ function step<T>(label: string, action: () => T): T {
   }
 }
 
-function verify(tarball: string, previous: string | undefined, keep: boolean) {
+// A rebuild can replace a release while npm is running. Audit and install the same
+// private copy, including on the second install after a rollback.
+function snapshot(source: string, dir: string) {
+  mkdirSync(dir, { mode: 0o700 });
+  const dest = join(dir, basename(source));
+  copyFileSync(source, dest);
+  const metadata = source.replace(/\.tgz$/, ".json");
+  if (metadata !== source && existsSync(metadata))
+    copyFileSync(metadata, join(dir, basename(metadata)));
+  return dest;
+}
+
+function verify(candidate: string, priorPath: string | undefined, keep: boolean) {
   const temp = mkdtempSync(join(tmpdir(), "friends-verify-"));
   try {
     const cwd = realpathSync(temp);
@@ -150,6 +163,8 @@ function verify(tarball: string, previous: string | undefined, keep: boolean) {
       }
       if (dirname(parent) === parent) break;
     }
+    const tarball = snapshot(candidate, join(cwd, "candidate"));
+    const previous = priorPath ? snapshot(priorPath, join(cwd, "previous")) : undefined;
     const home = join(cwd, "home");
     mkdirSync(home);
     const userconfig = join(cwd, "npmrc");

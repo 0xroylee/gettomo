@@ -577,7 +577,8 @@ const writeScript = (path: string, src: string) => {
 function forge() {
   const p = project("rex");
   writeFileSync(join(p.repo, ".gitignore"), "*.log\n");
-  git(p.repo, "add", ".gitignore");
+  writeFileSync(join(p.repo, "MEMORY.md"), "tracked original\n");
+  git(p.repo, "add", ".gitignore", "MEMORY.md");
   git(p.repo, "commit", "-qm", "ignore logs");
   const bare = join(p.dir, "remote.git");
   git(p.dir, "init", "-q", "--bare", "-b", "main", bare);
@@ -603,7 +604,7 @@ appendFileSync(db+".log",JSON.stringify(args)+"\\n");
 if(args[0]==="--version"){console.log("gh fixture");process.exit(0)}
 if(flag("--repo")!=="github.com/acme/app")process.exit(9);
 if(args[1]==="list"){if(process.env.GH_MALFORMED){console.log(process.env.GH_MALFORMED);process.exit(0)}
-console.log(JSON.stringify(prs.filter(p=>p.head===flag("--head")&&p.base===flag("--base")).map(({number,url,state,headRefOid})=>({number,url,state,headRefOid}))));process.exit(0)}
+console.log(JSON.stringify(prs.filter(p=>p.head===flag("--head")&&(!args.includes("--base")||p.base===flag("--base"))).map(({number,url,state,headRefOid,base})=>({number,url,state,headRefOid,baseRefName:base}))));process.exit(0)}
 if(args[1]==="create"){if(process.env.GH_FAIL_CREATE){console.error("HTTP 502");process.exit(1)}
 const head=flag("--head");const sha=Bun.spawnSync([${JSON.stringify(real)},"--git-dir="+${JSON.stringify(bare)},"rev-parse","--verify","refs/heads/"+head]).stdout.toString().trim();
 if(!sha)process.exit(3);
@@ -638,6 +639,8 @@ test("deliver previews exactly, publishes once after checks and never changes lo
     [".env", "TOKEN=hunter2\n"],
     ["key.pem", "-----BEGIN PRIVATE KEY-----\n"],
     ["MEMORY.md", "private memory\n"],
+    [".agent-friends/groups/team.yaml", "private fixture"],
+    [".agent-friends/coordinator.lock", "private lock"],
     ["build.log", "noise\n"],
   ] as const) {
     mkdirSync(join(tree, file, ".."), { recursive: true });
@@ -668,6 +671,8 @@ test("deliver previews exactly, publishes once after checks and never changes lo
     { status: "A", path: "new.txt" },
   ]);
   expect(preview.excluded.map((e: any) => e.path).toSorted()).toEqual([
+    ".agent-friends/coordinator.lock",
+    ".agent-friends/groups/team.yaml",
     ".env",
     "MEMORY.md",
     "key.pem",
@@ -724,10 +729,12 @@ test("deliver previews exactly, publishes once after checks and never changes lo
   expect(git(f.bare, "log", "-1", "--format=%P", done.commit)).toBe(first.workspace.base);
   expect(git(f.bare, "ls-tree", "-r", "--name-only", done.commit).split("\n").toSorted()).toEqual([
     ".gitignore",
+    "MEMORY.md",
     "a.txt",
     "docs/guide.md",
     "new.txt",
   ]);
+  expect(git(f.bare, "show", done.commit + ":MEMORY.md")).toBe("tracked original");
   // Checks are bound by digest; their text, which may name local paths, is never published.
   const message = git(f.bare, "log", "-1", "--format=%B", done.commit);
   expect(message).toContain("Friends-Checks: 1 sha256:");
@@ -765,6 +772,12 @@ test("deliver refuses moved bases, closed pull requests, unreadable gh data and 
   const check = ["--check", "true"];
   const preview = f.ok(["deliver", "preview", "1", ...check]);
   const publish = ["deliver", "publish", "1", ...check, "--approve", preview.approval];
+  for (const url of ["", "https://github.com/other/app/pull/1"]) {
+    const malformed = [
+      { number: 1, url, state: "OPEN", headRefOid: "a".repeat(40), baseRefName: "main" },
+    ];
+    expect(f.run(publish, { GH_MALFORMED: JSON.stringify(malformed) }).exitCode).toBe(4);
+  }
   // Unreadable gh data blocks before any push.
   for (const bad of ["not json", '[{"number":1}]', '{"a":1}'])
     expect(f.run(publish, { GH_MALFORMED: bad }).exitCode).toBe(4);
@@ -779,7 +792,7 @@ test("deliver refuses moved bases, closed pull requests, unreadable gh data and 
         state: "CLOSED",
         headRefOid: "a".repeat(40),
         head: "friends/task-1",
-        base: "main",
+        base: "earlier-base",
       },
     ]),
   );
@@ -842,6 +855,11 @@ test("deliver never re-pushes a deleted branch and re-checks the base before eve
   const again = f.run(publish);
   expect(again.exitCode).toBe(5);
   expect(again.stderr.toString()).toContain("not recreated");
+  const other = ["--check", "echo revised"];
+  const revised = f.ok(["deliver", "preview", "1", ...other]);
+  expect(f.run(["deliver", "publish", "1", ...other, "--approve", revised.approval]).exitCode).toBe(
+    5,
+  );
   expect(f.branches()).toHaveLength(1);
   expect(f.prs()).toEqual([]);
   // The base moves while a check runs: nothing is pushed and no pull request is opened.

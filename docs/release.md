@@ -22,7 +22,7 @@ Run verification with Bun and npm available. Pass a previous tarball to exercise
 bun scripts/verify-release.ts dist/release/friends-<v>.tgz --previous <old.tgz>
 ```
 
-The verifier requires `friends-<v>.json` next to the tarball. It checks the name, version, size and SHA-256 and stops on any difference or a missing manifest, before anything from the archive runs. A previous tarball from an older release may lack its manifest; when one is present, it is checked the same way. It then installs offline into temporary prefixes and runs the CLI with a scripted runtime outside the checkout. Use `--keep` to preserve the temporary files for inspection.
+The verifier takes a private copy of each input and uses it for the audit and all installs, so another build can replace an archive without affecting an ongoing check. It requires `friends-<v>.json` next to the tarball. It checks the name, version, size and SHA-256 and stops on any difference or a missing manifest, before anything from the archive runs. A previous tarball from an older release may lack its manifest; when one is present, it is checked the same way. It then installs offline into temporary prefixes and runs the CLI with a scripted runtime outside the checkout. Use `--keep` to preserve the temporary files for inspection.
 
 Use a user-owned prefix to install the verified tarball.
 

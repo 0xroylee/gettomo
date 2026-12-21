@@ -84,7 +84,7 @@ friends deliver publish 12 --check "bun run check" --approve 3f9a0c1d2b4e5f60
 
 - the repository, base branch and its head, the commit the session started from and the branch to create (default `friends/task-<id>`; only `friends/` branches)
 - every file that would be published
-- changed paths kept out: `.env` files, keys and certificates, credential files and directories, local databases, and new `MEMORY.md`, `ROLE.md` or `friend.yaml` files
+- changed paths kept out: `.env` files, keys and certificates, credential files and directories, local databases, Friends state directories, and all `MEMORY.md`, `ROLE.md` or `friend.yaml` files
 - untracked files Git ignores, which stay in the worktree
 - an approval code
 

@@ -159,7 +159,12 @@ const sha256 = (text: string): string => new Bun.CryptoHasher("sha256").update(t
  * A local remote that is itself a repository shares that repository's identity, so a local
  * clone, the original checkout and its worktrees agree. Chains stop after a few hops.
  */
-const repositoryLabel = (env: Env, dir: string, depth: number): string | null => {
+const repositoryLabel = (
+  env: Env,
+  dir: string,
+  depth: number,
+  open: () => Database,
+): string | null => {
   const common = line(git(env, dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
   const commonReal = common === null ? null : real(common);
   if (commonReal === null) return null;
@@ -168,8 +173,7 @@ const repositoryLabel = (env: Env, dir: string, depth: number): string | null =>
   if (raw === "") return `local:${commonReal}`;
   // A relative origin is read from the repository's main checkout (or a bare repository's own
   // directory), never from the linked worktree at hand, so every worktree gets one identity.
-  const owner = basename(commonReal) === ".git" ? dirname(commonReal) : commonReal;
-  const remote = parseRemote(raw, owner);
+  const remote = parseRemote(raw, commonReal);
   if (remote === null)
     throw new FriendsError({
       code: "invalid",
@@ -177,18 +181,58 @@ const repositoryLabel = (env: Env, dir: string, depth: number): string | null =>
         "The origin remote of this repository has no usable credential-free address, so notes cannot be tied to it.",
     });
   if (remote.kind === "network") return remote.label;
-  const target = real(remote.path);
+  const path =
+    isAbsolute(raw) || raw.startsWith("file://")
+      ? remote.path
+      : resolve(relativeBase(env, dir, commonReal, open), raw);
+  const target = real(path);
   if (target !== null && depth < 5) {
-    const linked = repositoryLabel(env, target, depth + 1);
+    const linked = repositoryLabel(env, target, depth + 1, open);
     if (linked !== null) return linked;
   }
-  return `local:${target ?? resolve(remote.path)}`;
+  return `local:${target ?? path}`;
 };
 
-const resolveProject = (env: Env, cwd: string): ProjectRef => {
+// Git lists the metadata directory as the first worktree for --separate-git-dir.
+// Remember the main checkout only when it has proved its identity. Recheck it
+// before resolving a relative path from a linked worktree in a later process.
+function relativeBase(env: Env, dir: string, common: string, open: () => Database): string {
+  if (line(git(env, dir, ["rev-parse", "--is-bare-repository"])) === "true") return common;
+  if (basename(common) === ".git") return dirname(common);
+  const isMain = (path: string) => {
+    const gitDir = line(git(env, path, ["rev-parse", "--absolute-git-dir"]));
+    return (
+      !!gitDir &&
+      real(gitDir) === common &&
+      line(git(env, path, ["rev-parse", "--show-toplevel"])) === path
+    );
+  };
+  const db = open();
+  db.run(
+    "CREATE TABLE IF NOT EXISTS project_roots(common TEXT PRIMARY KEY, root TEXT NOT NULL) STRICT",
+  );
+  if (isMain(dir)) {
+    db.run(
+      "INSERT INTO project_roots VALUES(?,?) ON CONFLICT(common) DO UPDATE SET root=excluded.root WHERE root<>excluded.root",
+      [common, dir],
+    );
+    return dir;
+  }
+  const remembered = db
+    .query<{ root: string }, [string]>("SELECT root FROM project_roots WHERE common=?")
+    .get(common);
+  if (remembered && isAbsolute(remembered.root) && isMain(remembered.root)) return remembered.root;
+  throw new FriendsError({
+    code: "blocked",
+    message:
+      "Run 'friends notes' in the main checkout once to resolve its relative origin, or configure an absolute origin.",
+  });
+}
+
+const resolveProject = (env: Env, cwd: string, open: () => Database): ProjectRef => {
   const top = line(git(env, cwd, ["rev-parse", "--show-toplevel"]));
   if (!top) throw notGit();
-  const label = repositoryLabel(env, top, 0);
+  const label = repositoryLabel(env, top, 0, open);
   if (label === null) throw notGit();
   return { id: sha256(label).slice(0, 32), label };
 };
@@ -275,7 +319,10 @@ const verify = (handle: Database): void => {
     throw new Unreadable(`schema version ${version} is newer than supported ${NOTES_VERSION}`);
   }
   if (version === 0 && tables.length > 0) throw new Unreadable("not a project notes database");
-  if (version === NOTES_VERSION && (tables.length !== 1 || columns !== COLUMNS)) {
+  if (
+    version === NOTES_VERSION &&
+    (tables.some((t) => t !== "notes" && t !== "project_roots") || columns !== COLUMNS)
+  ) {
     throw new Unreadable("the notes table is missing or has an unexpected shape");
   }
 };
@@ -420,8 +467,11 @@ export const makeProjectNotes = (
     },
     project: (cwd) =>
       Effect.try({
-        try: () => resolveProject(env, cwd),
-        catch: (error) => (error instanceof FriendsError ? error : notGit()),
+        try: () => resolveProject(env, cwd, open),
+        catch: (error) =>
+          error instanceof FriendsError
+            ? error
+            : blockedError("could not resolve the project identity"),
       }),
     list: (project) =>
       use("list notes", (handle) =>

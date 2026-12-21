@@ -270,8 +270,12 @@ function replyParts(text: string, dm: boolean, commands: string) {
 
 /** Slack answered and refused the request, so the message was definitely not posted. */
 const notPosted = (error: unknown) => {
-  const code = (error as { code?: unknown } | null)?.code;
-  return code === "slack_webapi_platform_error" || code === "slack_webapi_rate_limited_error";
+  const detail = error as { code?: unknown; data?: { error?: unknown } } | null;
+  if (detail?.code === "slack_webapi_rate_limited_error") return true;
+  // A server error can arrive after Slack accepted the message.
+  if (detail?.code !== "slack_webapi_platform_error") return false;
+  const reason = detail.data?.error;
+  return reason === "channel_not_found" || reason === "not_in_channel" || reason === "ratelimited";
 };
 
 // Only the daemon holding the coordinator lock drains this queue. Persist before

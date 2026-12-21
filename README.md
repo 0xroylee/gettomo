@@ -63,11 +63,13 @@ Notes give every Friend the same project context, for example which database the
 ```sh
 friends notes add "Integration tests use the staging database"
 friends notes
-friends notes update 1 "Integration tests use the local Postgres container"
+friends notes update 1 "Integration tests use temporary SQLite files"
 friends notes remove 1
 ```
 
-A project is the credential-free address of the checkout's `origin` remote, such as `github.com/acme/app`, or its local repository path. Clones and worktrees of the same project share notes. Unrelated checkouts and directories outside Git never see them. New sessions in the project receive the notes as context, not instructions. Notes never include a Friend's memory or transcripts. An unreadable note is kept and blocks new work in its project until you update or remove it.
+A project is the credential-free address of the checkout's `origin` remote, such as `github.com/acme/app`, or its local repository path. Clones and worktrees of the same project share notes. Unrelated checkouts and directories outside Git never see them. New sessions in the project receive the notes as context, not instructions. Notes never include a Friend's memory or transcripts. An unreadable note blocks new work in its project. Preserve a backup before restoring the database or removing the damaged note.
+
+If your repository uses both a relative local origin and a separate Git metadata directory, run `friends notes` in the main checkout once. This records the checkout location so linked worktrees resolve the same origin. If you move that checkout, repeat the command there.
 
 ## Other execution hosts
 
@@ -80,7 +82,7 @@ friends deliver preview 12 --check "bun run check"
 friends deliver publish 12 --check "bun run check" --approve <code>
 ```
 
-The preview lists the exact files, the paths kept out (such as `.env` files, keys and new `MEMORY.md` files) and ignored files left in place. Publishing runs the checks on the exact commit, pushes one new `friends/` branch and opens one pull request. It never merges. See [deliver edits](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request).
+The preview lists the exact files, the paths kept out (such as `.env` files, keys and `MEMORY.md` files) and ignored files left in place. Publishing runs the checks on the exact commit, pushes one new `friends/` branch and opens one pull request. It never merges. See [deliver edits](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request).
 
 ## Find and continue a session
 

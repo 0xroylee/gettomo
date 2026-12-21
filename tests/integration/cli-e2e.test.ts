@@ -144,6 +144,7 @@ const slackSandbox = () => {
   let beforeInfo: (() => Promise<void>) | undefined;
   // Post faults: refuse the next N posts with ok:false, or hold the response of matching posts.
   let refusePosts = 0;
+  let uncertainPosts = 0;
   let holdPost: { match: string; until: Promise<void>; reached: () => void } | undefined;
   const channels = [
     { id: "C11", name: "engineering", is_member: true },
@@ -185,6 +186,10 @@ const slackSandbox = () => {
             return Response.json({ ok: false, error: "channel_not_found" });
           }
           (method === "chat.update" ? edits : posts).push(item);
+          if (method === "chat.postMessage" && uncertainPosts > 0) {
+            uncertainPosts--;
+            return Response.json({ ok: false, error: "internal_error" });
+          }
           if (method === "chat.postMessage" && holdPost && item.text?.includes(holdPost.match)) {
             holdPost.reached();
             await holdPost.until;
@@ -327,6 +332,9 @@ const slackSandbox = () => {
     stop,
     close,
     pauseInfo,
+    ambiguous: () => {
+      uncertainPosts++;
+    },
     refuse: (times: number) => {
       refusePosts = times;
     },
@@ -3216,7 +3224,7 @@ describe("project notes", () => {
 describe("group run controls in Slack", () => {
   slackTest(
     "a followed run's final reply is retried only after Slack refused it, never after a cut-off post",
-    async ({ s, start, stop, posts, emit, until, refuse, hold }) => {
+    async ({ s, start, stop, posts, emit, until, refuse, hold, ambiguous }) => {
       const replies = [
         { match: "## Group @engineering", text: COORDINATOR_REPLY },
         { match: "", text: "Private result" },
@@ -3251,6 +3259,18 @@ describe("group run controls in Slack", () => {
       await start();
       await Bun.sleep(7000);
       expect(thread("401.1")).toHaveLength(2);
+      // Slack can accept the final post and then return a platform error.
+      unlinkSync(s.scenarioPath + ".worker-max-ready");
+      writeFileSync(gate, "");
+      s.json(["run", "add", "@engineering", "third"]);
+      await until(() => existsSync(s.scenarioPath + ".worker-max-ready"));
+      emit({ channel: "D11", ts: "402.1", text: "run #3" });
+      await until(() => thread("402.1").length === 1);
+      ambiguous();
+      unlinkSync(gate);
+      await until(() => thread("402.1").length === 2);
+      await Bun.sleep(4500);
+      expect(thread("402.1")).toHaveLength(2);
     },
   );
   slackTest(

@@ -1,6 +1,7 @@
 import { beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { accessSync, constants, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const repo = join(import.meta.dir, "..", "..");
@@ -60,3 +61,42 @@ describe("friends CLI smoke", () => {
     expect(result.stdout).toContain("Usage: friends <command>");
   });
 });
+
+test("release verification installs its audited copy even if another build replaces the archive", () => {
+  const version = manifest.version + "-test." + crypto.randomUUID();
+  const stem = join(repo, "dist", "release", "friends-" + version);
+  const archive = stem + ".tgz";
+  const shim = mkdtempSync(join(tmpdir(), "friends-install-"));
+  const npm = Bun.which("npm");
+  if (!npm) throw new Error("Release verification requires npm");
+  try {
+    const build = exec("bun", ["scripts/package-cli.ts", "--version", version]);
+    expect(build.status, build.stderr).toBe(0);
+    const verify = () =>
+      spawnSync(process.execPath, ["scripts/verify-release.ts", archive], {
+        cwd: repo,
+        encoding: "utf8",
+        timeout: 60000,
+        env: { ...process.env, PATH: shim + ":" + process.env["PATH"] },
+      });
+    // Replace only our test archive, after verify has checked its digest and called npm.
+    writeFileSync(
+      join(shim, "npm"),
+      `#!${process.execPath}
+import {writeFileSync} from "node:fs";
+writeFileSync(${JSON.stringify(archive)}, "repacked");
+const result = Bun.spawnSync([${JSON.stringify(npm)}, ...process.argv.slice(2)], {stdio:["inherit","inherit","inherit"]});
+process.exit(result.exitCode ?? 1);
+`,
+      { mode: 0o700 },
+    );
+    const installed = verify();
+    expect(installed.status, installed.stderr).toBe(0);
+    expect(readFileSync(archive, "utf8")).toBe("repacked");
+    expect(verify().status).not.toBe(0);
+  } finally {
+    rmSync(shim, { recursive: true, force: true });
+    rmSync(archive, { force: true });
+    rmSync(stem + ".json", { force: true });
+  }
+}, 90000);

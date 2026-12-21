@@ -37,6 +37,7 @@ export interface PullRequest {
   readonly url: string;
   readonly state: "OPEN" | "CLOSED" | "MERGED";
   readonly headRefOid: string;
+  readonly baseRefName: string;
 }
 
 export interface DeliveryPreview {
@@ -90,7 +91,6 @@ const PR_STATES = new Set(["OPEN", "CLOSED", "MERGED"]);
 interface Ran {
   readonly ok: boolean;
   readonly out: string;
-  readonly err: string;
 }
 
 const run = (
@@ -106,20 +106,18 @@ const run = (
       env: { ...withoutGitLocation({ ...env }), GIT_TERMINAL_PROMPT: "0", ...extra },
       stdin: "ignore",
       stdout: "pipe",
-      stderr: "pipe",
+      stderr: "ignore",
       timeout,
     });
     return {
       ok: result.exitCode === 0,
       out: result.stdout.toString(),
-      err: result.stderr.toString(),
     };
-  } catch (error) {
-    return { ok: false, out: "", err: String(error) };
+  } catch {
+    return { ok: false, out: "" };
   }
 };
 
-const lastLine = (text: string) => text.trim().split("\n").at(-1) ?? "";
 const lines = (text: string) => text.split("\n").filter((line) => line.trim() !== "");
 const trimmed = (text: string) => text.replace(/\n$/, "");
 
@@ -136,16 +134,13 @@ const git = (
   extra: Record<string, string> = {},
 ): string => {
   const result = run(env, cwd, [gitBin(env), ...args], extra);
-  if (!result.ok)
-    throw problem(
-      "failed",
-      `git ${args[0]} failed: ${lastLine(result.err)}. Nothing was published.`,
-    );
+  if (!result.ok) throw problem("failed", `git ${args[0]} failed. Nothing was published.`);
   return result.out;
 };
 
 /** Secret-like, private or local-state files are kept out of every delivery. */
-export const exclusionReason = (path: string, status: string): string | null => {
+export const exclusionReason = (path: string): string | null => {
+  if (path.split("/").includes(".agent-friends")) return "local Friends state";
   const name = path.split("/").at(-1) ?? path;
   if (/^\.env(?:\..+)?$/.test(name) && !/\.(?:example|sample|template)$/.test(name))
     return "environment file";
@@ -155,8 +150,7 @@ export const exclusionReason = (path: string, status: string): string | null => 
   if (/^(?:credentials|secrets?)(?:\.[a-z]+)?$/i.test(name)) return "credentials file";
   if (/(?:^|\/)\.(?:ssh|aws|gnupg)\//.test(path)) return "credentials directory";
   if (/\.(?:db|sqlite|sqlite3)(?:-wal|-shm|-journal)?$/i.test(name)) return "local database";
-  if (status === "A" && /^(?:MEMORY\.md|ROLE\.md|friend\.yaml)$/.test(name))
-    return "private Friend notes";
+  if (/^(?:MEMORY\.md|ROLE\.md|friend\.yaml)$/.test(name)) return "private Friend notes";
   return null;
 };
 
@@ -218,11 +212,7 @@ const remoteHead = (env: Environment, cwd: string, remote: string, branch: strin
     remote,
     `refs/heads/${branch}`,
   ]);
-  if (!result.ok)
-    throw problem(
-      "unavailable",
-      `Cannot reach ${remote}: ${lastLine(result.err)}. Nothing was published.`,
-    );
+  if (!result.ok) throw problem("unavailable", `Cannot reach ${remote}. Nothing was published.`);
   const rows = lines(result.out).filter((row) => row.endsWith(`\trefs/heads/${branch}`));
   if (rows.length > 1 || (rows[0] !== undefined && !SHA.test(rows[0].split("\t")[0] ?? "")))
     throw problem("failed", `${remote} returned unreadable branch data. Nothing was published.`);
@@ -251,7 +241,6 @@ const pullRequests = (
   cwd: string,
   repo: string,
   branch: string,
-  base: string,
 ): PullRequest[] => {
   const result = run(env, cwd, [
     ghBin(env),
@@ -261,19 +250,17 @@ const pullRequests = (
     `github.com/${repo}`,
     "--head",
     branch,
-    "--base",
-    base,
     "--state",
     "all",
     "--json",
-    "number,url,state,headRefOid",
+    "number,url,state,headRefOid,baseRefName",
     "--limit",
     "100",
   ]);
   if (!result.ok)
     throw problem(
       "unavailable",
-      `Cannot list pull requests for ${repo}: ${lastLine(result.err)}. Nothing more was published.`,
+      `Cannot list pull requests for ${repo}. Nothing more was published.`,
     );
   let rows: unknown;
   try {
@@ -290,6 +277,9 @@ const pullRequests = (
       !Number.isSafeInteger(pr["number"]) ||
       (pr["number"] as number) <= 0 ||
       typeof pr["url"] !== "string" ||
+      pr["url"].toLowerCase() !== `https://github.com/${repo.toLowerCase()}/pull/${pr["number"]}` ||
+      typeof pr["baseRefName"] !== "string" ||
+      !pr["baseRefName"].trim() ||
       typeof pr["state"] !== "string" ||
       !PR_STATES.has(pr["state"]) ||
       typeof pr["headRefOid"] !== "string" ||
@@ -299,6 +289,7 @@ const pullRequests = (
     return {
       number: pr["number"] as number,
       url: pr["url"],
+      baseRefName: pr["baseRefName"],
       state: pr["state"] as PullRequest["state"],
       headRefOid: pr["headRefOid"],
     };
@@ -388,7 +379,7 @@ export function previewDelivery(request: DeliveryRequest): DeliveryPreview {
     const excluded: { path: string; reason: string }[] = [];
     for (let i = 0; i + 1 < staged.length; i += 2) {
       const file = staged[i + 1]!;
-      const reason = exclusionReason(file, staged[i]!);
+      const reason = exclusionReason(file);
       if (reason === null) continue;
       excluded.push({ path: file, reason });
       git(env, path, ["reset", "--quiet", from, "--", file], index);
@@ -461,7 +452,7 @@ export function previewDelivery(request: DeliveryRequest): DeliveryPreview {
       ignored,
       stat,
       remoteBranch: remoteHead(env, source, remote, branch),
-      pullRequests: pullRequests(env, source, repo, branch, base),
+      pullRequests: pullRequests(env, source, repo, branch),
       approval: approvalCode(fields),
     };
   } finally {
@@ -537,12 +528,15 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
     throw problem("failed", "Git did not create a commit. Nothing was published.");
 
   const reconcile = () => {
-    const rows = pullRequests(env, source, repo, branch, base);
+    const rows = pullRequests(env, source, repo, branch);
     const open = rows.filter((row) => row.state === "OPEN");
-    if (open.length > 1 || (open[0] && open[0].headRefOid !== commit))
+    if (
+      open.length > 1 ||
+      (open[0] && (open[0].headRefOid !== commit || open[0].baseRefName !== base))
+    )
       throw problem(
         "conflict",
-        `Pull request #${open[0]!.number} for ${branch} has a different head. It was not changed. Choose another --branch.`,
+        `Pull request #${open[0]!.number} for ${branch} has a different head or base. It was not changed. Choose another --branch.`,
       );
     const closed = rows.find((row) => row.state !== "OPEN");
     if (!open[0] && closed)
@@ -563,7 +557,7 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
   // This machine confirmed the push earlier, and the branch is gone without a pull request:
   // someone deleted it. It is not recreated.
   const recorded = readEvidence(request.evidence, repo, branch);
-  if (before.head === null && recorded?.state === "pushed" && recorded.commit === commit)
+  if (before.head === null && recorded?.state === "pushed")
     throw problem(
       "conflict",
       `${branch} was pushed by an earlier publish and has since been deleted from ${repo}. It is not recreated; choose another --branch. Nothing was published.`,
@@ -612,7 +606,7 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
     if (after !== commit)
       throw problem(
         pushed.ok ? "uncertain" : "failed",
-        `Pushing ${branch} ${pushed.ok ? "could not be confirmed" : "failed"}: ${lastLine(pushed.err)}. Run the same publish command again to reconcile.`,
+        `Pushing ${branch} ${pushed.ok ? "could not be confirmed" : "failed"}. Run the same publish command again to reconcile.`,
       );
   }
   writeEvidence(request.evidence, { repo, branch, commit, state: "pushed" });
@@ -651,7 +645,7 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
       };
     throw problem(
       created.ok ? "uncertain" : "failed",
-      `${created.ok ? "The pull request could not be confirmed" : "gh could not open the pull request"}: ${lastLine(created.err)}. ${branch} is pushed; run the same publish command again to reconcile.`,
+      `${created.ok ? "The pull request could not be confirmed" : "gh could not open the pull request"}. ${branch} is pushed; run the same publish command again to reconcile.`,
     );
   } finally {
     rmSync(scratch, { recursive: true, force: true });

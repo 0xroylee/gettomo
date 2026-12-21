@@ -683,7 +683,7 @@ const commandTable: Record<string, Command> = {
                       .map((e) =>
                         e._tag === "Note"
                           ? `#${e.note.id}  ${e.note.text.replace(/\s+/g, " ")}`
-                          : `#${e.id}  unreadable (${e.problem}); kept. Repair with notes update or notes remove.`,
+                          : `#${e.id}  unreadable (${e.problem}); kept. Restore the database or remove this note with notes remove.`,
                       )
                       .join("\n") + "\n"),
             })),

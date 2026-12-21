@@ -378,7 +378,7 @@ export const notesForWork = Effect.gen(function* () {
     if (entry._tag === "UnreadableNote")
       return yield* failWith(
         "blocked",
-        `project note #${entry.id} is unreadable (${entry.problem}). It was kept. Repair it with 'friends notes update ${entry.id} <text>' or remove it with 'friends notes remove ${entry.id}'. Nothing was sent.`,
+        `project note #${entry.id} is unreadable (${entry.problem}). It was kept. Restore the database or remove that note with 'friends notes remove ${entry.id}'. Nothing was sent.`,
       );
     notes.push(entry.note);
   }
