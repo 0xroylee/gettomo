@@ -1,0 +1,39 @@
+name: Delivery task
+description: Propose a change for clarification and delivery
+labels: [task]
+body:
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Who needs what outcome?
+      description: Describe the current behavior and the change you want. Link related issues.
+    validations:
+      required: true
+  - type: textarea
+    id: check
+    attributes:
+      label: How will we know it worked?
+      description: Give an observable result, such as a command and its expected output, or name the decision that is still open.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected workspace
+      multiple: true
+      options:
+        - apps/cli
+        - packages/core
+        - packages/runtimes
+        - packages/storage
+        - packages/channels
+        - tooling, CI or docs
+  - type: dropdown
+    id: route
+    attributes:
+      label: Requested deliverable
+      options:
+        - Design only
+        - Implement, review, commit, push the task branch and open a PR
+        - Implementation and review (local only)
+        - Review only
+    validations:
+      required: true

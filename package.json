@@ -1,0 +1,33 @@
+{
+  "name": "uragentfriends",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.4.4",
+  "engines": {
+    "bun": ">=1.4.4"
+  },
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "bun apps/cli/src/main.ts",
+    "build": "bun run --filter '*' build",
+    "typecheck": "tsc -p tsconfig.json && bun run --filter '*' typecheck",
+    "lint": "oxlint --deny-warnings",
+    "format": "biome format --write",
+    "format:check": "biome format",
+    "test": "bun run --filter '*' test",
+    "test:architecture": "bun scripts/architecture.ts && bun test ./tests/architecture",
+    "test:integration": "bun test ./tests/integration",
+    "test:isolation": "bun scripts/check-core-isolation.ts",
+    "check": "bun run format:check && bun run lint && bun run typecheck && bun run test && bun run test:architecture && bun run build && bun run test:integration && bun run test:isolation"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11",
+    "@types/bun": "1.4.4",
+    "oxc-parser": "0.163.0",
+    "oxlint": "1.98.0",
+    "typescript": "7.1.2"
+  }
+}
