@@ -18,6 +18,7 @@ export interface CommandOptions {
   every?: string | undefined;
   after?: string | undefined;
   interval?: string | undefined;
+  stallAfter?: string | undefined;
   entry?: string | undefined;
   url?: string | undefined;
   reset: () => Promise<void>;
@@ -54,6 +55,7 @@ async function command(options: CommandOptions, execute: Execute) {
       "stop",
       "run",
       "events",
+      "blockers",
       "digest",
       "watch",
       "jobs",
@@ -69,9 +71,13 @@ async function command(options: CommandOptions, execute: Execute) {
   if (
     (options.every !== undefined && op !== "schedule") ||
     (options.after !== undefined && !submit) ||
-    (options.interval !== undefined && op !== "start" && op !== "run")
+    ((options.interval !== undefined || options.stallAfter !== undefined) &&
+      op !== "start" &&
+      op !== "run")
   )
     invalid("Option does not apply to " + op);
+  const stallAfter = options.stallAfter ?? "15m";
+  const stallMs = duration(stallAfter, 1000);
   const interval = Number(options.interval ?? 15);
   if (!Number.isInteger(interval) || interval < 1 || interval > 3600)
     invalid("--interval must be 1 to 3600 seconds");
@@ -81,6 +87,8 @@ async function command(options: CommandOptions, execute: Execute) {
     switch (op) {
       case "status":
         return state.status();
+      case "blockers":
+        return state.blockers();
       case "events":
         return state.events();
       case "digest":
@@ -122,6 +130,7 @@ async function command(options: CommandOptions, execute: Execute) {
           execute,
           options.reset,
           interval * 1000,
+          stallMs,
           options.startChannels,
         );
         return state.status();
@@ -132,7 +141,15 @@ async function command(options: CommandOptions, execute: Execute) {
         if (!options.entry) return invalid("Start the daemon through the friends executable.");
         const child = spawn(
           process.execPath,
-          [options.entry, "daemon", "run", "--interval", String(interval)],
+          [
+            options.entry,
+            "daemon",
+            "run",
+            "--interval",
+            String(interval),
+            "--stall-after",
+            stallAfter,
+          ],
           {
             detached: true,
             stdio: "ignore",

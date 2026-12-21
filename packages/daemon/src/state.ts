@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { FriendsError, type SessionSummary } from "@uragentfriends/core";
+import { FriendsError, type Blocker, type SessionSummary } from "@uragentfriends/core";
 
 export function privateDatabase(file: string) {
   try {
@@ -87,7 +87,13 @@ export const openState = (home: string) => {
         .get()?.user_version;
       if (version === 0 && !db.query("SELECT name FROM sqlite_master WHERE type='table'").get())
         db.exec(schema);
-      else if (version !== 1) throw new Error("invalid coordinator database");
+      else if (version !== 1 && version !== 2) throw new Error("invalid coordinator database");
+      if (version !== 2)
+        db.exec(`
+        ALTER TABLE snapshot ADD COLUMN progress TEXT;
+        ALTER TABLE snapshot ADD COLUMN quietSince INTEGER;
+        ALTER TABLE snapshot ADD COLUMN changed INTEGER;
+        PRAGMA user_version=2;`);
       if (!db.query("SELECT id FROM control WHERE id=1").get())
         throw new Error("missing coordinator state");
     }).immediate();
@@ -113,10 +119,17 @@ export const openState = (home: string) => {
     db.run("DELETE FROM events WHERE id <= (SELECT MAX(id) FROM events)-1000");
   };
   const jobs = () => db.query<Job, []>("SELECT * FROM jobs ORDER BY id").all();
+  const blockers = () =>
+    db
+      .query<Blocker, []>(`SELECT agent,host,friend,task,kind,action AS message,changed AS at
+    FROM snapshot WHERE task IS NOT NULL AND changed IS NOT NULL AND kind IN ('permission','error','unavailable','blocked','stalled')
+    ORDER BY changed,task`)
+      .all();
   const digest = () => {
     const counts = db
-      .query<{ monitored: number; active: number; attention: number }, []>(`
-      SELECT count(*) monitored,count(*) FILTER(WHERE kind='running') active,
+      .query<{ monitored: number; active: number; attention: number; stalled: number }, []>(`
+      SELECT count(*) monitored,count(*) FILTER(WHERE kind IN ('running','stalled')) active,
+      count(*) FILTER(WHERE kind='stalled') stalled,
       count(*) FILTER(WHERE action IS NOT NULL) attention FROM snapshot`)
       .get()!;
     const pending = db
@@ -126,7 +139,7 @@ export const openState = (home: string) => {
       .get()!.pending;
     return { ...counts, pending };
   };
-  const refresh = (rows: ReadonlyArray<SessionSummary>, group: string | null) =>
+  const refresh = (rows: ReadonlyArray<SessionSummary>, group: string | null, stallMs = 900000) =>
     db
       .transaction(() => {
         if (control().groupName !== group) return;
@@ -140,6 +153,9 @@ export const openState = (home: string) => {
                 task: number | null;
                 kind: string;
                 action: string | null;
+                progress: string | null;
+                quietSince: number | null;
+                changed: number | null;
               },
               []
             >("SELECT * FROM snapshot")
@@ -149,22 +165,54 @@ export const openState = (home: string) => {
         const now = Date.now();
         for (const row of rows) {
           if (!row.friend) continue;
-          const kind = row.status;
           const previous = old.get(row.agentId);
-          old.delete(row.agentId);
-          if (
+          const same =
             previous?.host === row.host &&
             previous.friend === row.friend &&
+            previous.task === row.taskId;
+          const progress = row.status === "running" ? row.updatedAt : null;
+          const quietSince =
+            progress === null
+              ? null
+              : ((same && previous.progress === progress ? previous.quietSince : null) ?? now);
+          const stalled = quietSince !== null && now - quietSince >= stallMs;
+          const blocked =
+            row.status === "idle" &&
+            (row.taskStatus === "uncertain" || row.taskStatus === "failed");
+          const kind = stalled ? "stalled" : blocked ? "blocked" : row.status;
+          const action = stalled
+            ? "No reported progress. Inspect the running session in Paseo."
+            : row.action;
+          old.delete(row.agentId);
+          if (
+            same &&
             previous.kind === kind &&
-            previous.task === row.taskId &&
-            previous.action === row.action
-          )
+            previous.action === action &&
+            previous.changed !== null
+          ) {
+            if (previous.progress !== progress)
+              db.run("UPDATE snapshot SET progress=?,quietSince=? WHERE agent=?", [
+                progress,
+                quietSince,
+                row.agentId,
+              ]);
             continue;
+          }
           db.run(
-            "INSERT OR REPLACE INTO snapshot(agent,host,friend,task,kind,action) VALUES(?,?,?,?,?,?)",
-            [row.agentId, row.host, row.friend, row.taskId, kind, row.action],
+            "INSERT OR REPLACE INTO snapshot(agent,host,friend,task,kind,action,progress,quietSince,changed) VALUES(?,?,?,?,?,?,?,?,?)",
+            [
+              row.agentId,
+              row.host,
+              row.friend,
+              row.taskId,
+              kind,
+              action,
+              progress,
+              quietSince,
+              now,
+            ],
           );
-          event(kind, row.action ?? "Session is " + kind, row.friend, row.taskId);
+          event(kind, action ?? "Session is " + kind, row.friend, row.taskId);
         }
         for (const item of old.values()) {
           db.run("DELETE FROM snapshot WHERE agent=?", [item.agent]);
@@ -259,6 +307,7 @@ export const openState = (home: string) => {
     jobs,
     digest,
     refresh,
+    blockers,
     status,
     watch,
     enqueue,

@@ -20,6 +20,8 @@ oauth_config:
       - im:history
 settings:
   socket_mode_enabled: true
+  interactivity:
+    enabled: true
   event_subscriptions:
     bot_events:
       - app_mention

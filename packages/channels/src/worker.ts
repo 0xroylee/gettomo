@@ -1,5 +1,7 @@
+import type { Blocker } from "@uragentfriends/core";
+import { acceptAction, approvalLoop } from "./approvals.ts";
 import { existsSync } from "node:fs";
-import { drain, receive } from "./bridge.ts";
+import { drain, receive, announceStall } from "./bridge.ts";
 import { type Execute, socket } from "./config.ts";
 import type { Transport } from "./socket.ts";
 import { openSlack, pathFor, type Store, type Pairing } from "./state.ts";
@@ -18,26 +20,41 @@ async function notify(s: Store, p: Pairing, client: Transport, next: NextEvent) 
     .run(event.id, p.id, p.notify, p.since, p.cursor);
   if (!claimed.changes) return;
   const turn = s.db
-    .query<{ state: string }, [string, number]>(
-      "SELECT state FROM messages WHERE pairing=? AND task=?",
+    .query<{ channel: string }, [string, number]>(
+      "SELECT channel FROM messages WHERE pairing=? AND task=?",
     )
     .get(p.id, event.task);
   // Slack tasks announce their confirmed outcome in drain. A directory
   // transition can precede settlement and its action can change twice.
-  if (turn) return;
+  if (turn && (event.kind !== "stalled" || turn.channel === p.notify)) return;
+  if (
+    event.kind === "stalled" &&
+    s.db
+      .query("SELECT 1 FROM notices WHERE pairing=? AND task=? AND channel=?")
+      .get(p.id, event.task, p.notify)
+  )
+    return;
   const detail =
-    event.kind === "permission"
-      ? "needs permission in Paseo"
-      : event.kind === "idle"
-        ? "is idle. Check the reply locally"
-        : "needs attention in Paseo";
+    event.kind === "stalled"
+      ? "has no reported progress. Inspect the session in Paseo"
+      : event.kind === "permission"
+        ? "needs permission in Paseo"
+        : event.kind === "idle"
+          ? "is idle. Check the reply locally"
+          : "needs attention in Paseo";
   await client.post(p.notify, "[" + event.friend + "] #" + event.task + " " + detail + ".", () => {
     const now = s.current();
     return now?.id === p.id && now.notify === p.notify && now.since === p.since;
   });
 }
 
-export function startSlack(home: string, execute: Execute, next: NextEvent) {
+export function startSlack(
+  home: string,
+  execute: Execute,
+  next: NextEvent,
+  blockers: () => readonly Blocker[] | null,
+) {
+  const approvals = approvalLoop(() => (stopped ? [] : blockers()));
   let store: Store | undefined;
   let client: Transport | undefined;
   let pairing: string | undefined;
@@ -66,15 +83,27 @@ export function startSlack(home: string, execute: Execute, next: NextEvent) {
         if (identity.team !== p.team || identity.bot !== p.bot)
           throw new Error("Unexpected Slack identity");
         if (stopped || s.current()?.id !== p.id) return;
-        await transport.listen((body) => {
-          if (!stopped && client === transport) receive(s, p, body);
-        });
+        await transport.listen(
+          (body) => {
+            if (!stopped && client === transport) receive(s, p, body);
+          },
+          (body) => {
+            if (!stopped && client === transport) acceptAction(s, p, body);
+          },
+        );
         s.db.run("UPDATE pairing SET problem=NULL WHERE id=?", [p.id]);
       }
       if (stopped || s.current()?.id !== p.id) return;
       if (Date.now() - p.heartbeat > 5000)
         s.db.run("UPDATE pairing SET heartbeat=? WHERE id=?", [Date.now(), p.id]);
+      await approvals(s, p, client, execute);
+      if (stopped || s.current()?.id !== p.id) return;
       await drain(s, p, client, execute);
+      if (!stopped) {
+        for (const alert of blockers() ?? []) {
+          if (alert.kind === "stalled") await announceStall(s, p, client, execute, alert);
+        }
+      }
       if (!stopped) await notify(s, p, client, next);
     } catch {
       retry = Date.now() + 10000;

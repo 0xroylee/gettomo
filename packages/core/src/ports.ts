@@ -155,6 +155,24 @@ export interface SendMessage {
   readonly messageId: string;
 }
 
+export interface TurnRef {
+  readonly agentId: string;
+  readonly host: string;
+  readonly messageId: string;
+}
+
+/** Opaque identity covers tool, arguments, request and turn. Never expose arguments in a channel. */
+export interface ToolPermission {
+  readonly id: string;
+  readonly name: string;
+  readonly fingerprint: string;
+}
+export interface ToolDecision {
+  readonly fingerprint: string;
+  readonly behavior: "allow" | "deny";
+  readonly authorized: () => boolean;
+}
+
 export type TurnOutcome =
   | { readonly status: "completed"; readonly text: string }
   | { readonly status: "failed"; readonly error: string }
@@ -184,6 +202,12 @@ export class AgentRuntime extends Context.Service<
     /** Ask the monitor to reconcile on directory changes. Release only its own subscription. */
     readonly subscribe?: (notify: () => void) => Promise<() => Promise<void>>;
     readonly discover: () => Effect.Effect<ReadonlyArray<LiveSession>, FriendsError>;
+    /** Omit when this runtime cannot verify one-time decisions against a live turn. */
+    readonly pendingTool?: (turn: TurnRef) => Effect.Effect<ToolPermission | null, FriendsError>;
+    readonly decideTool?: (
+      turn: TurnRef,
+      decision: ToolDecision,
+    ) => Effect.Effect<boolean, FriendsError>;
     readonly providers: () => Effect.Effect<ReadonlyArray<ProviderInfo>, FriendsError>;
     readonly start: (request: StartSession) => Effect.Effect<void, FriendsError>;
     readonly send: (request: SendMessage) => Effect.Effect<void, FriendsError>;

@@ -11,8 +11,10 @@ import {
   type LiveSession,
   type ProviderInfo,
   type TurnOutcome,
+  type TurnRef,
 } from "@uragentfriends/core";
 import { Effect } from "effect";
+import { toolPermission } from "./tool-permission.ts";
 
 type RuntimeShape = (typeof AgentRuntime)["Service"];
 
@@ -73,6 +75,25 @@ async function matchingTail(handle: PaseoAgentHandle, messageId: string) {
   )
     throw mismatch();
   return { page, first };
+}
+
+async function verifiedTool(client: PaseoClient, turn: TurnRef) {
+  if ((await client.hosts.list()).self?.serverId !== turn.host) return null;
+  const handle = client.agents.ref(turn.agentId);
+  const { page, first } = await matchingTail(handle, turn.messageId);
+  const agent = page.agent;
+  if (
+    !agent ||
+    agent.id !== turn.agentId ||
+    agent.archivedAt ||
+    agent.providerUnavailable ||
+    (agent.activeTurn && agent.activeTurn.turnId !== first.turnId) ||
+    agent.pendingPermissions.length !== 1
+  )
+    return null;
+  const request = agent.pendingPermissions[0]!;
+  const tool = toolPermission(turn, request);
+  return tool ? { handle, tool } : null;
 }
 
 /** The host accepted and answered with an error, so the request was not carried out. */
@@ -212,6 +233,23 @@ export const makePaseoRuntime = (
           return [...rows.values()];
         },
         failWith("unavailable", "cannot discover Paseo sessions"),
+      ),
+    pendingTool: (turn) =>
+      call(
+        async (client) => (await verifiedTool(client, turn))?.tool ?? null,
+        failWith("unavailable", "Cannot verify permission"),
+      ),
+    decideTool: (turn, decision) =>
+      call(
+        async (client) => {
+          const found = await verifiedTool(client, turn);
+          if (!found || found.tool.fingerprint !== decision.fingerprint || !decision.authorized())
+            return false;
+          const response = { behavior: decision.behavior };
+          await found.handle.respondToPermission({ requestId: found.tool.id, response });
+          return true;
+        },
+        failWith("uncertain", "Check permission status in Paseo"),
       ),
     providers: () =>
       call(

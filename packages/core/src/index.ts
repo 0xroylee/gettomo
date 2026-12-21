@@ -14,6 +14,9 @@ export {
   type SessionState,
   type StartSession,
   type TaskPatch,
+  type ToolDecision,
+  type ToolPermission,
+  type TurnRef,
   type TurnOutcome,
 } from "./ports.ts";
 export { isPresetId, type Preset, presets } from "./presets.ts";
@@ -29,6 +32,7 @@ export {
   memoryHeader,
   parseAssignments,
 } from "./prompts.ts";
+export { pendingTool, decideTool } from "./permissions.ts";
 export * as Friends from "./service.ts";
 export type {
   AskInput,

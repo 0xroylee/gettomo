@@ -281,7 +281,7 @@ const stamp = (time: unknown) =>
     : "—";
 type Fields = Record<string, unknown>;
 const totals = (row: Fields) =>
-  `${row["monitored"]} monitored · ${row["active"]} running · ${row["attention"]} need attention · ${row["pending"]} pending jobs`;
+  `${row["monitored"]} monitored · ${row["active"]} running · ${row["stalled"]} stalled · ${row["attention"]} need attention · ${row["pending"]} pending jobs`;
 
 export function formatCoordinator(data: unknown): string {
   if (Array.isArray(data)) {
