@@ -334,7 +334,12 @@ interface DispatchInput {
   readonly wire: string;
   readonly session:
     | { readonly mode: "new" }
-    | { readonly mode: "existing"; readonly agentId: string; readonly host: string };
+    | {
+        readonly mode: "existing";
+        readonly agentId: string;
+        readonly host: string;
+        readonly expectedMessageId?: string;
+      };
 }
 
 const resumeHint = (id: number) => `Run 'friends resume ${id}' to check.`;
@@ -440,7 +445,19 @@ const dispatch = (
             idempotencyKey: receipt.messageId,
             labels: { "agent-friends.friend": input.friend.name },
           })
-        : runtime.send({ agentId: task.agentId, prompt: input.wire, messageId: receipt.messageId });
+        : runtime.send({
+            agentId: task.agentId,
+            prompt: input.wire,
+            messageId: receipt.messageId,
+            expected:
+              input.session.expectedMessageId === undefined
+                ? undefined
+                : {
+                    messageId: input.session.expectedMessageId,
+                    cwd: host.cwd,
+                    model: input.friend.model,
+                  },
+          });
 
     const settle = (status: "delivered" | "failed" | "uncertain", detail: string | null) =>
       ledger.settleReceipt({
@@ -541,8 +558,33 @@ const awaitTask = (task: Task, timeoutMs: number) =>
     const runtime = yield* AgentRuntime;
     const ledger = yield* Ledger;
     const host = yield* HostEnv;
+    const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
+    if (
+      !receipt ||
+      receipt.taskId !== task.id ||
+      receipt.status !== "delivered" ||
+      !receipt.messageId
+    )
+      return yield* failWith("blocked", `Task #${task.id} has no matching delivered receipt.`);
+    let messageId: string | null = receipt.messageId;
+    if (task.kind === "attached" || receipt.agentId !== task.agentId) {
+      const link = yield* ledger.session(task.agentId);
+      if (
+        !link ||
+        (task.kind === "attached"
+          ? task.requestId !== task.agentId ||
+            receipt.agentId !== task.agentId ||
+            receipt.messageId !== "attach-" + task.agentId
+          : link.origin !== "linked" || link.taskId !== task.id) ||
+        link.host !== task.host ||
+        link.friend !== task.friend ||
+        isGroupTarget(task.target)
+      )
+        return yield* failWith("blocked", "The receipt does not identify this session.");
+      messageId = null;
+    }
     yield* requireHost(task.host, `task #${task.id}`);
-    const outcome = yield* runtime.awaitTurn(task.agentId, timeoutMs).pipe(
+    const outcome = yield* runtime.awaitTurn(task.agentId, timeoutMs, messageId).pipe(
       Effect.mapError(
         (error) =>
           new FriendsError({
@@ -778,10 +820,71 @@ const finishTurn = (dispatched: DispatchResult, options: WaitOptions) =>
   });
 
 export interface AskInput extends WaitOptions {
+  readonly reuse?: boolean;
   readonly target: string;
   readonly prompt: string;
   readonly requestId?: string | undefined;
 }
+
+/** Both outcomes use the ask receipt. Never re-rank work on retry. */
+const askBinding = (input: AskInput, friend: FriendConfig, requestId: string) =>
+  Effect.gen(function* () {
+    const fresh = { session: { mode: "new" as const }, parentId: null };
+    if (!input.reuse) return fresh;
+    const ledger = yield* Ledger;
+    const prior = yield* ledger.receipt("ask:" + input.target, requestId);
+    let parentId: number;
+    if (prior) {
+      yield* ledger.conversation(prior.taskId);
+      const old = yield* ledger.getTask(prior.taskId);
+      if (old.prompt !== input.prompt || old.friend !== friend.name || old.target !== input.target)
+        return yield* failWith("conflict", "Request ID already belongs to different work.");
+      if (prior.status !== "failed") {
+        yield* requireHost(old.host, "Original request");
+        return { existing: existingOutcome(old, prior) };
+      }
+      if (old.parentId === null) return fresh;
+      parentId = old.parentId;
+    } else {
+      const plan = yield* planRoute(input.target, input.prompt, friend);
+      if (plan.decision === "none") return fresh;
+      if (plan.decision !== "reuse" || !plan.match?.taskId)
+        return yield* failWith("conflict", plan.reason + " Nothing sent.");
+      parentId = plan.match.taskId;
+    }
+    const base = yield* ledger.getTask(parentId);
+    const link = yield* ledger.session(base.agentId);
+    const receipt = yield* ledger.receipt(base.requestScope, base.requestId);
+    if (
+      base.target !== input.target ||
+      base.friend !== friend.name ||
+      base.status !== "completed" ||
+      link?.host !== base.host ||
+      link.friend !== base.friend ||
+      receipt?.status !== "delivered" ||
+      receipt.taskId !== base.id ||
+      receipt.agentId !== base.agentId ||
+      !receipt.messageId
+    )
+      return yield* failWith("blocked", "Cannot verify the previous turn for reuse.");
+    if (prior?.status === "failed") {
+      const runtime = yield* AgentRuntime;
+      const env = yield* HostEnv;
+      yield* requireHost(base.host, "Original session");
+      const live = (yield* runtime.discover()).find((s) => s.agentId === base.agentId);
+      if (live?.cwd !== env.cwd || live.status !== "idle" || live.model !== friend.model)
+        return yield* failWith("conflict", "The original session is not ready here. Nothing sent.");
+    }
+    return {
+      session: {
+        mode: "existing" as const,
+        host: base.host,
+        agentId: base.agentId,
+        expectedMessageId: receipt.messageId,
+      },
+      parentId,
+    };
+  });
 
 /** Sends a prompt to a friend, or to a group's coordinator, under a scoped request ID. */
 export const ask = (input: AskInput) =>
@@ -805,31 +908,33 @@ export const ask = (input: AskInput) =>
           description: profile.description,
         });
       }
+      const binding = yield* askBinding(input, lead, requestId);
+      if ("existing" in binding) return yield* finishTurn(binding.existing, input);
       const dispatched = yield* dispatch({
         scope: `ask:@${name}`,
         requestId,
-        kind: "group",
+        kind: binding.parentId === null ? "group" : "followup",
         target: `@${name}`,
         friend: lead,
-        parentId: null,
         prompt: input.prompt,
         wire: coordinatorPrompt(lead, group, roster, input.prompt),
-        session: { mode: "new" },
+        ...binding,
       });
       return yield* finishTurn(dispatched, input);
     }
     yield* checkName("friend", input.target);
     const friend = yield* registry.readFriend(input.target);
+    const binding = yield* askBinding(input, friend, requestId);
+    if ("existing" in binding) return yield* finishTurn(binding.existing, input);
     const dispatched = yield* dispatch({
       scope: `ask:${friend.name}`,
       requestId,
-      kind: "direct",
+      kind: binding.parentId === null ? "direct" : "followup",
       target: friend.name,
       friend,
-      parentId: null,
       prompt: input.prompt,
-      wire: directPrompt(friend, input.prompt),
-      session: { mode: "new" },
+      wire: binding.parentId === null ? directPrompt(friend, input.prompt) : input.prompt,
+      ...binding,
     });
     return yield* finishTurn(dispatched, input);
   });
@@ -1053,6 +1158,11 @@ export const link = (taskId: number, agentId: string) =>
     }
     const existing = yield* ledger.session(agentId);
     if (existing !== null && existing.taskId !== null) yield* ledger.conversation(existing.taskId);
+    if (task.agentId !== agentId && (isGroupTarget(task.target) || existing !== null))
+      return yield* failWith(
+        "conflict",
+        "Cannot rebind a group to another session or replace an existing task link. Nothing changed.",
+      );
     if (existing !== null && existing.friend !== task.friend) {
       return yield* failWith(
         "conflict",
@@ -1082,6 +1192,17 @@ export const link = (taskId: number, agentId: string) =>
       origin: "linked",
       createdAt: host.now(),
     });
+    // Another repair can win the unique session link during the runtime checks.
+    // Only the winner may confirm a previously unlinked task's receipt.
+    if (
+      session.host !== task.host ||
+      session.friend !== task.friend ||
+      (task.agentId !== agentId && (session.taskId !== task.id || session.origin !== "linked"))
+    )
+      return yield* failWith(
+        "conflict",
+        "Another task owns that session. This task was not changed.",
+      );
     if (receipt !== null && receipt.status !== "delivered") {
       yield* ledger.settleReceipt({
         scope: task.requestScope,

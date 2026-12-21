@@ -153,6 +153,9 @@ const assignmentLines = (report: AssignmentReport): Array<string> => {
 export const formatTurn = (report: TurnReport): string => {
   const lines = [
     `${statusLine(report.task)}${report.delivery === "already-sent" ? " (already delivered)" : ""}`,
+    ...(report.task.kind === "followup" && report.task.requestScope.startsWith("ask:")
+      ? [`  Reused the session from task #${report.task.parentId}.`]
+      : []),
     ...taskBody(report.task),
   ];
   if (report.assignmentProblem !== null) {

@@ -407,6 +407,7 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
               if (
                 task.prompt !== input.task.prompt ||
                 task.target !== input.task.target ||
+                task.sessionMode !== input.task.sessionMode ||
                 (input.task.sessionMode === "existing" &&
                   (task.agentId !== input.task.agentId || task.friend !== input.task.friend))
               ) {

@@ -608,6 +608,177 @@ describe("friends e2e (scripted runtime)", () => {
     },
   );
 
+  test("collection never assigns a later client's result to an earlier group turn", () => {
+    const s = sandbox();
+    s.setup();
+    const group = s.json(["ask", "@engineering", "audit checkout", "--no-wait"]).task;
+    const db = new Database(s.scenarioPath + ".state.db");
+    db.run("INSERT INTO messages (agent_id,message_id,prompt,created_at) VALUES(?,?,?,?)", [
+      group.agentId,
+      "other-client",
+      "unrelated",
+      new Date().toISOString(),
+    ]);
+    db.run("UPDATE agents SET last_message=? WHERE id=?", [COORDINATOR_REPLY, group.agentId]);
+    db.close();
+    expect(s.run(["resume", "1"]).status).toBe(5);
+    expect(s.json(["task", "1"]).task).toMatchObject({ result: null, status: "running" });
+    expect(s.state().agents).toHaveLength(1);
+    expect(s.state().messages).toHaveLength(2);
+  });
+  test("a follow-up cannot consume a missing or different message ID after restart", () => {
+    const s = sandbox();
+    s.setup();
+    s.json(["ask", "max", "first"]);
+    s.json(["resume", "1", "second", "--no-wait"]);
+    const db = new Database(s.scenarioPath + ".state.db");
+    const actual = s.json(["task", "2"]).receipt.messageId;
+    for (const bad of [null, "not-mine"]) {
+      db.run("UPDATE messages SET message_id=? WHERE seq=2", [bad]);
+      expect(s.run(["resume", "2"]).status).toBe(5);
+      expect(s.json(["task", "2"]).task.result).toBeNull();
+    }
+    db.run("UPDATE messages SET message_id=? WHERE seq=2", [actual]);
+    db.close();
+    expect(s.json(["resume", "2"]).task.result).toContain("second");
+    expect(s.state().messages).toHaveLength(2);
+  });
+  test("ask --reuse starts on a miss and reuses one strong match with a pinned retry", () => {
+    const s = sandbox();
+    s.setup();
+    const a = s.json(["ask", "max", "login redirect issue", "--reuse", "--request-id", "first"]);
+    const args = ["ask", "max", "investigate login redirect", "--reuse", "--request-id", "second"];
+    const b = s.json(args);
+    expect(b.task).toMatchObject({
+      agentId: a.task.agentId,
+      parentId: a.task.id,
+      kind: "followup",
+    });
+    expect(s.json(["ask", "max", "billing invoice", "--reuse"]).task.kind).toBe("direct");
+    s.json(["ask", "max", "login redirect issue"]);
+    expect(s.json(args).task.id).toBe(b.task.id);
+    expect(s.run(["ask", "max", "login redirect", "--reuse"]).status).toBe(5);
+    expect(s.state().messages).toHaveLength(4);
+    expect(s.state().agents).toHaveLength(3);
+  });
+  test("group reuse keeps the lead, excludes personal and Slack sessions and refuses busy matches", () => {
+    const s = sandbox();
+    s.setup();
+    s.json(["ask", "alex", "login redirect"]);
+    s.json(["ask", "@engineering", "login redirect", "--request-id", "slack:workspace:event"]);
+    const a = s.json(["ask", "@engineering", "login redirect", "--reuse"]);
+    expect(a.task).toMatchObject({ kind: "group", friend: "alex", id: 3 });
+    const b = s.json(["ask", "@engineering", "fix login redirect", "--reuse"]);
+    expect(b.task).toMatchObject({
+      agentId: a.task.agentId,
+      parentId: 3,
+      friend: "alex",
+      target: "@engineering",
+    });
+    s.setScenario({ sessions: [{ id: a.task.agentId, status: "running" }] });
+    expect(s.run(["ask", "@engineering", "login redirect", "--reuse"]).status).toBe(5);
+    expect(s.state().messages).toHaveLength(4);
+  });
+  test("reuse rejects external drift and never redirects a failed retry", () => {
+    const s = sandbox();
+    s.setup();
+    const original = s.json(["ask", "max", "investigate checkout failure"]).task;
+    const db = new Database(s.scenarioPath + ".state.db");
+    db.run("INSERT INTO messages(agent_id,message_id,prompt,created_at) VALUES(?,?,?,?)", [
+      original.agentId,
+      "outside",
+      "new topic",
+      new Date().toISOString(),
+    ]);
+    db.close();
+    const args = ["ask", "max", "checkout failure", "--reuse", "--request-id", "drift"];
+    expect(s.run(args).status).toBe(5);
+    s.json(["ask", "max", "checkout failure"]);
+    expect(s.run(args).status).toBe(5);
+    expect(s.state().messages).toHaveLength(3);
+    expect(s.json(["task", "2"]).task.agentId).toBe(original.agentId);
+  });
+  test("reuse requires two topic words and the current model", () => {
+    const s = sandbox();
+    s.setup();
+    s.json(["ask", "max", "checkout redirect"]);
+    expect(s.run(["ask", "max", "checkout", "--reuse"]).status).toBe(5);
+    s.json(["set", "max", "model", "claude/claude-opus-5-5"]);
+    const fresh = s.json(["ask", "max", "checkout redirect", "--reuse"]).task;
+    expect(fresh.kind).toBe("direct");
+    expect(s.state().agents).toHaveLength(2);
+    expect(s.run(["ask", "max", "checkout redirect", "--reuse"]).stdout).toContain(
+      "Reused the session from task #2",
+    );
+    expect(s.state().agents).toHaveLength(2);
+  });
+  test("reuse cannot reclaim a request observed in flight when it fails during host validation", async () => {
+    const s = sandbox();
+    s.setup();
+    s.json(["ask", "max", "checkout redirect"]);
+    const args = ["ask", "max", "checkout redirect", "--reuse", "--request-id", "race"];
+    s.setScenario({ faults: { send: "busy" } });
+    expect(s.run(args).status).toBe(5);
+    const db = new Database(join(s.home, "friends.db"));
+    const gate = s.scenarioPath + ".hold-host";
+    try {
+      db.exec(
+        "PRAGMA busy_timeout=3000; UPDATE receipts SET status='sending' WHERE task_id=2; UPDATE tasks SET status='dispatching' WHERE id=2",
+      );
+      s.setScenario({ holdHost: true });
+      writeFileSync(gate, "");
+      const retry = s.runAsync(args);
+      await eventually(() => existsSync(s.scenarioPath + ".host-ready"), 4000);
+      db.exec(
+        "UPDATE receipts SET status='failed' WHERE task_id=2; UPDATE tasks SET status='failed' WHERE id=2",
+      );
+      unlinkSync(gate);
+      expect((await retry).status).toBe(5);
+      expect(s.state().messages).toHaveLength(1);
+    } finally {
+      if (existsSync(gate)) unlinkSync(gate);
+      db.close();
+    }
+  }, 12000);
+  test("unsupported manual links never change receipts or block the original session", () => {
+    const s = sandbox();
+    s.setup();
+    const orig = s.json(["ask", "alex", "first"]);
+    s.setScenario({ faults: { start: "unavailable" } });
+    expect(s.run(["ask", "alex", "second"]).status).toBe(6);
+    expect(s.run(["ask", "@engineering", "third"]).status).toBe(6);
+    s.setScenario({ sessions: [{ id: "untracked", lastMessage: COORDINATOR_REPLY }] });
+    for (const [id, agent] of [
+      ["2", orig.task.agentId],
+      ["3", "untracked"],
+    ]) {
+      expect(s.run(["link", id, "--agent", agent]).status).toBe(5);
+      expect(s.json(["task", id]).receipt.status).toBe("failed");
+    }
+    expect(s.json(["resume", "1", "continue"]).task.status).toBe("completed");
+  });
+  test("competing manual repairs cannot both take the same session", async () => {
+    const s = sandbox();
+    s.setup();
+    s.setScenario({ faults: { start: "unavailable" } });
+    for (const name of ["first", "second"]) expect(s.run(["ask", "max", name]).status).toBe(6);
+    const sessions = [{ id: "shared", lastMessage: "recovered" }];
+    const gate = s.scenarioPath + ".hold-host";
+    s.setScenario({ sessions, holdHost: true });
+    writeFileSync(gate, "");
+    const delayed = s.runAsync(["link", "2", "--agent", "shared"]);
+    try {
+      await eventually(() => existsSync(s.scenarioPath + ".host-ready"), 4000);
+      s.setScenario({ sessions });
+      s.json(["link", "1", "--agent", "shared"]);
+      expect(s.json(["resume", "1"]).task.result).toBe("recovered");
+    } finally {
+      unlinkSync(gate);
+    }
+    expect((await delayed).status).toBe(5);
+    expect(s.json(["task", "2"]).receipt.status).toBe("failed");
+    expect(s.json(["resume", "1", "continue"]).task.status).toBe("completed");
+  }, 12000);
   test("the demo commands: two models, delegated work, tasks, sessions, resume", () => {
     const s = sandbox({ replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }] });
     expect(s.run(["init"]).stdout).toContain("Initialized.");

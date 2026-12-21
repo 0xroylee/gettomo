@@ -46,6 +46,7 @@ export interface Scenario {
   readonly delayMs?: number;
   /** For overlapping process tests, block starts while the scenario's .hold-start file exists. */
   readonly holdStart?: boolean;
+  readonly holdHost?: boolean;
 }
 
 const model = (id: string, isDefault = false) => ({ id, label: id, isDefault, aliases: [] });
@@ -94,6 +95,12 @@ const replyTo = (scenario: Scenario, prompt: string): string => {
 
 const now = () => new Date().toISOString();
 const fail = (code: FriendsError["code"], message: string) => new FriendsError({ code, message });
+const lastId = (handle: Database, agentId: string) =>
+  handle
+    .query<{ message_id: string | null }, [string]>(
+      "SELECT message_id FROM messages WHERE agent_id=? ORDER BY seq DESC LIMIT 1",
+    )
+    .get(agentId)?.message_id;
 const exists = (handle: Database, id: string) =>
   handle.query("SELECT id FROM agents WHERE id = ?").get(id) !== null;
 
@@ -143,13 +150,25 @@ export const makeScriptedRuntime = (
           ? error
           : fail("failed", `scripted runtime: ${String(error)}`),
     });
+  const gate = async (stage: "start" | "host") => {
+    writeFileSync(scenarioPath + "." + stage + "-ready", "", { flag: "wx", mode: 0o600 });
+    const deadline = Date.now() + 10000;
+    while (existsSync(scenarioPath + ".hold-" + stage)) {
+      if (Date.now() >= deadline) throw fail("rejected", "scripted " + stage + " gate timed out");
+      await sleep(20);
+    }
+  };
   return {
     name: "scripted",
     close: async () => {
       db?.close();
       db = null;
     },
-    host: () => run((_handle, current) => current.host ?? "scripted-host"),
+    host: () =>
+      run(async (_handle, current) => {
+        if (current.holdHost && existsSync(scenarioPath + ".hold-host")) await gate("host");
+        return current.host ?? "scripted-host";
+      }),
     discover: () =>
       run((handle, current) => {
         if (current.faults?.inspect === "unavailable")
@@ -186,12 +205,7 @@ export const makeScriptedRuntime = (
         if (current.holdStart) {
           // Signal after the claim has committed. A separate reader polling the
           // ledger here can race SQLite WAL recovery on a new connection.
-          writeFileSync(scenarioPath + ".start-ready", "", { flag: "wx", mode: 0o600 });
-          const deadline = Date.now() + 10_000;
-          while (existsSync(scenarioPath + ".hold-start")) {
-            if (Date.now() >= deadline) throw fail("rejected", "scripted start gate timed out");
-            await sleep(20);
-          }
+          await gate("start");
         }
         await before(current.faults?.start, current);
         const prior = handle
@@ -230,6 +244,19 @@ export const makeScriptedRuntime = (
     send: (request) =>
       run(async (handle, current) => {
         await before(current.faults?.send, current);
+        if (request.expected) {
+          const row = handle
+            .query<{ model: string; cwd: string }, [string]>(
+              "SELECT model,cwd FROM agents WHERE id=?",
+            )
+            .get(request.agentId);
+          if (
+            row?.model !== request.expected.model ||
+            row.cwd !== request.expected.cwd ||
+            lastId(handle, request.agentId) !== request.expected.messageId
+          )
+            throw fail("conflict", "The session changed. Nothing sent.");
+        }
         if (!exists(handle, request.agentId)) {
           throw fail("rejected", `no session ${request.agentId}`);
         }
@@ -249,12 +276,16 @@ export const makeScriptedRuntime = (
           throw fail("uncertain", "scripted acknowledgement was lost");
         }
       }),
-    awaitTurn: (agentId) =>
+    awaitTurn: (agentId, _timeoutMs, messageId) =>
       run((handle, current): TurnOutcome => {
         const row = handle.query("SELECT last_message FROM agents WHERE id = ?").get(agentId) as {
           last_message: string | null;
         } | null;
         if (row === null) return { status: "failed", error: `session ${agentId} no longer exists` };
+        if (messageId !== null) {
+          if (lastId(handle, agentId) !== messageId)
+            throw fail("uncertain", "Cannot identify the requested turn. No reply was collected.");
+        }
         switch (current.faults?.await) {
           case "timeout":
             return { status: "running" };

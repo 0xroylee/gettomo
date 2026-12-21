@@ -36,6 +36,7 @@ export interface DirectoryOptions {
 interface Candidate {
   readonly session: SessionSummary;
   readonly topics: string;
+  readonly localAsk: boolean;
   readonly task: Task | undefined;
 }
 
@@ -88,7 +89,18 @@ const directory = (all: boolean, routing = false) =>
         summary: compact(prompts[0] || live.title) || "Untitled session",
         action: actionFor(live, task),
       };
-      rows.push({ session, task, topics: [live.title, ...prompts].join(" ") });
+      const root = recent.at(-1);
+      const localAsk =
+        !!root &&
+        (root.kind === "direct" || root.kind === "group") &&
+        root.requestScope === "ask:" + root.target &&
+        !recent.some(
+          (t) =>
+            t.requestId.startsWith("slack:") ||
+            t.requestId.startsWith("daemon:") ||
+            t.kind === "attached",
+        );
+      rows.push({ session, task, localAsk, topics: [live.title, ...prompts].join(" ") });
     }
     return rows;
   });
@@ -155,9 +167,9 @@ export const routingMembers = (target: string) =>
     return [name];
   });
 
-export const planRoute = (target: string, prompt: string) =>
+export const planRoute = (target: string, prompt: string, ask?: { name: string; model: string }) =>
   Effect.gen(function* () {
-    const members = yield* routingMembers(target);
+    const members = ask ? [ask.name] : yield* routingMembers(target);
     const ledger = yield* Ledger;
     const terms = tokens(prompt);
     const rows = yield* directory(false, true);
@@ -170,7 +182,7 @@ export const planRoute = (target: string, prompt: string) =>
       }
     }
     const candidates = rows
-      .flatMap(({ session, topics, task }) => {
+      .flatMap(({ session, topics, task, localAsk }) => {
         if (
           !task ||
           !session.friend ||
@@ -178,8 +190,11 @@ export const planRoute = (target: string, prompt: string) =>
           session.friend !== task.friend
         )
           return [];
-        // Route only to individual workers. A lead reply could dispatch further assignments.
-        if (isGroupTarget(task.target)) return [];
+        // A route selects a worker. An ask may only return to its own Friend
+        // or the same group's lead, never a Slack thread or a delegated session.
+        if (ask) {
+          if (!localAsk || task.target !== target || session.model !== ask.model) return [];
+        } else if (isGroupTarget(task.target)) return [];
         const vocabulary = tokens(topics);
         const matched = [...terms].filter((term) => vocabulary.has(term));
         const expertise = [...terms].filter((term) => skills.get(session.friend ?? "")?.has(term));
@@ -210,7 +225,7 @@ export const planRoute = (target: string, prompt: string) =>
         "ambiguous",
         "Several sessions match equally. Choose one with friends resume <task>.",
       );
-    if (best.matched.length < Math.min(2, terms.size))
+    if (best.matched.length < (ask ? 2 : Math.min(2, terms.size)))
       return result("ambiguous", "The match is weak. Choose a task with friends resume <task>.");
     const s = best.session;
     if (s.taskId === null) return result("blocked", "No task belongs to this session.", s);
@@ -222,7 +237,7 @@ export const planRoute = (target: string, prompt: string) =>
         `Task #${pending.id} has unsettled work. Run friends resume ${pending.id} first.`,
         s,
       );
-    if (s.status !== "idle" && s.status !== "closed")
+    if (s.status !== "idle" && (ask || s.status !== "closed"))
       return result("blocked", `Session is ${s.status}. Check it in Paseo.`, s);
     if (s.taskStatus !== "completed")
       return result("blocked", `Inspect task #${s.taskId} before continuing.`, s);
