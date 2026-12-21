@@ -4,6 +4,7 @@ import {
   type AgentRuntime,
   FriendsError,
   type ProviderInfo,
+  type LiveSession,
   type TurnOutcome,
 } from "@uragentfriends/core";
 import { Effect } from "effect";
@@ -24,8 +25,15 @@ export interface Scenario {
   /** Existing sessions, as if started outside the CLI. */
   readonly sessions?: ReadonlyArray<{
     readonly id: string;
-    readonly model: string;
+    readonly model?: string;
     readonly lastMessage?: string;
+    readonly cwd?: string;
+    readonly title?: string;
+    readonly status?: LiveSession["status"];
+    readonly permission?: boolean;
+    readonly attention?: boolean;
+    readonly archived?: boolean;
+    readonly background?: boolean;
   }>;
   readonly faults?: {
     readonly start?: DeliveryFault;
@@ -93,7 +101,7 @@ const seed = (handle: Database, current: Scenario) => {
       .query(
         "INSERT OR IGNORE INTO agents (id, model, last_message, created_at) VALUES (?, ?, ?, ?)",
       )
-      .run(session.id, session.model, session.lastMessage ?? "", now());
+      .run(session.id, session.model ?? "codex/gpt-6.2-sol", session.lastMessage ?? "", now());
   }
 };
 
@@ -140,6 +148,36 @@ export const makeScriptedRuntime = (
       db = null;
     },
     host: () => run((_handle, current) => current.host ?? "scripted-host"),
+    discover: () =>
+      run((handle, current) => {
+        if (current.faults?.inspect === "unavailable")
+          throw fail("unavailable", "scripted runtime is unreachable");
+        const fixtures = new Map(current.sessions?.map((s) => [s.id, s]));
+        const rows = handle
+          .query("SELECT id, model, cwd, title, created_at FROM agents")
+          .all() as Array<{
+          id: string;
+          model: string;
+          cwd: string | null;
+          title: string | null;
+          created_at: string;
+        }>;
+        return rows.flatMap((row): LiveSession[] => {
+          const entry = fixtures.get(row.id);
+          if (entry?.background || entry?.archived) return [];
+          return [
+            {
+              agentId: row.id,
+              model: row.model,
+              cwd: entry?.cwd ?? row.cwd ?? process.cwd(),
+              title: entry?.title ?? row.title ?? "",
+              status: entry?.permission ? "permission" : (entry?.status ?? "idle"),
+              attention: entry?.attention ?? false,
+              updatedAt: row.created_at,
+            },
+          ];
+        });
+      }),
     providers: () => run((_handle, current) => current.providers ?? defaultScenarioProviders),
     start: (request) =>
       run(async (handle, current) => {

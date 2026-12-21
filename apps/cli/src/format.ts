@@ -6,6 +6,8 @@ import type {
   GroupEntry,
   ProviderInfo,
   SessionLink,
+  SessionSummary,
+  RoutePlan,
   Task,
   TaskEntry,
   TurnReport,
@@ -200,3 +202,49 @@ export const formatTaskDetail = (detail: {
   }
   return lines.join("\n") + "\n";
 };
+
+export const formatDirectory = (
+  sessions: ReadonlyArray<SessionSummary>,
+  inbox: boolean,
+): string => {
+  if (!sessions.length)
+    return inbox ? "Nothing needs attention.\n" : "No matching Paseo sessions.\n";
+  const attention = sessions.filter((s) => s.action).length;
+  const running = sessions.filter((s) => s.status === "running").length;
+  const directories = new Set(sessions.map((s) => s.cwd)).size;
+  const heading = [
+    sessions.length + (sessions.length === 1 ? " session" : " sessions"),
+    directories + (directories === 1 ? " directory" : " directories"),
+    running + " running",
+    attention + (attention === 1 ? " needs attention" : " need attention"),
+  ].join(" · ");
+  return (
+    heading +
+    "\n" +
+    table(
+      ["STATUS", "FRIEND", "TASK", "DIRECTORY", "SESSION", "SUMMARY / NEXT ACTION"],
+      sessions.map((s) => [
+        s.status,
+        s.friend ?? "—",
+        s.taskId ? `#${s.taskId}` : "—",
+        oneLine(s.cwd.split(/[\\/]/u).at(-1) ?? s.cwd, 28),
+        s.agentId,
+        oneLine(s.summary, 72) + (s.action ? ` · ${s.action}` : ""),
+      ]),
+    )
+  );
+};
+export const formatRoute = (plan: RoutePlan): string =>
+  [
+    `${plan.decision.toUpperCase()} · ${plan.reason}`,
+    ...plan.candidates.map(
+      ({ session: s, matched }) =>
+        `  #${s.taskId} ${s.friend} [${s.status}] ${oneLine(s.summary)} (${matched.join(", ")})`,
+    ),
+    plan.decision === "reuse"
+      ? "Preview only. Use --send to route, or friends resume " +
+        plan.match?.taskId +
+        " <prompt> to select this task."
+      : "Nothing sent.",
+    "",
+  ].join("\n");

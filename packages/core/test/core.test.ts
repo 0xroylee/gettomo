@@ -125,6 +125,7 @@ describe("model validation through the runtime port", () => {
     AgentRuntime,
     AgentRuntime.of({
       name: "fake",
+      discover: () => Effect.succeed([]),
       host: () => Effect.succeed("h"),
       providers: () =>
         Effect.succeed([

@@ -1,4 +1,5 @@
 import { Effect } from "effect";
+import { planRoute, routingMembers } from "./directory.ts";
 import { FriendsError, failWith } from "./errors.ts";
 import {
   type Decision,
@@ -924,6 +925,75 @@ export const resume = (input: ResumeInput) =>
       session: { mode: "existing", agentId: base.agentId, host: session.host },
     });
     return yield* finishTurn(dispatched, input);
+  });
+
+/** Pin retries to their original task, even if newer sessions now rank higher. */
+export const route = (input: AskInput) =>
+  Effect.gen(function* () {
+    if (!input.prompt.trim()) return yield* failWith("usage", "the prompt is empty");
+    const ledger = yield* Ledger;
+    const env = yield* HostEnv;
+    const registry = yield* FriendRegistry;
+    const scope = `route:${input.target}`;
+    const requestId = input.requestId ?? env.newId();
+    const prior = yield* ledger.receipt(scope, requestId);
+    let base: Task;
+    if (prior) {
+      yield* ledger.conversation(prior.taskId);
+      const previous = yield* ledger.getTask(prior.taskId);
+      if (previous.parentId === null || previous.prompt !== input.prompt)
+        return yield* failWith("conflict", "This request ID already belongs to another prompt.");
+      const members = yield* routingMembers(input.target);
+      if (!members.includes(previous.friend))
+        return yield* failWith("conflict", "The original Friend is no longer a member.");
+      base = yield* ledger.getTask(previous.parentId);
+      if (
+        base.agentId !== previous.agentId ||
+        base.host !== previous.host ||
+        base.friend !== previous.friend
+      )
+        return yield* failWith("conflict", "The original session binding has changed.");
+      yield* requireHost(base.host, `task #${base.id}`);
+      // Never attempt a claim after observing an in-flight request. Another
+      // process may change it to failed between this read and the transaction.
+      if (prior.status !== "failed")
+        return yield* finishTurn(existingOutcome(previous, prior), input);
+      const runtime = yield* AgentRuntime;
+      const original = (yield* runtime.discover()).find((row) => row.agentId === base.agentId);
+      if (
+        !original ||
+        original.cwd !== env.cwd ||
+        (original.status !== "idle" && original.status !== "closed")
+      )
+        return yield* failWith(
+          "conflict",
+          "The original session is not ready in this directory. Nothing sent.",
+        );
+    } else {
+      const plan = yield* planRoute(input.target, input.prompt);
+      if (plan.decision !== "reuse" || !plan.match?.taskId)
+        return yield* failWith("conflict", plan.reason + " Nothing sent.");
+      base = yield* ledger.getTask(plan.match.taskId);
+      if (
+        base.agentId !== plan.match.agentId ||
+        base.host !== plan.match.host ||
+        base.friend !== plan.match.friend
+      )
+        return yield* failWith("conflict", "Session changed, preview again.");
+    }
+    const friend = yield* registry.readFriend(base.friend);
+    const result = yield* dispatch({
+      scope,
+      requestId,
+      kind: "followup",
+      target: base.target,
+      friend,
+      parentId: base.id,
+      prompt: input.prompt,
+      wire: input.prompt,
+      session: { mode: "existing", agentId: base.agentId, host: base.host },
+    });
+    return yield* finishTurn(result, input);
   });
 
 /** Attaches an existing runtime session to a task so later follow-ups continue there. */

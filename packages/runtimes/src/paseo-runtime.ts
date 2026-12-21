@@ -3,6 +3,7 @@ import {
   type AgentRuntime,
   type ErrorCode,
   FriendsError,
+  type LiveSession,
   type ProviderInfo,
   type TurnOutcome,
 } from "@uragentfriends/core";
@@ -115,6 +116,51 @@ export const makePaseoRuntime = (
             },
             failWith("failed", "cannot read the Paseo host ID"),
           ),
+    discover: () =>
+      call(
+        async (client) => {
+          const rows = new Map<string, LiveSession>();
+          const cursors = new Set<string>();
+          let cursor: string | undefined;
+          for (;;) {
+            const { entries, pageInfo } = await client.agents.list({
+              scope: "active",
+              page: cursor ? { limit: 200, cursor } : { limit: 200 },
+            });
+            for (const { agent } of entries) {
+              if (agent.archivedAt || agent.background || agent.internal) continue;
+              const status =
+                agent.pendingPermissions.length || agent.attentionReason === "permission"
+                  ? "permission"
+                  : agent.providerUnavailable
+                    ? "unavailable"
+                    : agent.status === "initializing" || agent.activeTurn || agent.nextTurnPending
+                      ? "running"
+                      : agent.status;
+              rows.set(agent.id, {
+                agentId: agent.id,
+                cwd: agent.cwd,
+                title: agent.title ?? "",
+                status,
+                model: agent.model ? `${agent.provider}/${agent.model}` : null,
+                updatedAt: agent.updatedAt,
+                attention: Boolean(agent.requiresAttention),
+              });
+            }
+            if (!pageInfo.hasMore) break;
+            if (!pageInfo.nextCursor || cursors.has(pageInfo.nextCursor)) {
+              throw new FriendsError({
+                code: "unavailable",
+                message: "Paseo returned an incomplete session directory. Retry discovery.",
+              });
+            }
+            cursor = pageInfo.nextCursor;
+            cursors.add(cursor);
+          }
+          return [...rows.values()];
+        },
+        failWith("unavailable", "cannot discover Paseo sessions"),
+      ),
     providers: () =>
       call(
         async (client) => {
@@ -175,7 +221,23 @@ export const makePaseoRuntime = (
           });
         }
         const { agent } = found;
-        if (agent.status === "running" || agent.status === "initializing" || agent.activeTurn) {
+        if (
+          agent.archivedAt ||
+          agent.providerUnavailable ||
+          agent.pendingPermissions.length ||
+          agent.attentionReason === "permission"
+        ) {
+          throw new FriendsError({
+            code: "conflict",
+            message: `session ${request.agentId} needs attention in Paseo; nothing was sent`,
+          });
+        }
+        if (
+          agent.status === "running" ||
+          agent.status === "initializing" ||
+          agent.activeTurn ||
+          agent.nextTurnPending
+        ) {
           throw new FriendsError({
             code: "conflict",
             message: `session ${request.agentId} is busy with another turn; nothing was sent. Retry after it finishes`,

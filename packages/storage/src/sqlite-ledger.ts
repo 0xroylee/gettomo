@@ -404,7 +404,12 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
             else if (input.task.parentId !== null) checkConversation(handle, input.task.parentId);
             if (existing !== null) {
               const task = readTask(handle, existing.taskId);
-              if (task.prompt !== input.task.prompt || task.target !== input.task.target) {
+              if (
+                task.prompt !== input.task.prompt ||
+                task.target !== input.task.target ||
+                (input.task.sessionMode === "existing" &&
+                  (task.agentId !== input.task.agentId || task.friend !== input.task.friend))
+              ) {
                 return { _tag: "Mismatch" as const, task, field: "request" as const };
               }
               if (task.host !== input.task.host) {

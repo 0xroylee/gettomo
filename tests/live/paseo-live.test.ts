@@ -93,6 +93,16 @@ describe.skipIf(url === undefined)("friends against a live Paseo daemon", () => 
     ]);
     expect(new Set(sessions.map((s) => s.host)).size).toBe(1);
 
+    // Discovery reads the same directory. A preview does not open a third agent.
+    const visible = ok(["sessions", "--live"]) as Array<{ agentId: string }>;
+    expect(visible.map((row) => row.agentId).toSorted()).toEqual(
+      sessions.map((row) => row.agentId).toSorted(),
+    );
+    const preview = ok(["route", "@engineering", "PONG"]);
+    expect(preview.decision).toBe("reuse");
+    expect(preview.match.agentId).toBe(sessions[1]?.agentId);
+    expect(ok(["tasks"])).toHaveLength(2);
+
     // A later process resumes the same task without dispatching again.
     const resumed = ok(["resume", "1"]);
     expect(resumed.delivery).toBe("already-sent");

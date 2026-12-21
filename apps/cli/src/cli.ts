@@ -5,6 +5,8 @@ import {
   type AdapterDescriptor,
   AgentRuntime,
   exitCodeFor,
+  discoverSessions,
+  planRoute,
   FriendRegistry,
   Friends,
   FriendsError,
@@ -24,6 +26,8 @@ import packageJson from "../package.json" with { type: "json" };
 import { type FlagSpec, type Parsed, parseArgs, UsageError } from "./args.ts";
 import {
   formatFriends,
+  formatDirectory,
+  formatRoute,
   formatGroups,
   formatModels,
   formatSessions,
@@ -47,6 +51,7 @@ export interface CliIo {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly cwd: string;
   /** Opens a file in an interactive editor and resolves with its exit status. */
+  readonly publish?: (snapshot: string) => void;
   readonly openEditor?: (editor: string, path: string) => Promise<number>;
 }
 
@@ -177,6 +182,30 @@ interface Command {
     exec: <A>(program: Effect.Effect<A, FriendsError, Services>) => Effect.Effect<A, FriendsError>,
   ) => Effect.Effect<Output, FriendsError>;
 }
+
+const directoryCommand = (inbox: boolean): Command => ({
+  flags: { booleans: ["live", "all", "watch"], values: ["search"] },
+  help: inbox ? "inbox" : "sessions",
+  run: (parsed, _io, exec) => {
+    exactly(parsed, 0, inbox ? "inbox" : "sessions");
+    const all = parsed.booleans.has("all");
+    const search = parsed.values.get("search");
+    if (
+      !inbox &&
+      !all &&
+      search === undefined &&
+      !parsed.booleans.has("live") &&
+      !parsed.booleans.has("watch")
+    ) {
+      return exec(Friends.listSessions).pipe(
+        Effect.map((sessions) => ({ data: sessions, text: formatSessions(sessions) })),
+      );
+    }
+    return exec(discoverSessions({ all, search, inbox })).pipe(
+      Effect.map((rows) => ({ data: rows, text: formatDirectory(rows, inbox) })),
+    );
+  },
+});
 
 const commandTable: Record<string, Command> = {
   init: {
@@ -466,13 +495,33 @@ const commandTable: Record<string, Command> = {
       );
     },
   },
-  sessions: {
-    flags: {},
-    help: "sessions",
+  sessions: directoryCommand(false),
+  inbox: directoryCommand(true),
+  route: {
+    flags: { values: ["request-id", "timeout"], booleans: ["send", "no-wait"] },
+    help: "route",
     run: (parsed, _io, exec) => {
-      exactly(parsed, 0, "sessions");
-      return exec(Friends.listSessions).pipe(
-        Effect.map((sessions) => ({ data: sessions, text: formatSessions(sessions) })),
+      const [target, ...words] = parsed.positionals;
+      const prompt = words.join(" ");
+      if (!target || !prompt.trim())
+        throw new UsageError("usage: friends route <friend|@group> <prompt> [--send]");
+      if (parsed.booleans.has("send"))
+        return exec(
+          Friends.route({
+            target,
+            prompt,
+            requestId: parsed.values.get("request-id"),
+            ...waitOptions(parsed),
+          }),
+        ).pipe(Effect.map(turnOutput));
+      if (
+        parsed.values.has("request-id") ||
+        parsed.values.has("timeout") ||
+        parsed.booleans.has("no-wait")
+      )
+        throw new UsageError("delivery options require --send");
+      return exec(planRoute(target, prompt)).pipe(
+        Effect.map((plan) => ({ data: plan, text: formatRoute(plan) })),
       );
     },
   },
@@ -590,6 +639,18 @@ export const run = async (
         throw error;
       }
     });
+    // One process, one connection, and no overlapping directory reads.
+    if (parsed.booleans.has("watch") && io.publish && (first === "sessions" || first === "inbox")) {
+      let previous = "";
+      for (;;) {
+        const sample = await Effect.runPromise(Effect.result(program));
+        if (sample._tag === "Failure") return failure(sample.failure, json);
+        const line = json ? JSON.stringify(sample.success.data) + "\n" : sample.success.text;
+        if (line !== previous) io.publish(line);
+        previous = line;
+        await new Promise((done) => setTimeout(done, 5000));
+      }
+    }
     const result = await Effect.runPromise(Effect.result(program));
     if (result._tag === "Failure") {
       return result.failure.code === "usage"
