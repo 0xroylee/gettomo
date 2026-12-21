@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import {
   type AgentRuntime,
   FriendsError,
@@ -44,6 +44,8 @@ export interface Scenario {
   };
   /** Delay inside start and send, to widen race windows in concurrency tests. */
   readonly delayMs?: number;
+  /** For overlapping process tests, block starts while the scenario's .hold-start file exists. */
+  readonly holdStart?: boolean;
 }
 
 const model = (id: string, isDefault = false) => ({ id, label: id, isDefault, aliases: [] });
@@ -181,6 +183,13 @@ export const makeScriptedRuntime = (
     providers: () => run((_handle, current) => current.providers ?? defaultScenarioProviders),
     start: (request) =>
       run(async (handle, current) => {
+        if (current.holdStart) {
+          const deadline = Date.now() + 10_000;
+          while (existsSync(scenarioPath + ".hold-start")) {
+            if (Date.now() >= deadline) throw fail("rejected", "scripted start gate timed out");
+            await sleep(20);
+          }
+        }
         await before(current.faults?.start, current);
         const prior = handle
           .query("SELECT idempotency_key AS key FROM agents WHERE id = ?")
