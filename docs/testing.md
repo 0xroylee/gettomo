@@ -58,7 +58,7 @@ The valid fixture must pass, so each negative case shows one rule failing.
 FRIENDS_LIVE_PASEO_URL=ws://127.0.0.1:6767/ws bun run test:live
 ```
 
-It uses temporary data and working directories, starts only new sessions, and sends short prompts that ask for no tools or files. `FRIENDS_LIVE_LEAD_MODEL` and `FRIENDS_LIVE_WORKER_MODEL` override the default models (`claude/claude-opus-5-5`, `codex/gpt-6.2-sol`).
+It uses temporary data and working directories, starts only new sessions, and sends short prompts that ask for no tools or files. An independent CLI home advances a disposable session before the original client collects its reply. Collection must leave the earlier task unconfirmed, without storing the later output. `FRIENDS_LIVE_LEAD_MODEL` and `FRIENDS_LIVE_WORKER_MODEL` override the default models (`claude/claude-opus-5-5`, `codex/gpt-6.2-sol`).
 
 ## Session management
 

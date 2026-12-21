@@ -61,7 +61,7 @@ describe("scripted runtime", () => {
     await run(runtime.start(start("a1", "k1")));
     await run(runtime.start(start("a1", "k1")));
     expect((await flip(runtime.start(start("a1", "k2")))).code).toBe("rejected");
-    expect(await run(runtime.awaitTurn("a1", 1000))).toEqual({
+    expect(await run(runtime.awaitTurn("a1", 1000, "k1"))).toEqual({
       status: "completed",
       text: "Done: Fix it",
     });

@@ -1,4 +1,9 @@
-import { createPaseoClient, DaemonRpcError, type PaseoClient } from "@getpaseo/client";
+import {
+  createPaseoClient,
+  DaemonRpcError,
+  type PaseoClient,
+  type PaseoAgentHandle,
+} from "@getpaseo/client";
 import {
   type AgentRuntime,
   type ErrorCode,
@@ -31,6 +36,44 @@ const describe = (error: unknown): string =>
 
 const failWith = (code: ErrorCode, action: string) => (error: unknown) =>
   new FriendsError({ code, message: `${action}: ${describe(error)}` });
+
+const mismatch = () =>
+  new FriendsError({
+    code: "uncertain",
+    message:
+      "Paseo cannot identify the requested turn. No reply was collected. Inspect the session in Paseo.",
+  });
+
+async function matchingTail(handle: PaseoAgentHandle, messageId: string) {
+  const page = await handle.timeline
+    .refetch({
+      direction: "tail",
+      limit: 1,
+      wholeTurns: true,
+    })
+    .catch(() => {
+      throw mismatch();
+    });
+  if (
+    page.error ||
+    page.gap ||
+    page.staleCursor ||
+    page.reset ||
+    page.hasNewer ||
+    page.agentId !== handle.id
+  )
+    throw mismatch();
+  const users = page.entries.filter((e) => e.item.type === "user_message");
+  const first = users[0];
+  if (
+    users.length !== 1 ||
+    !first?.turnId ||
+    first.item.type !== "user_message" ||
+    (first.item.clientMessageId ?? first.item.messageId) !== messageId
+  )
+    throw mismatch();
+  return { page, first };
+}
 
 /** The host accepted and answered with an error, so the request was not carried out. */
 const deliveryFailure = (action: string) => (error: unknown) =>
@@ -200,6 +243,7 @@ export const makePaseoRuntime = (
         const handle = await client.agents.create({
           agentId: request.agentId,
           idempotencyKey: request.idempotencyKey,
+          clientMessageId: request.idempotencyKey,
           cwd: request.cwd,
           config: { provider: request.model },
           title: request.title,
@@ -252,13 +296,33 @@ export const makePaseoRuntime = (
             message: `session ${request.agentId} is busy with another turn; nothing was sent. Retry after it finishes`,
           });
         }
+        if (request.expected) {
+          const matched = await matchingTail(handle, request.expected.messageId).catch(() => null);
+          const snapshot = matched?.page.agent;
+          if (
+            snapshot?.status !== "idle" ||
+            snapshot.id !== request.agentId ||
+            snapshot.cwd !== request.expected.cwd ||
+            `${snapshot.provider}/${snapshot.model}` !== request.expected.model ||
+            snapshot.archivedAt ||
+            snapshot.providerUnavailable ||
+            snapshot.pendingPermissions.length ||
+            snapshot.attentionReason === "permission" ||
+            snapshot.activeTurn ||
+            snapshot.nextTurnPending
+          )
+            throw new FriendsError({
+              code: "conflict",
+              message: "The session changed or could not be verified. Nothing sent.",
+            });
+        }
         // Queue rather than interrupt, so a turn that starts after the check is never cut short.
         await handle.send(request.prompt, {
           messageId: request.messageId,
           activeTurnBehavior: "queue",
         });
       }, deliveryFailure("Paseo did not confirm the message")),
-    awaitTurn: (agentId, timeoutMs) =>
+    awaitTurn: (agentId, timeoutMs, messageId) =>
       call(
         async (client): Promise<TurnOutcome> => {
           const handle = client.agents.ref(agentId);
@@ -266,9 +330,33 @@ export const makePaseoRuntime = (
           if (found === null)
             return { status: "failed", error: `session ${agentId} no longer exists` };
           const result = await handle.waitForFinish(timeoutMs);
+          if (result.status === "timeout") return { status: "running" };
+          let text = result.lastMessage ?? "";
+          if (messageId !== null) {
+            // The wait is a wake-up, not evidence that this dispatch finished.
+            // Check the whole authoritative tail, including its user-message boundary.
+            const { page, first } = await matchingTail(handle, messageId);
+            if (result.status === "idle") {
+              if (
+                page.agent?.activeTurn ||
+                page.agent?.nextTurnPending ||
+                page.agent?.status !== "idle"
+              )
+                throw mismatch();
+              const last = page.entries.findLast((e) => e.item.type === "assistant_message");
+              if (
+                !last ||
+                last.turnId !== first.turnId ||
+                last.seqStart <= first.seqEnd ||
+                last.item.type !== "assistant_message"
+              )
+                throw mismatch();
+              text = last.item.text;
+            }
+          }
           switch (result.status) {
             case "idle":
-              return { status: "completed", text: result.lastMessage ?? "" };
+              return { status: "completed", text };
             case "error":
               return { status: "failed", error: result.error ?? "the agent reported an error" };
             case "permission":
@@ -276,8 +364,6 @@ export const makePaseoRuntime = (
                 status: "needs-attention",
                 detail: "waiting for a permission decision in Paseo",
               };
-            case "timeout":
-              return { status: "running" };
           }
         },
         failWith("failed", "cannot wait for the session"),

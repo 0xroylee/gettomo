@@ -155,6 +155,37 @@ describe.skipIf(url === undefined)("friends against a live Paseo daemon", () => 
     expect(waited.task.status).toBe("completed");
     expect(ok(["sessions"])).toHaveLength(3);
 
+    // Reuse only the direct ask. A delegated worker belongs to the group.
+    const reused = ok(["ask", "max", NO_TOOLS + " Reply with the single word READY.", "--reuse"]);
+    expect(reused.task.kind).toBe("followup");
+    expect(reused.task.result).toContain("READY");
+    expect(ok(["sessions"])).toHaveLength(3);
+
+    // A second independent CLI home advances the same session before this
+    // one's no-wait response can be collected. Neither relies on test hooks.
+    const earlier = ok([
+      "resume",
+      String(reused.task.id),
+      NO_TOOLS + " Reply with the single word EARLIER.",
+      "--no-wait",
+    ]);
+    const otherHome = join(dir, "other-home");
+    const other = (args: string[]) => ok([...args, "--home", otherHome]);
+    other(["init"]);
+    other(["create", "max", "--preset", "engineer", "--model", worker]);
+    const reference = other(["link", "max", "--agent", earlier.task.agentId]);
+    const firstReply = other(["resume", String(reference.task.id)]);
+    expect(firstReply.task.result).toContain("EARLIER");
+    const later = other([
+      "resume",
+      String(reference.task.id),
+      NO_TOOLS + " Reply with the single word LATER.",
+    ]);
+    expect(later.task.result).toContain("LATER");
+    const collected = friends(["resume", String(earlier.task.id)]);
+    expect(collected.status).toBe(5);
+    expect(ok(["task", String(earlier.task.id)]).task.result).toBeNull();
+
     // The manager's memory reached only the manager.
     expect(ok(["memory", "max"]).entries).toEqual([]);
   }, 1_800_000);

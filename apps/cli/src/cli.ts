@@ -548,7 +548,7 @@ const commandTable: Record<string, Command> = {
     },
   },
   ask: {
-    flags: { values: ["request-id", "timeout"], booleans: ["no-wait"] },
+    flags: { values: ["request-id", "timeout"], booleans: ["no-wait", "reuse"] },
     help: "ask",
     run: (parsed, _io, exec) => {
       const [target, ...words] = parsed.positionals;
@@ -557,6 +557,7 @@ const commandTable: Record<string, Command> = {
       }
       return exec(
         Friends.ask({
+          reuse: parsed.booleans.has("reuse"),
           target,
           prompt: words.join(" "),
           requestId: parsed.values.get("request-id"),

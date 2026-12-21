@@ -146,6 +146,10 @@ export interface StartSession {
 }
 
 export interface SendMessage {
+  /** When routing automatically, refuse to continue a session whose latest turn changed. */
+  readonly expected?:
+    | { readonly messageId: string; readonly cwd: string; readonly model: string }
+    | undefined;
   readonly agentId: string;
   readonly prompt: string;
   readonly messageId: string;
@@ -186,6 +190,8 @@ export class AgentRuntime extends Context.Service<
     readonly awaitTurn: (
       agentId: string,
       timeoutMs: number,
+      /** Null only for manually attached snapshots with no Friends dispatch. */
+      messageId: string | null,
     ) => Effect.Effect<TurnOutcome, FriendsError>;
     /** Returns null when the runtime has no session with this ID. */
     readonly inspect: (agentId: string) => Effect.Effect<SessionState | null, FriendsError>;

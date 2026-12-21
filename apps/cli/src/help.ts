@@ -129,9 +129,11 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "so delegation is one level deep.",
   ],
   ask: [
-    `Usage: ${NAME} ask <friend|@group> <prompt> [--request-id <id>] [--timeout <s>] [--no-wait]`,
+    `Usage: ${NAME} ask <friend|@group> <prompt> [--reuse] [--request-id <id>] [--timeout <s>] [--no-wait]`,
     "",
-    "Starts a task in a new session that opens with the friend's role and own memory.",
+    "Starts a fresh session by default. A direct ask includes the Friend's role and memory.",
+    "  --reuse             Continue a strong, unique match for this Friend or group lead.",
+    "                      No match starts fresh. A weak, busy or tied match stops the send.",
     "A group lead's prompt leaves out its memory, because its reply becomes members' instructions.",
     "For @group, the lead receives the request and the member list. When the lead's reply",
     "ends with a friends-assignments block, each valid assignment becomes a subtask for",
@@ -145,6 +147,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "Examples:",
     `  ${NAME} ask max "Check why the login test fails"`,
     `  ${NAME} ask @engineering "Investigate the login issue"`,
+    `  ${NAME} ask max "Check login redirects" --reuse`,
   ],
   tasks: [`Usage: ${NAME} tasks`, "", "Lists tasks. Unreadable rows are flagged and blocked."],
   task: [
