@@ -456,6 +456,21 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
                 .get(input.guard.taskId, input.guard.ordinal) as Row | null;
               const decision = slot === null ? null : readDecision(slot);
               if (decision?.outcome === "rejected") return { _tag: "Cancelled" as const, decision };
+              // A competing step can choose another member before we acquire this lock.
+              // The first child already owns the slot, even if its receipt key differs.
+              if (
+                decision &&
+                input.guard.retryOf === undefined &&
+                (decision.member !== input.task.friend ||
+                  decision.instructions !== input.task.prompt ||
+                  (decision.childTaskId !== null && decision.childTaskId !== existing?.taskId))
+              ) {
+                throw new FriendsError({
+                  code: "conflict",
+                  message:
+                    "Another step claimed this assignment. Nothing was sent. Check the run again.",
+                });
+              }
               if (input.guard.limit !== undefined) {
                 // Strict cap across processes: the count and the insert share this transaction.
                 const busy = handle

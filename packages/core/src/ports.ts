@@ -85,6 +85,8 @@ export interface AssignmentGuard {
   readonly taskId: number;
   readonly ordinal: number;
   readonly coordinator: string;
+  /** Only an explicit owner retry may target another member of an occupied slot. */
+  readonly retryOf?: number;
   readonly limit?: number | undefined;
 }
 

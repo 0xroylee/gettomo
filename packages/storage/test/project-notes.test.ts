@@ -145,7 +145,7 @@ describe("project identity", () => {
   test("separate Git metadata cannot redirect linked worktree notes", async () => {
     const root = temp();
     const main = join(root, "main");
-    const separate = join(temp(), "metadata");
+    const separate = join(temp(), ".git");
     const upstream = join(root, "upstream.git");
     git(root, "init", "-q", "--bare", upstream);
     git(root, "init", "-q", "--separate-git-dir", separate, main);

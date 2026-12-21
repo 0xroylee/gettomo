@@ -554,13 +554,13 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
   };
 
   const before = reconcile();
-  // This machine confirmed the push earlier, and the branch is gone without a pull request:
-  // someone deleted it. It is not recreated.
+  // A lost acknowledgement leaves the same evidence as an interrupted push.
+  // A missing branch might have been deleted, so require a new destination.
   const recorded = readEvidence(request.evidence, repo, branch);
-  if (before.head === null && recorded?.state === "pushed")
+  if (before.head === null && recorded)
     throw problem(
       "conflict",
-      `${branch} was pushed by an earlier publish and has since been deleted from ${repo}. It is not recreated; choose another --branch. Nothing was published.`,
+      `${branch} was targeted by an earlier push and is absent from ${repo}. It is not recreated; choose another --branch. Nothing was published.`,
     );
   // Checks always run on the exact commit before any remote write, including on a repeat.
   const checks = runChecks(env, source, commit, preview.checks);

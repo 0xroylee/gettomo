@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { existsSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
 import {
   FriendsError,
   type NoteEntry,
@@ -198,7 +198,8 @@ const repositoryLabel = (
 // before resolving a relative path from a linked worktree in a later process.
 function relativeBase(env: Env, dir: string, common: string, open: () => Database): string {
   if (line(git(env, dir, ["rev-parse", "--is-bare-repository"])) === "true") return common;
-  if (basename(common) === ".git") return dirname(common);
+  // A separate metadata directory may also be named .git. A name alone
+  // cannot establish which checkout owns a relative URL.
   const isMain = (path: string) => {
     const gitDir = line(git(env, path, ["rev-parse", "--absolute-git-dir"]));
     return (

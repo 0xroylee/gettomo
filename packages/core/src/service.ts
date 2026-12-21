@@ -431,6 +431,15 @@ const requireHost = (expected: string, what: string) =>
 
 const existingOutcome = (task: Task, receipt: DeliveryReceipt): DispatchResult => {
   if (receipt.status === "delivered") return { task, delivery: "already-sent", error: null };
+  if (receipt.status === "failed")
+    return {
+      task,
+      delivery: "failed",
+      error: new FriendsError({
+        code: "rejected",
+        message: `Task #${task.id} was not delivered: ${receipt.detail ?? "failed"}. Nothing was sent again.`,
+      }),
+    };
   if (receipt.status === "sending") {
     return {
       task,
@@ -2091,17 +2100,7 @@ export const retryPlan = (leadId: number, key: string, to?: string, options: Ret
           return {
             retried: made.attempts[index - 1]!,
             member: attempt.friend,
-            result:
-              receipt.status === "failed"
-                ? ({
-                    task: attempt,
-                    delivery: "failed",
-                    error: new FriendsError({
-                      code: "rejected",
-                      message: `retry task #${attempt.id} was not delivered: ${receipt.detail ?? "failed"}. Nothing was sent again; use a new request ID to try once more.`,
-                    }),
-                  } satisfies DispatchResult)
-                : existingOutcome(attempt, receipt),
+            result: existingOutcome(attempt, receipt),
           };
         }
       }
@@ -2185,6 +2184,7 @@ export const retryPlan = (leadId: number, key: string, to?: string, options: Ret
         taskId: leadId,
         ordinal: slot.ordinal,
         coordinator: view.lead.friend,
+        retryOf: latest.id,
         limit: options.limit,
       },
     }).pipe(

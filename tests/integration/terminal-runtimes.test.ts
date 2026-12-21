@@ -591,8 +591,11 @@ function forge() {
   writeScript(
     join(shim, "git"),
     `const args=process.argv.slice(2);let i=0;while(i<args.length&&args[i].startsWith("-"))i+=args[i]==="-c"||args[i]==="-C"?2:1;
+const lost=process.env.TEST_LOST_PUSH;
+if(lost && args[i]==="ls-remote" && (await Bun.file(lost).exists()))process.exit(1);
 const map=["ls-remote","fetch","push"].includes(args[i])?["-c","url."+${JSON.stringify(bare)}+".insteadOf=https://github.com/acme/app.git"]:[];
-const r=Bun.spawnSync([${JSON.stringify(real)},...map,...args],{stdio:["inherit","inherit","inherit"]});process.exit(r.exitCode??1);`,
+const r=Bun.spawnSync([${JSON.stringify(real)},...map,...args],{stdio:["inherit","inherit","inherit"]});if(lost && args[i]==="push" && r.exitCode===0){await Bun.write(lost,"accepted");process.exit(1)}
+process.exit(r.exitCode??1);`,
   );
   const db = join(p.dir, "prs.json");
   writeScript(
@@ -860,6 +863,17 @@ test("deliver never re-pushes a deleted branch and re-checks the base before eve
   expect(f.run(["deliver", "publish", "1", ...other, "--approve", revised.approval]).exitCode).toBe(
     5,
   );
+  expect(f.branches()).toHaveLength(1);
+  expect(f.prs()).toEqual([]);
+  // The remote accepts a push, then both the push response and head lookup fail.
+  const pending = ["--branch", "friends/unconfirmed", "--check", "true"];
+  const code = f.ok(["deliver", "preview", "1", ...pending]).approval;
+  const againAfterLoss = ["deliver", "publish", "1", ...pending, "--approve", code];
+  const marker = join(f.dir, "lost-push");
+  expect(f.run(againAfterLoss, { TEST_LOST_PUSH: marker }).exitCode).not.toBe(0);
+  expect(existsSync(marker)).toBe(true);
+  git(f.bare, "branch", "-D", "friends/unconfirmed");
+  expect(f.run(againAfterLoss).exitCode).toBe(5);
   expect(f.branches()).toHaveLength(1);
   expect(f.prs()).toEqual([]);
   // The base moves while a check runs: nothing is pushed and no pull request is opened.
