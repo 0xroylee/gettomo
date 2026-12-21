@@ -38,7 +38,9 @@ export class SlackSocket extends SlackAdapter implements Transport {
     return { team, bot };
   }
   async verifyApp(token: string) {
-    const response = await this.webClient.apps.connections.open({ token });
+    // Passing token as a method argument also serializes it in the form body.
+    // Slack accepts the app token in the Authorization header only.
+    const response = await this.withBotToken(token, () => this.webClient.apps.connections.open({}));
     if (!response.ok || typeof response["url"] !== "string")
       throw new Error("Expected Socket Mode URL");
   }

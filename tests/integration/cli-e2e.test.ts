@@ -176,6 +176,14 @@ describe("friends e2e (scripted runtime)", () => {
       async fetch(req, listener) {
         if (listener.upgrade(req)) return;
         const method = new URL(req.url).pathname.split("/").pop();
+        const appRequest = method === "apps.connections.open";
+        const expected = appRequest ? "Bearer xapp-fake" : "Bearer xoxb-fake";
+        if (
+          req.headers.get("authorization") !== expected ||
+          (appRequest && (await req.text()).includes("token="))
+        ) {
+          return Response.json({ ok: false, error: "invalid_auth" });
+        }
         switch (method) {
           case "auth.test":
             return Response.json({ ok: true, team_id: "T1", user_id: "UBOT", bot_id: "B1" });
