@@ -441,7 +441,48 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
                 return { _tag: "Mismatch" as const, task, field: "host" as const };
               }
             }
-            const reclaim = existing !== null && existing.status === "failed";
+            // An owner retry's fixed message ID names one attempt: once it failed, the same
+            // request reports that failure and never sends again.
+            const reclaim =
+              existing !== null &&
+              existing.status === "failed" &&
+              !(
+                input.messageId.startsWith("friends-retry-") &&
+                existing.messageId === input.messageId
+              );
+            if ((existing === null || reclaim) && input.guard) {
+              const slot = handle
+                .query("SELECT * FROM decisions WHERE task_id = ? AND ordinal = ?")
+                .get(input.guard.taskId, input.guard.ordinal) as Row | null;
+              const decision = slot === null ? null : readDecision(slot);
+              if (decision?.outcome === "rejected") return { _tag: "Cancelled" as const, decision };
+              // A competing step can choose another member before we acquire this lock.
+              // The first child already owns the slot, even if its receipt key differs.
+              if (
+                decision &&
+                input.guard.retryOf === undefined &&
+                (decision.member !== input.task.friend ||
+                  decision.instructions !== input.task.prompt ||
+                  (decision.childTaskId !== null && decision.childTaskId !== existing?.taskId))
+              ) {
+                throw new FriendsError({
+                  code: "conflict",
+                  message:
+                    "Another step claimed this assignment. Nothing was sent. Check the run again.",
+                });
+              }
+              if (input.guard.limit !== undefined) {
+                // Strict cap across processes: the count and the insert share this transaction.
+                const busy = handle
+                  .query(
+                    `SELECT COUNT(*) AS n FROM tasks WHERE parent_id = ? AND kind = 'delegated'
+                       AND status IN ('dispatching', 'running', 'needs-attention', 'uncertain')`,
+                  )
+                  .get(input.guard.taskId) as { n: number };
+                if (busy.n >= input.guard.limit)
+                  return { _tag: "AtCapacity" as const, inFlight: busy.n };
+              }
+            }
             if ((existing === null || reclaim) && input.task.sessionMode === "existing") {
               const busy = unsettledOn(handle, input.task.agentId, existing?.taskId ?? null);
               if (busy !== null) return { _tag: "SessionBusy" as const, task: busy };
@@ -481,6 +522,25 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
                   input.messageId,
                   input.now,
                 );
+              if (input.guard)
+                // The slot's first child, bound by ordinal. A later claim for the slot (an owner
+                // retry) keeps the original decision.
+                handle
+                  .query(
+                    `INSERT INTO decisions (task_id, ordinal, coordinator, member, instructions,
+                       outcome, reason, child_task_id, created_at)
+                     VALUES (?, ?, ?, ?, ?, 'assigned', NULL, ?, ?)
+                     ON CONFLICT (task_id, ordinal) DO NOTHING`,
+                  )
+                  .run(
+                    input.guard.taskId,
+                    input.guard.ordinal,
+                    input.guard.coordinator,
+                    input.task.friend,
+                    input.task.prompt,
+                    inserted.id,
+                    input.now,
+                  );
               return {
                 _tag: "Claimed" as const,
                 task: readTask(handle, inserted.id),
@@ -649,5 +709,48 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
       }),
     decisions: (taskId) =>
       use(`list decisions for #${taskId}`, (handle) => readDecisions(handle, taskId)),
+    cancelAssignment: (decision) =>
+      use("cancel the assignment", (handle) =>
+        handle
+          .transaction(() => {
+            checkConversation(handle, decision.taskId);
+            const existing = readDecisions(handle, decision.taskId).find(
+              (d) => d.ordinal === decision.ordinal,
+            );
+            if (existing) return { _tag: "Decided" as const, decision: existing };
+            // Conservative: a claimed child for this member and instructions counts as dispatched.
+            const child = handle
+              .query(
+                "SELECT id FROM tasks WHERE parent_id = ? AND kind = 'delegated' AND friend = ? AND prompt = ? ORDER BY id LIMIT 1",
+              )
+              .get(decision.taskId, decision.member, decision.instructions) as {
+              id: number;
+            } | null;
+            if (child) return { _tag: "Dispatched" as const, task: readTask(handle, child.id) };
+            handle
+              .query(
+                `INSERT INTO decisions (task_id, ordinal, coordinator, member, instructions, outcome,
+                   reason, child_task_id, created_at) VALUES (?, ?, ?, ?, ?, 'rejected', ?, NULL, ?)`,
+              )
+              .run(
+                decision.taskId,
+                decision.ordinal,
+                decision.coordinator,
+                decision.member,
+                decision.instructions,
+                decision.reason,
+                decision.createdAt,
+              );
+            return {
+              _tag: "Cancelled" as const,
+              decision: readDecision(
+                handle
+                  .query("SELECT * FROM decisions WHERE task_id = ? AND ordinal = ?")
+                  .get(decision.taskId, decision.ordinal) as Row,
+              ),
+            };
+          })
+          .immediate(),
+      ),
   };
 };

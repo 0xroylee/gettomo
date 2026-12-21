@@ -22,7 +22,8 @@
     "test:integration": "bun test ./tests/integration",
     "test:live": "bun test ./tests/live",
     "test:isolation": "bun scripts/check-core-isolation.ts",
-    "check": "bun run format:check && bun run lint && bun run typecheck && bun run test && bun run test:architecture && bun run build && bun run test:integration && bun run test:isolation"
+    "check": "bun run format:check && bun run lint && bun run typecheck && bun run test && bun run test:architecture && bun run build && bun run test:integration && bun run test:isolation",
+    "package:cli": "bun run --filter @uragentfriends/cli build && bun scripts/package-cli.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",

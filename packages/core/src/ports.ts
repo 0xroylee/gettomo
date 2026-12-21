@@ -8,9 +8,15 @@ import type {
   FriendPaths,
   FriendProfile,
   GroupConfig,
+  GroupRun,
   GroupEntry,
   LiveSession,
+  NoteEntry,
+  ProjectNote,
+  ProjectRef,
   ProviderInfo,
+  RunEntry,
+  RunState,
   SessionAccess,
   SessionLink,
   SessionMode,
@@ -62,6 +68,26 @@ export interface ClaimInput {
   readonly messageId: string;
   readonly task: NewTask;
   readonly now: string;
+  /**
+   * An assignment slot. A new or retried claim is refused once the slot holds a rejection.
+   * With `limit`, it is also refused while that many assignments of the same turn are in
+   * flight (dispatching, running, needing attention or unconfirmed), checked atomically.
+   */
+  readonly guard?: AssignmentGuard | undefined;
+}
+
+/**
+ * Binds a delegated claim to one slot of a coordinator turn. A new claim records the slot's
+ * decision (member and child) in the same transaction, so the slot keeps its member and child
+ * across crashes and roster changes without matching instruction text.
+ */
+export interface AssignmentGuard {
+  readonly taskId: number;
+  readonly ordinal: number;
+  readonly coordinator: string;
+  /** Only an explicit owner retry may target another member of an occupied slot. */
+  readonly retryOf?: number;
+  readonly limit?: number | undefined;
 }
 
 /**
@@ -69,13 +95,25 @@ export interface ClaimInput {
  * `Existing`: another attempt holds the request; the caller must not send.
  * `Mismatch`: the request ID already names a task with a different request or host; nothing changed.
  * `SessionBusy`: another task on the same existing session has no recorded reply yet; nothing changed.
+ * `Cancelled`: the guarded slot holds a rejection. `AtCapacity`: the guard's limit is reached.
  * A `failed` receipt is re-claimed atomically, so only one retry wins.
  */
 export type ClaimResult =
   | { readonly _tag: "Claimed"; readonly task: Task; readonly receipt: DeliveryReceipt }
   | { readonly _tag: "Existing"; readonly task: Task; readonly receipt: DeliveryReceipt }
   | { readonly _tag: "Mismatch"; readonly task: Task; readonly field: "request" | "host" }
-  | { readonly _tag: "SessionBusy"; readonly task: Task };
+  | { readonly _tag: "SessionBusy"; readonly task: Task }
+  | { readonly _tag: "Cancelled"; readonly decision: Decision }
+  | { readonly _tag: "AtCapacity"; readonly inFlight: number };
+
+/**
+ * `Cancelled`: the slot was empty and now holds the rejection. `Decided`: a decision already
+ * exists. `Dispatched`: a child task for these instructions was already claimed.
+ */
+export type CancelResult =
+  | { readonly _tag: "Cancelled"; readonly decision: Decision }
+  | { readonly _tag: "Decided"; readonly decision: Decision }
+  | { readonly _tag: "Dispatched"; readonly task: Task };
 
 export interface TaskPatch {
   readonly status?: TaskStatus;
@@ -134,6 +172,11 @@ export class Ledger extends Context.Service<
     /** Inserts once per (task, ordinal); a later call only fills a missing child task. */
     readonly recordDecision: (decision: Decision) => Effect.Effect<Decision, FriendsError>;
     readonly decisions: (taskId: number) => Effect.Effect<ReadonlyArray<Decision>, FriendsError>;
+    /**
+     * Atomically records a rejection for an assignment that has neither a decision nor a
+     * claimed child task for the same member and instructions. Serialized with guarded claims.
+     */
+    readonly cancelAssignment: (decision: Decision) => Effect.Effect<CancelResult, FriendsError>;
   }
 >()("@uragentfriends/core/Ledger") {}
 
@@ -240,8 +283,82 @@ export class AgentRuntime extends Context.Service<
     ) => Effect.Effect<TurnOutcome, FriendsError>;
     /** Returns null when the runtime has no session with this ID. */
     readonly inspect: (agentId: string) => Effect.Effect<SessionState | null, FriendsError>;
+    /**
+     * Verifies an editable session's worktree is the one recorded at creation and returns it.
+     * Fails with `blocked` for a missing or replaced worktree. Omitted without editing support.
+     */
+    readonly verifyWorkspace?: (agentId: string) => Effect.Effect<Workspace, FriendsError>;
   }
 >()("@uragentfriends/core/AgentRuntime") {}
+
+/**
+ * Owner-managed project notes, shared by every Friend working in the same project.
+ * `project` fails with `invalid` outside a Git checkout; there is no global fallback.
+ * Reads fail with `blocked` when the store is unreadable. Implementations never rewrite
+ * unreadable data. Note text is 1-2000 characters. A note ID belongs to one project;
+ * other projects get `not-found` for it.
+ */
+export class ProjectNotes extends Context.Service<
+  ProjectNotes,
+  {
+    readonly location: string;
+    readonly project: (cwd: string) => Effect.Effect<ProjectRef, FriendsError>;
+    readonly list: (project: string) => Effect.Effect<ReadonlyArray<NoteEntry>, FriendsError>;
+    readonly get: (project: string, id: number) => Effect.Effect<ProjectNote, FriendsError>;
+    readonly add: (
+      project: string,
+      text: string,
+      now: string,
+    ) => Effect.Effect<ProjectNote, FriendsError>;
+    readonly update: (
+      project: string,
+      id: number,
+      text: string,
+      now: string,
+    ) => Effect.Effect<ProjectNote, FriendsError>;
+    /** Removes the row even when it is unreadable: an explicit owner repair. */
+    readonly remove: (project: string, id: number) => Effect.Effect<void, FriendsError>;
+  }
+>()("@uragentfriends/core/ProjectNotes") {}
+
+export type NewRun = Pick<
+  GroupRun,
+  "group" | "prompt" | "cwd" | "limit" | "requestId" | "runtime" | "host" | "lead"
+>;
+
+export interface RunPatch {
+  readonly state?: RunState;
+  readonly leadTask?: number;
+  readonly note?: string | null;
+}
+
+/**
+ * Durable queue of group runs. `add` is idempotent per request ID: the same request returns
+ * the stored run, a different one is a `Mismatch`. Unreadable rows fail with `blocked` and
+ * are never rewritten. `update` compares the state atomically and returns the current row.
+ */
+export class RunQueue extends Context.Service<
+  RunQueue,
+  {
+    readonly location: string;
+    readonly add: (
+      run: NewRun,
+      now: string,
+    ) => Effect.Effect<
+      | { readonly _tag: "Added" | "Existing"; readonly run: GroupRun }
+      | { readonly _tag: "Mismatch"; readonly run: GroupRun },
+      FriendsError
+    >;
+    readonly list: () => Effect.Effect<ReadonlyArray<RunEntry>, FriendsError>;
+    readonly get: (id: number) => Effect.Effect<GroupRun, FriendsError>;
+    readonly update: (
+      id: number,
+      patch: RunPatch,
+      now: string,
+      expected: RunState,
+    ) => Effect.Effect<GroupRun, FriendsError>;
+  }
+>()("@uragentfriends/core/RunQueue") {}
 
 /** Process facts core cannot read itself without platform APIs. */
 export class HostEnv extends Context.Service<

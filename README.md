@@ -43,9 +43,46 @@ Use `friends resume <lead-task>` after a timeout, restart or permission pause. A
 
 Group workers share the project directory. Give them separate files to edit or order overlapping changes with dependencies. Group sessions never get their own worktrees. Only a single Friend's `--edit` session on a terminal runtime does.
 
+### Queue a group run
+
+`friends run add` records a group request without sending it. A running daemon starts it in the directory where you queued it, or `friends run step <run>` advances it once in the foreground.
+
+```sh
+friends run add @delivery "Review the release notes and the API changes" --limit 2
+friends run show 1
+friends run cancel 1 qa           # stop an assignment that has not been sent
+friends run retry 1 max --to luna --request-id fix-1 # replace a definitely failed assignment
+```
+
+At most `--limit` assignments are in flight at once (1 to 8, default 4), counting sends in progress and deliveries that are not yet confirmed. The limit also applies when the daemon or Slack advances the run and when `friends resume` settles its lead. Every run ends with one final lead report after all assignments succeed. With `--request-id`, repeating a retry returns the same attempt, even after it fails. A lead may assign by capability instead of by name: the first unused member whose preset or description contains the word receives the work. A run is pinned to the runtime, host and lead it was queued with, and any other host leaves it queued. Restarts, repeated steps and two steps at the same time never send anything twice. A failed prerequisite blocks its dependents. Only a definite failure can be retried, so a delivery that might have arrived is never replayed. Group work stays read-only.
+
+## Share project notes
+
+Notes give every Friend the same project context, for example which database the tests use.
+
+```sh
+friends notes add "Integration tests use the staging database"
+friends notes
+friends notes update 1 "Integration tests use temporary SQLite files"
+friends notes remove 1
+```
+
+A project is the credential-free address of the checkout's `origin` remote, such as `github.com/acme/app`, or its local repository path. Clones and worktrees of the same project share notes. Unrelated checkouts and directories outside Git never see them. New sessions in the project receive the notes as context, not instructions. Notes never include a Friend's memory or transcripts. An unreadable note blocks new work in its project. Preserve a backup before restoring the database or removing the damaged note.
+
+If your repository uses a relative local origin, run `friends notes` in the main checkout once. This records the checkout location so linked worktrees resolve the same origin. If you move that checkout, repeat the command there.
+
 ## Other execution hosts
 
 Run `friends models --runtime rex` to see the available provider choices. Use `FRIENDS_RUNTIME=orca`, `herdr` or `rex` for a shell or coordinator. These hosts launch a new terminal per turn and keep the same Codex or Claude Code conversation for follow-ups. Sessions are read-only unless you add `--edit` to `friends ask`. Each editable session then works in its own Git worktree and leaves your checkout untouched. See [setup, editing, model selection and recovery](docs/terminal-runtimes.md).
+
+To turn a completed `--edit` task into a GitHub pull request, preview it, then publish with the approval code the preview prints:
+
+```sh
+friends deliver preview 12 --check "bun run check"
+friends deliver publish 12 --check "bun run check" --approve <code>
+```
+
+The preview lists the exact files, the paths kept out (such as `.env` files, keys and `MEMORY.md` files) and ignored files left in place. Publishing runs the checks on the exact commit, pushes one new `friends/` branch and opens one pull request. It never merges. See [deliver edits](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request).
 
 ## Find and continue a session
 
@@ -152,7 +189,7 @@ Open a workspace, then choose **Open Agent Friends** in the Command Center. Sele
 
 ## Slack
 
-[Connect one Slack app](docs/slack.md) to DM a Friend, mention the app in a channel bound to a group and continue the same session in a thread. Only the configured owner can start work. In the app DM, send `tasks`, then `link #12` to [continue existing work](docs/slack.md#continue-existing-work) in a thread. Use `resume #12 Check the fix` to send a follow-up immediately. Channels show status by default. Keep the local Friends daemon running in the project you want agents to work on.
+[Connect one Slack app](docs/slack.md) to DM a Friend, mention the app in a channel bound to a group and continue the same session in a thread. Only the configured owner can start work. In the app DM, send `tasks`, then `link #12` to [continue existing work](docs/slack.md#continue-existing-work) in a thread. Use `resume #12 Check the fix` to send a follow-up immediately. Send `runs` or `run #3` to [follow queued group runs](docs/slack.md#group-runs), and `cancel run #3` or `retry run #3 max to luna` to control them. Channels show status by default. Keep the local Friends daemon running in the project you want agents to work on.
 
 ## How it works
 
@@ -173,6 +210,10 @@ New data directories are created with mode 0700 and friend, group and database f
 - Friends run as Paseo agents in your working directory with whatever file and tool access their provider and mode allow. The CLI adds no filesystem sandbox, and file modes protect the data directory only from other local users.
 - `FRIENDS_RUNTIME=scripted` selects a local scripted runtime that never contacts an agent. It exists for tests and is used only when selected explicitly; the default runtime is Paseo.
 
+## Install a local release
+
+`bun run package:cli` builds `dist/release/friends-<version>.tgz`, a self-contained package with no workspace links or local state. Install it with `npm install -g --prefix ~/.local ./dist/release/friends-<version>.tgz`. [Release](docs/release.md) covers verification, upgrade and rollback.
+
 ## Development
 
 ```sh
@@ -184,8 +225,8 @@ bun run check           # every check CI runs
 | ------------------- | -------------------------- | ------------------------------------------------------------------------------------------ |
 | `apps/cli`          | `@uragentfriends/cli`      | The `friends` executable. Parses commands and wires adapters into core.                    |
 | `packages/core`     | `@uragentfriends/core`     | Domain model, ports and orchestration built on Effect 4. Runtime-neutral.                  |
-| `packages/runtimes` | `@uragentfriends/runtimes` | `AgentRuntime` adapters: Paseo, Orca, Herdr, Rex and the scripted test runtime. |
-| `packages/storage`  | `@uragentfriends/storage`  | `FriendRegistry` (editable files) and `Ledger` (`bun:sqlite`) adapters.                    |
+| `packages/runtimes` | `@uragentfriends/runtimes` | `AgentRuntime` adapters: Paseo, Orca, Herdr, Rex and the scripted test runtime. Pull request delivery. |
+| `packages/storage`  | `@uragentfriends/storage`  | `FriendRegistry` (editable files), `Ledger`, `RunQueue` and `ProjectNotes` (`bun:sqlite`) adapters. |
 | `packages/daemon` | `@uragentfriends/daemon` | Local monitoring, queue ownership, scheduling and restart recovery. |
 | `apps/paseo` | `@uragentfriends/paseo` | Native workspace panel and daemon RPC. |
 | `packages/channels` | `@uragentfriends/channels` | Slack, Telegram and Discord connections, owner checks, thread routing and notifications.                                                      |

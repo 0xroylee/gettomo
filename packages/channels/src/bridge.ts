@@ -6,7 +6,13 @@ import {
   type TurnReport,
   type Blocker,
 } from "@uragentfriends/core";
-import { parseCommand, continueCommand, commandFailure } from "./commands.ts";
+import {
+  parseCommand,
+  continueCommand,
+  commandFailure,
+  followRun,
+  isRunCommand,
+} from "./commands.ts";
 import type { Execute } from "./config.ts";
 import type { Transport } from "./socket.ts";
 import type { Message, Pairing, Store } from "./state.ts";
@@ -163,7 +169,7 @@ export function enqueue(
   } else {
     // A reply in an unrelated thread must never start a new task.
     if (root !== ts || (!dm && !addressed)) return;
-    const parsed = parseCommand(prompt, dm);
+    const parsed = parseCommand(prompt, dm, s.network === "slack");
     if (parsed) {
       if (!dm) return;
       command = parsed.command;
@@ -262,6 +268,16 @@ function replyParts(text: string, dm: boolean, commands: string) {
   return parts;
 }
 
+/** Slack answered and refused the request, so the message was definitely not posted. */
+const notPosted = (error: unknown) => {
+  const detail = error as { code?: unknown; data?: { error?: unknown } } | null;
+  if (detail?.code === "slack_webapi_rate_limited_error") return true;
+  // A server error can arrive after Slack accepted the message.
+  if (detail?.code !== "slack_webapi_platform_error") return false;
+  const reason = detail.data?.error;
+  return reason === "channel_not_found" || reason === "not_in_channel" || reason === "ratelimited";
+};
+
 // Only the daemon holding the coordinator lock drains this queue. Persist before
 // posting. An ambiguous Slack post never replays a coding task or posts twice.
 export async function drain(
@@ -272,11 +288,11 @@ export async function drain(
 ) {
   const m = s.db
     .query<Message, [string, number]>(`SELECT * FROM messages WHERE pairing=? AND due<=?
-    AND state IN ('queued','waiting','attention') ORDER BY due,id LIMIT 1`)
+    AND state IN ('queued','waiting','attention','following') ORDER BY due,id LIMIT 1`)
     .get(p.id, Date.now());
   if (!m) return;
   const finish = async (state: string, text: string, task = m.task, commands = "") => {
-    const delay = state === "attention" ? 5000 : 1000;
+    const delay = state === "attention" ? 5000 : state === "following" ? 2000 : 1000;
     s.db.run("UPDATE messages SET state=?,due=?,task=?,prompt='' WHERE id=? AND pairing=?", [
       state,
       Date.now() + delay,
@@ -294,14 +310,54 @@ export async function drain(
   const damaged = () => {
     s.db.run("UPDATE messages SET state='damaged' WHERE pairing=? AND id=?", [p.id, m.id]);
   };
+  // A followed run is a top-level Slack `run #N` DM with no task of its own.
+  const following = m.state === "following";
   if (
+    (following &&
+      (s.network !== "slack" ||
+        !/^run #\d+$/.test(m.command ?? "") ||
+        m.previous !== null ||
+        m.task !== null ||
+        !m.channel.startsWith("D"))) ||
     (m.anchor !== null && !m.command) ||
     (m.stamp === m.root) !== (m.previous === null) ||
-    (m.task === null) !== (m.state === "queued") ||
+    (!following && (m.task === null) !== (m.state === "queued")) ||
     (m.task !== null && (!Number.isSafeInteger(m.task) || m.task < 1))
   )
     return damaged();
   if (!active(s, p, m)) return finish("blocked", "");
+  if (following) {
+    // One final reply in the same owner thread, then the follow ends.
+    const text = await followRun(m.command!, execute).catch(() => undefined);
+    if (text === null) {
+      s.db.run("UPDATE messages SET due=? WHERE id=? AND pairing=?", [
+        Date.now() + 2000,
+        m.id,
+        p.id,
+      ]);
+      return;
+    }
+    const reply = text ?? "Cannot read this run. Check it locally with friends run show.";
+    // Record the attempt first: a restart during the post never posts again.
+    s.db.run(
+      "UPDATE messages SET state='posting',prompt='' WHERE id=? AND pairing=? AND state='following'",
+      [m.id, p.id],
+    );
+    try {
+      await client.post(m.channel, reply, () => active(s, p, m), m.root);
+      s.db.run("UPDATE messages SET state='info' WHERE id=? AND pairing=?", [m.id, p.id]);
+    } catch (error) {
+      // Only a refusal Slack reported (ok:false or rate limited) proves nothing was posted;
+      // that reply is tried again later. Any other failure may have posted: it is not retried.
+      s.db.run("UPDATE messages SET state=?,due=? WHERE id=? AND pairing=?", [
+        notPosted(error) ? "following" : "info",
+        Date.now() + 2000,
+        m.id,
+        p.id,
+      ]);
+    }
+    return;
+  }
   if (!m.target && !m.command)
     return finish(
       "blocked",
@@ -331,7 +387,7 @@ export async function drain(
     return;
   }
   if (previous?.state === "done" && !previous.task) return damaged();
-  if (previous?.state === "info")
+  if (previous?.state === "info" || previous?.state === "following")
     return finish("info", "Start a new DM with link #12 or resume #12 <prompt>.");
   if (previous?.state === "linked" && previous.task !== null) return damaged();
   if (
@@ -366,7 +422,15 @@ export async function drain(
         active(s, p, m),
       ).catch(() => null);
       if (!outcome) return finish("blocked", commandFailure);
-      if (!outcome.report) return finish(outcome.linked ? "linked" : "info", outcome.text);
+      if (!outcome.report)
+        return finish(
+          "follow" in outcome && outcome.follow && isRunCommand(m.command)
+            ? "following"
+            : outcome.linked
+              ? "linked"
+              : "info",
+          outcome.text,
+        );
       report = outcome.report;
     } else if (m.task) {
       report = await execute(Friends.resume({ taskId: m.task, wait: true, timeoutMs: 250 }));

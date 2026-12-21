@@ -39,10 +39,42 @@ const claimInput = (requestId: string, prompt = "hi"): ClaimInput => ({
 test("exports a storage adapter descriptor through the public entry point", () => {
   expect(descriptor.kind).toBe("storage");
   expect(descriptor.package).toBe("@uragentfriends/storage");
-  expect(descriptor.adapters).toEqual(["file-registry", "sqlite-ledger"]);
+  expect(descriptor.adapters).toEqual([
+    "file-registry",
+    "sqlite-ledger",
+    "run-queue",
+    "project-notes",
+  ]);
 });
 
 describe("sqlite ledger", () => {
+  test("a stale capability choice cannot claim an occupied ordinal under another receipt key", async () => {
+    const path = join(temp(), "friends.db");
+    const fast = makeSqliteLedger(path),
+      slow = makeSqliteLedger(path);
+    const lead = claimInput("plan");
+    const child = (member: string): ClaimInput => {
+      const original = claimInput(member);
+      return {
+        ...original,
+        scope: "delegate:1",
+        task: { ...original.task, friend: member, target: member, kind: "delegated", parentId: 1 },
+        guard: { taskId: 1, ordinal: 1, coordinator: "max", limit: 2 },
+      };
+    };
+    try {
+      await run(fast.claim(lead));
+      const stale = child("alice");
+      expect(await run(slow.decisions(1))).toHaveLength(0);
+      expect((await run(fast.claim(child("luna"))))._tag).toBe("Claimed");
+      expect(await code(slow.claim(stale))).toBe("conflict");
+      expect(await run(slow.receipt(stale.scope, stale.requestId))).toBeNull();
+      expect((await run(fast.decisions(1))).map((d) => d.member)).toEqual(["luna"]);
+    } finally {
+      fast.close();
+      slow.close();
+    }
+  });
   test("a slower recovery cannot reopen a completed turn", async () => {
     const path = join(temp(), "friends.db"),
       fast = makeSqliteLedger(path),
@@ -72,6 +104,7 @@ describe("sqlite ledger", () => {
     const ledger = makeSqliteLedger(join(temp(), "friends.db"));
     const first = await run(ledger.claim(claimInput("r1")));
     expect(first._tag).toBe("Claimed");
+    if (first._tag !== "Claimed") throw new Error("expected a claim");
     expect(first.task).toMatchObject({
       id: 1,
       status: "dispatching",

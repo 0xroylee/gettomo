@@ -23,6 +23,8 @@ Core defines ports as Effect services and implements the orchestration (`Friends
 | `FriendRegistry` | Friend directories (`friend.yaml`, `ROLE.md`, `MEMORY.md`) and group files          | `makeFileRegistry` in `packages/storage`       |
 | `Ledger`         | Tasks, delivery receipts, session links and coordinator decisions                  | `makeSqliteLedger` (`bun:sqlite`)              |
 | `AgentRuntime`   | Host identity, provider catalog, start, send, await a turn, inspect a session      | `makePaseoRuntime`, `makeTerminalRuntime`, `makeScriptedRuntime`      |
+| `RunQueue`       | Queued group runs pinned to a runtime, host and lead (`runs.db`)                   | `makeRunQueue` (`bun:sqlite`)                  |
+| `ProjectNotes`   | Project identity of a checkout and its owner notes (`projects.db`)                 | `makeProjectNotes` (`bun:sqlite`)              |
 | `HostEnv`        | Working directory, clock and ID generation, which core cannot read itself          | provided by the CLI                            |
 
 Paseo is the default. The CLI selects one runtime per process. `--runtime` overrides `FRIENDS_RUNTIME`. The scripted runtime is only for explicit tests and demos.

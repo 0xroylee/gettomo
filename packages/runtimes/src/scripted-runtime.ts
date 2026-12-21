@@ -53,6 +53,8 @@ export interface Scenario {
   /** Test independent starts without depending on elapsed time. */
   readonly holdWorkers?: readonly string[];
   readonly holdHost?: boolean;
+  /** Starts for these group workers fail definitely, before anything is sent. */
+  readonly rejectWorkers?: readonly string[];
 }
 
 const model = (id: string, isDefault = false) => ({ id, label: id, isDefault, aliases: [] });
@@ -239,6 +241,8 @@ export const makeScriptedRuntime = (
         if (request.access === "edit") throw fail("rejected", "scripted sessions are read-only");
         const worker = request.labels["agent-friends.friend"];
         if (worker && current.holdWorkers?.includes(worker)) await gate(`worker-${worker}`);
+        if (worker && current.rejectWorkers?.includes(worker))
+          throw fail("rejected", `scripted start refused for ${worker}`);
         if (current.holdStart) {
           // Signal after the claim has committed. A separate reader polling the
           // ledger here can race SQLite WAL recovery on a new connection.
