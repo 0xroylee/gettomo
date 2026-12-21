@@ -46,6 +46,8 @@ export interface Scenario {
   readonly delayMs?: number;
   /** For overlapping process tests, block starts while the scenario's .hold-start file exists. */
   readonly holdStart?: boolean;
+  /** Test independent starts without depending on elapsed time. */
+  readonly holdWorkers?: readonly string[];
   readonly holdHost?: boolean;
 }
 
@@ -150,7 +152,7 @@ export const makeScriptedRuntime = (
           ? error
           : fail("failed", `scripted runtime: ${String(error)}`),
     });
-  const gate = async (stage: "start" | "host") => {
+  const gate = async (stage: "start" | "host" | `worker-${string}`) => {
     writeFileSync(scenarioPath + "." + stage + "-ready", "", { flag: "wx", mode: 0o600 });
     const deadline = Date.now() + 10000;
     while (existsSync(scenarioPath + ".hold-" + stage)) {
@@ -202,6 +204,8 @@ export const makeScriptedRuntime = (
     providers: () => run((_handle, current) => current.providers ?? defaultScenarioProviders),
     start: (request) =>
       run(async (handle, current) => {
+        const worker = request.labels["agent-friends.friend"];
+        if (worker && current.holdWorkers?.includes(worker)) await gate(`worker-${worker}`);
         if (current.holdStart) {
           // Signal after the claim has committed. A separate reader polling the
           // ledger here can race SQLite WAL recovery on a new connection.

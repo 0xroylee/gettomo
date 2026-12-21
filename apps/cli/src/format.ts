@@ -140,7 +140,7 @@ const taskBody = (task: Task): Array<string> => {
 
 const assignmentLines = (report: AssignmentReport): Array<string> => {
   if (report.outcome === "rejected" || report.child === null) {
-    return [`  rejected ${report.member}: ${report.reason ?? "no reason"}`];
+    return [`  ${report.outcome} ${report.member}: ${report.reason ?? "no reason"}`];
   }
   const { task } = report.child;
   return [
@@ -151,6 +151,26 @@ const assignmentLines = (report: AssignmentReport): Array<string> => {
 };
 
 export const formatTurn = (report: TurnReport): string => {
+  if (report.synthesisRequested) {
+    const final = report.synthesis?.task;
+    return (
+      [
+        statusLine(report.task),
+        ...report.assignments.flatMap((a) =>
+          a.child ? ["  " + statusLine(a.child.task)] : assignmentLines(a),
+        ),
+        "",
+        ...(final
+          ? [
+              `Final report from ${final.friend} (#${final.id}, ${final.status})`,
+              ...taskBody(final),
+            ]
+          : [
+              `No final report yet. Check the assignments and run 'friends resume ${report.task.id}' to continue.`,
+            ]),
+      ].join("\n") + "\n"
+    );
+  }
   const lines = [
     `${statusLine(report.task)}${report.delivery === "already-sent" ? " (already delivered)" : ""}`,
     ...(report.task.kind === "followup" && report.task.requestScope.startsWith("ask:")

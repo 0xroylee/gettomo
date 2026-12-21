@@ -106,11 +106,15 @@ function summarize(report: TurnReport, share: boolean) {
   const tasks = [
     report.task,
     ...report.assignments.flatMap((a) => (a.child ? [a.child.task] : [])),
+    ...(report.synthesis ? [report.synthesis.task] : []),
   ];
   const blocked =
     report.error ||
     report.assignmentProblem ||
-    report.assignments.some((a) => a.outcome === "rejected" || a.child?.error) ||
+    report.synthesis?.error ||
+    report.assignments.some(
+      (a) => a.outcome === "rejected" || a.outcome === "blocked" || a.child?.error,
+    ) ||
     tasks.some((t) => !["running", "completed", "needs-attention"].includes(t.status));
   const state = tasks.some((t) => t.status === "needs-attention")
     ? "attention"
@@ -121,11 +125,18 @@ function summarize(report: TurnReport, share: boolean) {
         : "done";
   const lines = tasks.map((t) => {
     const result =
-      share && t.status === "completed" && t.result
+      share &&
+      (!report.synthesisRequested || report.synthesis?.task.id === t.id) &&
+      t.status === "completed" &&
+      t.result
         ? t.result.split("```" + ASSIGNMENT_FENCE)[0]?.trim()
         : "";
     return "[" + t.friend + "] #" + t.id + " " + t.status + (result ? "\n" + result : "");
   });
+  for (const a of report.assignments) {
+    if (a.outcome === "waiting" || a.outcome === "blocked")
+      lines.push(`[${a.member}] ${a.outcome} (${a.reason})`);
+  }
   if (state === "attention") lines.push("Answer in Paseo to continue.");
   if (blocked) lines.push("Check this task locally with friends task " + report.task.id + ".");
   return { state, text: lines.join("\n"), tasks };

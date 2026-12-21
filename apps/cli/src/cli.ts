@@ -161,17 +161,24 @@ const exactly = (parsed: Parsed, count: number, usage: string): ReadonlyArray<st
 
 const turnExitCode = (report: TurnReport): number => {
   if (report.error !== null) return exitCodeFor(report.error.code);
+  if (report.synthesis?.error) return exitCodeFor(report.synthesis.error.code);
   for (const a of report.assignments) {
     if (a.child?.error) return exitCodeFor(a.child.error.code);
   }
   const failed =
+    report.synthesis?.task.status === "failed" ||
+    report.assignments.some((a) => a.outcome === "blocked") ||
     report.task.status === "failed" ||
     report.assignments.some((a) => a.child?.task.status === "failed");
   return failed ? 1 : 0;
 };
 
 const turnOutput = (report: TurnReport): Output => {
-  const errors = [report.error, ...report.assignments.map((a) => a.child?.error ?? null)]
+  const errors = [
+    report.error,
+    report.synthesis?.error ?? null,
+    ...report.assignments.map((a) => a.child?.error ?? null),
+  ]
     .filter((e): e is FriendsError => e !== null)
     .map((e) => `${NAME}: ${e.message}\n`)
     .join("");

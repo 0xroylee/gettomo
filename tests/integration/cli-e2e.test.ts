@@ -296,7 +296,249 @@ const slackTest = (
   }, 45000);
 };
 
+const assignmentPlan = (assignments: unknown[]) =>
+  "Plan\n```friends-assignments\n" + JSON.stringify({ synthesize: true, assignments }) + "\n```";
+
+describe("coordinated group work", () => {
+  const plan = assignmentPlan([
+    { member: "qa", instructions: "Verify the fix", dependsOn: ["max"] },
+    { member: "luna", instructions: "Check the copy" },
+    { member: "max", instructions: "Fix the redirect" },
+  ]);
+  const replies = [
+    { match: "## Group @team", text: plan },
+    { match: "## Final report", text: "Redirect fixed and verified." },
+    { match: "Fix the redirect", text: "MAX-RESULT" },
+    { match: "Check the copy", text: "LUNA-RESULT" },
+    { match: "Verify the fix", text: "QA-RESULT" },
+  ];
+  const setup = () => {
+    const s = sandbox({ replies });
+    s.setup();
+    for (const name of ["luna", "qa"])
+      s.json(["create", name, "--preset", "engineer", "--model", "codex/gpt-6.2-sol"]);
+    s.json(["group", "create", "team", "--lead", "alex", "--members", "alex,max,luna,qa"]);
+    return s;
+  };
+  test("independent starts overlap, dependencies see only named results and the lead answers once", async () => {
+    const s = setup();
+    s.json(["remember", "max", "private-worker-note"]);
+    const workers = ["luna", "max"];
+    const holds = workers.map((n) => s.scenarioPath + ".hold-worker-" + n);
+    for (const path of holds) writeFileSync(path, "");
+    s.setScenario({ replies, holdWorkers: workers });
+    const pending = s.runAsync(["ask", "@team", "Review login", "--json"]);
+    try {
+      await eventually(
+        () => workers.every((n) => existsSync(s.scenarioPath + ".worker-" + n + "-ready")),
+        4500,
+      );
+      expect(s.state().messages).toHaveLength(1);
+      unlinkSync(holds[1]!);
+      await eventually(
+        () =>
+          s
+            .state()
+            .messages.some(
+              (m) =>
+                m.prompt.includes("## Assignment from alex") && m.prompt.includes("Verify the fix"),
+            ),
+        4000,
+      );
+      expect(s.state().messages).toHaveLength(3);
+    } finally {
+      for (const path of holds) if (existsSync(path)) unlinkSync(path);
+      await pending;
+    }
+    const result = await pending;
+    expect(result.status).toBe(0);
+    const report = JSON.parse(result.stdout);
+    expect(report.assignments.map((a: any) => a.member)).toEqual(["qa", "luna", "max"]);
+    expect(report.synthesis.task).toMatchObject({
+      kind: "synthesis",
+      parentId: 1,
+      agentId: report.task.agentId,
+      status: "completed",
+      result: "Redirect fixed and verified.",
+    });
+    const messages = s.state().messages;
+    expect(messages).toHaveLength(5);
+    const qa = messages[2]!.prompt;
+    expect(qa).toContain("Verify the fix");
+    expect(qa).toContain("MAX-RESULT");
+    expect(qa).not.toContain("LUNA-RESULT");
+    expect(qa).not.toContain("private-worker-note");
+    for (const value of ["MAX-RESULT", "LUNA-RESULT", "QA-RESULT"])
+      expect(messages[4]!.prompt).toContain(value);
+    expect(messages[4]!.prompt).not.toContain("private-worker-note");
+    expect(s.json(["resume", "1"]).synthesis.task.id).toBe(report.synthesis.task.id);
+    expect(s.state().messages).toHaveLength(5);
+  }, 15000);
+  test("failed prerequisites block only their dependents and never generate a success report", () => {
+    const s = setup();
+    const assignments = [
+      { member: "missing", instructions: "absent" },
+      { member: "qa", instructions: "wait", dependsOn: ["missing"] },
+      { member: "max", instructions: "independent" },
+    ];
+    s.setScenario({ replies: [{ match: "## Group @team", text: assignmentPlan(assignments) }] });
+    const report = s.json(["ask", "@team", "check"], 1);
+    expect(report.assignments.map((a: any) => a.outcome)).toEqual([
+      "rejected",
+      "blocked",
+      "assigned",
+    ]);
+    expect(report.synthesis).toBeUndefined();
+    expect(s.state().messages).toHaveLength(2);
+  });
+  test("worker permission gates downstream tasks and a final answer cannot create more work", () => {
+    const s = setup();
+    s.json(["ask", "@team", "review", "--no-wait"]);
+    const db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE tasks SET status='completed',result=? WHERE id=1", [plan]);
+    db.close();
+    s.setScenario({ replies, faults: { await: "permission" } });
+    const paused = s.json(["resume", "1"]);
+    expect(paused.assignments[0].outcome).toBe("waiting");
+    expect(paused.assignments[1].child.task.status).toBe("needs-attention");
+    expect(s.state().messages).toHaveLength(3);
+    s.setScenario({
+      replies: [
+        {
+          match: "## Final report",
+          text: assignmentPlan([{ member: "max", instructions: "recursive" }]),
+        },
+        ...replies,
+      ],
+    });
+    const done = s.json(["resume", "1"]);
+    expect(done.synthesis.task.status).toBe("completed");
+    expect(s.json(["resume", String(done.synthesis.task.id)]).assignments).toEqual([]);
+    expect(s.state().messages).toHaveLength(5);
+  });
+  test("an unconfirmed synthesis is never automatically resent", () => {
+    const s = setup();
+    s.setScenario({ replies, faults: { send: "uncertain-after" } });
+    const report = s.json(["ask", "@team", "review"], 5);
+    expect(report.synthesis.task.status).toBe("uncertain");
+    s.setScenario({ replies });
+    expect(s.run(["resume", "1"]).status).toBe(5);
+    expect(s.state().messages).toHaveLength(5);
+  });
+  const pendingChain = () => {
+    const s = setup();
+    const chain = assignmentPlan([
+      { member: "max", instructions: "original" },
+      { member: "qa", instructions: "dependent", dependsOn: ["max"] },
+    ]);
+    s.setScenario({ replies: [{ match: "## Group @team", text: chain }] });
+    s.json(["ask", "@team", "chain", "--no-wait"]);
+    return s;
+  };
+  test("synthesis recovers a delivered receipt without a second follow-up", () => {
+    const s = setup();
+    const final = s.json(["ask", "@team", "review"]).synthesis.task;
+    const db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE tasks SET status='dispatching',result=NULL WHERE id=?", [final.id]);
+    db.close();
+    const resumed = s.json(["resume", "1"]);
+    expect(resumed.synthesis.task.result).toBe("Redirect fixed and verified.");
+    expect(s.state().messages).toHaveLength(5);
+    expect(s.json(["task", String(final.id)]).receipt.attempts).toBe(1);
+  });
+  test("a blocked dependent preserves the prerequisite's uncertain delivery code", () => {
+    const s = pendingChain();
+    s.setScenario({ faults: { start: "uncertain-before" } });
+    const r = s.json(["resume", "1"], 5);
+    expect(r.assignments[1].outcome).toBe("blocked");
+    expect(s.state().messages).toHaveLength(1);
+  });
+  test("a manually repaired assignment cannot forward another session's snapshot", () => {
+    const s = pendingChain();
+    s.setScenario({ faults: { start: "uncertain-before" } });
+    s.run(["resume", "1"]);
+    s.setScenario({ sessions: [{ id: "manual", lastMessage: "UNRELATED PRIVATE RESULT" }] });
+    s.json(["link", "2", "--agent", "manual"]);
+    expect(s.json(["resume", "2"]).task.result).toBe("UNRELATED PRIVATE RESULT");
+    expect(s.run(["resume", "1"]).status).toBe(4);
+    expect(s.state().messages).toHaveLength(1);
+  });
+  test("removing a prerequisite before resume stops downstream sharing", () => {
+    const s = pendingChain();
+    const db = new Database(join(s.home, "friends.db"));
+    const chain = assignmentPlan([
+      { member: "max", instructions: "original" },
+      { member: "qa", instructions: "dependent", dependsOn: ["max"] },
+    ]);
+    db.run("UPDATE tasks SET status='completed',result=? WHERE id=1", [chain]);
+    db.close();
+    s.setScenario({ faults: { await: "permission" } });
+    s.json(["resume", "1"]);
+    const path = join(s.home, "groups", "team.yaml");
+    const before = readFileSync(path, "utf8");
+    writeFileSync(path, before.replace(/\n\s*- max/, ""));
+    s.setScenario({ replies });
+    expect(s.run(["resume", "1"]).status).toBe(5);
+    expect(s.state().messages).toHaveLength(2);
+    writeFileSync(path, before);
+    expect(s.json(["resume", "1"]).synthesis.task.status).toBe("completed");
+    expect(s.state().messages).toHaveLength(4);
+  });
+  test("invalid dependency graphs fail before dispatch", () => {
+    const s = setup();
+    for (const assignments of [
+      [{ member: "max", instructions: "x", dependsOn: ["missing"] }],
+      [
+        { member: "max", instructions: "x", dependsOn: ["luna"] },
+        { member: "luna", instructions: "y", dependsOn: ["max"] },
+      ],
+      [{ member: "max", instructions: "x", dependsOn: "luna" }],
+      [{ member: "max", instructions: "x", dependsOn: ["max"] }],
+    ]) {
+      s.setScenario({ replies: [{ match: "## Group @team", text: assignmentPlan(assignments) }] });
+      const result = s.json(["ask", "@team", "broken graph"]);
+      expect(result.assignmentProblem).toBeTruthy();
+      expect(result.assignments).toEqual([]);
+    }
+    expect(s.state().messages).toHaveLength(4);
+  });
+  test("a permission pause survives restart and racing resumes cannot repeat synthesis", async () => {
+    const s = setup();
+    s.json(["ask", "@team", "Review login", "--no-wait"]);
+    s.setScenario({ replies, faults: { await: "permission" } });
+    expect(s.json(["resume", "1"]).task.status).toBe("needs-attention");
+    s.setScenario({ replies, delayMs: 120 });
+    await Promise.all([1, 2].map(() => s.runAsync(["resume", "1"])));
+    const report = s.json(["resume", "1"]);
+    expect(report.synthesis.task.status).toBe("completed");
+    expect(s.state().messages).toHaveLength(5);
+    expect(s.json(["task", String(report.synthesis.task.id)]).receipt.attempts).toBe(1);
+  }, 15000);
+});
+
 describe("friends e2e (scripted runtime)", () => {
+  slackTest(
+    "Slack DM returns only the manager's answer after workers finish",
+    async ({ start, emit, posts, s, until }) => {
+      s.setScenario({
+        replies: [
+          {
+            match: "## Group @engineering",
+            text: assignmentPlan([{ member: "max", instructions: "inspect" }]),
+          },
+          { match: "## Assignment from alex", text: "RAW-WORKER-DETAIL" },
+          { match: "## Final report", text: "Final answer for the owner." },
+        ],
+      });
+      await start();
+      emit({ channel: "D11", text: "@engineering: review" });
+      await until(() => posts.some((p) => p["text"]?.includes("Final answer for the owner.")));
+      expect(posts.every((p) => p["thread_ts"] === "100.001")).toBe(true);
+      expect(JSON.stringify(posts)).not.toContain("RAW-WORKER-DETAIL");
+      expect(JSON.stringify(posts)).not.toContain("friends-assignments");
+      expect(s.state().messages).toHaveLength(3);
+    },
+  );
   test("Slack is opt-in and missing credentials cannot activate it or leak partial tokens", () => {
     const s = sandbox();
     s.json(["init"]);
