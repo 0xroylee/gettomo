@@ -172,12 +172,22 @@ const verify = (handle: Database): void => {
   let version: number;
   let tables: Array<string>;
   try {
-    version = (handle.query("PRAGMA user_version").get() as { user_version: number }).user_version;
-    tables = (
-      handle
-        .query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
-        .all() as Array<{ name: string }>
-    ).map((t) => t.name);
+    // One snapshot, so a concurrent first initialization cannot fall between the two reads.
+    [version, tables] = handle
+      .transaction(
+        () =>
+          [
+            (handle.query("PRAGMA user_version").get() as { user_version: number }).user_version,
+            (
+              handle
+                .query(
+                  "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+                )
+                .all() as Array<{ name: string }>
+            ).map((t) => t.name),
+          ] as const,
+      )
+      .deferred();
   } catch (error) {
     // Contention is not damage: let the caller report a retryable storage error.
     if (isBusy(error)) throw error;
@@ -351,7 +361,21 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
       // Set before any read, so a concurrent writer is waited for instead of failing.
       handle.run("PRAGMA busy_timeout = 10000");
       verify(handle);
-      handle.run("PRAGMA journal_mode = WAL");
+      // SQLite does not wait on busy_timeout while switching journal modes, so
+      // two first launches can collide here. Retry only this idempotent switch.
+      for (let deadline = Date.now() + 10000; ; ) {
+        try {
+          if (
+            (handle.query("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode !==
+            "wal"
+          )
+            handle.run("PRAGMA journal_mode = WAL");
+          break;
+        } catch (error) {
+          if (!isBusy(error) || Date.now() >= deadline) throw error;
+          Bun.sleepSync(20);
+        }
+      }
       handle.run("PRAGMA foreign_keys = ON");
       handle
         .transaction(() => {

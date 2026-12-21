@@ -10,6 +10,7 @@ import type {
   RoutePlan,
   Task,
   TaskEntry,
+  Workspace,
   TurnReport,
 } from "@uragentfriends/core";
 
@@ -150,6 +151,14 @@ const assignmentLines = (report: AssignmentReport): Array<string> => {
   ];
 };
 
+const workspaceLines = (w: Workspace, task: number) => [
+  `  Edits:    ${w.path} (from ${w.base.slice(0, 12)} in ${w.source})`,
+  `  Review:   git -C ${shellQuote(w.path)} status && git -C ${shellQuote(w.path)} diff`,
+  `  Continue: friends resume ${task} "<prompt>" --edit`,
+];
+const shellQuote = (value: string) =>
+  /^[\w@%+=:,./-]+$/u.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
+
 export const formatTurn = (report: TurnReport): string => {
   if (report.synthesisRequested) {
     const final = report.synthesis?.task;
@@ -176,6 +185,7 @@ export const formatTurn = (report: TurnReport): string => {
     ...(report.task.kind === "followup" && report.task.requestScope.startsWith("ask:")
       ? [`  Reused the session from task #${report.task.parentId}.`]
       : []),
+    ...(report.workspace ? workspaceLines(report.workspace, report.task.id) : []),
     ...taskBody(report.task),
   ];
   if (report.assignmentProblem !== null) {
@@ -254,7 +264,11 @@ export const formatDirectory = (
         s.agentId,
         oneLine(s.summary, 72) + (s.action ? ` · ${s.action}` : ""),
       ]),
-    )
+    ) +
+    sessions
+      .filter((s) => s.workspace)
+      .map((s) => `Edits for ${s.agentId}: ${s.workspace?.path}\n`)
+      .join("")
   );
 };
 export const formatRoute = (plan: RoutePlan): string =>

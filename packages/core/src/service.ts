@@ -13,9 +13,11 @@ import {
   nameProblem,
   parseModelRef,
   type ProviderInfo,
+  type SessionAccess,
   type SessionLink,
   type Task,
   type TaskKind,
+  type Workspace,
 } from "./model.ts";
 import { AgentRuntime, FriendRegistry, HostEnv, Ledger } from "./ports.ts";
 import { isPresetId, presets } from "./presets.ts";
@@ -315,6 +317,8 @@ export interface AssignmentReport extends Assignment {
 }
 
 export interface TurnReport extends DispatchResult {
+  /** Where an editable session keeps its changes. */
+  readonly workspace?: Workspace;
   readonly synthesis?: DispatchResult;
   readonly synthesisRequested?: boolean;
   readonly assignments: ReadonlyArray<AssignmentReport>;
@@ -335,6 +339,7 @@ interface DispatchInput {
   readonly parentId: number | null;
   readonly prompt: string;
   readonly wire: string;
+  readonly access: SessionAccess;
   readonly session:
     | { readonly mode: "new" }
     | {
@@ -387,6 +392,19 @@ const existingOutcome = (task: Task, receipt: DeliveryReceipt): DispatchResult =
   };
 };
 
+/** A repeated request must name its session's access, even when it would only return the earlier result. */
+const sameAccess = (prior: DeliveryReceipt, access: SessionAccess) =>
+  Effect.gen(function* () {
+    const runtime = yield* AgentRuntime;
+    if (!runtime.editing) return;
+    const state = yield* runtime.inspect(prior.agentId);
+    if (state !== null && (state.access ?? "read-only") !== access)
+      return yield* failWith(
+        "conflict",
+        `request "${prior.requestId}" belongs to a session with ${state.access ?? "read-only"} access; repeat it with the same flags. Nothing was sent.`,
+      );
+  });
+
 const dispatch = (
   input: DispatchInput,
 ): Effect.Effect<DispatchResult, FriendsError, HostEnv | Ledger | AgentRuntime> =>
@@ -400,11 +418,17 @@ const dispatch = (
         `request ID "${input.requestId}" must be 1-128 letters, digits, dots, colons, underscores or hyphens`,
       );
     }
+    if (input.access === "edit" && !runtime.editing)
+      return yield* failWith(
+        "unavailable",
+        `the ${runtime.name} runtime cannot run editable sessions; use --runtime orca, herdr or rex. Nothing was sent.`,
+      );
     // Integrity guard before any runtime call: a repeated request or a task added to a
     // conversation needs that whole conversation readable. The claim checks again atomically.
     const prior = yield* ledger.receipt(input.scope, input.requestId);
     if (prior !== null) yield* ledger.conversation(prior.taskId);
     else if (input.parentId !== null) yield* ledger.conversation(input.parentId);
+    if (prior !== null) yield* sameAccess(prior, input.access);
     const runtimeHost =
       input.session.mode === "existing"
         ? yield* requireHost(input.session.host, `session ${input.session.agentId}`)
@@ -441,7 +465,7 @@ const dispatch = (
       }
       if (!messages.length)
         return yield* failWith("blocked", "No verified delivery for this session.");
-      lastMessageId = yield* runtime.validateSession(input.session.agentId, messages);
+      lastMessageId = yield* runtime.validateSession(input.session.agentId, messages, input.access);
     }
     const claim = yield* ledger.claim({
       scope: input.scope,
@@ -481,12 +505,14 @@ const dispatch = (
             prompt: input.wire,
             idempotencyKey: receipt.messageId,
             labels: { "agent-friends.friend": input.friend.name },
+            access: input.access,
           })
         : runtime.send({
             lastMessageId,
             agentId: task.agentId,
             prompt: input.wire,
             messageId: receipt.messageId,
+            access: input.access,
             expected:
               input.session.expectedMessageId === undefined
                 ? undefined
@@ -819,6 +845,7 @@ const finalizeGroup = (turn: Task, reports: readonly AssignmentReport[], options
       parentId: turn.id,
       prompt: "Summarize the worker results for task #" + turn.id,
       wire: synthesisPrompt(turn.prompt, yield* verifiedResults(reports, group)),
+      access: "read-only",
       session: {
         mode: "existing",
         host: turn.host,
@@ -944,6 +971,7 @@ const settleAssignments = (turn: Task, options: WaitOptions) =>
           parentId: turn.id,
           prompt: item.instructions,
           wire: delegatedPrompt(profile, turn.friend, group.name, item.instructions, inputs),
+          access: "read-only",
           session: { mode: "new" },
         });
         // Owned by an earlier turn and not attempted by this call: a repeat, not new work.
@@ -996,6 +1024,8 @@ const finishTurn = (dispatched: DispatchResult, options: WaitOptions) =>
 
 export interface AskInput extends WaitOptions {
   readonly reuse?: boolean;
+  /** Start a session that may edit files in its own Git worktree. Only the local CLI sets it. */
+  readonly edit?: boolean;
   readonly target: string;
   readonly prompt: string;
   readonly requestId?: string | undefined;
@@ -1016,6 +1046,8 @@ const askBinding = (input: AskInput, friend: FriendConfig, requestId: string) =>
         return yield* failWith("conflict", "Request ID already belongs to different work.");
       if (prior.status !== "failed") {
         yield* requireHost(old.host, "Original request");
+        // --reuse never edits.
+        yield* sameAccess(prior, "read-only");
         return { existing: existingOutcome(old, prior) };
       }
       if (old.parentId === null) return fresh;
@@ -1067,6 +1099,13 @@ export const ask = (input: AskInput) =>
     const registry = yield* FriendRegistry;
     const host = yield* HostEnv;
     if (input.prompt.trim() === "") return yield* failWith("usage", "the prompt is empty");
+    if (input.edit && isGroupTarget(input.target))
+      return yield* failWith("usage", "--edit starts one Friend's session, not a group's");
+    if (input.edit && input.reuse)
+      return yield* failWith(
+        "usage",
+        "--edit starts a new session. Continue an editable one with 'friends resume <task-id> --edit'.",
+      );
     const requestId = input.requestId ?? host.newId();
     if (isGroupTarget(input.target)) {
       const name = input.target.slice(1);
@@ -1093,6 +1132,7 @@ export const ask = (input: AskInput) =>
         friend: lead,
         prompt: input.prompt,
         wire: coordinatorPrompt(lead, group, roster, input.prompt),
+        access: "read-only",
         ...binding,
       });
       return yield* finishTurn(dispatched, input);
@@ -1109,9 +1149,21 @@ export const ask = (input: AskInput) =>
       friend,
       prompt: input.prompt,
       wire: binding.parentId === null ? directPrompt(friend, input.prompt) : input.prompt,
+      access: input.edit ? "edit" : "read-only",
       ...binding,
     });
-    return yield* finishTurn(dispatched, input);
+    return yield* withWorkspace(yield* finishTurn(dispatched, input));
+  });
+
+/** Report where an editable session keeps its changes. Read-only sessions have none. */
+const withWorkspace = (report: TurnReport) =>
+  Effect.gen(function* () {
+    const runtime = yield* AgentRuntime;
+    if (!runtime.editing || report.task.kind === "attached") return report;
+    const state = yield* runtime
+      .inspect(report.task.agentId)
+      .pipe(Effect.orElseSucceed(() => null));
+    return state?.workspace ? { ...report, workspace: state.workspace } : report;
   });
 
 /** Use the receipt for follow-ups or inspect the pre-assigned new session. Never resend. */
@@ -1197,6 +1249,8 @@ export const resumeScope = (taskId: number) => `resume:${taskId}`;
 export interface ResumeInput extends WaitOptions {
   readonly taskId: number;
   readonly prompt?: string | undefined;
+  /** Required to continue an editable session, refused for a read-only one. */
+  readonly edit?: boolean;
   readonly requestId?: string | undefined;
 }
 
@@ -1213,10 +1267,13 @@ export const resume = (input: ResumeInput) =>
     yield* ledger.conversation(input.taskId);
     const base = yield* ledger.getTask(input.taskId);
     if (input.prompt === undefined) {
+      if (input.edit) return yield* failWith("usage", "--edit needs a follow-up prompt");
       let task = base;
       if (task.status === "dispatching" || task.status === "uncertain")
         task = yield* reconcile(task);
-      return yield* finishTurn({ task, delivery: "already-sent", error: null }, input);
+      return yield* withWorkspace(
+        yield* finishTurn({ task, delivery: "already-sent", error: null }, input),
+      );
     }
     if (input.prompt.trim() === "") return yield* failWith("usage", "the prompt is empty");
     if (base.status === "dispatching" || base.status === "uncertain") {
@@ -1242,15 +1299,17 @@ export const resume = (input: ResumeInput) =>
       parentId: base.id,
       prompt: input.prompt,
       wire: input.prompt,
+      access: input.edit ? "edit" : "read-only",
       session: { mode: "existing", agentId: base.agentId, host: session.host },
     });
-    return yield* finishTurn(dispatched, input);
+    return yield* withWorkspace(yield* finishTurn(dispatched, input));
   });
 
 /** Pin retries to their original task, even if newer sessions now rank higher. */
 export const route = (input: AskInput) =>
   Effect.gen(function* () {
     if (!input.prompt.trim()) return yield* failWith("usage", "the prompt is empty");
+    if (input.edit) return yield* failWith("usage", "routing never starts an editable session");
     const ledger = yield* Ledger;
     const env = yield* HostEnv;
     const registry = yield* FriendRegistry;
@@ -1311,6 +1370,7 @@ export const route = (input: AskInput) =>
       parentId: base.id,
       prompt: input.prompt,
       wire: input.prompt,
+      access: "read-only",
       session: { mode: "existing", agentId: base.agentId, host: base.host },
     });
     return yield* finishTurn(result, input);

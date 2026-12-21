@@ -26,11 +26,12 @@ describe("paseo runtime", () => {
       prompt: "p",
       idempotencyKey: "k",
       labels: {},
+      access: "read-only" as const,
     };
     for (const effect of [
       runtime.host(),
       runtime.start(start),
-      runtime.send({ agentId: "a1", prompt: "p", messageId: "m" }),
+      runtime.send({ agentId: "a1", prompt: "p", messageId: "m", access: "read-only" }),
     ]) {
       const error = await flip(effect);
       expect(error.code).toBe("unavailable");
@@ -53,6 +54,7 @@ const start = (agentId: string, idempotencyKey: string) => ({
   prompt: "## Request\n\nFix it",
   idempotencyKey,
   labels: {},
+  access: "read-only" as const,
 });
 
 describe("scripted runtime", () => {
@@ -79,9 +81,13 @@ describe("scripted runtime", () => {
     );
     expect((await flip(runtime.start(start("a1", "k1")))).code).toBe("uncertain");
     expect(await run(runtime.inspect("a1"))).not.toBeNull();
-    expect((await flip(runtime.send({ agentId: "a1", prompt: "x", messageId: "m1" }))).code).toBe(
-      "conflict",
-    );
+    expect(
+      (
+        await flip(
+          runtime.send({ agentId: "a1", prompt: "x", messageId: "m1", access: "read-only" }),
+        )
+      ).code,
+    ).toBe("conflict");
     expect(await run(runtime.host())).toBe("scripted-host");
     await runtime.close();
   });
