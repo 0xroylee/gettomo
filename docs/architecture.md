@@ -47,6 +47,14 @@ Group requests go to the lead with its role and the member roster (names, preset
 
 Core is runtime-neutral: no `node:` or `bun:` imports, no platform globals such as `process` or `Bun`, and no platform packages. Bun-specific code, including `bun:sqlite` storage, belongs in an adapter. The `friends` CLI runs on Bun.
 
+## Live sessions and routing
+
+The runtime projects directory pages to host-local session metadata. Keep titles and status separate from task state. A provider may be idle before the CLI collects its reply. A live session may have no local task at all. Directory reads neither attach nor wake agents. Do not put credentials, model output, or the raw provider snapshot in the directory.
+
+Routing compares distinct topic words from the title and recent local prompts. It uses Friend descriptions only to break ties. Read the runtime status and local receipt state before sending. A higher-ranked busy session blocks a send instead of silently switching to a lower-ranked idle one. An explicit task number remains available when automatic matching is inappropriate.
+
+A routed request ID belongs to its original target and captured session. Retrying a send checks the stored binding and current membership before using the existing dispatch and receipt machinery. Never rank the same delivered request again. The ledger must reject conflicting session bindings even if concurrent callers ranked different sessions before the first claim.
+
 ## Rules and enforcement
 
 | Rule                                                                                                | Enforced by                                                              |

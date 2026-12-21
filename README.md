@@ -24,6 +24,32 @@ friends resume 1
 
 `friends --help` lists every command, and `friends <command> --help` explains one. Each command accepts `--json` for scripts.
 
+## Find and continue a session
+
+Run from the same directory where the agent started. `friends sessions` still lists local links offline. For a live view, run:
+
+```sh
+friends sessions --live
+friends sessions --search "login"
+friends inbox --all
+friends inbox --watch --json
+```
+
+Live views show the active host's visible sessions, including ones you haven't linked. Use `--all` to include other directories on that host. Search looks at titles, paths, models, Friend names, agent IDs, status and the last five local task prompts. No transcript or memory file is fetched for search. The inbox lists pending permissions, failed work, delivery questions and replies to collect. Answer permissions in Paseo.
+
+`--watch` keeps the command running in the foreground. It polls every five seconds, prints only changed snapshots, and stops on Ctrl+C or a connection error. With `--json` each line is a complete snapshot.
+
+To use a session you found, copy its agent ID into `friends link max --agent <id>`, then run `friends resume <task>` once to collect its current reply.
+
+```sh
+friends route @engineering "Check the login redirect"
+friends route @engineering "Check the login redirect" --send --request-id login-redirect-1
+```
+
+The first command previews the matching worker and shows the words that matched. The second evaluates the current matches again and sends only to a uniquely matched, ready session. To pin a particular choice, use `friends resume <task> "<prompt>"` instead. Reuse the same request ID when retrying a send.
+
+Routing checks linked sessions in the current directory. Give a Friend name to search that Friend's work, or a group to search its workers. Group lead conversations are excluded to avoid triggering new delegations. Session topics rank first, followed by matching terms in each Friend's description. Weak, tied or visibly busy matches stop the send. If a turn starts externally between the status check and delivery, Paseo queues the follow-up. Its completion signal is session-wide, so avoid driving the same agent concurrently from another client. A miss never starts a new agent. Use `friends ask` for new work.
+
 ## How it works
 
 - **Friends** live in `~/.agent-friends/friends/<name>/`: `friend.yaml` (preset, model, description), `ROLE.md` and `MEMORY.md`. Use `friends edit`, `friends set` and `friends remember`, or edit the files directly. A model change applies to new sessions only.

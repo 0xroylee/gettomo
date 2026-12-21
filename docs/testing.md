@@ -59,6 +59,10 @@ FRIENDS_LIVE_PASEO_URL=ws://127.0.0.1:6767/ws bun run test:live
 
 It uses temporary data and working directories, starts only new sessions, and sends short prompts that ask for no tools or files. `FRIENDS_LIVE_LEAD_MODEL` and `FRIENDS_LIVE_WORKER_MODEL` override the default models (`claude/claude-opus-5-5`, `codex/gpt-6.2-sol`).
 
+## Session management
+
+The scripted CLI tests exercise discovery before linking, matching and ties, host and group changes, concurrent sends, and a watcher that observes a permission being cleared. For a live trial, set `FRIENDS_HOME` to a private test directory outside the checkout and use a dedicated working directory. Create two Friends and a group, then ask the lead to assign one read-only task. Record the worker ID. Preview a follow-up using distinctive words from the assignment, send it with a request ID and repeat the same request. Check that both commands point to the same task and the original worker session, and that the session count stays at two. Keep local prompts and provider output out of the repo.
+
 ## CLI smoke tests
 
 `tests/integration/cli-smoke.test.ts` builds the CLI, checks the `friends` bin and its `#!/usr/bin/env bun` shebang, runs `--help`, `--version` and an unknown option against the built file, and runs `bun run dev --help`. Each process has a 20 second timeout.

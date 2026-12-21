@@ -104,6 +104,17 @@ export interface DeliveryReceipt {
   readonly updatedAt: string;
 }
 
+/** Safe directory projection. Session discovery never reads transcripts. */
+export interface LiveSession {
+  readonly agentId: string;
+  readonly model: string | null;
+  readonly title: string;
+  readonly cwd: string;
+  readonly status: "idle" | "closed" | "running" | "permission" | "error" | "unavailable";
+  readonly updatedAt: string;
+  readonly attention: boolean;
+}
+
 export interface SessionLink {
   readonly agentId: string;
   readonly host: string;

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -37,7 +37,7 @@ const COORDINATOR_REPLY = [
 ].join("\n");
 
 const sandbox = (scenario: Record<string, unknown> = {}) => {
-  const dir = mkdtempSync(join(tmpdir(), "friends-e2e-"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "friends-e2e-")));
   const home = join(dir, "home");
   const scenarioPath = join(dir, "scenario.json");
   const setScenario = (value: Record<string, unknown>) =>
@@ -114,7 +114,7 @@ const sandbox = (scenario: Record<string, unknown> = {}) => {
       run(["group", "create", "engineering", "--lead", "alex", "--members", "alex,max"]).status,
     ).toBe(0);
   };
-  return { dir, home, scenarioPath, setScenario, run, runAsync, json, state, setup };
+  return { dir, home, scenarioPath, setScenario, run, runAsync, json, state, setup, env };
 };
 
 describe("friends e2e (scripted runtime)", () => {
@@ -1006,4 +1006,183 @@ describe("friends e2e (scripted runtime)", () => {
     expect(s.run(["resume", "x"]).status).toBe(2);
     expect(s.run(["tasks", "--bogus"]).status).toBe(2);
   });
+});
+
+describe("live session management", () => {
+  test("discover and search visible sessions without linking, classify attention, keep offline output", () => {
+    const s = sandbox();
+    s.setup();
+    s.setScenario({
+      sessions: [
+        {
+          id: "login",
+          title: "Fix login timeout",
+          cwd: s.dir,
+          permission: true,
+          lastMessage: "private transcript",
+        },
+        { id: "other", title: "Investigate billing", cwd: "/another", status: "error" },
+        { id: "worker", title: "Benchmark", cwd: s.dir, status: "running" },
+        { id: "deleted", archived: true, cwd: s.dir },
+        { id: "helper", background: true, cwd: s.dir },
+      ],
+    });
+    const rows = s.json(["sessions", "--live"]);
+    expect(rows.map((row: any) => row.agentId)).toEqual(["login", "worker"]);
+    expect(rows[0]).toMatchObject({
+      host: "scripted-host",
+      friend: null,
+      status: "permission",
+      summary: "Fix login timeout",
+    });
+    expect(JSON.stringify(rows)).not.toContain("private transcript");
+    expect(s.json(["sessions", "--all", "--search", "BILLING"]).map((r: any) => r.agentId)).toEqual(
+      ["other"],
+    );
+    expect(s.json(["inbox"]).map((r: any) => r.agentId)).toEqual(["login"]);
+    expect(s.json(["inbox", "--all"])).toHaveLength(2);
+    expect(s.json(["sessions"])).toEqual([]);
+    expect(s.state().messages).toEqual([]);
+  });
+  test("preview and reuse one linked topic across processes, once per request", () => {
+    const s = sandbox();
+    s.setup();
+    const login = s.json(["ask", "max", "Investigate login redirect failure"]);
+    s.json(["ask", "max", "Investigate billing receipt"]);
+    const args = ["route", "@engineering", "Continue debugging login redirect"];
+    expect(s.json(args)).toMatchObject({
+      decision: "reuse",
+      match: { friend: "max", agentId: login.task.agentId, taskId: 1 },
+    });
+    expect(s.state().messages).toHaveLength(2);
+    const send = [...args, "--send", "--request-id", "again"];
+    const continued = s.json(send);
+    expect(continued.task).toMatchObject({
+      parentId: 1,
+      agentId: login.task.agentId,
+      status: "completed",
+    });
+    expect(s.json(send).task.id).toBe(continued.task.id);
+    expect(s.state().agents).toHaveLength(2);
+    expect(s.state().messages).toHaveLength(3);
+    expect(s.json(["sessions", "--search", "redirect"])[0].taskId).toBe(continued.task.id);
+  });
+  test("ambiguous, busy, unrelated and wrong-host matches never send or create work", () => {
+    const s = sandbox();
+    s.setup();
+    const a = s.json(["ask", "max", "login redirect web"]);
+    s.json(["ask", "max", "login redirect mobile"]);
+    const args = ["route", "max", "check login redirect"];
+    expect(s.json(args).decision).toBe("ambiguous");
+    expect(s.run([...args, "--send"]).status).toBe(5);
+    expect(s.json(["route", "max", "unrelated banana"]).decision).toBe("none");
+    s.setScenario({ sessions: [{ id: a.task.agentId, status: "running" }] });
+    expect(s.json(["route", "max", "login redirect web"]).decision).toBe("blocked");
+    expect(s.run(["route", "max", "login redirect web", "--send"]).status).toBe(5);
+    s.setScenario({ host: "new-host" });
+    expect(s.run(["route", "max", "login redirect web", "--send"]).status).toBe(5);
+    expect(s.state().messages).toHaveLength(2);
+  });
+});
+
+describe("session routing protections", () => {
+  test("search finds the end of a long assignment but never searches another Friend's memory", () => {
+    const s = sandbox();
+    s.setup();
+    s.json(["remember", "max", "private-marker"]);
+    const prompt = "Investigate ".repeat(25) + "search pagination";
+    s.json(["ask", "max", prompt]);
+    expect(s.json(["sessions", "--search", "pagination"])).toHaveLength(1);
+    expect(s.json(["sessions", "--search", "private-marker"])).toEqual([]);
+    expect(s.json(["route", "max", "continue search pagination"]).match.taskId).toBe(1);
+    expect(s.json(["route", "max", "check search addresses"]).decision).toBe("ambiguous");
+    expect(s.state().messages).toHaveLength(1);
+  });
+  test("matching expertise breaks a tie, but a removed worker never receives a failed retry", () => {
+    const s = sandbox();
+    s.setup();
+    s.json(["create", "sam", "--preset", "engineer", "--model", "codex/gpt-6.2-sol"]);
+    s.json(["set", "sam", "description", "SQLite performance"]);
+    s.json(["group", "create", "data", "--lead", "alex", "--members", "alex,max,sam"]);
+    for (const friend of ["alex", "max", "sam"]) s.json(["ask", friend, "billing latency"]);
+    const args = ["route", "@data", "Investigate SQLite billing latency"];
+    const plan = s.json(args);
+    expect(plan.match.friend).toBe("sam");
+    expect(plan.candidates.map((c: any) => c.session.friend)).toEqual(["sam", "max"]);
+    const send = [...args, "--send", "--request-id", "try1"];
+    s.setScenario({ faults: { send: "rejected" } });
+    expect(s.run(send).status).toBe(1);
+    s.setScenario({});
+    writeFileSync(
+      join(s.home, "groups/data.yaml"),
+      'name: data\nlead: alex\nmembers: [alex, max]\ncreatedAt: "2026-12-21"\n',
+    );
+    expect(s.run(send).status).toBe(5);
+    expect(s.state().messages).toHaveLength(3);
+  });
+  test("concurrent routes share a receipt, mismatched requests and retries on another host fail", async () => {
+    const s = sandbox({ delayMs: 120 });
+    s.setup();
+    s.json(["ask", "max", "login redirect"]);
+    const send = ["route", "max", "diagnose login redirect", "--send", "--request-id", "shared"];
+    const codes = (await Promise.all([1, 2, 3].map(() => s.runAsync(send)))).map((r) => r.status);
+    expect(codes).toContain(0);
+    expect(codes.every((code) => code === 0 || code === 5)).toBe(true);
+    expect(s.run(["route", "max", "other prompt", "--send", "--request-id", "shared"]).status).toBe(
+      5,
+    );
+    s.setScenario({ host: "elsewhere" });
+    expect(s.run(send).status).toBe(5);
+    expect(s.state().messages).toHaveLength(2);
+  });
+  test("inbox watch prints changed snapshots without sending or reading transcripts", async () => {
+    const s = sandbox({ sessions: [{ id: "observed", title: "Fix sync", permission: true }] });
+    s.setup();
+    const monitor = Bun.spawn([bin, "inbox", "--watch", "--json"], {
+      cwd: s.dir,
+      env: s.env({}),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    try {
+      const lines: string[] = [];
+      let pending = "";
+      for await (const chunk of monitor.stdout) {
+        pending += new TextDecoder().decode(chunk);
+        const parts = pending.split("\n");
+        pending = parts.pop() ?? "";
+        lines.push(...parts);
+        if (lines.length >= 2) break;
+        if (lines.length === 1)
+          s.setScenario({ sessions: [{ id: "observed", title: "Fix sync", status: "idle" }] });
+      }
+      expect(JSON.parse(lines[0] ?? "null")[0].action).toBe("Answer in Paseo");
+      expect(JSON.parse(lines[1] ?? "null")).toEqual([]);
+      expect(s.state().messages).toEqual([]);
+    } finally {
+      monitor.kill();
+      await monitor.exited;
+    }
+  }, 15000);
+});
+
+test("route recovery stays in its directory and rejected sends do not retire the original session", () => {
+  const s = sandbox();
+  s.setup();
+  const first = s.json(["ask", "max", "login timeout"]);
+  const retry = ["route", "max", "investigate login timeout", "--send", "--request-id", "unique"];
+  s.setScenario({ faults: { send: "rejected" } });
+  expect(s.run(retry).status).toBe(1);
+  s.setScenario({});
+  const other = mkdtempSync(join(tmpdir(), "friends-route-other-"));
+  const wrongDir = spawnSync(bin, retry, { cwd: other, env: s.env({}), encoding: "utf8" });
+  expect(wrongDir.status).toBe(5);
+  expect(s.state().messages).toHaveLength(1);
+  expect(s.json(["route", "max", "login timeout"]).match.taskId).toBe(first.task.id);
+  s.setScenario({ sessions: [{ id: first.task.agentId, permission: true }] });
+  expect(s.run(retry).status).toBe(5);
+  expect(s.state().messages).toHaveLength(1);
+  s.setScenario({});
+  expect(s.json(retry).task.agentId).toBe(first.task.agentId);
+  expect(s.state().messages).toHaveLength(2);
 });
