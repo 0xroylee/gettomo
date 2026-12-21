@@ -1186,3 +1186,228 @@ test("route recovery stays in its directory and rejected sends do not retire the
   expect(s.json(retry).task.agentId).toBe(first.task.agentId);
   expect(s.state().messages).toHaveLength(2);
 });
+
+const eventually = async (condition: () => boolean, timeout = 9000) => {
+  const deadline = Date.now() + timeout;
+  while (!condition()) {
+    if (Date.now() >= deadline) throw new Error("Coordinator condition did not become true");
+    await Bun.sleep(120);
+  }
+};
+
+describe("local coordinator", () => {
+  test("one detached monitor per home, durable watches, transitions and no auto-send", async () => {
+    const s = sandbox();
+    s.setup();
+    const started = s.json(["ask", "max", "audit"]);
+    const session = { id: started.task.agentId };
+    const status = () => s.json(["daemon", "status"]);
+    const events = () => s.json(["daemon", "events"]);
+    expect(status().running).toBe(false);
+    expect(s.json(["watch", "@engineering"]).group).toBe("engineering");
+    try {
+      const runs = await Promise.all(
+        [1, 2].map(() => s.runAsync(["daemon", "start", "--interval", "1", "--json"])),
+      );
+      expect(runs.map((r) => r.status)).toEqual([0, 0]);
+      const first = status();
+      expect(first.running).toBe(true);
+      expect(runs.map((r) => JSON.parse(r.stdout).pid)).toEqual([first.pid, first.pid]);
+      await eventually(() => status().monitored === 1);
+      s.setScenario({ sessions: [{ ...session, permission: true }] });
+      await eventually(() => events().some((e: any) => e.kind === "permission"));
+      expect(s.json(["daemon", "digest"]).attention).toBe(1);
+      expect(s.json(["daemon", "stop"]).running).toBe(false);
+      expect(status().running).toBe(false);
+      s.json(["daemon", "start", "--interval", "1"]);
+      await eventually(() => status().monitored === 1);
+      expect(events().filter((e: any) => e.kind === "permission")).toHaveLength(1);
+      s.setScenario({ sessions: [{ ...session, status: "running" }] });
+      await eventually(() => events().some((e: any) => e.kind === "running"));
+      s.setScenario({ sessions: [{ ...session, status: "idle" }] });
+      await eventually(() => events().some((e: any) => e.kind === "idle"));
+      expect(s.state().messages).toHaveLength(1);
+      expect(status().group).toBe("engineering");
+      expect(s.json(["watch", "--all"]).group).toBeNull();
+    } finally {
+      s.run(["daemon", "stop"]);
+    }
+  }, 30000);
+  test("durable follow-up waits for permissions, survives restart and only sends once", async () => {
+    const s = sandbox();
+    s.setup();
+    const task = s.json(["ask", "max", "investigate"]).task;
+    const job = s.json(["daemon", "follow", "1", "check the fix"]);
+    s.setScenario({ sessions: [{ id: task.agentId, permission: true }] });
+    const jobs = () => s.json(["daemon", "jobs"]);
+    try {
+      s.json(["daemon", "start", "--interval", "1"]);
+      await eventually(() => jobs()[0].state === "waiting");
+      s.json(["daemon", "stop"]);
+      expect(s.state().messages).toHaveLength(1);
+      s.setScenario({});
+      s.json(["daemon", "start", "--interval", "1"]);
+      await eventually(() => jobs()[0].state === "sent");
+      expect(jobs()[0].id).toBe(job.id);
+      s.json(["daemon", "stop"]);
+      s.json(["daemon", "start", "--interval", "1"]);
+      await eventually(() => s.json(["daemon", "status"]).monitored === 1);
+      expect(
+        s
+          .state()
+          .messages.map((m) => m.prompt)
+          .slice(1),
+      ).toEqual(["check the fix"]);
+    } finally {
+      s.run(["daemon", "stop"]);
+    }
+  }, 25000);
+});
+
+test("recurring jobs enforce host ownership, resume without a burst, and can be cancelled", async () => {
+  const s = sandbox();
+  s.setup();
+  const schedule = ["daemon", "schedule", "max", "routine", "--every"];
+  expect(s.run([...schedule, "10s"]).status).toBe(2);
+  expect(s.run(["daemon", "schedule", "@engineering", "no", "--every", "1h"]).status).toBe(2);
+  const first = s.json([...schedule, "1h", "--after", "0s"]);
+  const job = () => s.json(["daemon", "jobs"])[0];
+  try {
+    s.setScenario({ host: "other" });
+    s.json(["daemon", "start", "--interval", "1"]);
+    await eventually(() => job().state === "waiting");
+    expect(s.state().messages).toHaveLength(0);
+    s.setScenario({ faults: { inspect: "unavailable" } });
+    await eventually(() => Boolean(s.json(["daemon", "status"]).problem));
+    s.setScenario({});
+    await eventually(() => job().lastTask === 1);
+    expect(job().due).toBe(first.due + 3600000);
+    expect(s.state().messages).toHaveLength(1);
+    expect(s.json(["daemon", "cancel", String(first.id)]).state).toBe("cancelled");
+    s.json(["daemon", "stop"]);
+    expect(job().state).toBe("cancelled");
+    expect(s.json(["daemon", "events"]).some((e: any) => e.kind === "reconnected")).toBe(true);
+  } finally {
+    s.run(["daemon", "stop"]);
+  }
+}, 30000);
+
+test("a killed coordinator releases its lock and retains a pending job", async () => {
+  const s = sandbox();
+  s.setup();
+  s.json(["daemon", "schedule", "max", "future", "--every", "1d"]);
+  const status = () => s.json(["daemon", "status"]);
+  try {
+    const first = s.json(["daemon", "start"]);
+    expect(first.pid).toBeGreaterThan(1);
+    expect(first.pid).not.toBe(process.pid);
+    process.kill(first.pid, "SIGKILL");
+    await eventually(() => !status().running);
+    const second = s.json(["daemon", "start"]);
+    expect(second.pid).not.toBe(first.pid);
+    expect(status().pending).toBe(1);
+    expect(s.json(["daemon", "jobs"])[0].state).toBe("queued");
+  } finally {
+    s.run(["daemon", "stop"]);
+  }
+}, 20000);
+
+test("a pair of queued follow-ups use the same session in order and preserve the second job", async () => {
+  const s = sandbox();
+  s.setup();
+  const original = s.json(["ask", "max", "start"]).task;
+  s.json(["daemon", "follow", "1", "first"]);
+  s.json(["daemon", "follow", "1", "second"]);
+  try {
+    s.json(["daemon", "start", "--interval", "1"]);
+    await eventually(
+      () => s.json(["daemon", "jobs"]).every((job: any) => job.state === "sent"),
+      6500,
+    );
+    const messages = s.state().messages.slice(1);
+    expect(messages.map((m) => m.prompt)).toEqual(["first", "second"]);
+    expect(messages.every((m) => m.agent_id === original.agentId)).toBe(true);
+  } finally {
+    s.run(["daemon", "stop"]);
+  }
+}, 15000);
+
+test("restart reconciles a recurring send acknowledged only in the delivery ledger", async () => {
+  const s = sandbox();
+  s.setup();
+  const job = s.json(["daemon", "schedule", "max", "heartbeat", "--every", "1h", "--after", "0s"]);
+  const db = new Database(join(s.home, "coordinator.db"));
+  const { token } = db.query("SELECT token FROM jobs").get() as { token: string };
+  const turn = s.json(["ask", "max", "heartbeat", "--request-id", `daemon:${token}:${job.due}`]);
+  // Simulate a crash immediately after the durable receipt, before core
+  // linked the new session or changed the task from dispatching to running.
+  const ledger = new Database(join(s.home, "friends.db"));
+  ledger.run("DELETE FROM sessions");
+  ledger.run("UPDATE tasks SET status='dispatching',result=NULL");
+  ledger.close();
+  db.run("UPDATE jobs SET state='sending'");
+  db.close();
+  try {
+    s.json(["daemon", "start", "--interval", "1"]);
+    await eventually(() => s.json(["daemon", "status"]).lastScan !== null);
+    expect(s.json(["daemon", "jobs"])[0]).toMatchObject({
+      state: "queued",
+      lastTask: turn.task.id,
+      due: job.due + 3600000,
+    });
+    expect(s.json(["sessions"])[0].agentId).toBe(turn.task.agentId);
+    expect(s.json(["task", "1"]).task.status).toBe("running");
+    expect(s.state().messages).toHaveLength(1);
+  } finally {
+    s.run(["daemon", "stop"]);
+  }
+}, 15000);
+
+test("restart preserves pending jobs but never resends an unconfirmed delivery", async () => {
+  const s = sandbox();
+  s.setup();
+  for (let n = 0; n < 2; n++) s.json(["daemon", "schedule", "max", "heartbeat", "--every", "1d"]);
+  const db = new Database(join(s.home, "coordinator.db"));
+  db.run("UPDATE jobs SET state='sending' WHERE id=1");
+  db.close();
+  try {
+    for (let n = 0; n < 2; n++) {
+      s.json(["daemon", "start", "--interval", "1"]);
+      await eventually(() => s.json(["daemon", "status"]).lastScan !== null);
+      expect(s.json(["daemon", "jobs"]).map((job: any) => job.state)).toEqual([
+        "uncertain",
+        "queued",
+      ]);
+      expect(s.state().messages).toHaveLength(0);
+      s.json(["daemon", "stop"]);
+    }
+  } finally {
+    s.run(["daemon", "stop"]);
+  }
+}, 20000);
+
+test("a delivered receipt with an uncertain task and missing session cannot advance a schedule", async () => {
+  const s = sandbox();
+  s.setup();
+  const job = s.json(["daemon", "schedule", "max", "heartbeat", "--every", "1h", "--after", "0s"]);
+  const db = new Database(join(s.home, "coordinator.db"));
+  const { token } = db.query("SELECT token FROM jobs").get() as { token: string };
+  s.json(["ask", "max", "heartbeat", "--request-id", `daemon:${token}:${job.due}`]);
+  db.run("UPDATE jobs SET state='sending'");
+  db.close();
+  const ledger = new Database(join(s.home, "friends.db"));
+  ledger.run("DELETE FROM sessions");
+  ledger.run("UPDATE tasks SET status='uncertain'");
+  ledger.close();
+  const runtime = new Database(s.scenarioPath + ".state.db");
+  runtime.run("DELETE FROM agents");
+  runtime.close();
+  try {
+    s.json(["daemon", "start", "--interval", "1"]);
+    await eventually(() => s.json(["daemon", "status"]).lastScan !== null);
+    expect(s.json(["daemon", "jobs"])[0]).toMatchObject({ state: "uncertain", due: job.due });
+    expect(s.state().messages).toHaveLength(1);
+  } finally {
+    s.run(["daemon", "stop"]);
+  }
+}, 15000);

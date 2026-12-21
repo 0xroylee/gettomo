@@ -63,6 +63,12 @@ It uses temporary data and working directories, starts only new sessions, and se
 
 The scripted CLI tests exercise discovery before linking, matching and ties, host and group changes, concurrent sends, and a watcher that observes a permission being cleared. For a live trial, set `FRIENDS_HOME` to a private test directory outside the checkout and use a dedicated working directory. Create two Friends and a group, then ask the lead to assign one read-only task. Record the worker ID. Preview a follow-up using distinctive words from the assignment, send it with a request ID and repeat the same request. Check that both commands point to the same task and the original worker session, and that the session count stays at two. Keep local prompts and provider output out of the repo.
 
+## Local coordinator
+
+Use a fresh `FRIENDS_HOME` and the scripted runtime. Start and stop the built executable in separate processes. Test that simultaneous starts agree on a PID, abrupt process death releases the lock, and a queued follow-up survives a permission wait and restart. Assert on the runtime's actual messages, including their order. Simulate a crash between the Friends receipt and the coordinator update by leaving the job in the sending state with and without its matching receipt. Only the verified occurrence may advance its recurring schedule.
+
+For a live check, use a dedicated test group with a disposable session. Watch the group, queue a no-tools follow-up, and check `friends daemon events` for the task ID before collecting the reply. Stop only the coordinator for the test home.
+
 ## CLI smoke tests
 
 `tests/integration/cli-smoke.test.ts` builds the CLI, checks the `friends` bin and its `#!/usr/bin/env bun` shebang, runs `--help`, `--version` and an unknown option against the built file, and runs `bun run dev --help`. Each process has a 20 second timeout.

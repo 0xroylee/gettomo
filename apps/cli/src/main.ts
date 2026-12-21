@@ -18,6 +18,7 @@ const result = await run(process.argv.slice(2), {
   env: process.env,
   cwd: process.cwd(),
   openEditor,
+  entry: import.meta.path,
   publish: (snapshot) => process.stdout.write(snapshot),
 });
 if (result.stdout) process.stdout.write(result.stdout);

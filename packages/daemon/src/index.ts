@@ -1,0 +1,220 @@
+import { spawn } from "node:child_process";
+import { Effect } from "effect";
+import {
+  AgentRuntime,
+  FriendRegistry,
+  FriendsError,
+  HostEnv,
+  Ledger,
+  isGroupTarget,
+  nameProblem,
+} from "@uragentfriends/core";
+import { runCoordinator, type Execute } from "./coordinator.ts";
+import { openState } from "./state.ts";
+
+export interface CommandOptions {
+  args: readonly string[];
+  every?: string | undefined;
+  after?: string | undefined;
+  interval?: string | undefined;
+  entry?: string | undefined;
+  url?: string | undefined;
+  reset: () => Promise<void>;
+}
+
+const invalid = (message: string): never => {
+  throw new FriendsError({ code: "usage", message });
+};
+const conflict = (message: string): never => {
+  throw new FriendsError({ code: "conflict", message });
+};
+const idOf = (id: string | undefined) => {
+  if (!id || !/^\d+$/u.test(id) || !Number.isSafeInteger(Number(id)) || Number(id) < 1)
+    invalid("Expected a positive task or job ID");
+  return Number(id);
+};
+
+export function duration(value: string, minimum: number) {
+  const match = /^(\d+)(s|m|h|d)$/u.exec(value);
+  if (!match) return invalid("Use whole durations such as 30s, 10m, 2h or 1d");
+  const size = Number(match[1]) * ({ s: 1000, m: 60000, h: 3600000, d: 86400000 }[match[2]!] ?? 0);
+  if (!Number.isSafeInteger(size) || size < minimum || size > 365 * 86400000)
+    invalid("Duration must be at least " + minimum / 1000 + "s and at most 365d");
+  return size;
+}
+
+async function command(options: CommandOptions, execute: Execute) {
+  const [op, target, ...words] = options.args;
+  if (
+    !op ||
+    ![
+      "status",
+      "start",
+      "stop",
+      "run",
+      "events",
+      "digest",
+      "watch",
+      "jobs",
+      "cancel",
+      "follow",
+      "schedule",
+    ].includes(op)
+  )
+    return invalid("Run friends daemon --help for available actions");
+  const submit = op === "schedule" || op === "follow";
+  if (!submit && (words.length || (target !== undefined && op !== "watch" && op !== "cancel")))
+    invalid("Unexpected arguments for " + op);
+  if (
+    (options.every !== undefined && op !== "schedule") ||
+    (options.after !== undefined && !submit) ||
+    (options.interval !== undefined && op !== "start" && op !== "run")
+  )
+    invalid("Option does not apply to " + op);
+  const interval = Number(options.interval ?? 15);
+  if (!Number.isInteger(interval) || interval < 1 || interval > 3600)
+    invalid("--interval must be 1 to 3600 seconds");
+  const home = (await execute(FriendRegistry.use(Effect.succeed))).home;
+  const state = openState(home);
+  try {
+    switch (op) {
+      case "status":
+        return state.status();
+      case "events":
+        return state.events();
+      case "digest":
+        return {
+          ...state.digest(),
+          lastScan: state.control().checked,
+          problem: state.control().problem,
+          days: state.db.query("SELECT * FROM daily ORDER BY day DESC LIMIT 7").all(),
+        };
+      case "jobs":
+        return state
+          .jobs()
+          .map(({ id, state: status, target: owner, source, period, due, lastTask, note }) => ({
+            id,
+            state: status,
+            target: owner,
+            source,
+            period,
+            due,
+            lastTask,
+            note,
+          }));
+      case "cancel":
+        return state.cancel(idOf(target));
+      case "watch": {
+        if (target === "--all") return state.watch(null);
+        if (!target?.startsWith("@"))
+          return invalid("Use friends watch @group or friends watch --all");
+        const name = target.slice(1);
+        const problem = nameProblem("group", name);
+        if (problem) return invalid(problem);
+        await execute(FriendRegistry.use((reg) => reg.readGroup(name)));
+        return state.watch(name);
+      }
+      case "run": {
+        await runCoordinator(home, state, execute, options.reset, interval * 1000);
+        return state.status();
+      }
+      case "start": {
+        const current = state.status();
+        if (current.running) return current;
+        if (!options.entry) return invalid("Start the daemon through the friends executable.");
+        const child = spawn(
+          process.execPath,
+          [options.entry, "daemon", "run", "--interval", String(interval)],
+          {
+            detached: true,
+            stdio: "ignore",
+            env: {
+              ...process.env,
+              FRIENDS_HOME: home,
+              ...(options.url ? { FRIENDS_PASEO_URL: options.url } : {}),
+            },
+          },
+        );
+        let failed = false;
+        child.on("error", () => {
+          failed = true;
+        });
+        child.unref();
+        for (let attempt = 0; attempt < 80; attempt++) {
+          await Bun.sleep(75);
+          const info = state.status();
+          if (info.running) return info;
+          if (failed || child.exitCode !== null) break;
+        }
+        return conflict(
+          "Daemon did not start. Run friends daemon run in the foreground to diagnose.",
+        );
+      }
+      case "stop": {
+        const current = state.control();
+        if (!current.instance || !state.status().running) return state.status();
+        state.db.run("UPDATE control SET stopped=1 WHERE instance=?", [current.instance]);
+        for (let attempt = 0; attempt < 120; attempt++) {
+          if (state.control().instance !== current.instance || !state.status().running)
+            return state.status();
+          await Bun.sleep(100);
+        }
+        return conflict("Stop is pending. The coordinator is finishing its current operation.");
+      }
+      default: {
+        const prompt = words.join(" ").trim();
+        if (!target || !prompt) return invalid("Specify a target and a prompt.");
+        const period = op === "schedule" ? duration(options.every ?? "", 60000) : null;
+        const delay = options.after === undefined ? (period ?? 0) : duration(options.after, 0);
+        const source = op === "follow" ? idOf(target) : null;
+        const ledger = await execute(Ledger.use(Effect.succeed));
+        const task = source === null ? null : await execute(ledger.getTask(source));
+        if (task) {
+          await execute(ledger.conversation(task.id));
+          if (
+            isGroupTarget(task.target) ||
+            !["running", "needs-attention", "completed"].includes(task.status)
+          )
+            return conflict(
+              "Select a delivered individual task. Resolve group decisions and uncertain deliveries in the CLI first.",
+            );
+        }
+        const friend = task?.friend ?? target;
+        const problem = nameProblem("friend", friend);
+        if (problem) return invalid(problem);
+        await execute(FriendRegistry.use((reg) => reg.readFriend(friend)));
+        const host = await execute(AgentRuntime.use((runtime) => runtime.host()));
+        if (task && task.host !== host) return conflict("Connect to the task's original host.");
+        const { cwd } = await execute(HostEnv.use(Effect.succeed));
+        return state.enqueue({
+          target: friend,
+          host,
+          cwd,
+          prompt,
+          agent: task?.agentId ?? null,
+          source,
+          period,
+          due: Date.now() + delay,
+        });
+      }
+    }
+  } finally {
+    state.close();
+  }
+}
+
+export const coordinator = (options: CommandOptions, execute: Execute) =>
+  Effect.tryPromise({
+    try: () => command(options, execute),
+    catch: (error) =>
+      error instanceof FriendsError
+        ? error
+        : new FriendsError({
+            code: "blocked",
+            message:
+              "Cannot use coordinator state. Check permissions and inspect coordinator.db before retrying. " +
+              (error instanceof Error ? error.message : ""),
+          }),
+  });
+
+export type { Execute } from "./coordinator.ts";

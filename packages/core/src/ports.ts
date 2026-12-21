@@ -175,6 +175,8 @@ export class AgentRuntime extends Context.Service<
     readonly name: string;
     /** Stable identity of the connected host, so a session ID is never resolved on another host. */
     readonly host: () => Effect.Effect<string, FriendsError>;
+    /** Ask the monitor to reconcile on directory changes. Release only its own subscription. */
+    readonly subscribe?: (notify: () => void) => Promise<() => Promise<void>>;
     readonly discover: () => Effect.Effect<ReadonlyArray<LiveSession>, FriendsError>;
     readonly providers: () => Effect.Effect<ReadonlyArray<ProviderInfo>, FriendsError>;
     readonly start: (request: StartSession) => Effect.Effect<void, FriendsError>;

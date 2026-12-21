@@ -22,6 +22,7 @@
     "@uragentfriends/core": "workspace:*",
     "@uragentfriends/runtimes": "workspace:*",
     "@uragentfriends/storage": "workspace:*",
-    "effect": "4.2.1"
+    "effect": "4.2.1",
+    "@uragentfriends/daemon": "workspace:*"
   }
 }

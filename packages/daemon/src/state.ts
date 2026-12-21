@@ -1,0 +1,270 @@
+import { Database } from "bun:sqlite";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { FriendsError, type SessionSummary } from "@uragentfriends/core";
+
+export function privateDatabase(file: string) {
+  try {
+    writeFileSync(file, "", { flag: "wx", mode: 0o600 });
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+  }
+  const db = new Database(file, { readwrite: true, strict: true });
+  db.run("PRAGMA busy_timeout=3000");
+  return db;
+}
+
+// SQLite releases an uncommitted write lock on process death. The leader holds
+// this lock on its own file so status and queue writes never wait for a scan.
+export function acquire(home: string) {
+  const db = privateDatabase(join(home, "coordinator.lock"));
+  try {
+    db.run("PRAGMA busy_timeout=100");
+    db.run("BEGIN IMMEDIATE");
+    return () => db.close();
+  } catch (e) {
+    db.close();
+    if ((e as { code?: string }).code === "SQLITE_BUSY") return null;
+    throw e;
+  }
+}
+
+export interface Job {
+  id: number;
+  token: string;
+  target: string;
+  host: string;
+  cwd: string;
+  prompt: string;
+  agent: string | null;
+  source: number | null;
+  period: number | null;
+  due: number;
+  state: string;
+  lastTask: number | null;
+  note: string | null;
+}
+
+interface Control {
+  instance: string | null;
+  pid: number | null;
+  groupName: string | null;
+  stopped: number;
+  started: number | null;
+  checked: number | null;
+  problem: string | null;
+}
+const schema = `
+CREATE TABLE control(
+  id INTEGER PRIMARY KEY CHECK(id=1), instance TEXT, pid INTEGER, groupName TEXT,
+  stopped INTEGER NOT NULL DEFAULT 0, started INTEGER, checked INTEGER, problem TEXT
+) STRICT;
+INSERT INTO control(id) VALUES(1);
+CREATE TABLE snapshot(
+  agent TEXT PRIMARY KEY, host TEXT NOT NULL, friend TEXT NOT NULL, task INTEGER, kind TEXT NOT NULL, action TEXT
+) STRICT;
+CREATE TABLE events(
+  id INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, friend TEXT, task INTEGER, message TEXT NOT NULL
+) STRICT;
+CREATE TABLE jobs(
+  id INTEGER PRIMARY KEY, token TEXT NOT NULL UNIQUE, target TEXT NOT NULL, host TEXT NOT NULL,
+  cwd TEXT NOT NULL, prompt TEXT NOT NULL, agent TEXT, source INTEGER, period INTEGER, due INTEGER NOT NULL,
+  state TEXT NOT NULL, lastTask INTEGER, note TEXT,
+  CHECK ((agent IS NULL AND source IS NULL AND period >= 60000 AND period IS NOT NULL) OR
+         (agent IS NOT NULL AND source IS NOT NULL AND period IS NULL))
+) STRICT;
+CREATE INDEX due_jobs ON jobs(state,due);
+CREATE TABLE daily(day TEXT PRIMARY KEY, summary TEXT NOT NULL) STRICT;
+PRAGMA user_version=1;`;
+
+export const openState = (home: string) => {
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const db = privateDatabase(join(home, "coordinator.db"));
+  try {
+    db.transaction(() => {
+      const version = db
+        .query<{ user_version: number }, []>("PRAGMA user_version")
+        .get()?.user_version;
+      if (version === 0 && !db.query("SELECT name FROM sqlite_master WHERE type='table'").get())
+        db.exec(schema);
+      else if (version !== 1) throw new Error("invalid coordinator database");
+      if (!db.query("SELECT id FROM control WHERE id=1").get())
+        throw new Error("missing coordinator state");
+    }).immediate();
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+
+  const control = () => db.query<Control, []>("SELECT * FROM control WHERE id=1").get()!;
+  const event = (
+    kind: string,
+    message: string,
+    friend: string | null = null,
+    task: number | null = null,
+  ) => {
+    db.run("INSERT INTO events(at,kind,friend,task,message) VALUES(?,?,?,?,?)", [
+      Date.now(),
+      kind,
+      friend,
+      task,
+      message,
+    ]);
+    db.run("DELETE FROM events WHERE id <= (SELECT MAX(id) FROM events)-1000");
+  };
+  const jobs = () => db.query<Job, []>("SELECT * FROM jobs ORDER BY id").all();
+  const digest = () => {
+    const counts = db
+      .query<{ monitored: number; active: number; attention: number }, []>(`
+      SELECT count(*) monitored,count(*) FILTER(WHERE kind='running') active,
+      count(*) FILTER(WHERE action IS NOT NULL) attention FROM snapshot`)
+      .get()!;
+    const pending = db
+      .query<{ pending: number }, []>(
+        "SELECT COUNT(*) pending FROM jobs WHERE state IN ('queued','waiting','sending')",
+      )
+      .get()!.pending;
+    return { ...counts, pending };
+  };
+  const refresh = (rows: ReadonlyArray<SessionSummary>, group: string | null) =>
+    db
+      .transaction(() => {
+        if (control().groupName !== group) return;
+        const old = new Map(
+          db
+            .query<
+              {
+                agent: string;
+                friend: string;
+                host: string;
+                task: number | null;
+                kind: string;
+                action: string | null;
+              },
+              []
+            >("SELECT * FROM snapshot")
+            .all()
+            .map((row) => [row.agent, row]),
+        );
+        const now = Date.now();
+        for (const row of rows) {
+          if (!row.friend) continue;
+          const kind = row.status;
+          const previous = old.get(row.agentId);
+          old.delete(row.agentId);
+          if (
+            previous?.host === row.host &&
+            previous.friend === row.friend &&
+            previous.kind === kind &&
+            previous.task === row.taskId &&
+            previous.action === row.action
+          )
+            continue;
+          db.run(
+            "INSERT OR REPLACE INTO snapshot(agent,host,friend,task,kind,action) VALUES(?,?,?,?,?,?)",
+            [row.agentId, row.host, row.friend, row.taskId, kind, row.action],
+          );
+          event(kind, row.action ?? "Session is " + kind, row.friend, row.taskId);
+        }
+        for (const item of old.values()) {
+          db.run("DELETE FROM snapshot WHERE agent=?", [item.agent]);
+          event("unlisted", "No longer visible in this watch", item.friend, item.task);
+        }
+        db.run("UPDATE control SET checked=?,problem=NULL", [now]);
+        const day = new Date(now).toISOString().slice(0, 10);
+        const counts = digest();
+        const text =
+          day +
+          " UTC · " +
+          counts.monitored +
+          " monitored · " +
+          counts.active +
+          " running · " +
+          counts.attention +
+          " need attention · " +
+          counts.pending +
+          " pending jobs";
+        const inserted = db
+          .query("INSERT OR IGNORE INTO daily(day,summary) VALUES(?,?)")
+          .run(day, text);
+        if (inserted.changes) event("daily", text);
+      })
+      .immediate();
+
+  const status = () =>
+    db
+      .transaction(() => {
+        const state = control();
+        const probe = state.instance ? acquire(home) : null;
+        const running = state.instance !== null && !probe;
+        probe?.();
+        return {
+          running,
+          pid: running ? state.pid : null,
+          group: state.groupName,
+          started: running ? state.started : null,
+          lastScan: state.checked,
+          problem: state.problem,
+          ...digest(),
+        };
+      })
+      .immediate();
+  const watch = (group: string | null) => {
+    db.run("UPDATE control SET groupName=?, checked=NULL", [group]);
+    return { group };
+  };
+  const enqueue = (
+    input: Pick<Job, "target" | "host" | "cwd" | "prompt" | "agent" | "source" | "period" | "due">,
+  ) => {
+    const token = crypto.randomUUID();
+    const result = db
+      .query(
+        "INSERT INTO jobs(token,target,host,cwd,prompt,agent,source,period,due,state) VALUES(?,?,?,?,?,?,?,?,?,'queued')",
+      )
+      .run(
+        token,
+        input.target,
+        input.host,
+        input.cwd,
+        input.prompt,
+        input.agent,
+        input.source,
+        input.period,
+        input.due,
+      );
+    return {
+      id: Number(result.lastInsertRowid),
+      target: input.target,
+      due: input.due,
+      state: "queued",
+    };
+  };
+  const cancel = (id: number) => {
+    const result = db
+      .query(
+        "UPDATE jobs SET state='cancelled', note=NULL WHERE id=? AND state IN ('queued','waiting')",
+      )
+      .run(id);
+    if (!result.changes)
+      throw new FriendsError({
+        code: "conflict",
+        message: "No pending job with that ID. A submitted turn must be managed in Paseo.",
+      });
+    return { id, state: "cancelled" };
+  };
+  return {
+    db,
+    control,
+    event,
+    jobs,
+    digest,
+    refresh,
+    status,
+    watch,
+    enqueue,
+    cancel,
+    events: () => db.query("SELECT * FROM events ORDER BY id DESC LIMIT 100").all(),
+    close: () => db.close(),
+  };
+};
+export type State = ReturnType<typeof openState>;

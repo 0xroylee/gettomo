@@ -1,6 +1,6 @@
 # uragentfriends agent guide
 
-Bun monorepo for the `friends` CLI. Five private workspaces: `apps/cli` and `packages/{core,runtimes,storage,channels}`, all `@uragentfriends/*`. Bun 1.4.4, TypeScript 7 strict, Effect 4, Oxlint, Biome.
+Bun monorepo for the `friends` CLI. Six private workspaces: `apps/cli` and `packages/{core,runtimes,storage,channels,daemon}`, all `@uragentfriends/*`. Bun 1.4.4, TypeScript 7 strict, Effect 4, Oxlint, Biome.
 
 ## Commands
 
@@ -15,7 +15,7 @@ Focused checks: `bun run test`, `bun run test:architecture`, `bun run test:integ
 ## Boundaries
 
 - Core depends on `effect` only. No `node:`/`bun:` imports, no `process` or `Bun` globals. Bun-specific code such as `bun:sqlite` goes in an adapter.
-- Adapters (`runtimes`, `storage`, `channels`) depend on core only, never on each other.
+- Adapters (`runtimes`, `storage`, `channels`, `daemon`) depend on core only, never on each other.
 - Import other workspaces by package name through the `"."` export. No subpath or cross-workspace relative imports, and no non-literal `import()`/`require()`.
 - Declare every imported package, including type-only imports, in that workspace's `package.json`.
 
