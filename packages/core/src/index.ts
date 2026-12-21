@@ -1,3 +1,42 @@
 export { type AdapterDescriptor, type AdapterKind, defineAdapterPackage } from "./adapter.ts";
-export { AgentRuntime, RuntimeError, type RuntimeReply, type RuntimeRequest } from "./runtime.ts";
-export { Storage, StorageError } from "./storage.ts";
+export { ErrorCode, exitCodeFor, FriendsError, failWith } from "./errors.ts";
+export * from "./model.ts";
+export {
+  AgentRuntime,
+  type ClaimInput,
+  type ClaimResult,
+  FriendRegistry,
+  HostEnv,
+  Ledger,
+  type NewTask,
+  type SendMessage,
+  type SessionState,
+  type StartSession,
+  type TaskPatch,
+  type TurnOutcome,
+} from "./ports.ts";
+export { isPresetId, type Preset, presets } from "./presets.ts";
+export {
+  ASSIGNMENT_FENCE,
+  type Assignment,
+  type AssignmentParse,
+  briefing,
+  coordinatorPrompt,
+  delegatedPrompt,
+  directPrompt,
+  memoryEntries,
+  memoryHeader,
+  parseAssignments,
+} from "./prompts.ts";
+export * as Friends from "./service.ts";
+export type {
+  AskInput,
+  AssignmentReport,
+  CreateFriendInput,
+  CreateGroupInput,
+  Delivery,
+  DispatchResult,
+  ResumeInput,
+  TurnReport,
+  WaitOptions,
+} from "./service.ts";

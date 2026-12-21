@@ -2,17 +2,19 @@
   "name": "@uragentfriends/runtimes",
   "version": "0.0.0",
   "private": true,
-  "description": "Agent runtime adapters. Each adapter implements the AgentRuntime port from @uragentfriends/core.",
+  "description": "Agent runtime adapters implementing AgentRuntime from @uragentfriends/core: Paseo (public SDK) and a scripted runtime for tests.",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
   },
   "scripts": {
-    "build": "bun build ./src/index.ts --outdir dist --target=node --packages=external",
+    "build": "bun build ./src/index.ts --outdir dist --target=bun --packages=external",
     "typecheck": "tsc -p tsconfig.json",
     "test": "bun test ./test"
   },
   "dependencies": {
-    "@uragentfriends/core": "workspace:*"
+    "@getpaseo/client": "0.22.1",
+    "@uragentfriends/core": "workspace:*",
+    "effect": "4.2.1"
   }
 }

@@ -38,7 +38,7 @@ describe("friends CLI smoke", () => {
     const result = exec(binPath, ["--help"]);
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("Usage: friends [options]");
+    expect(result.stdout).toContain("Usage: friends <command>");
   });
 
   test("the built executable prints the version", () => {
@@ -57,6 +57,6 @@ describe("friends CLI smoke", () => {
     const result = exec("bun", ["run", "dev", "--help"]);
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("Usage: friends [options]");
+    expect(result.stdout).toContain("Usage: friends <command>");
   });
 });

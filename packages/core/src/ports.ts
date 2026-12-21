@@ -1,0 +1,197 @@
+import { Context, type Effect } from "effect";
+import type { FriendsError } from "./errors.ts";
+import type {
+  Decision,
+  DeliveryReceipt,
+  FriendConfig,
+  FriendEntry,
+  FriendPaths,
+  FriendProfile,
+  GroupConfig,
+  GroupEntry,
+  ProviderInfo,
+  SessionLink,
+  SessionMode,
+  Task,
+  TaskEntry,
+  TaskKind,
+  TaskStatus,
+} from "./model.ts";
+
+/**
+ * Editable local files: one directory per friend and one file per group.
+ * Reads fail with `blocked` when a file exists but cannot be read or parsed;
+ * implementations must never rewrite such a file.
+ */
+export class FriendRegistry extends Context.Service<
+  FriendRegistry,
+  {
+    readonly home: string;
+    readonly init: () => Effect.Effect<ReadonlyArray<string>, FriendsError>;
+    readonly paths: (name: string) => FriendPaths;
+    readonly groupPath: (name: string) => string;
+    readonly listFriends: () => Effect.Effect<ReadonlyArray<FriendEntry>, FriendsError>;
+    readonly readFriend: (name: string) => Effect.Effect<FriendProfile, FriendsError>;
+    readonly createFriend: (profile: FriendProfile) => Effect.Effect<FriendPaths, FriendsError>;
+    readonly writeConfig: (config: FriendConfig) => Effect.Effect<void, FriendsError>;
+    readonly writeRole: (name: string, role: string) => Effect.Effect<void, FriendsError>;
+    readonly appendMemory: (name: string, line: string) => Effect.Effect<void, FriendsError>;
+    readonly listGroups: () => Effect.Effect<ReadonlyArray<GroupEntry>, FriendsError>;
+    readonly readGroup: (name: string) => Effect.Effect<GroupConfig, FriendsError>;
+    readonly createGroup: (group: GroupConfig) => Effect.Effect<string, FriendsError>;
+  }
+>()("@uragentfriends/core/FriendRegistry") {}
+
+export interface NewTask {
+  readonly kind: TaskKind;
+  readonly target: string;
+  readonly friend: string;
+  readonly parentId: number | null;
+  readonly prompt: string;
+  readonly agentId: string;
+  readonly host: string;
+  readonly sessionMode: SessionMode;
+}
+
+export interface ClaimInput {
+  readonly scope: string;
+  readonly requestId: string;
+  readonly messageId: string;
+  readonly task: NewTask;
+  readonly now: string;
+}
+
+/**
+ * `Claimed`: this caller owns delivery and must send.
+ * `Existing`: another attempt holds the request; the caller must not send.
+ * `Mismatch`: the request ID already names a task with a different request or host; nothing changed.
+ * `SessionBusy`: another task on the same existing session has no recorded reply yet; nothing changed.
+ * A `failed` receipt is re-claimed atomically, so only one retry wins.
+ */
+export type ClaimResult =
+  | { readonly _tag: "Claimed"; readonly task: Task; readonly receipt: DeliveryReceipt }
+  | { readonly _tag: "Existing"; readonly task: Task; readonly receipt: DeliveryReceipt }
+  | { readonly _tag: "Mismatch"; readonly task: Task; readonly field: "request" | "host" }
+  | { readonly _tag: "SessionBusy"; readonly task: Task };
+
+export interface TaskPatch {
+  readonly status?: TaskStatus;
+  readonly agentId?: string;
+  readonly result?: string | null;
+  readonly error?: string | null;
+}
+
+/** Durable record of tasks, delivery receipts, session links and coordinator decisions. */
+export class Ledger extends Context.Service<
+  Ledger,
+  {
+    readonly location: string;
+    readonly init: () => Effect.Effect<void, FriendsError>;
+    readonly claim: (input: ClaimInput) => Effect.Effect<ClaimResult, FriendsError>;
+    readonly settleReceipt: (input: {
+      readonly scope: string;
+      readonly requestId: string;
+      readonly status: "delivered" | "failed" | "uncertain";
+      readonly detail: string | null;
+      readonly now: string;
+    }) => Effect.Effect<void, FriendsError>;
+    /** Fails with `blocked` when the receipt is unreadable. */
+    readonly receipt: (
+      scope: string,
+      requestId: string,
+    ) => Effect.Effect<DeliveryReceipt | null, FriendsError>;
+    readonly updateTask: (
+      id: number,
+      patch: TaskPatch,
+      now: string,
+    ) => Effect.Effect<Task, FriendsError>;
+    /** Fails with `not-found`, or `blocked` when the row is unreadable. */
+    readonly getTask: (id: number) => Effect.Effect<Task, FriendsError>;
+    /**
+     * Integrity guard run before any runtime call on existing work: decodes every task,
+     * receipt, session link and decision of the task's conversation and returns its first task.
+     * Unreadable data, missing parents and parent cycles fail with `blocked`.
+     */
+    readonly conversation: (
+      id: number,
+    ) => Effect.Effect<{ readonly root: Task; readonly tasks: ReadonlyArray<Task> }, FriendsError>;
+    /** A task on this session, other than `exceptTaskId`, that has no recorded reply yet. */
+    readonly unsettledOn: (
+      agentId: string,
+      exceptTaskId: number | null,
+    ) => Effect.Effect<Task | null, FriendsError>;
+    readonly listTasks: () => Effect.Effect<ReadonlyArray<TaskEntry>, FriendsError>;
+    readonly children: (parentId: number) => Effect.Effect<ReadonlyArray<Task>, FriendsError>;
+    /** Inserts once per agent ID and returns the stored link. */
+    readonly linkSession: (link: SessionLink) => Effect.Effect<SessionLink, FriendsError>;
+    readonly session: (agentId: string) => Effect.Effect<SessionLink | null, FriendsError>;
+    readonly listSessions: () => Effect.Effect<ReadonlyArray<SessionLink>, FriendsError>;
+    /** Inserts once per (task, ordinal); a later call only fills a missing child task. */
+    readonly recordDecision: (decision: Decision) => Effect.Effect<Decision, FriendsError>;
+    readonly decisions: (taskId: number) => Effect.Effect<ReadonlyArray<Decision>, FriendsError>;
+  }
+>()("@uragentfriends/core/Ledger") {}
+
+export interface StartSession {
+  readonly agentId: string;
+  readonly model: string;
+  readonly cwd: string;
+  readonly title: string;
+  readonly prompt: string;
+  readonly idempotencyKey: string;
+  readonly labels: Readonly<Record<string, string>>;
+}
+
+export interface SendMessage {
+  readonly agentId: string;
+  readonly prompt: string;
+  readonly messageId: string;
+}
+
+export type TurnOutcome =
+  | { readonly status: "completed"; readonly text: string }
+  | { readonly status: "failed"; readonly error: string }
+  | { readonly status: "needs-attention"; readonly detail: string }
+  | { readonly status: "running" };
+
+export interface SessionState {
+  readonly agentId: string;
+  readonly model: string | null;
+  readonly status: string;
+}
+
+/**
+ * Port implemented by packages/runtimes adapters.
+ * `start` and `send` fail with `unavailable`, `conflict` (busy session) or `rejected` only
+ * when the runtime definitely did not carry out the request, and with `uncertain` otherwise.
+ * `start` may fail with `rejected` after creating the session when its first prompt was refused;
+ * core then finds the session by ID and records the task as failed without resending.
+ * `send` must never interrupt a running turn.
+ */
+export class AgentRuntime extends Context.Service<
+  AgentRuntime,
+  {
+    readonly name: string;
+    /** Stable identity of the connected host, so a session ID is never resolved on another host. */
+    readonly host: () => Effect.Effect<string, FriendsError>;
+    readonly providers: () => Effect.Effect<ReadonlyArray<ProviderInfo>, FriendsError>;
+    readonly start: (request: StartSession) => Effect.Effect<void, FriendsError>;
+    readonly send: (request: SendMessage) => Effect.Effect<void, FriendsError>;
+    readonly awaitTurn: (
+      agentId: string,
+      timeoutMs: number,
+    ) => Effect.Effect<TurnOutcome, FriendsError>;
+    /** Returns null when the runtime has no session with this ID. */
+    readonly inspect: (agentId: string) => Effect.Effect<SessionState | null, FriendsError>;
+  }
+>()("@uragentfriends/core/AgentRuntime") {}
+
+/** Process facts core cannot read itself without platform APIs. */
+export class HostEnv extends Context.Service<
+  HostEnv,
+  {
+    readonly cwd: string;
+    readonly now: () => string;
+    readonly newId: () => string;
+  }
+>()("@uragentfriends/core/HostEnv") {}

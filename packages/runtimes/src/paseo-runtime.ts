@@ -1,0 +1,229 @@
+import { createPaseoClient, DaemonRpcError, type PaseoClient } from "@getpaseo/client";
+import {
+  type AgentRuntime,
+  type ErrorCode,
+  FriendsError,
+  type ProviderInfo,
+  type TurnOutcome,
+} from "@uragentfriends/core";
+import { Effect } from "effect";
+
+type RuntimeShape = (typeof AgentRuntime)["Service"];
+
+export const DEFAULT_PASEO_URL = "ws://127.0.0.1:6767/ws";
+
+export interface PaseoRuntimeOptions {
+  readonly url: string;
+  readonly connectTimeoutMs?: number;
+  readonly providersTimeoutMs?: number;
+}
+
+/** Wraps a connection failure so it is reported as `unavailable`: nothing reached the host. */
+class Unreachable extends Error {}
+
+const describe = (error: unknown): string =>
+  error instanceof DaemonRpcError
+    ? error.userMessage || error.message
+    : error instanceof Error
+      ? error.message
+      : String(error);
+
+const failWith = (code: ErrorCode, action: string) => (error: unknown) =>
+  new FriendsError({ code, message: `${action}: ${describe(error)}` });
+
+/** The host accepted and answered with an error, so the request was not carried out. */
+const deliveryFailure = (action: string) => (error: unknown) =>
+  new FriendsError({
+    code: error instanceof DaemonRpcError ? "rejected" : "uncertain",
+    message: `${action}: ${describe(error)}`,
+  });
+
+/** Runtime adapter for a Paseo daemon, through the public `@getpaseo/client` SDK. */
+export const makePaseoRuntime = (
+  options: PaseoRuntimeOptions,
+): RuntimeShape & { readonly close: () => Promise<void> } => {
+  let connecting: Promise<PaseoClient> | null = null;
+  let hostId: string | null = null;
+
+  const connect = (): Promise<PaseoClient> => {
+    if (connecting === null) {
+      const client = createPaseoClient({
+        url: options.url,
+        clientId: "agent-friends-cli",
+        reconnect: { enabled: false },
+        connectTimeoutMs: options.connectTimeoutMs ?? 5_000,
+      });
+      connecting = client.connect().then(
+        () => client,
+        (error: unknown) => {
+          connecting = null;
+          void client.close().catch(() => undefined);
+          throw error;
+        },
+      );
+    }
+    return connecting;
+  };
+
+  const call = <A>(
+    use: (client: PaseoClient) => Promise<A>,
+    failure: (error: unknown) => FriendsError,
+  ): Effect.Effect<A, FriendsError> =>
+    Effect.tryPromise({
+      try: async () => {
+        let client: PaseoClient;
+        try {
+          client = await connect();
+        } catch (error) {
+          throw new Unreachable(describe(error));
+        }
+        return use(client);
+      },
+      catch: (error) =>
+        error instanceof Unreachable
+          ? new FriendsError({
+              code: "unavailable",
+              message: `cannot reach Paseo at ${options.url}: ${error.message}`,
+            })
+          : error instanceof FriendsError
+            ? error
+            : failure(error),
+    });
+
+  return {
+    name: "paseo",
+    close: async () => {
+      const pending = connecting;
+      connecting = null;
+      if (pending !== null) await pending.then((client) => client.close()).catch(() => undefined);
+    },
+    host: () =>
+      hostId !== null
+        ? Effect.succeed(hostId)
+        : call(
+            async (client) => {
+              const directory = await client.hosts.list();
+              const id = directory.self?.serverId;
+              if (typeof id !== "string" || id === "") {
+                throw new FriendsError({
+                  code: "failed",
+                  message: "Paseo did not report a host ID",
+                });
+              }
+              hostId = id;
+              return id;
+            },
+            failWith("failed", "cannot read the Paseo host ID"),
+          ),
+    providers: () =>
+      call(
+        async (client) => {
+          const snapshot = await client.providers.waitForReady({
+            timeoutMs: options.providersTimeoutMs ?? 20_000,
+          });
+          return snapshot.entries.map(
+            (entry): ProviderInfo => ({
+              id: entry.provider,
+              label: entry.label ?? entry.provider,
+              status: entry.status,
+              enabled: entry.enabled,
+              models: (entry.models ?? [])
+                .filter((model) => model.isSelectable !== false)
+                .map((model) => ({
+                  id: model.id,
+                  label: model.label,
+                  isDefault: model.isDefault === true,
+                  aliases: model.aliases ?? [],
+                })),
+            }),
+          );
+        },
+        failWith("failed", "cannot list Paseo providers"),
+      ),
+    start: (request) =>
+      call(async (client) => {
+        const handle = await client.agents.create({
+          agentId: request.agentId,
+          idempotencyKey: request.idempotencyKey,
+          cwd: request.cwd,
+          config: { provider: request.model },
+          title: request.title,
+          prompt: request.prompt,
+          labels: { ...request.labels },
+        });
+        if (handle.id !== request.agentId) {
+          throw new FriendsError({
+            code: "uncertain",
+            message: `Paseo started session ${handle.id} instead of ${request.agentId}; attach it with 'friends link <task> --agent ${handle.id}' if it is yours`,
+          });
+        }
+        if (handle.status === "error" || handle.status === "closed") {
+          throw new FriendsError({
+            code: "rejected",
+            message: `Paseo created session ${handle.id} but it did not accept the prompt: ${handle.lastError ?? handle.status}`,
+          });
+        }
+      }, deliveryFailure("Paseo did not confirm the new session")),
+    send: (request) =>
+      call(async (client) => {
+        const handle = client.agents.ref(request.agentId);
+        const found = await handle.refresh();
+        if (found === null) {
+          throw new FriendsError({
+            code: "rejected",
+            message: `session ${request.agentId} no longer exists; nothing was sent`,
+          });
+        }
+        const { agent } = found;
+        if (agent.status === "running" || agent.status === "initializing" || agent.activeTurn) {
+          throw new FriendsError({
+            code: "conflict",
+            message: `session ${request.agentId} is busy with another turn; nothing was sent. Retry after it finishes`,
+          });
+        }
+        // Queue rather than interrupt, so a turn that starts after the check is never cut short.
+        await handle.send(request.prompt, {
+          messageId: request.messageId,
+          activeTurnBehavior: "queue",
+        });
+      }, deliveryFailure("Paseo did not confirm the message")),
+    awaitTurn: (agentId, timeoutMs) =>
+      call(
+        async (client): Promise<TurnOutcome> => {
+          const handle = client.agents.ref(agentId);
+          const found = await handle.refresh();
+          if (found === null)
+            return { status: "failed", error: `session ${agentId} no longer exists` };
+          const result = await handle.waitForFinish(timeoutMs);
+          switch (result.status) {
+            case "idle":
+              return { status: "completed", text: result.lastMessage ?? "" };
+            case "error":
+              return { status: "failed", error: result.error ?? "the agent reported an error" };
+            case "permission":
+              return {
+                status: "needs-attention",
+                detail: "waiting for a permission decision in Paseo",
+              };
+            case "timeout":
+              return { status: "running" };
+          }
+        },
+        failWith("failed", "cannot wait for the session"),
+      ),
+    inspect: (agentId) =>
+      call(
+        async (client) => {
+          const found = await client.agents.ref(agentId).refresh();
+          if (found === null) return null;
+          const { agent } = found;
+          return {
+            agentId: agent.id,
+            model: agent.model === null ? null : `${agent.provider}/${agent.model}`,
+            status: agent.status,
+          };
+        },
+        failWith("failed", "cannot read the session"),
+      ),
+  };
+};

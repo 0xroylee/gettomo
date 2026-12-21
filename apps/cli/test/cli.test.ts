@@ -3,27 +3,56 @@ import packageJson from "../package.json" with { type: "json" };
 import { run } from "../src/index.ts";
 
 describe("cli", () => {
-  test.each([[[]], [["--help"]], [["-h"]]])("%p prints help", (argv) => {
-    const result = run(argv);
+  test.each([[[]], [["--help"]], [["-h"]], [["help"]]])("%p prints help", async (argv) => {
+    const result = await run(argv);
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("Usage: friends [options]");
+    expect(result.stdout).toContain("Usage: friends <command>");
     expect(result.stdout).toContain("--version");
-    expect(result.stdout).toContain("@uragentfriends/runtimes");
+    expect(result.stdout).toContain("Exit status:");
     expect(result.stderr).toBe("");
   });
 
-  test.each([["--version"], ["-v"]])("%s prints the package version", (flag) => {
-    expect(run([flag])).toEqual({ exitCode: 0, stdout: `${packageJson.version}\n`, stderr: "" });
+  test.each([["--version"], ["-v"]])("%s prints the package version", async (flag) => {
+    expect(await run([flag])).toEqual({
+      exitCode: 0,
+      stdout: `${packageJson.version}\n`,
+      stderr: "",
+    });
+  });
+
+  test("command help does not need a data directory or runtime", async () => {
+    const result = await run(["ask", "--help"]);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toContain("--request-id");
+    expect((await run(["help", "link"])).stdout).toContain("link <friend> --agent <id>");
   });
 
   test.each([
     [["--nope"], "unknown option: --nope"],
     [["chat"], "unknown command: chat"],
     [["--version", "extra"], "unexpected argument: extra"],
-  ])("%p is a usage error", (argv, message) => {
-    const result = run(argv);
+    [["tasks", "--nope"], "unknown option: --nope"],
+    [["ask", "--timeout"], "option --timeout needs a value"],
+    [["help", "chat"], "no help for: chat"],
+  ])("%p is a usage error", async (argv, message) => {
+    const result = await run(argv);
     expect(result.exitCode).toBe(2);
     expect(result.stdout).toBe("");
     expect(result.stderr).toContain(message);
+  });
+
+  test("commands that need data report a missing data directory as a usage error", async () => {
+    const result = await run(["list"], { env: {}, cwd: "/" });
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain("FRIENDS_HOME");
+  });
+
+  test("an unknown runtime selection is a usage error", async () => {
+    const result = await run(["list"], {
+      env: { FRIENDS_HOME: "/tmp/x", FRIENDS_RUNTIME: "slack" },
+      cwd: "/",
+    });
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).toContain("FRIENDS_RUNTIME");
   });
 });

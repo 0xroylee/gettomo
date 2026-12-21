@@ -10,6 +10,7 @@ All tests use `bun test`. Every suite runs without network access to external se
 | Architecture   | `scripts/architecture.ts`, `tests/architecture` | `bun run test:architecture` |
 | Integration    | `tests/integration`                             | `bun run test:integration`  |
 | Core isolation | `scripts/check-core-isolation.ts`               | `bun run test:isolation`    |
+| Live (opt-in)  | `tests/live`                                    | `bun run test:live`         |
 
 Unit tests import a workspace through its public entry point (`src/index.ts`). Core tests provide fake implementations of the ports as Effect layers.
 
@@ -32,6 +33,31 @@ The valid fixture must pass, so each negative case shows one rule failing.
 ## Core isolation
 
 `scripts/check-core-isolation.ts` copies the repository to a temporary directory, installs with `--frozen-lockfile --filter @uragentfriends/core`, and deletes every other workspace. It then checks that core resolves only `effect`, type checks core source with no platform types, runs core tests and builds core. It also requires core's `tsconfig.json` to keep `"types": []` without a `lib` override, and scans the built bundle: core may load only `effect`, through literal specifiers. Finally it runs canaries that must fail: the type check must reject a file that uses `process` and one that imports `@uragentfriends/runtimes`, and the bundle check must reject a hidden `import(driver)` of `bun:sqlite`. Pass `--keep` to inspect the copy.
+
+## CLI end-to-end tests
+
+`tests/integration/cli-e2e.test.ts` builds the CLI and drives `apps/cli/dist/friends.js` in fresh temporary data and working directories. Setting `FRIENDS_RUNTIME=scripted` explicitly selects the local scripted runtime from `packages/runtimes`, which exists for tests and never contacts an agent. It reads a scenario file that sets the provider catalog, replies, existing sessions, host ID and faults, and it records every session and message in SQLite so tests can check what each agent received. The suite covers:
+
+- the demo commands with two friends on different models, delegation, `resume` and follow-ups on task #1
+- memory isolation: the lead's memory is left out of its group prompt and never reaches the worker; a direct ask still includes the friend's own memory
+- assignment validation: self, non-member, group and duplicate assignments are rejected, and worker replies are never parsed
+- eight concurrent processes with one request ID start one session, and lock contention is never reported as unreadable data
+- unconfirmed delivery: a lost acknowledgement is confirmed by the stored agent ID; an unconfirmed send is never resent and `resume` settles it; a lost request stays blocked until `link`
+- definite failures retried under the same request ID, an unreachable runtime (exit 6) and a busy session
+- unreadable friend files and an unreadable database stay byte-for-byte unchanged and block only affected work; `edit` repairs a friend
+- `link <friend>` tracking an existing session, and refusal to continue a session on another host
+- review regressions: a session's next turn waits until the previous task's reply is recorded, an identical assignment from a later turn is rejected even while the earlier turn is still dispatching it, a retried request is checked for the same prompt and host before anything is sent, a completed lead turn settles assignments only on its own host, an unreadable receipt, coordinator decision or session link anywhere in a conversation blocks every runtime call for that conversation (including a later turn's retry and a bare `resume`) and is never overwritten, a parent-link cycle is refused without looping, damaged data is reported before the runtime is contacted, a recorded assignment is not retried to a member who left the group, a later turn reports an unconfirmed earlier assignment as unconfirmed, and unrelated work stays usable
+- model validation, model changes for new sessions only, `--no-wait`, timeouts, help and `--json` errors
+
+## Live smoke
+
+`tests/live/paseo-live.test.ts` runs only when `FRIENDS_LIVE_PASEO_URL` is set, so CI needs no daemon or credentials:
+
+```sh
+FRIENDS_LIVE_PASEO_URL=ws://127.0.0.1:6767/ws bun run test:live
+```
+
+It uses temporary data and working directories, starts only new sessions, and sends short prompts that ask for no tools or files. `FRIENDS_LIVE_LEAD_MODEL` and `FRIENDS_LIVE_WORKER_MODEL` override the default models (`claude/claude-opus-5-5`, `codex/gpt-6.2-sol`).
 
 ## CLI smoke tests
 

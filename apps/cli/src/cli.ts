@@ -1,11 +1,41 @@
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { descriptor as channels } from "@uragentfriends/channels";
-import type { AdapterDescriptor } from "@uragentfriends/core";
-import { descriptor as runtimes } from "@uragentfriends/runtimes";
-import { descriptor as storage } from "@uragentfriends/storage";
+import {
+  type AdapterDescriptor,
+  AgentRuntime,
+  exitCodeFor,
+  FriendRegistry,
+  Friends,
+  FriendsError,
+  HostEnv,
+  Ledger,
+  type TurnReport,
+} from "@uragentfriends/core";
+import {
+  DEFAULT_PASEO_URL,
+  makePaseoRuntime,
+  makeScriptedRuntime,
+  descriptor as runtimes,
+} from "@uragentfriends/runtimes";
+import { makeFileRegistry, makeSqliteLedger, descriptor as storage } from "@uragentfriends/storage";
+import { Effect, Layer } from "effect";
 import packageJson from "../package.json" with { type: "json" };
+import { type FlagSpec, type Parsed, parseArgs, UsageError } from "./args.ts";
+import {
+  formatFriends,
+  formatGroups,
+  formatModels,
+  formatSessions,
+  formatTaskDetail,
+  formatTasks,
+  formatTurn,
+} from "./format.ts";
+import { helpFor, mainHelp, NAME } from "./help.ts";
 
-export const name = "friends";
+export const name = NAME;
 export const version: string = packageJson.version;
+export const adapterPackages: ReadonlyArray<AdapterDescriptor> = [runtimes, storage, channels];
 
 export interface CliResult {
   readonly exitCode: number;
@@ -13,27 +43,498 @@ export interface CliResult {
   readonly stderr: string;
 }
 
-const adapterPackages: ReadonlyArray<AdapterDescriptor> = [runtimes, storage, channels];
+export interface CliIo {
+  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly cwd: string;
+  /** Opens a file in an interactive editor and resolves with its exit status. */
+  readonly openEditor?: (editor: string, path: string) => Promise<number>;
+}
 
-export const helpText = (): string =>
-  [
-    `${name} ${version}`,
-    "",
-    `Usage: ${name} [options]`,
-    "",
-    "Options:",
-    "  -h, --help     Show this help and exit",
-    "  -v, --version  Print the version and exit",
-    "",
-    "Adapter packages:",
-    ...adapterPackages.map(
-      (entry) => `  ${entry.kind.padEnd(8)} ${entry.package} (${entry.adapters.length} adapters)`,
-    ),
-    "",
-  ].join("\n");
+export const helpText = (): string => mainHelp(version);
 
-/** Parses arguments and returns output without touching the process, so tests can call it directly. */
-export const run = (argv: ReadonlyArray<string>): CliResult => {
+type Services = FriendRegistry | Ledger | AgentRuntime | HostEnv;
+
+interface Context {
+  readonly layer: Layer.Layer<Services>;
+  readonly close: () => Promise<void>;
+}
+
+interface Output {
+  readonly exitCode?: number;
+  readonly data: unknown;
+  readonly text: string;
+  readonly stderr?: string;
+}
+
+const DEFAULT_TIMEOUT_S = 600;
+
+const makeContext = (parsed: Parsed, io: CliIo): Context => {
+  const configured =
+    parsed.values.get("home") ??
+    io.env["FRIENDS_HOME"] ??
+    (io.env["HOME"] ? join(io.env["HOME"], ".agent-friends") : undefined);
+  if (configured === undefined || configured === "") {
+    throw new UsageError("cannot find a data directory: set FRIENDS_HOME or pass --home");
+  }
+  const home = resolve(io.cwd, configured);
+  const registry = makeFileRegistry(home);
+  const ledger = makeSqliteLedger(join(home, "friends.db"));
+  const runtimeKind = io.env["FRIENDS_RUNTIME"] ?? "paseo";
+  let runtime: ReturnType<typeof makePaseoRuntime>;
+  if (runtimeKind === "scripted") {
+    const scenario = io.env["FRIENDS_SCRIPTED_SCENARIO"];
+    if (!scenario) throw new UsageError("FRIENDS_RUNTIME=scripted needs FRIENDS_SCRIPTED_SCENARIO");
+    runtime = makeScriptedRuntime(resolve(io.cwd, scenario));
+  } else if (runtimeKind === "paseo") {
+    runtime = makePaseoRuntime({
+      url: parsed.values.get("paseo-url") ?? io.env["FRIENDS_PASEO_URL"] ?? DEFAULT_PASEO_URL,
+    });
+  } else {
+    throw new UsageError(`unknown FRIENDS_RUNTIME "${runtimeKind}" (use paseo or scripted)`);
+  }
+  const layer = Layer.mergeAll(
+    Layer.succeed(FriendRegistry, registry),
+    Layer.succeed(Ledger, ledger),
+    Layer.succeed(AgentRuntime, runtime),
+    Layer.succeed(HostEnv, {
+      cwd: io.cwd,
+      now: () => new Date().toISOString(),
+      newId: () => crypto.randomUUID(),
+    }),
+  );
+  return {
+    layer,
+    close: async () => {
+      ledger.close();
+      await runtime.close();
+    },
+  };
+};
+
+const jsonReplacer = (_key: string, value: unknown) =>
+  value instanceof FriendsError ? { code: value.code, message: value.message } : value;
+
+const toJson = (data: unknown): string => `${JSON.stringify(data, jsonReplacer, 2)}\n`;
+
+const failure = (error: FriendsError, json: boolean): CliResult => ({
+  exitCode: exitCodeFor(error.code),
+  stdout: json ? toJson({ error: { code: error.code, message: error.message } }) : "",
+  stderr: `${NAME}: ${error.message}\n`,
+});
+
+const usageError = (message: string, json = false): CliResult => ({
+  exitCode: 2,
+  stdout: json ? toJson({ error: { code: "usage", message } }) : "",
+  stderr: `${NAME}: ${message}\nRun '${NAME} --help' for usage.\n`,
+});
+
+const positiveId = (value: string | undefined, what: string): number => {
+  if (value === undefined || !/^[1-9][0-9]*$/.test(value)) {
+    throw new UsageError(`${what} must be a task number such as 1`);
+  }
+  return Number(value);
+};
+
+const waitOptions = (parsed: Parsed) => {
+  const raw = parsed.values.get("timeout");
+  const seconds = raw === undefined ? DEFAULT_TIMEOUT_S : Number(raw);
+  if (!Number.isFinite(seconds) || seconds <= 0) {
+    throw new UsageError("--timeout must be a positive number of seconds");
+  }
+  return { wait: !parsed.booleans.has("no-wait"), timeoutMs: Math.round(seconds * 1000) };
+};
+
+const exactly = (parsed: Parsed, count: number, usage: string): ReadonlyArray<string> => {
+  if (parsed.positionals.length !== count) throw new UsageError(`usage: ${NAME} ${usage}`);
+  return parsed.positionals;
+};
+
+const turnExitCode = (report: TurnReport): number => {
+  if (report.error !== null) return exitCodeFor(report.error.code);
+  for (const a of report.assignments) {
+    if (a.child?.error) return exitCodeFor(a.child.error.code);
+  }
+  const failed =
+    report.task.status === "failed" ||
+    report.assignments.some((a) => a.child?.task.status === "failed");
+  return failed ? 1 : 0;
+};
+
+const turnOutput = (report: TurnReport): Output => {
+  const errors = [report.error, ...report.assignments.map((a) => a.child?.error ?? null)]
+    .filter((e): e is FriendsError => e !== null)
+    .map((e) => `${NAME}: ${e.message}\n`)
+    .join("");
+  return { exitCode: turnExitCode(report), data: report, text: formatTurn(report), stderr: errors };
+};
+
+interface Command {
+  readonly flags: FlagSpec;
+  readonly help: string;
+  readonly run: (
+    parsed: Parsed,
+    io: CliIo,
+    exec: <A>(program: Effect.Effect<A, FriendsError, Services>) => Effect.Effect<A, FriendsError>,
+  ) => Effect.Effect<Output, FriendsError>;
+}
+
+const commandTable: Record<string, Command> = {
+  init: {
+    flags: {},
+    help: "init",
+    run: (parsed, _io, exec) => {
+      exactly(parsed, 0, "init");
+      return exec(Friends.initHome).pipe(
+        Effect.map((result) => ({
+          data: result,
+          text: `Data directory: ${result.home}\nTask database: ${result.ledger}\n${
+            result.created.length === 0 ? "Already initialized.\n" : "Initialized.\n"
+          }`,
+        })),
+      );
+    },
+  },
+  models: {
+    flags: { values: ["provider"], booleans: ["all"] },
+    help: "models",
+    run: (parsed, _io, exec) => {
+      exactly(parsed, 0, "models [--provider <id>] [--all]");
+      const all = parsed.booleans.has("all");
+      return exec(Friends.listModels(parsed.values.get("provider"))).pipe(
+        Effect.map((providers) => ({
+          data: all ? providers : providers.filter(Friends.isUsable),
+          text: formatModels(providers, all),
+        })),
+      );
+    },
+  },
+  create: {
+    flags: { values: ["preset", "role", "role-file", "model", "description"] },
+    help: "create",
+    run: (parsed, io, exec) => {
+      const [friend] = exactly(parsed, 1, "create <name> --model <provider/model> --preset <id>");
+      const model = parsed.values.get("model");
+      if (model === undefined) throw new UsageError("--model <provider/model> is required");
+      const roleFile = parsed.values.get("role-file");
+      if (roleFile !== undefined && parsed.values.has("role")) {
+        throw new UsageError("use either --role or --role-file, not both");
+      }
+      const role = roleFile !== undefined ? readRoleFile(io, roleFile) : parsed.values.get("role");
+      return exec(
+        Friends.createFriend({
+          name: friend as string,
+          model,
+          preset: parsed.values.get("preset"),
+          role,
+          description: parsed.values.get("description"),
+        }),
+      ).pipe(
+        Effect.map(({ profile, paths }) => ({
+          data: { friend: profile, paths },
+          text: `Created ${profile.name} (${profile.preset}, ${profile.model}).\nFiles: ${paths.dir}\n`,
+        })),
+      );
+    },
+  },
+  list: {
+    flags: {},
+    help: "list",
+    run: (parsed, _io, exec) => {
+      exactly(parsed, 0, "list");
+      return exec(Friends.listFriends).pipe(
+        Effect.map((entries) => ({ data: entries, text: formatFriends(entries) })),
+      );
+    },
+  },
+  show: {
+    flags: {},
+    help: "show",
+    run: (parsed, _io, exec) => {
+      const [friend] = exactly(parsed, 1, "show <name>");
+      return exec(Friends.showFriend(friend as string)).pipe(
+        Effect.map(({ profile, paths, sessions }) => {
+          const { role, memory, ...config } = profile;
+          const entries = memory.split("\n").filter((line) => line.startsWith("- ")).length;
+          return {
+            data: { friend: config, role, memoryEntries: entries, paths, sessions },
+            text: [
+              `${config.name}`,
+              `  Preset:      ${config.preset}`,
+              `  Model:       ${config.model} (new sessions)`,
+              `  Description: ${config.description || "-"}`,
+              `  Created:     ${config.createdAt}`,
+              `  Files:       ${paths.dir}`,
+              `  Memory:      ${entries} entr${entries === 1 ? "y" : "ies"}`,
+              `  Sessions:    ${sessions === null ? "unknown (task database unavailable)" : sessions.length}`,
+              "",
+              role.trimEnd(),
+              "",
+            ].join("\n"),
+          };
+        }),
+      );
+    },
+  },
+  edit: {
+    flags: { values: ["file", "role", "role-file"] },
+    help: "edit",
+    run: (parsed, io, exec) => {
+      const [friend] = exactly(parsed, 1, "edit <name> [--file role|memory|config]");
+      const roleFile = parsed.values.get("role-file");
+      const inline = parsed.values.get("role");
+      if (roleFile !== undefined && inline !== undefined) {
+        throw new UsageError("use either --role or --role-file, not both");
+      }
+      if (roleFile !== undefined || inline !== undefined) {
+        if (parsed.values.has("file")) throw new UsageError("--file opens an editor; drop --role");
+        const role = roleFile !== undefined ? readRoleFile(io, roleFile) : (inline as string);
+        return exec(Friends.replaceRole(friend as string, role)).pipe(
+          Effect.map((paths) => ({
+            data: { friend, role: paths.role },
+            text: `Updated the role of ${friend}. It applies to new sessions.\n`,
+          })),
+        );
+      }
+      const which = parsed.values.get("file") ?? "role";
+      if (which !== "role" && which !== "memory" && which !== "config") {
+        throw new UsageError("--file must be role, memory or config");
+      }
+      const editor = io.env["VISUAL"] || io.env["EDITOR"];
+      return exec(Friends.editablePaths(friend as string)).pipe(
+        Effect.flatMap(({ paths }) => {
+          const path =
+            which === "role" ? paths.role : which === "memory" ? paths.memory : paths.config;
+          if (!editor || io.openEditor === undefined) {
+            return Effect.fail(
+              new FriendsError({
+                code: "usage",
+                message: `no editor: set $EDITOR, or pass --role/--role-file. File: ${path}`,
+              }),
+            );
+          }
+          const open = io.openEditor;
+          return Effect.tryPromise({
+            try: () => open(editor, path),
+            catch: (error) =>
+              new FriendsError({
+                code: "failed",
+                message: `cannot run ${editor}: ${String(error)}`,
+              }),
+          }).pipe(
+            Effect.flatMap((status) =>
+              status === 0
+                ? exec(Friends.showFriend(friend as string)).pipe(
+                    Effect.map(() => ({ data: { friend, path }, text: `Saved ${path}.\n` })),
+                  )
+                : Effect.fail(
+                    new FriendsError({
+                      code: "failed",
+                      message: `${editor} exited with ${status}`,
+                    }),
+                  ),
+            ),
+          );
+        }),
+      );
+    },
+  },
+  set: {
+    flags: {},
+    help: "set",
+    run: (parsed, _io, exec) => {
+      const [friend, key, value] = exactly(parsed, 3, "set <name> <key> <value>");
+      return exec(Friends.setFriend(friend as string, key as string, value as string)).pipe(
+        Effect.map((change) => ({
+          data: { friend, ...change },
+          text: `${friend}: ${change.key} = ${change.value}${
+            change.key === "model" ? " (new sessions only; existing sessions keep their model)" : ""
+          }\n`,
+        })),
+      );
+    },
+  },
+  remember: {
+    flags: {},
+    help: "remember",
+    run: (parsed, _io, exec) => {
+      const [friend, ...words] = parsed.positionals;
+      if (friend === undefined || words.length === 0) {
+        throw new UsageError(`usage: ${NAME} remember <name> <text>`);
+      }
+      return exec(Friends.remember(friend, words.join(" "))).pipe(
+        Effect.map((result) => ({
+          data: result,
+          text: `${friend} will remember: ${result.entry}\n`,
+        })),
+      );
+    },
+  },
+  memory: {
+    flags: {},
+    help: "memory",
+    run: (parsed, _io, exec) => {
+      const [friend] = exactly(parsed, 1, "memory <name>");
+      return exec(Friends.readMemory(friend as string)).pipe(
+        Effect.map((result) => ({
+          data: result,
+          text:
+            result.entries.length === 0
+              ? `${friend} has no memory entries.\n`
+              : `${result.entries.map((e) => `- ${e}`).join("\n")}\n`,
+        })),
+      );
+    },
+  },
+  group: {
+    flags: { values: ["lead", "members"] },
+    help: "group",
+    run: (parsed, _io, exec) => {
+      const [sub, groupName, ...extra] = parsed.positionals;
+      if (sub === "list" && groupName === undefined) {
+        return exec(Friends.listGroups).pipe(
+          Effect.map((entries) => ({ data: entries, text: formatGroups(entries) })),
+        );
+      }
+      if (sub === "show" && groupName !== undefined && extra.length === 0) {
+        return exec(Friends.showGroup(groupName)).pipe(
+          Effect.map(({ group, path }) => ({
+            data: { group, path },
+            text: `@${group.name}\n  Lead:    ${group.lead}\n  Members: ${group.members.join(", ")}\n  File:    ${path}\n`,
+          })),
+        );
+      }
+      if (sub === "create" && groupName !== undefined && extra.length === 0) {
+        const lead = parsed.values.get("lead");
+        const members = parsed.values.get("members");
+        if (lead === undefined || members === undefined) {
+          throw new UsageError("group create needs --lead <friend> and --members <a,b,...>");
+        }
+        return exec(
+          Friends.createGroup({
+            name: groupName,
+            lead,
+            members: members
+              .split(",")
+              .map((m) => m.trim())
+              .filter((m) => m !== ""),
+          }),
+        ).pipe(
+          Effect.map(({ group, path }) => ({
+            data: { group, path },
+            text: `Created @${group.name}: lead ${group.lead}, members ${group.members.join(", ")}.\nFile: ${path}\n`,
+          })),
+        );
+      }
+      throw new UsageError(`usage: ${NAME} group create|list|show ...`);
+    },
+  },
+  ask: {
+    flags: { values: ["request-id", "timeout"], booleans: ["no-wait"] },
+    help: "ask",
+    run: (parsed, _io, exec) => {
+      const [target, ...words] = parsed.positionals;
+      if (target === undefined || words.length === 0) {
+        throw new UsageError(`usage: ${NAME} ask <friend|@group> <prompt>`);
+      }
+      return exec(
+        Friends.ask({
+          target,
+          prompt: words.join(" "),
+          requestId: parsed.values.get("request-id"),
+          ...waitOptions(parsed),
+        }),
+      ).pipe(Effect.map(turnOutput));
+    },
+  },
+  tasks: {
+    flags: {},
+    help: "tasks",
+    run: (parsed, _io, exec) => {
+      exactly(parsed, 0, "tasks");
+      return exec(Friends.listTasks).pipe(
+        Effect.map((entries) => ({ data: entries, text: formatTasks(entries) })),
+      );
+    },
+  },
+  task: {
+    flags: {},
+    help: "task",
+    run: (parsed, _io, exec) => {
+      const [id] = exactly(parsed, 1, "task <id>");
+      return exec(Friends.taskDetail(positiveId(id, "<id>"))).pipe(
+        Effect.map((detail) => ({ data: detail, text: formatTaskDetail(detail) })),
+      );
+    },
+  },
+  sessions: {
+    flags: {},
+    help: "sessions",
+    run: (parsed, _io, exec) => {
+      exactly(parsed, 0, "sessions");
+      return exec(Friends.listSessions).pipe(
+        Effect.map((sessions) => ({ data: sessions, text: formatSessions(sessions) })),
+      );
+    },
+  },
+  resume: {
+    flags: { values: ["request-id", "timeout"], booleans: ["no-wait"] },
+    help: "resume",
+    run: (parsed, _io, exec) => {
+      const [id, ...words] = parsed.positionals;
+      return exec(
+        Friends.resume({
+          taskId: positiveId(id, "<id>"),
+          prompt: words.length === 0 ? undefined : words.join(" "),
+          requestId: parsed.values.get("request-id"),
+          ...waitOptions(parsed),
+        }),
+      ).pipe(Effect.map(turnOutput));
+    },
+  },
+  link: {
+    flags: { values: ["agent"] },
+    help: "link",
+    run: (parsed, _io, exec) => {
+      const [target] = exactly(parsed, 1, "link <friend|task-id> --agent <id>");
+      const agent = parsed.values.get("agent");
+      if (agent === undefined) throw new UsageError("--agent <id> is required");
+      if ((target as string).startsWith("@")) {
+        throw new UsageError("link a session to one friend, not a group");
+      }
+      if (/^[0-9]+$/.test(target as string)) {
+        return exec(Friends.link(positiveId(target, "<task-id>"), agent)).pipe(
+          Effect.map(({ task, session }) => ({
+            data: { task, session },
+            text: `Task #${task.id} is linked to session ${session.agentId} on ${session.host} (${task.status}).\nRun '${NAME} resume ${task.id}' to wait for it or follow up.\n`,
+          })),
+        );
+      }
+      return exec(Friends.attach(target as string, agent)).pipe(
+        Effect.map(({ task, session, delivery }) => ({
+          data: { task, session, delivery },
+          text:
+            delivery === "already-sent"
+              ? `Session ${agent} is already tracked as task #${task.id}.\n`
+              : `Task #${task.id} now tracks session ${agent} for ${task.friend} (${session?.model ?? "unknown model"}, host ${task.host}). Nothing was sent.\nRun '${NAME} resume ${task.id}' to wait for its reply, or '${NAME} resume ${task.id} "<prompt>"' to follow up.\n`,
+        })),
+      );
+    },
+  },
+};
+
+const readRoleFile = (io: CliIo, path: string): string => {
+  try {
+    return readFileSync(resolve(io.cwd, path), "utf8");
+  } catch (error) {
+    throw new UsageError(`cannot read --role-file ${path}: ${(error as Error).message}`);
+  }
+};
+
+/** Parses arguments and returns output without writing to the process, so tests can call it. */
+export const run = async (
+  argv: ReadonlyArray<string>,
+  io: CliIo = { env: {}, cwd: "." },
+): Promise<CliResult> => {
   const [first, ...rest] = argv;
   if (first === undefined || first === "-h" || first === "--help") {
     return rest.length === 0
@@ -45,13 +546,63 @@ export const run = (argv: ReadonlyArray<string>): CliResult => {
       ? { exitCode: 0, stdout: `${version}\n`, stderr: "" }
       : usageError(`unexpected argument: ${rest[0]}`);
   }
-  return usageError(
-    first.startsWith("-") ? `unknown option: ${first}` : `unknown command: ${first}`,
-  );
+  if (first === "help") {
+    if (rest.length === 0) return { exitCode: 0, stdout: helpText(), stderr: "" };
+    const text = rest.length === 1 ? helpFor(rest[0] as string) : undefined;
+    return text === undefined
+      ? usageError(`no help for: ${rest.join(" ")}`)
+      : { exitCode: 0, stdout: text, stderr: "" };
+  }
+  const command = commandTable[first];
+  if (command === undefined) {
+    return usageError(
+      first.startsWith("-") ? `unknown option: ${first}` : `unknown command: ${first}`,
+    );
+  }
+  let parsed: Parsed;
+  try {
+    parsed = parseArgs(rest, command.flags);
+  } catch (error) {
+    if (error instanceof UsageError) return usageError(error.message, rest.includes("--json"));
+    throw error;
+  }
+  const json = parsed.booleans.has("json");
+  if (parsed.booleans.has("help")) {
+    return { exitCode: 0, stdout: helpFor(command.help) ?? helpText(), stderr: "" };
+  }
+  let context: Context;
+  try {
+    context = makeContext(parsed, io);
+  } catch (error) {
+    if (error instanceof UsageError) return usageError(error.message, json);
+    throw error;
+  }
+  try {
+    const exec = <A>(program: Effect.Effect<A, FriendsError, Services>) =>
+      Effect.provide(program, context.layer);
+    const program = Effect.suspend(() => {
+      try {
+        return command.run(parsed, io, exec);
+      } catch (error) {
+        if (error instanceof UsageError) {
+          return Effect.fail(new FriendsError({ code: "usage", message: error.message }));
+        }
+        throw error;
+      }
+    });
+    const result = await Effect.runPromise(Effect.result(program));
+    if (result._tag === "Failure") {
+      return result.failure.code === "usage"
+        ? usageError(result.failure.message, json)
+        : failure(result.failure, json);
+    }
+    const output = result.success;
+    return {
+      exitCode: output.exitCode ?? 0,
+      stdout: json ? toJson(output.data) : output.text,
+      stderr: output.stderr ?? "",
+    };
+  } finally {
+    await context.close();
+  }
 };
-
-const usageError = (message: string): CliResult => ({
-  exitCode: 2,
-  stdout: "",
-  stderr: `${name}: ${message}\nRun '${name} --help' for usage.\n`,
-});

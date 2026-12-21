@@ -15,7 +15,35 @@ apps/cli ──► packages/runtimes ──┐
 | adapter | `packages/runtimes`, `packages/storage`, `packages/channels` | core              |
 | app     | `apps/*`                                                     | core and adapters |
 
-Core defines ports as Effect services. `AgentRuntime` asks a runtime for a reply. `Storage` gets, sets and removes string values by key. Errors are tagged (`RuntimeError`, `StorageError`) so callers can recover with `Effect.catchTag`. An adapter package implements a port and exports an `AdapterDescriptor`. The app chooses implementations and provides them as layers.
+Core defines ports as Effect services and implements the orchestration (`Friends.*` in `packages/core/src/service.ts`) against them:
+
+| Port             | Responsibility                                                                     | Adapter                                        |
+| ---------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------- |
+| `FriendRegistry` | Friend directories (`friend.yaml`, `ROLE.md`, `MEMORY.md`) and group files          | `makeFileRegistry` in `packages/storage`       |
+| `Ledger`         | Tasks, delivery receipts, session links and coordinator decisions                  | `makeSqliteLedger` (`bun:sqlite`)              |
+| `AgentRuntime`   | Host identity, provider catalog, start, send, await a turn, inspect a session      | `makePaseoRuntime`, `makeScriptedRuntime`      |
+| `HostEnv`        | Working directory, clock and ID generation, which core cannot read itself          | provided by the CLI                            |
+
+`makeScriptedRuntime` is a local runtime for tests. The CLI uses it only when `FRIENDS_RUNTIME=scripted` is set explicitly; otherwise it uses Paseo.
+
+Every failure is a `FriendsError` with a code (`invalid`, `not-found`, `blocked`, `conflict`, `uncertain`, `unavailable`, ...). The CLI maps each code to a documented exit status. An adapter package implements ports and exports an `AdapterDescriptor`. The app chooses implementations and provides them as layers.
+
+## Delivery
+
+A dispatch first claims `(scope, request ID)` in the ledger inside one `BEGIN IMMEDIATE` transaction. The claim creates the task and a `sending` receipt. Only the process that wins the claim contacts the runtime. A new session's agent ID is generated and stored before the request is sent, so the session can always be found by that ID later.
+
+| Outcome                                                         | Receipt     | Retry with the same request ID           |
+| --------------------------------------------------------------- | ----------- | ---------------------------------------- |
+| The runtime confirmed, or the session exists when looked up      | `delivered` | Returns the existing task; nothing sent  |
+| The runtime definitely did not act (unreachable, rejected, busy) | `failed`    | Exactly one retry re-claims it and sends |
+| Anything else (timeout, dropped connection)                      | `uncertain` | Exits 5; nothing sent                    |
+| Another attempt holds the claim                                  | `sending`   | Exits 5; nothing sent                    |
+
+`friends resume` settles an unconfirmed new session by looking it up under its stored ID, and never resends. `friends link` attaches a session by hand. Each task and session records the runtime host ID, and core checks it before awaiting, continuing, reconciling or linking. A delivered receipt is never downgraded.
+
+A conversation is a first task plus every task linked to it by parent (follow-ups and delegated tasks). Before any runtime call on existing work (`resume`, `link`, settling assignments, a repeated request ID), including the host lookup, and inside every claim that reuses a request or adds a task to a conversation, the ledger's integrity guard (`Ledger.conversation`) walks the parent links to the first task, refusing a cycle or a missing parent, and decodes every task, receipt, session link and coordinator decision in that conversation. Any failure is `blocked` (exit 4) and nothing is changed. Tasks in other conversations are not read, so unrelated work stays usable.
+
+Group requests go to the lead with its role and the member roster (names, presets, descriptions). No memory goes into this prompt, not even the lead's own: the lead's reply becomes instructions for members, so private notes could otherwise be relayed. A direct ask opens with the friend's own `MEMORY.md`, and a delegated task opens with the worker's own `MEMORY.md` plus the lead's instructions. This isolates memory files, not model output: a friend can still repeat what it was told, and no filesystem sandbox is added around agents. Core parses the last `friends-assignments` block in the lead's reply. Each valid assignment is claimed under the request ID `<member>:<hash of instructions>` in scope `delegate:<first turn of the conversation>`, so settling a turn again, or two turns of one conversation settling at the same time, never dispatches the same assignment twice; a later turn that repeats it records a rejected decision naming the earlier task. A turn's stored decisions are authoritative: settling the turn again reports the outcome already recorded. A recorded assignment never authorizes a new send on its own: a failed child is retried only while the member still passes validation. A later turn that repeats an assignment reports whether the earlier one was delivered, is still being sent, or is unconfirmed. An unreadable worker file blocks the turn instead of becoming a rejected decision. Delegated replies are never parsed for assignments, and groups cannot contain groups.
 
 Core is runtime-neutral: no `node:` or `bun:` imports, no platform globals such as `process` or `Bun`, and no platform packages. Bun-specific code, including `bun:sqlite` storage, belongs in an adapter. The `friends` CLI runs on Bun.
 
