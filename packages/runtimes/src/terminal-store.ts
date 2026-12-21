@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, unlinkSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { problem, type TerminalHost } from "./terminal-host.ts";
 
@@ -73,16 +73,35 @@ export function openTerminalStore(
   scope: string,
   create: boolean,
 ) {
-  if (create) {
+  if (create && !existsSync(path)) {
+    // Publish a complete database with no overwrite. Never treat a truncated
+    // file as a fresh install, including on simultaneous first launches.
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    const temp = path + "." + crypto.randomUUID() + ".tmp";
+    writeFileSync(temp, "", { mode: 0o600, flag: "wx" });
     try {
-      writeFileSync(path, "", { mode: 0o600, flag: "wx" });
-    } catch (e) {
-      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      const db = new Database(temp, { readwrite: true, strict: true });
+      try {
+        db.exec(
+          "CREATE TABLE metadata(id TEXT PRIMARY KEY,kind TEXT NOT NULL) STRICT;" +
+            "CREATE TABLE turns(seq INTEGER PRIMARY KEY,ticket TEXT UNIQUE NOT NULL,message TEXT UNIQUE NOT NULL,agent TEXT NOT NULL,host TEXT NOT NULL,model TEXT NOT NULL,cwd TEXT NOT NULL,title TEXT NOT NULL,prompt TEXT NOT NULL,session TEXT,state TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,result TEXT, integrity TEXT NOT NULL) STRICT;" +
+            "CREATE INDEX history ON turns(host,agent,seq);PRAGMA user_version=1;",
+        );
+        db.run("INSERT INTO metadata VALUES(?,?)", [crypto.randomUUID(), kind]);
+      } finally {
+        db.close();
+      }
+      try {
+        linkSync(temp, path);
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+      }
+    } finally {
+      unlinkSync(temp);
     }
   }
   const st = lstatSync(path);
-  if (!st.isFile() || (st.mode & 0o077) !== 0) throw invalidStore();
+  if (!st.isFile() || !st.size || (st.mode & 0o077) !== 0) throw invalidStore();
   const db = new Database(path, { readwrite: true, strict: true });
   try {
     db.run("PRAGMA busy_timeout=5000");
@@ -91,14 +110,7 @@ export function openTerminalStore(
         const version = db
           .query<{ user_version: number }, []>("PRAGMA user_version")
           .get()?.user_version;
-        if (create && version === 0 && !db.query("SELECT 1 FROM sqlite_master").get()) {
-          db.exec(
-            "CREATE TABLE metadata(id TEXT PRIMARY KEY,kind TEXT NOT NULL) STRICT;" +
-              "CREATE TABLE turns(seq INTEGER PRIMARY KEY,ticket TEXT UNIQUE NOT NULL,message TEXT UNIQUE NOT NULL,agent TEXT NOT NULL,host TEXT NOT NULL,model TEXT NOT NULL,cwd TEXT NOT NULL,title TEXT NOT NULL,prompt TEXT NOT NULL,session TEXT,state TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,result TEXT, integrity TEXT NOT NULL) STRICT;" +
-              "CREATE INDEX history ON turns(host,agent,seq);PRAGMA user_version=1;",
-          );
-          db.run("INSERT INTO metadata VALUES(?,?)", [crypto.randomUUID(), kind]);
-        } else if (version !== 1) throw invalidStore();
+        if (version !== 1) throw invalidStore();
         const info = db.query<{ id: string; kind: string }, []>("SELECT * FROM metadata").all();
         if (info.length !== 1 || info[0]?.kind !== kind || !uuid.test(info[0].id))
           throw invalidStore();

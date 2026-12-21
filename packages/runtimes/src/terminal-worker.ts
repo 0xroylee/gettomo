@@ -1,6 +1,13 @@
+import { hostname } from "node:os";
+import { isTerminalHost } from "./terminal-host.ts";
 import { isAbsolute } from "node:path";
 import { checksum, openTerminalStore, uuid, handoffMs, type Turn } from "./terminal-store.ts";
 
+export const profileScope = (settings: string) =>
+  new Bun.CryptoHasher("sha256")
+    .update(JSON.stringify([hostname(), settings]))
+    .digest("hex")
+    .slice(0, 24);
 export const fingerprint = (turn: Turn, bin: string) =>
   new Bun.CryptoHasher("sha256")
     .update(
@@ -19,11 +26,17 @@ export const fingerprint = (turn: Turn, bin: string) =>
     .digest("hex");
 
 function parseCodex(stdout: string) {
+  let started = false;
   let session: string | undefined,
     text: string | undefined,
     done = false;
   for (const line of stdout.trim().split("\n")) {
     const event = JSON.parse(line);
+    if (done) throw new Error();
+    if (event.type === "turn.started") {
+      if (started || !session) throw new Error();
+      started = true;
+    }
     if (event.type === "thread.started") {
       if (session) throw new Error();
       session = event.thread_id;
@@ -33,15 +46,17 @@ function parseCodex(stdout: string) {
       event.type === "item.completed" &&
       event.item?.type === "agent_message" &&
       (!event.item.phase || event.item.phase === "final_answer")
-    )
+    ) {
+      if (!started || text !== undefined) throw new Error();
       text = event.item.text;
+    }
     if (event.type === "turn.completed") done = true;
   }
-  if (!done) throw new Error();
+  if (!done || !started) throw new Error();
   return { session, text };
 }
 
-async function execute(turn: Turn, bin: string) {
+async function execute(turn: Turn, bin: string, env: NodeJS.ProcessEnv) {
   const [provider, model] = turn.model.split("/");
   if (!model || (provider !== "codex" && provider !== "claude")) throw new Error();
   const args =
@@ -75,6 +90,7 @@ async function execute(turn: Turn, bin: string) {
   // Only the provider receives the prompt, via stdin. Neither raw errors nor
   // terminal output are a source of task results.
   const child = Bun.spawn([bin, ...args], {
+    env,
     cwd: turn.cwd,
     stdin: new Blob([turn.prompt]),
     stdout: "pipe",
@@ -92,7 +108,7 @@ async function execute(turn: Turn, bin: string) {
     (provider === "claude" && answer.session !== (turn.session ?? turn.agent))
   )
     throw new Error();
-  return answer;
+  return { session: answer.session, text: answer.text };
 }
 
 function parseClaude(out: string): { session: string; text: string } {
@@ -103,12 +119,12 @@ function parseClaude(out: string): { session: string; text: string } {
 }
 
 export async function runTerminalWorker(args: string[]) {
-  const [kind, path, scope, ticket, bin, digest] = args;
+  const [kind, path, settings, ticket, bin, digest] = args;
   if (
     args.length !== 6 ||
-    !scope ||
-    !/^[a-f0-9]{24}$/.test(scope) ||
-    (kind !== "orca" && kind !== "herdr" && kind !== "rex") ||
+    !settings ||
+    !kind ||
+    !isTerminalHost(kind) ||
     !path ||
     !isAbsolute(path) ||
     !ticket ||
@@ -117,7 +133,23 @@ export async function runTerminalWorker(args: string[]) {
     !isAbsolute(bin)
   )
     return 2;
-  const store = openTerminalStore(path, kind, scope, false);
+  // Terminal managers may restore a different login environment. Pin the
+  // initiating profile paths without copying credentials into launch commands.
+  const profile = JSON.parse(Buffer.from(settings, "base64url").toString());
+  const env = { ...process.env };
+  for (const [key, value] of [
+    ["HOME", profile.home],
+    ["CODEX_HOME", profile.codex],
+    ["CLAUDE_CONFIG_DIR", profile.claude],
+  ] as const) {
+    if (value === undefined && key !== "HOME") {
+      delete env[key];
+      continue;
+    }
+    if (typeof value !== "string" || !isAbsolute(value)) return 2;
+    env[key] = value;
+  }
+  const store = openTerminalStore(path, kind, profileScope(settings), false);
   const { db } = store;
   try {
     const turn = db
@@ -141,12 +173,19 @@ export async function runTerminalWorker(args: string[]) {
       .immediate();
     if (!turn) return 1;
     console.log("Friends · " + turn.title + " · " + turn.model);
-    const answer = await execute(turn, bin).catch(() => null);
+    let answer = await execute(turn, bin, env).catch(() => null);
     store.verify();
     db.transaction(() => {
       const current = store.ticket(ticket);
       if (!current || current.state !== "running" || fingerprint(current, bin) !== digest)
         throw new Error();
+      if (
+        answer &&
+        db
+          .query("SELECT 1 FROM turns WHERE session=? AND agent<>? LIMIT 1")
+          .get(answer.session, current.agent)
+      )
+        answer = null;
       const next: Turn = {
         ...current,
         state: answer ? "completed" : "failed",

@@ -2,7 +2,10 @@ import { existsSync, readlinkSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { FriendsError, type ProviderInfo } from "@uragentfriends/core";
 
-export type TerminalHost = "orca" | "herdr" | "rex";
+export const terminalHosts = ["orca", "herdr", "rex"] as const;
+export type TerminalHost = (typeof terminalHosts)[number];
+export const isTerminalHost = (kind: string): kind is TerminalHost =>
+  terminalHosts.some((name) => name === kind);
 export type Environment = Readonly<Record<string, string | undefined>>;
 export const problem = (code: FriendsError["code"], message: string) =>
   new FriendsError({ code, message });
@@ -32,7 +35,7 @@ const validModel = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 export function provider(model: string, env: Environment) {
   const [kind, id, ...extra] = model.split("/");
   if ((kind !== "codex" && kind !== "claude") || !id || !validModel.test(id) || extra.length)
-    throw problem("invalid", "Use a codex or claude model for terminal hosts.");
+    throw problem("rejected", "Use a codex or claude model for terminal hosts.");
   const bin = executable(kind, env);
   if (!bin) throw problem("unavailable", "Install the " + kind + " CLI on this host.");
   return bin;
@@ -101,7 +104,7 @@ export async function launch(
       [...value].some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127),
     )
   )
-    throw problem("invalid", "Terminal paths must not contain control characters.");
+    throw problem("rejected", "Terminal paths must not contain control characters.");
   const line = worker.map(quote).join(" ");
   if (host === "rex")
     return command([bin, "new", label, "--cwd", cwd, "--json", "--shell=none", "--", ...worker]);

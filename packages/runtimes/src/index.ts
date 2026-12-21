@@ -1,5 +1,6 @@
 import { type AdapterDescriptor, defineAdapterPackage } from "@uragentfriends/core";
 
+export { isTerminalHost } from "./terminal-host.ts";
 export { makeTerminalRuntime } from "./terminal-runtime.ts";
 export { runTerminalWorker } from "./terminal-worker.ts";
 export { DEFAULT_PASEO_URL, makePaseoRuntime, type PaseoRuntimeOptions } from "./paseo-runtime.ts";

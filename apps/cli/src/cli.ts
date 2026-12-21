@@ -28,6 +28,7 @@ import {
   DEFAULT_PASEO_URL,
   makePaseoRuntime,
   makeTerminalRuntime,
+  isTerminalHost,
   makeScriptedRuntime,
   descriptor as runtimes,
 } from "@uragentfriends/runtimes";
@@ -104,7 +105,7 @@ const makeContext = (parsed: Parsed, io: CliIo): Context => {
     const scenario = io.env["FRIENDS_SCRIPTED_SCENARIO"];
     if (!scenario) throw new UsageError("FRIENDS_RUNTIME=scripted needs FRIENDS_SCRIPTED_SCENARIO");
     runtime = makeScriptedRuntime(resolve(io.cwd, scenario));
-  } else if (runtimeKind === "orca" || runtimeKind === "herdr" || runtimeKind === "rex") {
+  } else if (isTerminalHost(runtimeKind)) {
     if (!io.entry) throw new UsageError("Terminal hosts require the Friends executable.");
     if (parsed.values.has("paseo-url")) throw new UsageError("--paseo-url only applies to Paseo.");
     runtime = makeTerminalRuntime({ kind: runtimeKind, home, entry: io.entry, env: io.env });

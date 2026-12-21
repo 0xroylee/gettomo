@@ -51,8 +51,9 @@ function setup(runtime: string) {
   if(host==="orca" && (!flag("--worktree").startsWith("path:")||flag("--environment")!=="local"))process.exit(9);
   if(host==="rex" && !args.includes("--shell=none"))process.exit(7);
   if(process.env.REJECT)process.exit(1);
+  if(process.env.WRONG_PROFILE){process.env.HOME="/wrong";process.env.CODEX_HOME="/wrong/.codex"}
   const launch=host==="rex"?args.slice(args.indexOf("--")+1):["/bin/sh","-c",host==="orca"?flag("--command"):args.at(-1)];
-  Bun.spawn(launch,{stdout:"ignore",stderr:"ignore",stdin:"ignore"}).unref();
+  Bun.spawn(launch,{env:{...process.env},stdout:"ignore",stderr:"ignore",stdin:"ignore"}).unref();
   if(process.env.REPEAT)Bun.spawn(launch,{stdout:"ignore",stderr:"ignore",stdin:"ignore"}).unref();
   console.log(JSON.stringify({ok:true,result:{terminal:{handle:"term_example"}},session_id:"session:test"}));
   if(process.env.LOST)process.exit(1);
@@ -66,13 +67,14 @@ function setup(runtime: string) {
   if(args[0]==="debug"){console.log(JSON.stringify({models:[{slug:"test-model",visibility:"list",display_name:"Test"}]}));process.exit(0)}
   const prompt=await Bun.stdin.text();
   const resume=args.includes("resume")?flag("resume"):args.includes("--resume")?flag("--resume"):null;
-  const sid=resume??(args.includes("--session-id")?flag("--session-id"):crypto.randomUUID());
-  appendFileSync(process.env.TURNS,JSON.stringify({prompt,resume,sid})+"\\n");
+  const sid=process.env.FIXED_ID??resume??(args.includes("--session-id")?flag("--session-id"):crypto.randomUUID());
+  appendFileSync(process.env.TURNS,JSON.stringify({prompt,resume,sid,home:process.env.HOME,profile:process.env.CODEX_HOME})+"\\n");
   if(prompt.includes("HOLD"))await Bun.sleep(1600);
   const text=prompt.includes("## Group @engineering")?"Plan\\n"+String.fromCharCode(96).repeat(3)+"friends-assignments\\n"+JSON.stringify({assignments:[{member:"max",instructions:"inspect login"}]})+"\\n"+String.fromCharCode(96).repeat(3):"verified result";
   const id=prompt.includes("DRIFT")?crypto.randomUUID():sid;
   if(${JSON.stringify(provider)}==="claude")console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,session_id:id,result:text}));
   else for(const event of [{type:"thread.started",thread_id:id},{type:"turn.started"},{type:"item.completed",item:{type:"agent_message",text}},{type:"turn.completed"}])console.log(JSON.stringify(event));
+  if(process.env.EXTRA_TURN){console.log(JSON.stringify({type:"turn.started"}));console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:"unconfirmed"}}))}
  `,
     );
   const run = (args: string[], extra: Record<string, string> = {}) =>
@@ -184,3 +186,59 @@ test("detached coordinator keeps an explicit runtime override without sending pr
     s.run(["daemon", "stop"]);
   }
 }, 25000);
+
+const ready = () => {
+  const s = setup("rex");
+  s.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"]);
+  return s;
+};
+test("restore of a stale terminal database cannot redirect a later follow-up", () => {
+  const s = ready();
+  s.ok(["ask", "max", "start"]);
+  s.ok(["resume", "1", "second"]);
+  const db = new Database(join(s.home, "rex.db"));
+  db.run("DELETE FROM turns WHERE seq=2");
+  db.close();
+  expect(s.run(["resume", "2", "never send"]).exitCode).toBe(4);
+  expect(s.ok(["tasks"])).toHaveLength(2);
+  expect(s.calls()).toHaveLength(2);
+});
+test("worker pins the caller's provider profile across terminal startup", () => {
+  const s = ready();
+  const profile = join(s.dir, "my config");
+  s.ok(["ask", "max", "start"], { WRONG_PROFILE: "1", CODEX_HOME: profile });
+  expect(s.calls()[0]).toMatchObject({ home: s.dir, profile });
+});
+test("a second agent cannot claim the same provider session", () => {
+  const s = ready();
+  const extra = { FIXED_ID: crypto.randomUUID() };
+  s.ok(["ask", "max", "one"], extra);
+  expect(s.run(["ask", "max", "two"], extra).exitCode).not.toBe(0);
+  expect(s.ok(["task", "2"]).task.status).toBe("failed");
+  expect(s.run(["resume", "2", "no"]).exitCode).not.toBe(0);
+  expect(s.calls()).toHaveLength(2);
+});
+test("an existing truncated store stays empty and blocked", () => {
+  const s = ready();
+  const file = join(s.home, "rex.db");
+  writeFileSync(file, "");
+  expect(s.run(["models"]).exitCode).toBe(4);
+  expect(readFileSync(file)).toHaveLength(0);
+});
+test("a partial second provider turn cannot replace a completed answer", () => {
+  const s = ready();
+  expect(s.run(["ask", "max", "first"], { EXTRA_TURN: "yes" }).exitCode).not.toBe(0);
+  expect(s.ok(["task", "1"]).task.result).toBeNull();
+});
+test("a rejected model before launch allows a corrected explicit retry", () => {
+  const s = ready();
+  const file = join(s.home, "friends/max/friend.yaml");
+  const profile = readFileSync(file, "utf8");
+  writeFileSync(file, profile.replace("codex/test-model", "other/test-model"));
+  const ask = ["ask", "max", "one", "--request-id", "fix"];
+  expect(s.run(ask).exitCode).not.toBe(0);
+  expect(s.ok(["task", "1"]).receipt.status).toBe("failed");
+  writeFileSync(file, profile);
+  expect(s.ok(ask).task.id).toBe(1);
+  expect(s.calls()).toHaveLength(1);
+});

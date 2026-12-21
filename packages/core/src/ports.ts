@@ -146,6 +146,8 @@ export interface StartSession {
 }
 
 export interface SendMessage {
+  /** When present, recheck the ledger's last delivery while claiming the turn. */
+  readonly lastMessageId?: string | undefined;
   /** When routing automatically, refuse to continue a session whose latest turn changed. */
   readonly expected?:
     | { readonly messageId: string; readonly cwd: string; readonly model: string }
@@ -210,7 +212,10 @@ export class AgentRuntime extends Context.Service<
     ) => Effect.Effect<boolean, FriendsError>;
     readonly providers: () => Effect.Effect<ReadonlyArray<ProviderInfo>, FriendsError>;
     /** Check adapter-owned session state before adding a new delivery receipt. */
-    readonly validateSession?: (agentId: string) => Effect.Effect<void, FriendsError>;
+    readonly validateSession?: (
+      agentId: string,
+      lastMessageId: string,
+    ) => Effect.Effect<void, FriendsError>;
     readonly start: (request: StartSession) => Effect.Effect<void, FriendsError>;
     readonly send: (request: SendMessage) => Effect.Effect<void, FriendsError>;
     readonly awaitTurn: (

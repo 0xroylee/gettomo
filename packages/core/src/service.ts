@@ -409,12 +409,39 @@ const dispatch = (
       input.session.mode === "existing"
         ? yield* requireHost(input.session.host, `session ${input.session.agentId}`)
         : yield* runtime.host();
+    let lastMessageId: string | undefined;
     if (
       input.session.mode === "existing" &&
       runtime.validateSession &&
       (!prior || prior.status === "failed")
     ) {
-      yield* runtime.validateSession(input.session.agentId);
+      // An explicit follow-up may start from an older task. Compare the session
+      // head against its latest delivered turn, not against the selected task.
+      for (const row of (yield* ledger.listTasks()).toReversed()) {
+        if (
+          row._tag !== "Task" ||
+          row.task.agentId !== input.session.agentId ||
+          row.task.host !== runtimeHost ||
+          row.task.kind === "attached"
+        )
+          continue;
+        const previous = yield* ledger.receipt(row.task.requestScope, row.task.requestId);
+        if (
+          !previous ||
+          previous.taskId !== row.task.id ||
+          previous.agentId !== row.task.agentId ||
+          !previous.messageId
+        )
+          return yield* failWith("blocked", "Missing or inconsistent session receipt.");
+        if (previous.status === "failed") continue;
+        if (previous.status !== "delivered")
+          return yield* failWith("conflict", unsettledMessage(row.task));
+        lastMessageId = previous.messageId;
+        break;
+      }
+      if (!lastMessageId)
+        return yield* failWith("blocked", "No verified delivery for this session.");
+      yield* runtime.validateSession(input.session.agentId, lastMessageId);
     }
     const claim = yield* ledger.claim({
       scope: input.scope,
@@ -456,6 +483,7 @@ const dispatch = (
             labels: { "agent-friends.friend": input.friend.name },
           })
         : runtime.send({
+            lastMessageId,
             agentId: task.agentId,
             prompt: input.wire,
             messageId: receipt.messageId,

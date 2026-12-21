@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { hostname } from "node:os";
+
 import { join } from "node:path";
 import {
   type AgentRuntime,
@@ -26,7 +26,7 @@ import {
   type TerminalStore,
   type Turn,
 } from "./terminal-store.ts";
-import { fingerprint } from "./terminal-worker.ts";
+import { fingerprint, profileScope } from "./terminal-worker.ts";
 
 interface Options {
   kind: TerminalHost;
@@ -51,18 +51,15 @@ export function makeTerminalRuntime({
       : kind === "orca"
         ? env["ORCA_USER_DATA_PATH"]
         : env["REX_SERVER"];
-  const scope = new Bun.CryptoHasher("sha256")
-    .update(
-      JSON.stringify([
-        hostname(),
-        env["HOME"],
-        profile,
-        env["CODEX_HOME"],
-        env["CLAUDE_CONFIG_DIR"],
-      ]),
-    )
-    .digest("hex")
-    .slice(0, 24);
+  const settings = Buffer.from(
+    JSON.stringify({
+      home: env["HOME"],
+      codex: env["CODEX_HOME"],
+      claude: env["CLAUDE_CONFIG_DIR"],
+      profile: new Bun.CryptoHasher("sha256").update(profile ?? "").digest("hex"),
+    }),
+  ).toString("base64url");
+  const scope = profileScope(settings);
   let store: TerminalStore | null = null;
   const use = <A>(f: (s: TerminalStore) => A | Promise<A>) =>
     Effect.tryPromise({
@@ -85,6 +82,8 @@ export function makeTerminalRuntime({
         if (first && prior) throw problem("conflict", "Session already exists.");
         if (!first) {
           if (!prior) throw problem("rejected", "Unknown Friends terminal session.");
+          if (input.lastMessageId !== prior.message)
+            throw problem("conflict", "The recorded session advanced before dispatch.");
           if (prior.state !== "completed" || !prior.session)
             throw problem("conflict", "This terminal session is busy or has no verified result.");
           const check = input.expected;
@@ -143,7 +142,7 @@ export function makeTerminalRuntime({
       "__terminal-worker",
       kind,
       path,
-      scope,
+      settings,
       turn.ticket,
       bin,
       fingerprint(turn, bin),
@@ -210,9 +209,9 @@ export function makeTerminalRuntime({
             };
           }),
       ),
-    validateSession: (agent) =>
+    validateSession: (agent, message) =>
       use((s) => {
-        if (!s.latest(agent)) throw invalidStore();
+        if (s.latest(agent)?.message !== message) throw invalidStore();
       }),
     start: (input) => use((s) => dispatch(s, input)),
     send: (input) => use((s) => dispatch(s, input)),

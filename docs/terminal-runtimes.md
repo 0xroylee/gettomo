@@ -23,7 +23,7 @@ friends sessions --live
 friends resume 1 "Which test covers that?"
 ```
 
-Use the task number from your own output. Groups, suggestions, request IDs and the CLI's existing `--no-wait` flow work the same way. Keep the runtime and profile settings when collecting a reply or continuing a conversation. `friends sessions` lists saved links across hosts. `friends sessions --live` lists only this runtime's managed sessions in the current project.
+Use the task number from your own output. Groups, suggestions, request IDs and the CLI's existing `--no-wait` flow work the same way. Keep the runtime, named session or app profile, and provider home settings when collecting a reply or continuing a conversation. The worker pins the caller's home and provider configuration paths even if the terminal starts with a different login environment. `friends sessions` lists saved links across hosts. `friends sessions --live` lists only this runtime's managed sessions in the current project.
 
 A Friends daemon uses one runtime per Friends home. To keep the normal Paseo coordinator running, set `FRIENDS_HOME` to a separate directory before initializing profiles and starting another coordinator. A detached `friends daemon start --runtime rex` inherits that choice. An already running coordinator keeps its existing choice. A chat connection uses its coordinator's runtime.
 
