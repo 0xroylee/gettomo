@@ -91,19 +91,12 @@ async function recover(state: State, execute: Execute, host: string) {
       (record.task.status === "dispatching" || record.task.status === "uncertain")
     ) {
       const task = record.task;
-      if (task.sessionMode === "new") {
-        // Reconcile once, via core. Inspecting first would race with removal
-        // of the session between the two lookups.
-        try {
-          await execute(Friends.resume({ taskId: task.id, ...noWait }));
-        } catch (error) {
-          if (!(error instanceof FriendsError) || error.code !== "uncertain") throw error;
-          finish(state, job, "uncertain", task.id);
-          continue;
-        }
-      } else {
-        const ledger = await execute(Ledger.use(Effect.succeed));
-        await execute(ledger.updateTask(task.id, { status: "running" }, new Date().toISOString()));
+      try {
+        await execute(Friends.resume({ taskId: task.id, ...noWait }));
+      } catch (error) {
+        if (!(error instanceof FriendsError) || error.code !== "uncertain") throw error;
+        finish(state, job, "uncertain", task.id);
+        continue;
       }
     }
     const verdict =

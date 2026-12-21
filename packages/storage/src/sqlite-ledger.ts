@@ -503,7 +503,7 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
       }),
     receipt: (scope, requestId) =>
       use("read the delivery receipt", (handle) => readReceipt(handle, scope, requestId)),
-    updateTask: (id, patch: TaskPatch, now) =>
+    updateTask: (id, patch: TaskPatch, now, expected) =>
       use(`update task #${id}`, (handle) => {
         // An unreadable row is never overwritten: reading it first fails with `blocked`.
         readTask(handle, id);
@@ -524,7 +524,9 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
         }
         sets.push("updated_at = ?");
         values.push(now, id);
-        handle.query(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?`).run(...values);
+        const guard = expected ? " AND status=? AND agent_id=?" : "";
+        if (expected) values.push(expected.status, expected.agentId);
+        handle.query(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?${guard}`).run(...values);
         return readTask(handle, id);
       }),
     getTask: (id) => use(`read task #${id}`, (handle) => readTask(handle, id)),

@@ -482,6 +482,74 @@ describe("friends e2e (scripted runtime)", () => {
     },
   );
 
+  test("a resumed group collects its acknowledged child after a crash without assigning twice", () => {
+    const s = sandbox({ replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }] });
+    s.setup();
+    s.json(["ask", "@engineering", "review"]);
+    const db = new Database(join(s.home, "friends.db"));
+    db.exec(
+      "DELETE FROM sessions WHERE task_id=2; UPDATE tasks SET status='dispatching',result=NULL WHERE id=2",
+    );
+    db.close();
+    const turn = s.json(["resume", "1"]);
+    expect(turn.assignments[0].child.task.status).toBe("completed");
+    expect(s.state().messages).toHaveLength(2);
+    expect(s.json(["sessions"])).toHaveLength(2);
+  });
+
+  slackTest(
+    "Slack recovers a delivered follow-up after a crash without resending",
+    async ({ start, stop, emit, until, posts, s }) => {
+      await start();
+      emit({ channel: "D11", text: "original" });
+      await until(() => posts.some((p) => p["text"]?.includes("#1 completed")));
+      await stop();
+      // Crash between the ledger's delivered receipt and its task status write.
+      const turn = s.json([
+        "resume",
+        "1",
+        "confirmed",
+        "--no-wait",
+        "--request-id",
+        "slack:T1:UBOT:U1:D11:100.002",
+      ]);
+      const ledger = new Database(join(s.home, "friends.db"));
+      ledger.run("UPDATE tasks SET status='dispatching' WHERE id=?", [turn.task.id]);
+      ledger.close();
+      await start();
+      const reply = (ts: string, text: string) =>
+        emit({ ts, channel: "D11", thread_ts: "100.001", text });
+      reply("100.002", "confirmed");
+      await until(() =>
+        posts.some(
+          (p) => p["text"]?.includes("#2 completed") || p["text"]?.includes("#2 dispatching"),
+        ),
+      );
+      expect(s.json(["task", "2"]).task.status).toBe("completed");
+      reply("100.003", "next");
+      await until(() => posts.some((p) => p["text"]?.includes("#3 completed")));
+      expect(
+        s
+          .state()
+          .messages.slice(1)
+          .map((m) => m.prompt),
+      ).toEqual(["confirmed", "next"]);
+      await stop();
+      s.setScenario({ faults: { send: "uncertain-after" } });
+      s.json(
+        ["resume", "3", "ambiguous", "--no-wait", "--request-id", "slack:T1:UBOT:U1:D11:100.004"],
+        5,
+      );
+      s.setScenario({});
+      await start();
+      reply("100.004", "ambiguous");
+      await until(() => posts.some((p) => p["text"]?.includes("#4 uncertain")));
+      expect(s.run(["resume", "4"]).status).toBe(5);
+      expect(s.state().messages.filter((m) => m.prompt === "ambiguous")).toHaveLength(1);
+      expect(new Set(s.state().messages.map((m) => m.agent_id)).size).toBe(1);
+    },
+  );
+
   slackTest(
     "Slack keeps long DM results in the same thread with a bounded local fallback",
     async ({ start, s, posts, emit, until }) => {

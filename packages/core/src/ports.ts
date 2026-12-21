@@ -105,6 +105,8 @@ export class Ledger extends Context.Service<
       id: number,
       patch: TaskPatch,
       now: string,
+      /** Compare and update atomically. Return the current row if a concurrent caller advanced it. */
+      expected?: Pick<Task, "status" | "agentId">,
     ) => Effect.Effect<Task, FriendsError>;
     /** Fails with `not-found`, or `blocked` when the row is unreadable. */
     readonly getTask: (id: number) => Effect.Effect<Task, FriendsError>;
