@@ -1003,7 +1003,9 @@ describe("friends e2e (scripted runtime)", () => {
     expect(suggest("@engineering", "billing accounting").decision).toBe("none");
     expect(suggest("unrelated topic").decision).toBe("none");
     s.setScenario({ sessions: [{ id: first.task.agentId, status: "running" }] });
-    expect(suggest("login redirect").decision).toBe("blocked");
+    const busy = suggest("login redirect");
+    expect(busy.decision).toBe("blocked");
+    expect(busy.reason).toContain("running");
     s.setScenario({});
     s.json(["ask", "max", "login redirect failure"]);
     expect(suggest("login redirect").decision).toBe("ambiguous");
@@ -1025,7 +1027,9 @@ describe("friends e2e (scripted runtime)", () => {
     const db = new Database(join(s.home, "friends.db"));
     db.run("UPDATE sessions SET task_id=? WHERE agent_id=?", [other.task.id, task.agentId]);
     db.close();
-    expect(s.json(["suggest", "search indexing"]).decision).toBe("blocked");
+    const mismatch = s.json(["suggest", "search indexing"]);
+    expect(mismatch.decision).toBe("blocked");
+    expect(mismatch.reason).toContain("session link");
     expect(s.state().messages).toHaveLength(2);
   }, 10000);
   test("daily briefing includes open work across days and recent outcomes without private content", () => {
@@ -1115,6 +1119,50 @@ describe("friends e2e (scripted runtime)", () => {
         expect(s.run(["slack", "status"]).status).toBe(4);
         expect(s.run(["slack", "briefing", "00:00"]).status).toBe(4);
         expect(db.query("SELECT briefing FROM pairing").get()).toEqual({ briefing: "invalid" });
+      } finally {
+        db.close();
+      }
+    },
+  );
+  slackTest(
+    "owner suggestions stay read-only when disabled after ACK and restarted before drain",
+    async ({ s, start, stop, command, emit, acked, posts, until }) => {
+      s.json(["ask", "max", "checkout redirect"]);
+      await command("slack", "suggestions", "on");
+      const db = new Database(join(s.home, "slack.db"));
+      try {
+        db.run(
+          "CREATE TRIGGER hold AFTER INSERT ON messages BEGIN UPDATE messages SET due=9000000000000 WHERE id=NEW.id; END",
+        );
+        await start();
+        emit({ channel: "D11", text: "checkout redirect" });
+        await until(acked);
+        expect(db.query("SELECT state FROM messages").get()).toEqual({ state: "queued" });
+        await command("slack", "suggestions", "off");
+        await stop();
+        db.exec("DROP TRIGGER hold; UPDATE messages SET due=0");
+        await start();
+        await until(() => posts.length > 0);
+        expect(posts[0]?.["text"]).toContain("resume #1");
+        expect(s.state().messages).toHaveLength(1);
+      } finally {
+        db.close();
+      }
+    },
+  );
+  slackTest(
+    "daily briefing rejects an impossible last delivery date without overwriting it or sending",
+    async ({ s, start, posts, until, disconnected }) => {
+      await start();
+      const db = new Database(join(s.home, "slack.db"));
+      try {
+        db.run("UPDATE pairing SET lastBriefing='2000-02-31',briefing='00:00'");
+        await until(() => disconnected() || posts.length > 0);
+        expect(posts).toHaveLength(0);
+        expect(s.run(["slack", "status"]).status).toBe(4);
+        expect(db.query("SELECT lastBriefing FROM pairing").get()).toEqual({
+          lastBriefing: "2000-02-31",
+        });
       } finally {
         db.close();
       }

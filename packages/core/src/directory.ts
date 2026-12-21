@@ -371,7 +371,9 @@ export const suggestWork = (input: string) =>
       }
       return result(
         "blocked",
-        "Check the matching task in Friends or Paseo before continuing.",
+        plan.decision === "blocked"
+          ? plan.reason
+          : "The session link, delivery receipt or current membership could not be verified.",
         friend,
         taskId,
       );
