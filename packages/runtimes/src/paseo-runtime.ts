@@ -39,6 +39,14 @@ const describe = (error: unknown): string =>
 const failWith = (code: ErrorCode, action: string) => (error: unknown) =>
   new FriendsError({ code, message: `${action}: ${describe(error)}` });
 
+// Friends never asks Paseo to widen a session's permissions. Paseo keeps its own workflow.
+const editRefused = Effect.fail(
+  new FriendsError({
+    code: "rejected",
+    message: "Editable sessions need --runtime orca, herdr or rex. Nothing was sent.",
+  }),
+);
+
 const mismatch = () =>
   new FriendsError({
     code: "uncertain",
@@ -277,89 +285,95 @@ export const makePaseoRuntime = (
         failWith("failed", "cannot list Paseo providers"),
       ),
     start: (request) =>
-      call(async (client) => {
-        const handle = await client.agents.create({
-          agentId: request.agentId,
-          idempotencyKey: request.idempotencyKey,
-          clientMessageId: request.idempotencyKey,
-          cwd: request.cwd,
-          config: { provider: request.model },
-          title: request.title,
-          prompt: request.prompt,
-          labels: { ...request.labels },
-        });
-        if (handle.id !== request.agentId) {
-          throw new FriendsError({
-            code: "uncertain",
-            message: `Paseo started session ${handle.id} instead of ${request.agentId}; attach it with 'friends link <task> --agent ${handle.id}' if it is yours`,
-          });
-        }
-        if (handle.status === "error" || handle.status === "closed") {
-          throw new FriendsError({
-            code: "rejected",
-            message: `Paseo created session ${handle.id} but it did not accept the prompt: ${handle.lastError ?? handle.status}`,
-          });
-        }
-      }, deliveryFailure("Paseo did not confirm the new session")),
-    send: (request) =>
-      call(async (client) => {
-        const handle = client.agents.ref(request.agentId);
-        const found = await handle.refresh();
-        if (found === null) {
-          throw new FriendsError({
-            code: "rejected",
-            message: `session ${request.agentId} no longer exists; nothing was sent`,
-          });
-        }
-        const { agent } = found;
-        if (
-          agent.archivedAt ||
-          agent.providerUnavailable ||
-          agent.pendingPermissions.length ||
-          agent.attentionReason === "permission"
-        ) {
-          throw new FriendsError({
-            code: "conflict",
-            message: `session ${request.agentId} needs attention in Paseo; nothing was sent`,
-          });
-        }
-        if (
-          agent.status === "running" ||
-          agent.status === "initializing" ||
-          agent.activeTurn ||
-          agent.nextTurnPending
-        ) {
-          throw new FriendsError({
-            code: "conflict",
-            message: `session ${request.agentId} is busy with another turn; nothing was sent. Retry after it finishes`,
-          });
-        }
-        if (request.expected) {
-          const matched = await matchingTail(handle, request.expected.messageId).catch(() => null);
-          const snapshot = matched?.page.agent;
-          if (
-            snapshot?.status !== "idle" ||
-            snapshot.id !== request.agentId ||
-            snapshot.cwd !== request.expected.cwd ||
-            `${snapshot.provider}/${snapshot.model}` !== request.expected.model ||
-            snapshot.archivedAt ||
-            snapshot.providerUnavailable ||
-            snapshot.pendingPermissions.length ||
-            snapshot.attentionReason === "permission" ||
-            snapshot.activeTurn ||
-            snapshot.nextTurnPending
-          )
-            throw new FriendsError({
-              code: "conflict",
-              message: "The session changed or could not be verified. Nothing sent.",
+      request.access === "edit"
+        ? editRefused
+        : call(async (client) => {
+            const handle = await client.agents.create({
+              agentId: request.agentId,
+              idempotencyKey: request.idempotencyKey,
+              clientMessageId: request.idempotencyKey,
+              cwd: request.cwd,
+              config: { provider: request.model },
+              title: request.title,
+              prompt: request.prompt,
+              labels: { ...request.labels },
             });
-        }
-        // Queue rather than interrupt, so a turn that starts after the check is never cut short.
-        await handle.send(request.prompt, {
-          messageId: request.messageId,
-          activeTurnBehavior: "queue",
-        });
-      }, deliveryFailure("Paseo did not confirm the message")),
+            if (handle.id !== request.agentId) {
+              throw new FriendsError({
+                code: "uncertain",
+                message: `Paseo started session ${handle.id} instead of ${request.agentId}; attach it with 'friends link <task> --agent ${handle.id}' if it is yours`,
+              });
+            }
+            if (handle.status === "error" || handle.status === "closed") {
+              throw new FriendsError({
+                code: "rejected",
+                message: `Paseo created session ${handle.id} but it did not accept the prompt: ${handle.lastError ?? handle.status}`,
+              });
+            }
+          }, deliveryFailure("Paseo did not confirm the new session")),
+    send: (request) =>
+      request.access === "edit"
+        ? editRefused
+        : call(async (client) => {
+            const handle = client.agents.ref(request.agentId);
+            const found = await handle.refresh();
+            if (found === null) {
+              throw new FriendsError({
+                code: "rejected",
+                message: `session ${request.agentId} no longer exists; nothing was sent`,
+              });
+            }
+            const { agent } = found;
+            if (
+              agent.archivedAt ||
+              agent.providerUnavailable ||
+              agent.pendingPermissions.length ||
+              agent.attentionReason === "permission"
+            ) {
+              throw new FriendsError({
+                code: "conflict",
+                message: `session ${request.agentId} needs attention in Paseo; nothing was sent`,
+              });
+            }
+            if (
+              agent.status === "running" ||
+              agent.status === "initializing" ||
+              agent.activeTurn ||
+              agent.nextTurnPending
+            ) {
+              throw new FriendsError({
+                code: "conflict",
+                message: `session ${request.agentId} is busy with another turn; nothing was sent. Retry after it finishes`,
+              });
+            }
+            if (request.expected) {
+              const matched = await matchingTail(handle, request.expected.messageId).catch(
+                () => null,
+              );
+              const snapshot = matched?.page.agent;
+              if (
+                snapshot?.status !== "idle" ||
+                snapshot.id !== request.agentId ||
+                snapshot.cwd !== request.expected.cwd ||
+                `${snapshot.provider}/${snapshot.model}` !== request.expected.model ||
+                snapshot.archivedAt ||
+                snapshot.providerUnavailable ||
+                snapshot.pendingPermissions.length ||
+                snapshot.attentionReason === "permission" ||
+                snapshot.activeTurn ||
+                snapshot.nextTurnPending
+              )
+                throw new FriendsError({
+                  code: "conflict",
+                  message: "The session changed or could not be verified. Nothing sent.",
+                });
+            }
+            // Queue rather than interrupt, so a turn that starts after the check is never cut short.
+            await handle.send(request.prompt, {
+              messageId: request.messageId,
+              activeTurnBehavior: "queue",
+            });
+          }, deliveryFailure("Paseo did not confirm the message")),
     awaitTurn: (agentId, timeoutMs, messageId) =>
       call(
         async (client): Promise<TurnOutcome> => {

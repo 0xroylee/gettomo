@@ -11,12 +11,14 @@ import type {
   GroupEntry,
   LiveSession,
   ProviderInfo,
+  SessionAccess,
   SessionLink,
   SessionMode,
   Task,
   TaskEntry,
   TaskKind,
   TaskStatus,
+  Workspace,
 } from "./model.ts";
 
 /**
@@ -143,6 +145,7 @@ export interface StartSession {
   readonly prompt: string;
   readonly idempotencyKey: string;
   readonly labels: Readonly<Record<string, string>>;
+  readonly access: SessionAccess;
 }
 
 export interface SendMessage {
@@ -155,6 +158,8 @@ export interface SendMessage {
   readonly agentId: string;
   readonly prompt: string;
   readonly messageId: string;
+  /** Must equal the access the session started with. Runtimes refuse a mismatch unsent. */
+  readonly access: SessionAccess;
 }
 
 export interface TurnRef {
@@ -185,6 +190,9 @@ export interface SessionState {
   readonly agentId: string;
   readonly model: string | null;
   readonly status: string;
+  /** Reported by runtimes that support editing. Absent means read-only. */
+  readonly access?: SessionAccess | undefined;
+  readonly workspace?: Workspace | undefined;
 }
 
 /**
@@ -199,6 +207,8 @@ export class AgentRuntime extends Context.Service<
   AgentRuntime,
   {
     readonly name: string;
+    /** True only when `access: "edit"` is supported. Others refuse it before sending. */
+    readonly editing?: boolean;
     /** Stable identity of the connected host, so a session ID is never resolved on another host. */
     readonly host: () => Effect.Effect<string, FriendsError>;
     /** Ask the monitor to reconcile on directory changes. Release only its own subscription. */
@@ -211,10 +221,14 @@ export class AgentRuntime extends Context.Service<
       decision: ToolDecision,
     ) => Effect.Effect<boolean, FriendsError>;
     readonly providers: () => Effect.Effect<ReadonlyArray<ProviderInfo>, FriendsError>;
-    /** Verify the delivered history and return its head in execution order. */
+    /**
+     * Verify the delivered history and return its head in execution order.
+     * Fails with `conflict` when the session was started with a different access.
+     */
     readonly validateSession?: (
       agentId: string,
       messages: ReadonlyArray<string>,
+      access: SessionAccess,
     ) => Effect.Effect<string, FriendsError>;
     readonly start: (request: StartSession) => Effect.Effect<void, FriendsError>;
     readonly send: (request: SendMessage) => Effect.Effect<void, FriendsError>;

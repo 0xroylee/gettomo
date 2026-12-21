@@ -278,3 +278,29 @@ describe.skipIf(process.platform === "win32")("private permissions", () => {
     expect(mode(join(home, "friends.db"))).toBe(PRIVATE_FILE_MODE);
   });
 });
+
+test("separate processes creating the task database at once all open it", async () => {
+  // SQLite does not wait on busy_timeout while switching to WAL, so this
+  // collided when two first commands started together.
+  const entry = join(import.meta.dir, "../src/index.ts");
+  const opener = `const { makeSqliteLedger } = await import(${JSON.stringify(entry)});
+const { Effect } = await import("effect");
+const result = await Effect.runPromise(Effect.result(makeSqliteLedger(process.argv[1]).receipt("s", "r")));
+process.exit(result._tag === "Success" ? 0 : 1);`;
+  const failures: number[] = [];
+  for (let round = 0; round < 20; round++) {
+    const path = join(temp(), "friends.db");
+    const codes = await Promise.all(
+      [0, 1].map(
+        () =>
+          Bun.spawn(["bun", "-e", opener, path], {
+            cwd: import.meta.dir,
+            stdout: "ignore",
+            stderr: "ignore",
+          }).exited,
+      ),
+    );
+    if (codes.some((c) => c !== 0)) failures.push(round);
+  }
+  expect(failures).toEqual([]);
+}, 60000);

@@ -41,11 +41,11 @@ The lead decides how to divide the work. Each worker gets its own session, instr
 
 Use `friends resume <lead-task>` after a timeout, restart or permission pause. Approve requests in Paseo. A failed prerequisite blocks its dependents and the final report. Use `friends task <worker-task>` for the original result and `--json` to inspect the plan, assignments and synthesis. A final report uses an additional model turn. Saved plans without dependencies or a synthesis request keep their original behavior.
 
-Workers share the project directory. Give them separate files to edit or order overlapping changes with dependencies. Friends does not create isolated worktrees.
+Group workers share the project directory. Give them separate files to edit or order overlapping changes with dependencies. Group sessions never get their own worktrees. Only a single Friend's `--edit` session on a terminal runtime does.
 
 ## Other execution hosts
 
-Run `friends models --runtime rex` to see the available provider choices. Use `FRIENDS_RUNTIME=orca`, `herdr` or `rex` for a shell or coordinator. These hosts launch a new terminal per turn and keep the same Codex or Claude Code conversation for follow-ups. See [setup, model selection and recovery](docs/terminal-runtimes.md).
+Run `friends models --runtime rex` to see the available provider choices. Use `FRIENDS_RUNTIME=orca`, `herdr` or `rex` for a shell or coordinator. These hosts launch a new terminal per turn and keep the same Codex or Claude Code conversation for follow-ups. Sessions are read-only unless you add `--edit` to `friends ask`. Each editable session then works in its own Git worktree and leaves your checkout untouched. See [setup, editing, model selection and recovery](docs/terminal-runtimes.md).
 
 ## Find and continue a session
 

@@ -133,11 +133,15 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "so delegation is one level deep.",
   ],
   ask: [
-    `Usage: ${NAME} ask <friend|@group> <prompt> [--reuse] [--request-id <id>] [--timeout <s>] [--no-wait]`,
+    `Usage: ${NAME} ask <friend|@group> <prompt> [--reuse | --edit] [--request-id <id>] [--timeout <s>] [--no-wait]`,
     "",
     "Starts a fresh session by default. A direct ask includes the Friend's role and memory.",
     "  --reuse             Continue a strong, unique match for this Friend or group lead.",
     "                      No match starts fresh. A weak, busy or tied match stops the send.",
+    "  --edit              Let one Friend edit files on Orca, Herdr or Rex. Friends adds a Git",
+    "                      worktree from the current commit under <home>/worktrees and prints",
+    "                      its path. Your checkout and uncommitted changes stay untouched.",
+    "                      Sessions are read-only without it. A prompt cannot grant access.",
     "A group lead's prompt leaves out its memory, because its reply becomes members' instructions.",
     "For @group, independent workers can start together. Dependent work waits for verified",
     "results. The lead can combine them into a final report in its original session.",
@@ -152,6 +156,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     `  ${NAME} ask max "Check why the login test fails"`,
     `  ${NAME} ask @engineering "Investigate the login issue"`,
     `  ${NAME} ask max "Check login redirects" --reuse`,
+    `  ${NAME} ask max "Fix the login redirect" --edit --runtime rex`,
   ],
   tasks: [`Usage: ${NAME} tasks`, "", "Lists tasks. Unreadable rows are flagged and blocked."],
   task: [
@@ -232,7 +237,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "No session is started on a miss. Use ask to start fresh, or resume to select a task by number.",
   ],
   resume: [
-    `Usage: ${NAME} resume <id> [<prompt>] [--request-id <id>] [--timeout <s>] [--no-wait]`,
+    `Usage: ${NAME} resume <id> [<prompt> [--edit]] [--request-id <id>] [--timeout <s>] [--no-wait]`,
     "",
     "Without a prompt: confirms an unconfirmed delivery by its session ID (never resends),",
     "waits for the reply and delivers a lead's assignments that are still pending.",
@@ -240,6 +245,8 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "connected Paseo host is the one that owns it. Works after the CLI restarts.",
     "A session takes one tracked task at a time: if the previous task's reply is not",
     "recorded yet (even when the session is idle), run 'resume <id>' without a prompt first.",
+    "A follow-up keeps the session's access: add --edit for a session started with --edit,",
+    "and leave it out otherwise. A mismatch is refused before anything is sent.",
   ],
   link: [
     `Usage: ${NAME} link <friend> --agent <id>`,

@@ -65,6 +65,21 @@ export type TaskStatus = (typeof taskStatuses)[number];
 
 export type SessionMode = "new" | "existing";
 
+/**
+ * Chosen once, by the local user, when a session starts. Every later turn must request
+ * the same access. Only a local CLI flag can ask for `edit`, never a prompt or chat message.
+ */
+export type SessionAccess = "read-only" | "edit";
+
+/** Where an editable session changes files: a dedicated Git worktree created from `base`. */
+export interface Workspace {
+  readonly path: string;
+  /** Full commit ID the worktree started from. */
+  readonly base: string;
+  /** The checkout whose repository owns the worktree. It is never modified. */
+  readonly source: string;
+}
+
 export interface Task {
   readonly id: number;
   readonly kind: TaskKind;
@@ -120,6 +135,8 @@ export interface LiveSession {
   readonly status: "idle" | "closed" | "running" | "permission" | "error" | "unavailable";
   readonly updatedAt: string;
   readonly attention: boolean;
+  /** Present only for editable sessions. */
+  readonly workspace?: Workspace | undefined;
 }
 
 /** A transition requiring attention in the current watch. Contains no prompt or tool arguments. */

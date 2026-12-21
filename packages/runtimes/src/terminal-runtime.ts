@@ -5,6 +5,7 @@ import {
   type AgentRuntime,
   FriendsError,
   type LiveSession,
+  type SessionAccess,
   type StartSession,
   type SendMessage,
   type TurnOutcome,
@@ -20,6 +21,7 @@ import {
 import {
   checked,
   checksum,
+  uuid,
   invalidStore,
   openTerminalStore,
   handoffMs,
@@ -27,6 +29,7 @@ import {
   type Turn,
 } from "./terminal-store.ts";
 import { fingerprint, profileScope } from "./terminal-worker.ts";
+import { createWorktree, sourceCheckout, verifyWorktree, type WorktreeRecord } from "./worktree.ts";
 
 interface Options {
   kind: TerminalHost;
@@ -37,6 +40,17 @@ interface Options {
 type Runtime = (typeof AgentRuntime)["Service"];
 const status = (row: Turn): LiveSession["status"] =>
   row.state === "completed" ? "idle" : row.state === "failed" ? "error" : "running";
+const workspace = (tree: WorktreeRecord | null) =>
+  tree ? { path: tree.path, base: tree.base, source: tree.source } : undefined;
+// Access is chosen when a session starts. A later request can neither widen
+// nor narrow it, so a chat follow-up never inherits or drops edit access.
+const mismatch = (recorded: SessionAccess) =>
+  problem(
+    "conflict",
+    recorded === "edit"
+      ? "This session can edit files in its worktree. Continue it from the CLI with --edit. Nothing was sent."
+      : "This session is read-only. Start a new one with friends ask <friend> --edit. Nothing was sent.",
+  );
 
 export function makeTerminalRuntime({
   kind,
@@ -71,8 +85,47 @@ export function makeTerminalRuntime({
       catch: (e) => (e instanceof FriendsError ? e : invalidStore()),
     });
 
+  // Create or find the session worktree before any turn exists. A revoked
+  // handoff keeps its worktree, so an explicit retry reuses it.
+  function prepare(s: TerminalStore, input: StartSession | SendMessage) {
+    const first = "idempotencyKey" in input;
+    const prior = s.latest(input.agentId);
+    let tree = s.worktree(input.agentId);
+    if (first && prior) return tree;
+    if (prior && prior.access !== input.access) throw mismatch(prior.access);
+    if (input.access === "read-only") {
+      if (tree) throw mismatch("edit");
+      return null;
+    }
+    if (first && !tree) {
+      if (!uuid.test(input.agentId)) throw problem("rejected", "Invalid editable session ID.");
+      const from = sourceCheckout(env, input.cwd);
+      const made = createWorktree(env, home, input.agentId, from);
+      const record = { agent: input.agentId, host: s.host, ...from, ...made, created: Date.now() };
+      s.verify();
+      s.db.transaction(() => s.record(record)).immediate();
+      tree = record;
+    }
+    if (!tree) throw invalidStore();
+    if (first && sourceCheckout(env, input.cwd).repo !== tree.repo)
+      throw problem("conflict", "This request's worktree belongs to another repository.");
+    verifyWorktree(env, tree);
+    return tree;
+  }
+
   async function dispatch(s: TerminalStore, input: StartSession | SendMessage) {
     const { db, host } = s;
+    let tree: WorktreeRecord | null;
+    try {
+      tree = prepare(s, input);
+    } catch (e) {
+      // Nothing was launched. Core treats only `rejected` as a definite refusal
+      // for a new session, so a corrected explicit retry stays possible.
+      if (!(e instanceof FriendsError))
+        throw problem("rejected", "Cannot prepare the session worktree. Nothing was sent.");
+      if (e.code === "blocked" || e.code === "conflict") throw problem("rejected", e.message);
+      throw e;
+    }
     const job = db
       .transaction(() => {
         const prior = s.latest(input.agentId);
@@ -80,8 +133,11 @@ export function makeTerminalRuntime({
         const message = first ? input.idempotencyKey : input.messageId;
         if (prior?.message === message && prior.state !== "queued") return null;
         if (first && prior) throw problem("conflict", "Session already exists.");
+        if ((s.worktree(input.agentId)?.path ?? null) !== (tree?.path ?? null))
+          throw invalidStore();
         if (!first) {
           if (!prior) throw problem("rejected", "Unknown Friends terminal session.");
+          if (prior.access !== input.access) throw mismatch(prior.access);
           if (input.lastMessageId !== prior.message)
             throw problem("conflict", "The recorded session advanced before dispatch.");
           if (prior.state !== "completed" || !prior.session)
@@ -110,10 +166,11 @@ export function makeTerminalRuntime({
           updated: now,
           prompt: input.prompt,
           result: null,
+          access: input.access,
         };
         const bin = provider(turn.model, env);
         db.run(
-          "INSERT INTO turns(ticket,message,agent,host,model,cwd,title,prompt,session,state,created,updated,integrity) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+          "INSERT INTO turns(ticket,message,agent,host,model,cwd,title,prompt,session,state,created,updated,integrity,access) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
           [
             turn.ticket,
             message,
@@ -128,6 +185,7 @@ export function makeTerminalRuntime({
             now,
             now,
             checksum(turn),
+            turn.access,
           ],
         );
         return { turn, bin };
@@ -145,7 +203,7 @@ export function makeTerminalRuntime({
       settings,
       turn.ticket,
       bin,
-      fingerprint(turn, bin),
+      fingerprint(turn, bin, tree?.path ?? null),
     ];
     const result = await launch(
       kind,
@@ -174,6 +232,13 @@ export function makeTerminalRuntime({
       db.run("DELETE FROM turns WHERE ticket=? AND state='queued'", [turn.ticket]);
     }).immediate();
     if (!s.ticket(turn.ticket)) {
+      // The worker refuses a worktree that changed after this process checked it.
+      if (tree)
+        try {
+          verifyWorktree(env, tree);
+        } catch (e) {
+          throw problem("rejected", e instanceof FriendsError ? e.message : String(e));
+        }
       if (result instanceof FriendsError) throw result;
       throw problem(
         "unavailable",
@@ -183,6 +248,7 @@ export function makeTerminalRuntime({
   }
   return {
     name: kind,
+    editing: true,
     close: async () => {
       store?.db.close();
       store = null;
@@ -206,10 +272,11 @@ export function makeTerminalRuntime({
               status: status(row),
               updatedAt: new Date(row.updated).toISOString(),
               attention: row.state === "failed",
+              workspace: row.access === "edit" ? workspace(s.worktree(row.agent)) : undefined,
             };
           }),
       ),
-    validateSession: (agent, messages) =>
+    validateSession: (agent, messages, access) =>
       use((s) => {
         const history = s.db
           .query<Turn, [string, string]>(
@@ -226,9 +293,16 @@ export function makeTerminalRuntime({
             !expected.delete(row.message) ||
             row.session !== head.session ||
             row.model !== head.model ||
-            row.cwd !== head.cwd
+            row.cwd !== head.cwd ||
+            row.access !== head.access
           )
             throw invalidStore();
+        }
+        if (head.access !== access) throw mismatch(head.access);
+        if (head.access === "edit") {
+          const tree = s.worktree(agent);
+          if (!tree) throw invalidStore();
+          verifyWorktree(env, tree);
         }
         return head.message;
       }),
@@ -239,7 +313,13 @@ export function makeTerminalRuntime({
         const row = s.latest(agent);
         return !row || row.state === "queued"
           ? null
-          : { agentId: agent, model: row.model, status: status(row) };
+          : {
+              agentId: agent,
+              model: row.model,
+              status: status(row),
+              access: row.access,
+              workspace: row.access === "edit" ? workspace(s.worktree(agent)) : undefined,
+            };
       }),
     awaitTurn: (agent, timeout, message) =>
       use(async (s): Promise<TurnOutcome> => {

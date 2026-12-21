@@ -2,9 +2,16 @@ import { beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   mkdtempSync,
+  mkdirSync,
   readFileSync,
+  readdirSync,
+  renameSync,
   writeFileSync,
   chmodSync,
+  copyFileSync,
+  existsSync,
+  rmSync,
+  symlinkSync,
   unlinkSync,
   realpathSync,
 } from "node:fs";
@@ -51,9 +58,13 @@ function setup(runtime: string) {
   if(host==="orca" && (!flag("--worktree").startsWith("path:")||flag("--environment")!=="local"))process.exit(9);
   if(host==="rex" && !args.includes("--shell=none"))process.exit(7);
   if(process.env.REJECT)process.exit(1);
+  if(process.env.MOVE_FROM)(await import("node:fs")).renameSync(process.env.MOVE_FROM,process.env.MOVE_TO);
   if(process.env.WRONG_PROFILE){process.env.HOME="/wrong";process.env.CODEX_HOME="/wrong/.codex"}
   const launch=host==="rex"?args.slice(args.indexOf("--")+1):["/bin/sh","-c",host==="orca"?flag("--command"):args.at(-1)];
+  const swap=process.env.REPLACE_DURING_CLAIM;let held;
+  if(swap){held=new (await import("bun:sqlite")).Database(launch[5]);held.exec("BEGIN IMMEDIATE")}
   Bun.spawn(launch,{env:{...process.env},stdout:"ignore",stderr:"ignore",stdin:"ignore"}).unref();
+  if(held){const fs=await import("node:fs");await Bun.sleep(800);fs.renameSync(swap,swap+".old");fs.cpSync(swap+".old",swap,{recursive:true});held.exec("COMMIT");held.close()}
   if(process.env.REPEAT)Bun.spawn(launch,{stdout:"ignore",stderr:"ignore",stdin:"ignore"}).unref();
   console.log(JSON.stringify({ok:true,result:{terminal:{handle:"term_example"}},session_id:"session:test"}));
   if(process.env.LOST)process.exit(1);
@@ -68,7 +79,8 @@ function setup(runtime: string) {
   const prompt=await Bun.stdin.text();
   const resume=args.includes("resume")?flag("resume"):args.includes("--resume")?flag("--resume"):null;
   const sid=process.env.FIXED_ID??resume??(args.includes("--session-id")?flag("--session-id"):crypto.randomUUID());
-  appendFileSync(process.env.TURNS,JSON.stringify({prompt,resume,sid,home:process.env.HOME,profile:process.env.CODEX_HOME})+"\\n");
+  appendFileSync(process.env.TURNS,JSON.stringify({prompt,resume,sid,home:process.env.HOME,profile:process.env.CODEX_HOME,args,cwd:process.cwd(),gitDir:process.env.GIT_DIR??null})+"\\n");
+  const write=/WRITE (\\S+)/.exec(prompt);if(write&&(args.includes("workspace-write")||args.includes("acceptEdits")))(await import("node:fs")).writeFileSync("a.txt",write[0]);
   if(prompt.includes("HOLD"))await Bun.sleep(1600);
   const text=prompt.includes("## Group @engineering")?"Plan\\n"+String.fromCharCode(96).repeat(3)+"friends-assignments\\n"+JSON.stringify({assignments:[{member:"max",instructions:"inspect login"}]})+"\\n"+String.fromCharCode(96).repeat(3):"verified result";
   const id=prompt.includes("DRIFT")?crypto.randomUUID():sid;
@@ -77,14 +89,14 @@ function setup(runtime: string) {
   if(process.env.EXTRA_TURN){console.log(JSON.stringify({type:"turn.started"}));console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:"unconfirmed"}}))}
  `,
     );
-  const run = (args: string[], extra: Record<string, string> = {}) =>
+  const run = (args: string[], extra: Record<string, string> = {}, cwd = dir) =>
     Bun.spawnSync([cli, ...args, "--json"], {
       env: { ...env, ...extra },
-      cwd: dir,
+      cwd,
       timeout: 28000,
     });
-  const ok = (args: string[], extra: Record<string, string> = {}) => {
-    const r = run(args, extra);
+  const ok = (args: string[], extra: Record<string, string> = {}, cwd = dir) => {
+    const r = run(args, extra, cwd);
     expect(r.exitCode, r.stderr.toString() + r.stdout.toString()).toBe(0);
     return JSON.parse(r.stdout.toString());
   };
@@ -93,7 +105,7 @@ function setup(runtime: string) {
       .trim()
       .split("\n")
       .map((x) => JSON.parse(x));
-  return { ok, run, dir, home, log, calls };
+  return { ok, run, dir, home, log, calls, env };
 }
 for (const runtime of ["orca", "herdr", "rex"]) {
   test(runtime +
@@ -261,3 +273,294 @@ test("a late successful retry advances the session even when its task number is 
   expect(s.ok(["resume", "2", "current"]).task.id).toBe(4);
   expect(s.calls()).toHaveLength(4);
 }, 20000);
+
+// Editable sessions: a real Git repository, real worktrees and the real
+// worker. Only terminal managers and model CLIs are fixtures.
+const git = (cwd: string, ...args: string[]) => {
+  const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+    cwd,
+  });
+  expect(r.exitCode, r.stderr.toString()).toBe(0);
+  return r.stdout.toString().trim();
+};
+function project(runtime: string, model = "codex/test-model") {
+  const s = setup(runtime);
+  const repo = join(s.dir, "project");
+  mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  writeFileSync(join(repo, "a.txt"), "committed\n");
+  git(repo, "add", "a.txt");
+  git(repo, "commit", "-qm", "base");
+  // Local work that must stay put.
+  writeFileSync(join(repo, "a.txt"), "uncommitted\n");
+  writeFileSync(join(repo, "local.txt"), "untracked\n");
+  s.ok(["create", "max", "--model", model, "--preset", "engineer"]);
+  const ok = (args: string[], extra: Record<string, string> = {}) => s.ok(args, extra, repo);
+  const run = (args: string[], extra: Record<string, string> = {}) => s.run(args, extra, repo);
+  const untouched = () => {
+    expect(readFileSync(join(repo, "a.txt"), "utf8")).toBe("uncommitted\n");
+    expect(readFileSync(join(repo, "local.txt"), "utf8")).toBe("untracked\n");
+    expect(git(repo, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
+    expect(git(repo, "status", "--porcelain")).toBe("M a.txt\n?? local.txt");
+  };
+  return { ...s, raw: s.run, repo, ok, run, untouched, head: git(repo, "rev-parse", "HEAD") };
+}
+
+for (const runtime of ["orca", "herdr", "rex"])
+  for (const model of ["codex/test-model", "claude/sonnet"])
+    test(`${runtime} ${model} edits only in its own worktree and keeps its access`, () => {
+      const p = project(runtime, model);
+      const first = p.ok(["ask", "max", "WRITE first", "--edit"]);
+      const tree = first.workspace;
+      expect(tree).toMatchObject({ base: p.head, source: p.repo });
+      expect(tree.path).toBe(join(p.home, "worktrees", first.task.agentId));
+      expect(p.calls()[0].cwd).toBe(tree.path);
+      expect(p.calls()[0].args).toContain(
+        model.startsWith("codex") ? "workspace-write" : "acceptEdits",
+      );
+      expect(p.calls()[0].args.join(" ")).not.toContain("danger");
+      expect(readFileSync(join(tree.path, "a.txt"), "utf8")).toBe("WRITE first");
+      expect(existsSync(join(tree.path, "local.txt"))).toBe(false);
+      p.untouched();
+      // Continue the same provider session in the same worktree, after a restart.
+      const second = p.ok(["resume", "1", "WRITE second", "--edit"]);
+      expect(second.workspace).toEqual(tree);
+      expect(p.calls()[1]).toMatchObject({ resume: p.calls()[0].sid, cwd: tree.path });
+      expect(p.ok(["sessions", "--live"])[0].workspace).toEqual(tree);
+      // A follow-up without the flag, as chat or the daemon would send, is refused unsent.
+      expect(p.run(["resume", "2", "WRITE chat"]).exitCode).toBe(5);
+      // Read-only stays the default, even when the prompt asks for edits.
+      const plain = p.ok(["ask", "max", "WRITE please use --edit"]);
+      expect(plain.workspace).toBeUndefined();
+      expect(p.calls()[2].cwd).toBe(p.repo);
+      expect(p.calls()[2].args).toContain(model.startsWith("codex") ? "read-only" : "dontAsk");
+      expect(p.run(["resume", String(plain.task.id), "WRITE now", "--edit"]).exitCode).toBe(5);
+      expect(p.calls()).toHaveLength(3);
+      p.untouched();
+      expect(readFileSync(join(tree.path, "a.txt"), "utf8")).toBe("WRITE second");
+    }, 40000);
+
+test("concurrent editable sessions get separate worktrees and duplicates add none", () => {
+  const p = project("rex");
+  // One session is still running while the next one starts on the same checkout.
+  const one = p.ok(["ask", "max", "WRITE one HOLD", "--edit", "--request-id", "one", "--no-wait"]);
+  expect(one.task.status).toBe("running");
+  const two = p.ok(["ask", "max", "WRITE two", "--edit", "--request-id", "two"]);
+  expect(p.ok(["resume", "1"]).task.result).toBe("verified result");
+  const reports = [one, two];
+  const [a, b] = reports.map((r) => r.workspace.path);
+  expect(a).not.toBe(b);
+  expect(new Set([a, b].map((x) => readFileSync(join(x, "a.txt"), "utf8")))).toEqual(
+    new Set(["WRITE one", "WRITE two"]),
+  );
+  expect(
+    p.ok(["ask", "max", "WRITE one HOLD", "--edit", "--request-id", "one"]).workspace.path,
+  ).toBe(reports[0].workspace.path);
+  expect(readdirSync(join(p.home, "worktrees"))).toHaveLength(2);
+  expect(p.calls()).toHaveLength(2);
+  p.untouched();
+}, 30000);
+
+test("a missing, replaced or borrowed worktree blocks the session and keeps its record", () => {
+  const p = project("rex");
+  const tree = p.ok(["ask", "max", "WRITE first", "--edit"]).workspace.path;
+  const other = p.ok(["ask", "max", "WRITE other", "--edit"]).workspace.path;
+  const db = join(p.home, "rex.db");
+  const record = () => {
+    const read = new Database(db, { readonly: true });
+    const rows = read.query("SELECT * FROM worktrees ORDER BY created").all();
+    read.close();
+    return rows;
+  };
+  const saved = record();
+  const aside = join(p.dir, "aside");
+  renameSync(tree, aside);
+  expect(p.run(["resume", "1", "WRITE missing", "--edit"]).exitCode).toBe(4);
+  renameSync(aside, tree);
+  // Restored in place, the same directory is accepted again.
+  p.ok(["resume", "1", "WRITE back", "--edit"]);
+  const dotgit = readFileSync(join(tree, ".git"));
+  copyFileSync(join(other, ".git"), join(tree, ".git"));
+  expect(p.run(["resume", "3", "WRITE borrowed", "--edit"]).exitCode).toBe(4);
+  unlinkSync(join(tree, ".git"));
+  symlinkSync(join(other, ".git"), join(tree, ".git"));
+  expect(p.run(["resume", "3", "WRITE linked", "--edit"]).exitCode).toBe(4);
+  unlinkSync(join(tree, ".git"));
+  writeFileSync(join(tree, ".git"), dotgit);
+  git(p.repo, "worktree", "remove", "--force", other);
+  git(p.repo, "worktree", "add", "-q", "--detach", other, p.head);
+  expect(p.run(["resume", "2", "WRITE replaced", "--edit"]).exitCode).toBe(4);
+  expect(record()).toEqual(saved);
+  const damaged = new Database(db);
+  damaged.run("UPDATE worktrees SET base=? WHERE path=?", ["0".repeat(40), tree]);
+  damaged.close();
+  expect(p.run(["resume", "3", "WRITE damaged", "--edit"]).exitCode).toBe(4);
+  expect(p.calls().map((c) => c.prompt.split("\n").at(-1))).toEqual([
+    "WRITE first",
+    "WRITE other",
+    "WRITE back",
+  ]);
+  expect(readFileSync(join(tree, "a.txt"), "utf8")).toBe("WRITE back");
+  p.untouched();
+}, 40000);
+
+test("editing is refused unsent outside a checkout, for groups and on Paseo", () => {
+  const p = project("rex");
+  const plain = join(p.dir, "plain");
+  mkdirSync(plain);
+  expect(p.raw(["ask", "max", "WRITE x", "--edit"], {}, plain).exitCode).toBe(1);
+  p.ok(["group", "create", "eng", "--lead", "max", "--members", "max"]);
+  expect(p.run(["ask", "@eng", "WRITE x", "--edit"]).exitCode).toBe(2);
+  expect(p.run(["ask", "max", "WRITE x", "--edit", "--reuse"]).exitCode).toBe(2);
+  expect(p.run(["route", "max", "WRITE x", "--send", "--edit"]).exitCode).toBe(2);
+  const paseo = ["--runtime", "paseo", "--paseo-url", "ws://127.0.0.1:9/ws"];
+  expect(p.run(["ask", "max", "WRITE x", "--edit", ...paseo]).exitCode).toBe(6);
+  const nested = { FRIENDS_HOME: join(p.repo, ".friends") };
+  p.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"], nested);
+  expect(p.run(["ask", "max", "WRITE x", "--edit"], nested).exitCode).toBe(1);
+  expect(existsSync(join(p.repo, ".friends", "worktrees"))).toBe(false);
+  // A name that only starts with two dots is still inside the checkout.
+  const dotted = { FRIENDS_HOME: join(p.repo, "..friends") };
+  p.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"], dotted);
+  expect(p.run(["ask", "max", "WRITE x", "--edit"], dotted).exitCode).toBe(1);
+  expect(existsSync(join(p.repo, "..friends", "worktrees"))).toBe(false);
+  expect(existsSync(join(p.dir, "turns"))).toBe(false);
+}, 30000);
+
+test("an upgraded version 1 store keeps its sessions read-only", () => {
+  const p = project("rex");
+  p.ok(["ask", "max", "WRITE old"]);
+  const path = join(p.home, "rex.db");
+  const db = new Database(path);
+  db.exec("DROP TABLE worktrees;ALTER TABLE turns DROP COLUMN access;PRAGMA user_version=1;");
+  db.close();
+  expect(p.run(["resume", "1", "WRITE now", "--edit"]).exitCode).toBe(5);
+  const next = p.ok(["resume", "1", "WRITE later"]);
+  expect(next.workspace).toBeUndefined();
+  expect(p.calls()[1]).toMatchObject({ resume: p.calls()[0].sid, cwd: p.repo });
+  expect(p.calls()).toHaveLength(2);
+  p.untouched();
+}, 20000);
+
+test("simultaneous first editable asks in a fresh home both start, in separate worktrees", async () => {
+  for (let round = 0; round < 4; round++) {
+    const p = project("rex");
+    // Both CLIs create the task database at the same moment.
+    expect(existsSync(join(p.home, "friends.db"))).toBe(false);
+    const runs = ["one", "two"].map((id) =>
+      Bun.spawn([cli, "ask", "max", "WRITE " + id, "--edit", "--request-id", id, "--json"], {
+        env: p.env,
+        cwd: p.repo,
+        stdout: "pipe",
+        stderr: "pipe",
+      }),
+    );
+    const reports = await Promise.all(
+      runs.map(async (r) => {
+        const [out, err, code] = await Promise.all([
+          new Response(r.stdout).text(),
+          new Response(r.stderr).text(),
+          r.exited,
+        ]);
+        expect(code, err).toBe(0);
+        return JSON.parse(out);
+      }),
+    );
+    const paths = reports.map((r) => r.workspace.path);
+    expect(new Set(paths).size).toBe(2);
+    expect(paths.map((x) => readFileSync(join(x, "a.txt"), "utf8")).toSorted()).toEqual([
+      "WRITE one",
+      "WRITE two",
+    ]);
+    expect(p.calls()).toHaveLength(2);
+    p.untouched();
+  }
+}, 60000);
+
+test("a repeated request keeps its session's access", () => {
+  const p = project("rex");
+  p.ok(["ask", "max", "WRITE one", "--edit", "--request-id", "one"]);
+  expect(p.run(["ask", "max", "WRITE one", "--request-id", "one"]).exitCode).toBe(5);
+  const again = ["resume", "1", "WRITE two", "--request-id", "two"];
+  p.ok([...again, "--edit"]);
+  expect(p.run(again).exitCode).toBe(5);
+  expect(p.ok([...again, "--edit"]).task.id).toBe(2);
+  expect(p.run(["ask", "max", "WRITE one", "--request-id", "one", "--reuse"]).exitCode).toBe(5);
+  p.ok(["ask", "max", "WRITE plain", "--request-id", "plain"]);
+  expect(p.run(["ask", "max", "WRITE plain", "--request-id", "plain", "--edit"]).exitCode).toBe(5);
+  expect(p.calls()).toHaveLength(3);
+}, 30000);
+
+test("an editable request refused before launch stays retryable from its own checkout", () => {
+  const p = project("rex");
+  const ask = ["ask", "max", "WRITE one", "--edit", "--request-id", "one"];
+  expect(p.run(ask, { REJECT: "1" }).exitCode).not.toBe(0);
+  const other = join(p.dir, "other");
+  mkdirSync(other);
+  git(other, "init", "-q");
+  git(other, "commit", "-q", "--allow-empty", "-m", "other");
+  expect(p.raw(ask, {}, other).exitCode).toBe(1);
+  expect(p.ok(["task", "1"]).task.status).toBe("failed");
+  const done = p.ok(ask);
+  expect(done.task.id).toBe(1);
+  expect(readdirSync(join(p.home, "worktrees"))).toEqual([done.task.agentId]);
+  expect(p.calls()).toHaveLength(1);
+  p.untouched();
+}, 30000);
+
+test("a worktree moved during handoff runs nothing and the session recovers when restored", () => {
+  const p = project("rex");
+  const tree = p.ok(["ask", "max", "WRITE first", "--edit"]).workspace.path;
+  const aside = join(p.dir, "aside");
+  const moved = p.run(["resume", "1", "WRITE moved", "--edit"], {
+    MOVE_FROM: tree,
+    MOVE_TO: aside,
+  });
+  expect(moved.exitCode).toBe(1);
+  expect(moved.stderr.toString()).toContain("missing or changed");
+  expect(p.ok(["task", "2"]).task.status).toBe("failed");
+  renameSync(aside, tree);
+  expect(p.ok(["resume", "1", "WRITE back", "--edit"]).workspace.path).toBe(tree);
+  expect(p.calls()).toHaveLength(2);
+  expect(readFileSync(join(tree, "a.txt"), "utf8")).toBe("WRITE back");
+}, 40000);
+
+test("worktrees Git links with relative paths are verified", () => {
+  const p = project("rex");
+  const relative = {
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: "worktree.useRelativePaths",
+    GIT_CONFIG_VALUE_0: "true",
+  };
+  const tree = p.ok(["ask", "max", "WRITE first", "--edit"], relative).workspace.path;
+  expect(readFileSync(join(tree, ".git"), "utf8")).not.toContain(p.repo);
+  p.ok(["resume", "1", "WRITE again", "--edit"], relative);
+  expect(p.calls()).toHaveLength(2);
+}, 30000);
+
+test("a worktree replaced while the worker waits for its claim is refused", () => {
+  const p = project("rex");
+  const tree = p.ok(["ask", "max", "WRITE first", "--edit"]).workspace.path;
+  // The terminal holds the store lock, then swaps the directory for a copy.
+  const swapped = p.run(["resume", "1", "WRITE swapped", "--edit"], { REPLACE_DURING_CLAIM: tree });
+  expect(swapped.exitCode).toBe(1);
+  expect(swapped.stderr.toString()).toContain("missing or changed");
+  expect(p.calls()).toHaveLength(1);
+  expect(readFileSync(join(tree, "a.txt"), "utf8")).toBe("WRITE first");
+  rmSync(tree, { recursive: true });
+  renameSync(tree + ".old", tree);
+  p.ok(["resume", "1", "WRITE back", "--edit"]);
+  expect(p.calls()).toHaveLength(2);
+}, 40000);
+
+test("an unusable worktrees directory refuses the first ask and allows a retry", () => {
+  const p = project("rex");
+  const blocker = join(p.home, "worktrees");
+  writeFileSync(blocker, "");
+  const ask = ["ask", "max", "WRITE one", "--edit", "--request-id", "one"];
+  expect(p.run(ask).exitCode).toBe(1);
+  expect(p.ok(["task", "1"]).task.status).toBe("failed");
+  unlinkSync(blocker);
+  expect(p.ok(ask).task.id).toBe(1);
+  expect(p.calls()).toHaveLength(1);
+}, 30000);

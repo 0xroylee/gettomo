@@ -236,6 +236,7 @@ export const makeScriptedRuntime = (
     providers: () => run((_handle, current) => current.providers ?? defaultScenarioProviders),
     start: (request) =>
       run(async (handle, current) => {
+        if (request.access === "edit") throw fail("rejected", "scripted sessions are read-only");
         const worker = request.labels["agent-friends.friend"];
         if (worker && current.holdWorkers?.includes(worker)) await gate(`worker-${worker}`);
         if (current.holdStart) {
@@ -279,6 +280,7 @@ export const makeScriptedRuntime = (
       }),
     send: (request) =>
       run(async (handle, current) => {
+        if (request.access === "edit") throw fail("rejected", "scripted sessions are read-only");
         await before(current.faults?.send, current);
         if (request.expected) {
           const row = handle

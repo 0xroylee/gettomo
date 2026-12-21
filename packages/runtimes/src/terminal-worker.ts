@@ -2,13 +2,14 @@ import { hostname } from "node:os";
 import { isTerminalHost } from "./terminal-host.ts";
 import { isAbsolute } from "node:path";
 import { checksum, openTerminalStore, uuid, handoffMs, type Turn } from "./terminal-store.ts";
+import { verifyWorktree, withoutGitLocation } from "./worktree.ts";
 
 export const profileScope = (settings: string) =>
   new Bun.CryptoHasher("sha256")
     .update(JSON.stringify([hostname(), settings]))
     .digest("hex")
     .slice(0, 24);
-export const fingerprint = (turn: Turn, bin: string) =>
+export const fingerprint = (turn: Turn, bin: string, workdir: string | null) =>
   new Bun.CryptoHasher("sha256")
     .update(
       JSON.stringify([
@@ -21,6 +22,8 @@ export const fingerprint = (turn: Turn, bin: string) =>
         turn.session,
         turn.prompt,
         bin,
+        turn.access,
+        workdir,
       ]),
     )
     .digest("hex");
@@ -56,15 +59,20 @@ function parseCodex(stdout: string) {
   return { session, text };
 }
 
-async function execute(turn: Turn, bin: string, env: NodeJS.ProcessEnv) {
+// Each turn passes its recorded access. Codex applies --sandbox on every
+// resumed run and Claude Code applies --tools and the permission mode on every
+// run, so an earlier editable turn never widens a later one.
+async function execute(turn: Turn, bin: string, env: NodeJS.ProcessEnv, workdir: string | null) {
   const [provider, model] = turn.model.split("/");
   if (!model || (provider !== "codex" && provider !== "claude")) throw new Error();
+  const edit = turn.access === "edit";
+  if (edit !== (workdir !== null)) throw new Error();
   const args =
     provider === "codex"
       ? [
           "exec",
           "--sandbox",
-          "read-only",
+          edit ? "workspace-write" : "read-only",
           "--skip-git-repo-check",
           "--json",
           "--model",
@@ -79,9 +87,10 @@ async function execute(turn: Turn, bin: string, env: NodeJS.ProcessEnv) {
           "--model",
           model,
           "--tools",
-          "Read,Glob,Grep",
+          edit ? "Read,Glob,Grep,Edit,Write" : "Read,Glob,Grep",
           "--permission-mode",
-          "dontAsk",
+          // Accepts edits inside the working directory only. Others are denied.
+          edit ? "acceptEdits" : "dontAsk",
           "--setting-sources",
           "user",
           "--strict-mcp-config",
@@ -90,8 +99,8 @@ async function execute(turn: Turn, bin: string, env: NodeJS.ProcessEnv) {
   // Only the provider receives the prompt, via stdin. Neither raw errors nor
   // terminal output are a source of task results.
   const child = Bun.spawn([bin, ...args], {
-    env,
-    cwd: turn.cwd,
+    env: edit ? withoutGitLocation(env) : env,
+    cwd: workdir ?? turn.cwd,
     stdin: new Blob([turn.prompt]),
     stdout: "pipe",
     stderr: "ignore",
@@ -152,32 +161,49 @@ export async function runTerminalWorker(args: string[]) {
   const store = openTerminalStore(path, kind, profileScope(settings), false);
   const { db } = store;
   try {
-    const turn = db
+    let refused = false;
+    const job = db
       .transaction(() => {
         const row = store.ticket(ticket);
+        const tree = row ? store.worktree(row.agent) : null;
         if (
           !row ||
           row.state !== "queued" ||
           store.latest(row.agent)?.ticket !== ticket ||
-          fingerprint(row, bin) !== digest ||
+          (row.access === "edit") !== (tree !== null) ||
+          fingerprint(row, bin, row.access === "edit" ? tree!.path : null) !== digest ||
           Date.now() - row.created > handoffMs
         )
           return null;
+        // Check the directory on disk under the claim lock, right before claiming.
+        // A refusal leaves the turn queued, so the CLI revokes the handoff.
+        try {
+          if (row.access === "edit") verifyWorktree(env, tree!);
+        } catch {
+          refused = true;
+          return null;
+        }
         const updated = Date.now();
         db.run(
           "UPDATE turns SET state='running',updated=?,integrity=? WHERE ticket=? AND state='queued'",
           [updated, checksum({ ...row, state: "running", updated }), ticket],
         );
-        return row;
+        return { row, tree: row.access === "edit" ? tree : null };
       })
       .immediate();
-    if (!turn) return 1;
+    if (!job) {
+      if (refused) console.log("The session worktree is missing or changed. Nothing ran.");
+      return 1;
+    }
+    const { row: turn, tree } = job;
+    const workdir = tree?.path ?? null;
     console.log("Friends · " + turn.title + " · " + turn.model);
-    let answer = await execute(turn, bin, env).catch(() => null);
+    if (tree) console.log("Edits stay in " + tree.path);
+    let answer = await execute(turn, bin, env, workdir).catch(() => null);
     store.verify();
     db.transaction(() => {
       const current = store.ticket(ticket);
-      if (!current || current.state !== "running" || fingerprint(current, bin) !== digest)
+      if (!current || current.state !== "running" || fingerprint(current, bin, workdir) !== digest)
         throw new Error();
       if (
         answer &&

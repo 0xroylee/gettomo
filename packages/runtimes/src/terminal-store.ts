@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, linkSync, unlinkSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { problem, type TerminalHost } from "./terminal-host.ts";
+import type { WorktreeRecord } from "./worktree.ts";
 
 export interface Turn {
   ticket: string;
@@ -17,6 +18,8 @@ export interface Turn {
   created: number;
   updated: number;
   result: string | null;
+  /** Fixed per session. Version 1 stores only had read-only sessions. */
+  access: "read-only" | "edit";
 }
 export const uuid = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i;
 export const invalidStore = () =>
@@ -44,7 +47,15 @@ export const checksum = (t: Turn) =>
         t.created,
         t.updated,
         t.result,
+        // Read-only rows keep their version 1 checksum.
+        ...(t.access === "edit" ? [t.access] : []),
       ]),
+    )
+    .digest("hex");
+const treeSum = (t: WorktreeRecord) =>
+  new Bun.CryptoHasher("sha256")
+    .update(
+      JSON.stringify([t.agent, t.host, t.path, t.repo, t.source, t.base, t.identity, t.created]),
     )
     .digest("hex");
 export function checked(row: Turn | null) {
@@ -62,11 +73,14 @@ export function checked(row: Turn | null) {
     !Number.isSafeInteger(row.updated) ||
     !Number.isSafeInteger(row.created) ||
     (row.state === "completed" && (!row.session || row.result === null)) ||
-    (row.state === "failed" && !row.result)
+    (row.state === "failed" && !row.result) ||
+    (row.access !== "read-only" && row.access !== "edit")
   )
     throw invalidStore();
   return row;
 }
+const worktrees =
+  "CREATE TABLE worktrees(agent TEXT PRIMARY KEY,host TEXT NOT NULL,path TEXT UNIQUE NOT NULL,repo TEXT NOT NULL,source TEXT NOT NULL,base TEXT NOT NULL,identity TEXT NOT NULL,created INTEGER NOT NULL,integrity TEXT NOT NULL) STRICT;";
 export function openTerminalStore(
   path: string,
   kind: TerminalHost,
@@ -84,8 +98,10 @@ export function openTerminalStore(
       try {
         db.exec(
           "CREATE TABLE metadata(id TEXT PRIMARY KEY,kind TEXT NOT NULL) STRICT;" +
-            "CREATE TABLE turns(seq INTEGER PRIMARY KEY,ticket TEXT UNIQUE NOT NULL,message TEXT UNIQUE NOT NULL,agent TEXT NOT NULL,host TEXT NOT NULL,model TEXT NOT NULL,cwd TEXT NOT NULL,title TEXT NOT NULL,prompt TEXT NOT NULL,session TEXT,state TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,result TEXT, integrity TEXT NOT NULL) STRICT;" +
-            "CREATE INDEX history ON turns(host,agent,seq);PRAGMA user_version=1;",
+            "CREATE TABLE turns(seq INTEGER PRIMARY KEY,ticket TEXT UNIQUE NOT NULL,message TEXT UNIQUE NOT NULL,agent TEXT NOT NULL,host TEXT NOT NULL,model TEXT NOT NULL,cwd TEXT NOT NULL,title TEXT NOT NULL,prompt TEXT NOT NULL,session TEXT,state TEXT NOT NULL,created INTEGER NOT NULL,updated INTEGER NOT NULL,result TEXT, integrity TEXT NOT NULL,access TEXT NOT NULL DEFAULT 'read-only') STRICT;" +
+            "CREATE INDEX history ON turns(host,agent,seq);" +
+            worktrees +
+            "PRAGMA user_version=2;",
         );
         db.run("INSERT INTO metadata VALUES(?,?)", [crypto.randomUUID(), kind]);
       } finally {
@@ -110,7 +126,14 @@ export function openTerminalStore(
         const version = db
           .query<{ user_version: number }, []>("PRAGMA user_version")
           .get()?.user_version;
-        if (version !== 1) throw invalidStore();
+        // Only the CLI upgrades. Every existing session stays read-only.
+        if (version === 1 && create)
+          db.exec(
+            "ALTER TABLE turns ADD COLUMN access TEXT NOT NULL DEFAULT 'read-only';" +
+              worktrees +
+              "PRAGMA user_version=2;",
+          );
+        else if (version !== 2) throw invalidStore();
         const info = db.query<{ id: string; kind: string }, []>("SELECT * FROM metadata").all();
         if (info.length !== 1 || info[0]?.kind !== kind || !uuid.test(info[0].id))
           throw invalidStore();
@@ -136,7 +159,33 @@ export function openTerminalStore(
           .query<Turn, [string, string]>("SELECT * FROM turns WHERE ticket=? AND host=?")
           .get(key, host),
       );
-    return { db, host, verify, latest, ticket };
+    const worktree = (agent: string) => {
+      const row = db
+        .query<WorktreeRecord & { integrity: string }, [string, string]>(
+          "SELECT * FROM worktrees WHERE agent=? AND host=?",
+        )
+        .get(agent, host);
+      if (row && (row.integrity !== treeSum(row) || !uuid.test(row.agent))) throw invalidStore();
+      if (!row) return null;
+      const { integrity: _, ...tree } = row;
+      return tree;
+    };
+    const record = (tree: WorktreeRecord) =>
+      db.run(
+        "INSERT INTO worktrees(agent,host,path,repo,source,base,identity,created,integrity) VALUES(?,?,?,?,?,?,?,?,?)",
+        [
+          tree.agent,
+          tree.host,
+          tree.path,
+          tree.repo,
+          tree.source,
+          tree.base,
+          tree.identity,
+          tree.created,
+          treeSum(tree),
+        ],
+      );
+    return { db, host, verify, latest, ticket, worktree, record };
   } catch (error) {
     db.close();
     throw error;

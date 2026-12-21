@@ -621,7 +621,7 @@ const commandTable: Record<string, Command> = {
     },
   },
   ask: {
-    flags: { values: ["request-id", "timeout"], booleans: ["no-wait", "reuse"] },
+    flags: { values: ["request-id", "timeout"], booleans: ["no-wait", "reuse", "edit"] },
     help: "ask",
     run: (parsed, _io, exec) => {
       const [target, ...words] = parsed.positionals;
@@ -631,6 +631,7 @@ const commandTable: Record<string, Command> = {
       return exec(
         Friends.ask({
           reuse: parsed.booleans.has("reuse"),
+          edit: parsed.booleans.has("edit"),
           target,
           prompt: words.join(" "),
           requestId: parsed.values.get("request-id"),
@@ -727,7 +728,7 @@ const commandTable: Record<string, Command> = {
     },
   },
   resume: {
-    flags: { values: ["request-id", "timeout"], booleans: ["no-wait"] },
+    flags: { values: ["request-id", "timeout"], booleans: ["no-wait", "edit"] },
     help: "resume",
     run: (parsed, _io, exec) => {
       const [id, ...words] = parsed.positionals;
@@ -735,6 +736,7 @@ const commandTable: Record<string, Command> = {
         Friends.resume({
           taskId: positiveId(id, "<id>"),
           prompt: words.length === 0 ? undefined : words.join(" "),
+          edit: parsed.booleans.has("edit"),
           requestId: parsed.values.get("request-id"),
           ...waitOptions(parsed),
         }),
