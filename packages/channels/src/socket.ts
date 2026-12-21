@@ -21,6 +21,7 @@ export interface Transport {
     text: string,
   ): Promise<{ channel: string; stamp: string; app: string }>;
   resolveCard(channel: string, stamp: string, text: string): Promise<void>;
+  direct(owner: string, text: string): Promise<void>;
   post(channel: string, text: string, authorized: () => boolean, thread?: string): Promise<void>;
   disconnect(): Promise<void>;
 }
@@ -142,6 +143,18 @@ export class SlackSocket extends SlackAdapter implements Transport {
   }
   async resolveCard(channel: string, stamp: string, text: string) {
     await this.webClient.chat.update({ channel, ts: stamp, text, blocks: [] });
+  }
+  async direct(owner: string, text: string) {
+    if (!/^U[A-Z0-9]+$/.test(owner)) throw new Error("Unverified DM recipient");
+    const { postMessage: send } = this.webClient.chat;
+    await send({
+      channel: owner,
+      text,
+      mrkdwn: false,
+      parse: "none",
+      unfurl_links: false,
+      unfurl_media: false,
+    });
   }
   async post(channel: string, text: string, authorized: () => boolean, thread?: string) {
     if (!channel.startsWith("D")) {

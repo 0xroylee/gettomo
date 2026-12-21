@@ -1,4 +1,4 @@
-import type { Blocker } from "@uragentfriends/core";
+import { type Blocker, dailyBriefing, briefingText } from "@uragentfriends/core";
 import { acceptAction, approvalLoop } from "./approvals.ts";
 import { existsSync } from "node:fs";
 import { drain, receive, announceStall } from "./bridge.ts";
@@ -46,6 +46,34 @@ async function notify(s: Store, p: Pairing, client: Transport, next: NextEvent) 
     const now = s.current();
     return now?.id === p.id && now.notify === p.notify && now.since === p.since;
   });
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+// Use local calendar dates so a repeated hour cannot send twice. Claim before
+// posting: after a lost acknowledgement we cannot safely repeat the DM.
+async function sendBriefing(
+  s: Store,
+  p: Pairing,
+  client: Transport,
+  execute: Execute,
+  stopped: () => boolean,
+) {
+  if (!p.briefing) return;
+  const now = new Date();
+  const day = [now.getFullYear(), pad(now.getMonth() + 1), pad(now.getDate())].join("-");
+  if (
+    (p.lastBriefing && p.lastBriefing >= day) ||
+    pad(now.getHours()) + ":" + pad(now.getMinutes()) < p.briefing
+  )
+    return;
+  const report = await execute(dailyBriefing).catch(() => null);
+  if (!report || stopped() || s.current()?.id !== p.id) return;
+  const claimed = s.db
+    .query(`UPDATE pairing SET lastBriefing=? WHERE id=? AND owner=? AND briefing=?
+    AND (lastBriefing IS NULL OR lastBriefing<?)`)
+    .run(day, p.id, p.owner, p.briefing, day);
+  if (claimed.changes) await client.direct(p.owner, briefingText(report));
 }
 
 export function startSlack(
@@ -105,6 +133,7 @@ export function startSlack(
         }
       }
       if (!stopped) await notify(s, p, client, next);
+      if (!stopped) await sendBriefing(s, p, client, execute, () => stopped);
     } catch {
       retry = Date.now() + 10000;
       s.db.run("UPDATE pairing SET heartbeat=0,problem=? WHERE id=?", [

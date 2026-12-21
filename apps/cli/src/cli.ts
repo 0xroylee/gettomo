@@ -8,6 +8,9 @@ import {
   exitCodeFor,
   discoverSessions,
   planRoute,
+  suggestWork,
+  dailyBriefing,
+  briefingText,
   FriendRegistry,
   Friends,
   FriendsError,
@@ -293,7 +296,11 @@ const commandTable: Record<string, Command> = {
                   " • notifications: " +
                   (data.notify ?? "off") +
                   " • private approvals: " +
-                  (data.approvals ? "on" : "off"),
+                  (data.approvals ? "on" : "off") +
+                  " • suggestions: " +
+                  (data.suggestions ? "on" : "off") +
+                  " • daily briefing: " +
+                  (data.briefing ?? "off"),
                 ...(data.bindings ?? []).map(
                   (b) =>
                     b.channel +
@@ -601,6 +608,43 @@ const commandTable: Record<string, Command> = {
   },
   sessions: directoryCommand(false),
   inbox: directoryCommand(true),
+  suggest: {
+    flags: {},
+    help: "suggest",
+    run: (parsed, _io, exec) =>
+      exec(suggestWork(parsed.positionals.join(" "))).pipe(
+        Effect.map((data) => ({
+          data,
+          text:
+            [
+              data.reason,
+              ...(data.decision === "session"
+                ? [
+                    "Continue with friends resume " +
+                      data.taskId +
+                      " <prompt> (" +
+                      data.friend +
+                      ")",
+                  ]
+                : data.decision === "friend"
+                  ? ["Start with friends ask " + data.friend + " <prompt>"]
+                  : data.taskId
+                    ? ["Inspect with friends task " + data.taskId]
+                    : []),
+            ].join("\n") + "\n",
+        })),
+      ),
+  },
+  briefing: {
+    flags: {},
+    help: "briefing",
+    run: (parsed, _io, exec) => {
+      exactly(parsed, 0, "briefing");
+      return exec(dailyBriefing).pipe(
+        Effect.map((data) => ({ data, text: briefingText(data) + "\n" })),
+      );
+    },
+  },
   route: {
     flags: { values: ["request-id", "timeout"], booleans: ["send", "no-wait"] },
     help: "route",

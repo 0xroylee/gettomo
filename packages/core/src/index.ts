@@ -1,7 +1,17 @@
 export { type AdapterDescriptor, type AdapterKind, defineAdapterPackage } from "./adapter.ts";
 export { ErrorCode, exitCodeFor, FriendsError, failWith } from "./errors.ts";
 export * from "./model.ts";
-export { discoverSessions, planRoute, type RoutePlan, type SessionSummary } from "./directory.ts";
+export { dailyBriefing, briefingText, type Briefing } from "./briefing.ts";
+export {
+  discoverSessions,
+  planRoute,
+  suggestWork,
+  canContinue,
+  delivered,
+  type Suggestion,
+  type RoutePlan,
+  type SessionSummary,
+} from "./directory.ts";
 export {
   AgentRuntime,
   type ClaimInput,

@@ -85,6 +85,8 @@ Only the owner can claim a one-use button bound to the issuing app and DM. Core 
 
 The [Slack adapter](slack.md) uses the Chat SDK Socket Mode transport. Filter the raw envelope before acknowledging it so the workspace, bot authorization and owner are available when persisting the request. Slack can deliver one message as both a mention and a message event. Use the message timestamp and channel in the paired workspace for deduplication. A thread owns its task chain and binding revision. A Slack follow-up must never select a session by similarity.
 
+Capture automatic preview intent when accepting the DM so a settings change or restart cannot turn it into a paid request. The daily briefing reads recorded task metadata independently of the live watch. The pairing owns the delivery time and last attempted local date. Claim the date before posting to the owner, including across daylight saving changes.
+
 An explicit owner DM can start from a completed Friends task. Pin the host, session, source request and target before the first prompt. Keep the source separate from the Slack turn's own receipt. A link owns no agent turn. A reply owns a receipt keyed by its Slack message. If the worker stops between delivery and recording the new task in Slack, recover that receipt and collect the matching turn. Never treat failed command resolution as a prompt to the default Friend.
 
 ## Live sessions and routing
@@ -92,6 +94,8 @@ An explicit owner DM can start from a completed Friends task. Pin the host, sess
 The runtime projects directory pages to host-local session metadata. Keep titles and status separate from task state. A provider may be idle before the CLI collects its reply. A live session may have no local task at all. Directory reads neither attach nor wake agents. Do not put credentials, model output, or the raw provider snapshot in the directory.
 
 Automatic reuse is opt-in on `ask`. Rank only local asks with the same target, lead or Friend, and live model. Recheck the selected session's last message ID before sending. A retry uses the original ask receipt across both new and reused sessions. This keeps the original decision stable if membership, topics or availability change. Ordinary Slack prompts start fresh and thread replies use their explicit parent. The `slack:` and `daemon:` request ID prefixes identify adapter work. A CLI request using either prefix also opts that session out of automatic reuse.
+
+The read-only suggestion path shares session ranking and readiness checks with routing. It can consider a group lead when the user has not specified a worker group. It checks the same session origin and membership as a DM link. Only a task number, Friend name and generic explanation cross into the response. Never pass raw routing candidates to Slack.
 
 Routing compares distinct topic words from the title and recent local prompts. It uses Friend descriptions only to break ties. Read the runtime status and local receipt state before sending. A higher-ranked busy session blocks a send instead of silently switching to a lower-ranked idle one. An explicit task number remains available when automatic matching is inappropriate.
 

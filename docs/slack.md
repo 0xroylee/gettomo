@@ -47,6 +47,24 @@ For a group plan with synthesis, the thread shows task status and the lead's fin
 
 Each ordinary top-level prompt starts fresh. Replies follow the original Friend or group lead across restarts. The worker processes distinct replies in arrival order. Changing a binding invalidates old threads. Start a new thread after a change. A blocked turn needs local inspection. Use `friends task <id>` for details and `friends resume <id>` for uncertain deliveries.
 
+## Suggestions and daily briefings
+
+DM `suggest investigate login redirect` for a session or Friend recommendation. Use `suggest @engineering investigate login redirect` to restrict the search to a group's workers. Suggestions use the [local ranking rules](../README.md#find-the-right-friend) in the directory where the daemon started. Start a new DM with the suggested `resume #12 <prompt>` or `max: <prompt>` to send work.
+
+DM `briefing` for open turns and outcomes from the past 24 hours. This covers the entire Friends home, including tasks outside the current watch filter. It lists at most six entries per section with IDs, status and Friend names. Prompts, agent replies, paths and session IDs stay out of these summaries.
+
+Both automatic options start off. Enable them independently on your computer.
+
+```sh
+friends slack suggestions on
+friends slack briefing 09:00
+friends slack status
+```
+
+Suggestions mode previews unaddressed top-level DMs instead of sending them to the default Friend. Explicit targets, thread replies and channel mentions keep their usual behavior. Run `friends slack suggestions off` to restore the default.
+
+The daily DM goes only to the paired owner. It uses 24-hour time on the daemon host. The first check at or after the selected time sends today's briefing, even if you enable it late. The daemon skips missed days and records an attempt before sending, so a connection failure can lose a briefing. Restarting or changing the time does not repeat today's attempt. Run `friends slack briefing off` to disable it.
+
 ## Continue existing work
 
 Send a new message in the app DM as the paired owner. Use the Friends task number, including the `#`.

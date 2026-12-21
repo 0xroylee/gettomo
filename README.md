@@ -81,6 +81,18 @@ Routing checks linked sessions in the current directory. Give a Friend name to s
 
 Friends checks the receipt's message ID against the latest complete Paseo turn before recording a reply or dispatching assignments. If another client has advanced the session, the timeline is incomplete, or an older in-flight prompt has no matching ID, collection stops with exit 5. Inspect the session in Paseo before retrying. The task stays unsettled and no prompt is resent. Paseo checks and message delivery are separate operations. If another client starts work in that gap, Paseo queues the prompt. Avoid using two clients to drive a session at the same time. A manually attached session has no original Friends prompt, so its initial read is a snapshot. You cannot move a group task to another session or repair a task by taking over a session that another task already tracks. Subsequent follow-ups use message IDs.
 
+## Find the right Friend
+
+```sh
+friends suggest "Investigate the login redirect"
+friends suggest @engineering "Refactor the parser"
+friends briefing
+```
+
+Suggestions are read-only. Friends looks for a unique session with at least two distinct topic matches in the current directory on this host. If a matching session is busy or the evidence is weak or tied, inspect the task or refine your prompt. With no matching session, Friends compares descriptions, then looks for role keywords from the manager and engineer presets. Use `--description` when creating a Friend to describe specialties. An optional group limits the search to its workers.
+
+The briefing works offline. It reports open turns from this Friends home and completions and failures recorded in the last 24 hours. Parent IDs connect group work and follow-ups. A completed lead turn can still have open workers. Use `--json` for the full list, or [request a daily Slack DM](docs/slack.md#suggestions-and-daily-briefings).
+
 ## Keep watch after closing the terminal
 
 After `friends init`, run these commands from a built checkout.
