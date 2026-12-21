@@ -1,0 +1,16 @@
+@font-face{font-family:Anton;src:url(../fonts/anton.woff2) format('woff2');font-weight:400}
+@font-face{font-family:"DM Sans";src:url(../fonts/dm-sans.woff2) format('woff2');font-weight:100 1000}
+@font-face{font-family:"IBM Plex Mono";src:url(../fonts/ibm-plex-mono.woff2) format('woff2');font-weight:500}
+:root{
+  --af-ink: #151421;
+  --af-paper: #FFFAF0;
+  --af-signal: #FFCA29;
+  --af-forge: #FF603B;
+  --af-iris: #B997FF;
+  --af-lens: #76EAC9;
+  --af-display: Anton, Impact, sans-serif;
+  --af-body: "DM Sans", Arial, sans-serif;
+  --af-code: "IBM Plex Mono", monospace;
+  --af-lean: -11.31deg;
+  --af-unit: 4px;
+}

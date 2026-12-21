@@ -1,4 +1,6 @@
-# uragentfriends
+# GetTomo
+
+[![Max grinning, Alex winking and Luna looking through her viewfinder](brand/applications/gettomo-avatars.png)](brand/README.md)
 
 `friends` is a command-line tool for one person to coordinate local coding agents, called friends, through [Paseo](https://paseo.sh) or a [local terminal runtime](docs/terminal-runtimes.md). Each friend has a role, a model and its own memory, all stored as files you can edit. A group puts one friend in charge: the lead receives a request and assigns parts of it to the other members. Tasks, decisions, session links and delivery receipts live in one SQLite file. You can use the CLI on its own or start a local coordinator to monitor work after the terminal closes.
 
