@@ -8,13 +8,15 @@ import {
   FriendsError,
   HostEnv,
   Ledger,
+  type RunQueue,
+  Runs,
   type SessionSummary,
   type Blocker,
   isGroupTarget,
 } from "@uragentfriends/core";
 import { acquire, type Job, type State } from "./state.ts";
 
-type Services = AgentRuntime | HostEnv | FriendRegistry | Ledger;
+type Services = AgentRuntime | HostEnv | FriendRegistry | Ledger | RunQueue;
 export type Execute = <A>(effect: Effect.Effect<A, FriendsError, Services>) => Promise<A>;
 
 const runtimeHost = AgentRuntime.use((runtime) => runtime.host());
@@ -228,6 +230,44 @@ async function submit(
   }
 }
 
+// Advance queued group runs. Each step is idempotent: receipts find earlier sends, so a
+// restart in the middle of a step never repeats one. A failing run never stops the others.
+async function advanceRuns(state: State, execute: Execute, stopping: () => boolean) {
+  const entries = await execute(Runs.listRuns);
+  for (const entry of entries) {
+    if (stopping()) return;
+    if (entry._tag !== "Run") continue;
+    const run = entry.run;
+    const open =
+      run.state === "queued" ||
+      run.state === "starting" ||
+      run.state === "active" ||
+      (run.state === "cancelled" && run.note !== "closed");
+    if (!open) continue;
+    if (!existsSync(run.cwd)) continue;
+    // Never send a run queued for another runtime or host. It waits for its own coordinator.
+    if (!(await execute(Runs.ownsRun(run)))) continue;
+    try {
+      const after = await execute(Runs.stepRun(run.id));
+      if (after.state !== run.state)
+        state.event(
+          "run",
+          "Run #" + run.id + " @" + run.group + " · " + after.state,
+          null,
+          after.leadTask,
+        );
+    } catch (error) {
+      const message = error instanceof FriendsError ? error.message : String(error);
+      state.event(
+        "run",
+        "Run #" + run.id + " needs attention: " + message.slice(0, 200),
+        null,
+        run.leadTask,
+      );
+    }
+  }
+}
+
 export type StartChannels = (
   home: string,
   next: (
@@ -306,6 +346,7 @@ export async function runCoordinator(
     let nextScan = 0;
     let retries = 0;
     let nextJob = 0;
+    let nextRuns = 0;
     while (!stopping()) {
       const control = state.control();
       const now = Date.now();
@@ -371,6 +412,13 @@ export async function runCoordinator(
           nextScan = Date.now() + Math.min(30000, 1000 * 2 ** Math.min(retries++, 5));
           await disconnect();
         }
+      }
+      // Runs share the coordinator's connection but not its scan cadence.
+      if (retries === 0 && control.checked !== null && Date.now() >= nextRuns && !stopping()) {
+        nextRuns = Date.now() + 2000;
+        await advanceRuns(state, execute, stopping).catch((error) =>
+          state.event("run", "Cannot read queued runs: " + String(error).slice(0, 200)),
+        );
       }
       await Bun.sleep(250);
     }

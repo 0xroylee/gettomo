@@ -321,6 +321,16 @@ export function makeTerminalRuntime({
               workspace: row.access === "edit" ? workspace(s.worktree(agent)) : undefined,
             };
       }),
+    verifyWorkspace: (agent) =>
+      use((s) => {
+        const row = s.latest(agent);
+        if (!row || row.access !== "edit")
+          throw problem("conflict", "This is not an editable session. Nothing was changed.");
+        const tree = s.worktree(agent);
+        if (!tree) throw invalidStore();
+        verifyWorktree(env, tree);
+        return workspace(tree)!;
+      }),
     awaitTurn: (agent, timeout, message) =>
       use(async (s): Promise<TurnOutcome> => {
         const deadline = Date.now() + timeout;

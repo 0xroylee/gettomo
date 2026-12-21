@@ -142,6 +142,9 @@ const slackSandbox = () => {
   const acks: string[] = [];
   const edits: Record<string, string>[] = [];
   let beforeInfo: (() => Promise<void>) | undefined;
+  // Post faults: refuse the next N posts with ok:false, or hold the response of matching posts.
+  let refusePosts = 0;
+  let holdPost: { match: string; until: Promise<void>; reached: () => void } | undefined;
   const channels = [
     { id: "C11", name: "engineering", is_member: true },
     { id: "C22", name: "notify", is_member: true },
@@ -177,7 +180,15 @@ const slackSandbox = () => {
           const item = data.startsWith("{")
             ? JSON.parse(data)
             : Object.fromEntries(new URLSearchParams(data));
+          if (method === "chat.postMessage" && refusePosts > 0) {
+            refusePosts--;
+            return Response.json({ ok: false, error: "channel_not_found" });
+          }
           (method === "chat.update" ? edits : posts).push(item);
+          if (method === "chat.postMessage" && holdPost && item.text?.includes(holdPost.match)) {
+            holdPost.reached();
+            await holdPost.until;
+          }
           return Response.json({
             ok: true,
             channel: item.channel === "U1" ? "D11" : item.channel,
@@ -287,9 +298,9 @@ const slackSandbox = () => {
     daemon = spawn("daemon", "run", "--interval", "1", ...options);
     await until(() => !!send);
   };
-  const stop = async () => {
+  const stop = async (signal: "SIGTERM" | "SIGKILL" = "SIGTERM") => {
     if (!daemon) return;
-    daemon.kill("SIGTERM");
+    daemon.kill(signal);
     await daemon.exited;
     daemon = undefined;
   };
@@ -316,6 +327,21 @@ const slackSandbox = () => {
     stop,
     close,
     pauseInfo,
+    refuse: (times: number) => {
+      refusePosts = times;
+    },
+    hold: (match: string) => {
+      const reached = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      holdPost = { match, until: release.promise, reached: reached.resolve };
+      return {
+        reached: reached.promise,
+        release: () => {
+          holdPost = undefined;
+          release.resolve();
+        },
+      };
+    },
     cards: () => posts.filter((p) => p["blocks"]),
     answers: () => s.state().answers,
     acked: () => acks.length === count,
@@ -3037,3 +3063,393 @@ test("a delivered receipt with an uncertain task and missing session cannot adva
     s.run(["daemon", "stop"]);
   }
 }, 15000);
+
+describe("queued group runs", () => {
+  const plan = assignmentPlan([
+    { capability: "copy", instructions: "Check the copy" },
+    { member: "max", instructions: "Fix the redirect" },
+    { member: "qa", instructions: "Verify the fix", dependsOn: ["max"] },
+  ]);
+  const replies = [
+    { match: "## Group @team", text: plan },
+    { match: "## Final report", text: "Redirect fixed and verified." },
+    { match: "", text: "WORKER-RESULT" },
+  ];
+  const setup = () => {
+    const s = sandbox({ replies });
+    s.setup();
+    s.json(["create", "qa", "--preset", "engineer", "--model", "codex/gpt-6.2-sol"]);
+    s.json(["create", "luna", "--role", "writer", "--model", "codex/gpt-6.2-sol"]);
+    s.json(["set", "luna", "description", "copy editing and docs"]);
+    s.json(["group", "create", "team", "--lead", "alex", "--members", "alex,max,luna,qa"]);
+    return s;
+  };
+
+  test("runs are durable, pinned to their host, delegate by capability and retry safely", () => {
+    const s = setup();
+    expect(s.run(["run", "add", "@team", "Review login", "--limit", "9"]).status).toBe(2);
+    const add = ["run", "add", "@team", "Review login", "--limit", "2", "--request-id", "one"];
+    const added = s.json(add);
+    expect(added).toMatchObject({ _tag: "Added", run: { id: 1, state: "queued", limit: 2 } });
+    expect(s.json(add)).toMatchObject({ _tag: "Existing", run: { id: 1 } });
+    expect(s.state().messages).toHaveLength(0);
+    // Another host leaves it queued and unsent.
+    s.setScenario({ replies, host: "host-b" });
+    expect(s.run(["run", "step", "1"]).status).not.toBe(0);
+    expect(s.json(["run", "show", "1"]).run.state).toBe("queued");
+    expect(s.state().messages).toHaveLength(0);
+    // max fails definitely: its dependent is blocked, the capability assignment goes to luna.
+    s.setScenario({ replies, rejectWorkers: ["max"] });
+    const blocked = s.json(["run", "step", "1"]);
+    expect(blocked.run.state).toBe("blocked");
+    expect(blocked.plan.slots.map((x: any) => [x.key, x.member, x.state])).toEqual([
+      ["copy", "luna", "completed"],
+      ["max", "max", "failed"],
+      ["qa", "qa", "blocked"],
+    ]);
+    expect(blocked.plan.synthesis).toBeNull();
+    expect(s.state().messages).toHaveLength(2);
+    // Repeating a step sends nothing new.
+    s.json(["run", "step", "1"]);
+    expect(s.state().messages).toHaveLength(2);
+    // Reassign the failed assignment; a repeated retry returns the same attempt.
+    s.setScenario({ replies });
+    const retried = s.json(["run", "retry", "1", "max", "--to", "luna"]);
+    expect(s.json(["run", "retry", "1", "max", "--to", "luna"]).result.task.id).toBe(
+      retried.result.task.id,
+    );
+    expect(s.run(["run", "retry", "1", "copy"]).status).toBe(5);
+    const done = s.json(["run", "step", "1"]);
+    expect(done.run.state).toBe("completed");
+    expect(done.plan.slots.map((x: any) => x.member)).toEqual(["luna", "luna", "qa"]);
+    expect(done.plan.synthesis.status).toBe("completed");
+    const messages = s.state().messages;
+    expect(messages).toHaveLength(5);
+    expect(messages.filter((m) => m.prompt.includes("Fix the redirect"))).toHaveLength(1);
+    s.json(["run", "step", "1"]);
+    expect(s.state().messages).toHaveLength(5);
+    // A queued run is cancelled without sending.
+    s.json(["run", "add", "@team", "Second"]);
+    expect(s.json(["run", "cancel", "2"]).run.state).toBe("cancelled");
+    s.json(["run", "step", "2"]);
+    expect(s.state().messages).toHaveLength(5);
+    expect(s.json(["run", "list"]).map((e: any) => e.run.state)).toEqual([
+      "completed",
+      "cancelled",
+    ]);
+  });
+
+  test("a changed group or lead before the first send stops the run unsent", () => {
+    const s = setup();
+    s.json(["run", "add", "@team", "First"]);
+    s.json(["run", "add", "@team", "Second"]);
+    const file = join(s.home, "groups", "team.yaml");
+    const original = readFileSync(file, "utf8");
+    writeFileSync(file, original.replace("lead: alex", "lead: max"));
+    s.run(["run", "step", "1"]);
+    expect(s.json(["run", "show", "1"]).run.state).toBe("failed");
+    unlinkSync(file);
+    s.run(["run", "step", "2"]);
+    expect(["failed", "blocked"]).toContain(s.json(["run", "show", "2"]).run.state);
+    writeFileSync(file, original);
+    s.run(["run", "step", "2"]);
+    expect(s.state().messages).toHaveLength(0);
+  });
+});
+
+const git = (cwd: string, ...args: string[]) =>
+  spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+    cwd,
+    encoding: "utf8",
+  });
+describe("project notes", () => {
+  test("Friends in one project share notes; unrelated checkouts and private memory stay out", () => {
+    const s = sandbox();
+    s.setup();
+    s.json(["create", "luna", "--preset", "engineer", "--model", "codex/gpt-6.2-sol"]);
+    s.json(["remember", "max", "max-private-memory"]);
+    const project = join(s.dir, "project");
+    const other = join(s.dir, "other");
+    for (const dir of [project, other]) {
+      git(s.dir, "init", "-q", dir);
+      git(dir, "commit", "-q", "--allow-empty", "-m", "base");
+    }
+    git(project, "remote", "add", "origin", "https://user:secret@git.example:8443/team/app.git");
+    const at = (cwd: string, args: string[]) => {
+      const r = spawnSync(bin, [...args, "--json"], { cwd, env: s.env({}), encoding: "utf8" });
+      return { status: r.status, json: r.stdout ? JSON.parse(r.stdout) : null, stderr: r.stderr };
+    };
+    const added = at(project, ["notes", "add", "Use the staging database for tests"]);
+    expect(added.status).toBe(0);
+    expect(added.json.project.label).toBe("git.example:8443/team/app");
+    expect(JSON.stringify(added.json)).not.toContain("secret");
+    // A linked worktree of the same project sees the note.
+    const linked = join(s.dir, "linked");
+    git(project, "worktree", "add", "-q", linked);
+    expect(at(linked, ["notes"]).json.entries).toHaveLength(1);
+    expect(at(other, ["notes"]).json.entries).toHaveLength(0);
+    expect(at(s.dir, ["notes"]).status).not.toBe(0);
+    for (const friend of ["max", "luna"])
+      expect(at(project, ["ask", friend, "hello"]).status).toBe(0);
+    expect(at(other, ["ask", "luna", "elsewhere"]).status).toBe(0);
+    const [maxPrompt, lunaPrompt, otherPrompt] = s.state().messages.map((m) => m.prompt);
+    for (const prompt of [maxPrompt, lunaPrompt])
+      expect(prompt).toContain("Use the staging database for tests");
+    expect(lunaPrompt).not.toContain("max-private-memory");
+    expect(otherPrompt).not.toContain("staging database");
+    // An unreadable note is kept and blocks new work in its project only.
+    const db = new Database(join(s.home, "projects.db"));
+    db.run("UPDATE notes SET text = 'tampered'");
+    db.close();
+    expect(at(project, ["notes"]).status).toBe(4);
+    expect(at(project, ["ask", "max", "blocked"]).status).toBe(4);
+    expect(at(other, ["ask", "max", "fine"]).status).toBe(0);
+    expect(s.state().messages).toHaveLength(4);
+    const kept = new Database(join(s.home, "projects.db"), { readonly: true });
+    expect(kept.query("SELECT text FROM notes").get()).toEqual({ text: "tampered" });
+    kept.close();
+    expect(at(project, ["notes", "remove", "1"]).status).toBe(0);
+    expect(at(project, ["ask", "max", "unblocked"]).status).toBe(0);
+  });
+});
+
+describe("group run controls in Slack", () => {
+  slackTest(
+    "a followed run's final reply is retried only after Slack refused it, never after a cut-off post",
+    async ({ s, start, stop, posts, emit, until, refuse, hold }) => {
+      const replies = [
+        { match: "## Group @engineering", text: COORDINATOR_REPLY },
+        { match: "", text: "Private result" },
+      ];
+      const thread = (ts: string) =>
+        posts.filter((p) => p["thread_ts"] === ts).map((p) => p["text"]);
+      // 1. Slack refuses the final reply once (ok:false): it is posted on the next attempt.
+      const gate = s.scenarioPath + ".hold-worker-max";
+      writeFileSync(gate, "");
+      s.setScenario({ replies, holdWorkers: ["max"] });
+      s.json(["run", "add", "@engineering", "first"]);
+      await start();
+      await until(() => existsSync(s.scenarioPath + ".worker-max-ready"));
+      emit({ channel: "D11", ts: "400.1", text: "run #1" });
+      await until(() => thread("400.1").length === 1);
+      refuse(1);
+      unlinkSync(gate);
+      await until(() => thread("400.1").length === 2);
+      expect(thread("400.1")[1]).toContain("#1 @engineering completed");
+      // 2. The process dies while Slack holds the final reply: after a restart it is not resent.
+      unlinkSync(s.scenarioPath + ".worker-max-ready");
+      writeFileSync(gate, "");
+      s.json(["run", "add", "@engineering", "second"]);
+      await until(() => existsSync(s.scenarioPath + ".worker-max-ready"));
+      emit({ channel: "D11", ts: "401.1", text: "run #2" });
+      await until(() => thread("401.1").length === 1);
+      const held = hold("#2 @engineering completed");
+      unlinkSync(gate);
+      await held.reached;
+      await stop("SIGKILL");
+      held.release();
+      await start();
+      await Bun.sleep(7000);
+      expect(thread("401.1")).toHaveLength(2);
+    },
+  );
+  slackTest(
+    "owner DMs follow, cancel and reassign runs without prompts or edits",
+    async ({ s, start, posts, emit, until, acked }) => {
+      const replies = [
+        { match: "## Group @team", text: COORDINATOR_REPLY },
+        { match: "", text: "Private result" },
+      ];
+      s.json(["create", "luna", "--preset", "engineer", "--model", "codex/gpt-6.2-sol"]);
+      s.json(["group", "create", "team", "--lead", "alex", "--members", "alex,max,luna"]);
+      s.setScenario({ replies, rejectWorkers: ["max"] });
+      s.json(["run", "add", "@team", "very-private-run-prompt"]);
+      expect(s.json(["run", "step", "1"]).run.state).toBe("blocked");
+      // Pinned to another host, so this daemon leaves it queued.
+      s.setScenario({ replies, host: "host-b" });
+      s.json(["run", "add", "@team", "queued second"]);
+      s.setScenario({ replies });
+      await start();
+      const cases = [
+        "runs",
+        "run #1",
+        "cancel run #2",
+        "Retry  run #1 MAX to luna",
+        "run #9",
+        "cancel run",
+      ];
+      for (const [i, text] of cases.entries()) emit({ channel: "D11", ts: "300." + i, text });
+      await until(() => acked() && posts.length >= cases.length);
+      const thread = (ts: string) =>
+        posts.filter((p) => p["thread_ts"] === ts).map((p) => p["text"]);
+      const reply = (i: number) => thread("300." + i)[0];
+      expect(reply(0)).toContain("#1 @team blocked");
+      expect(reply(0)).toContain("#2 @team queued");
+      expect(reply(1)).toContain("max → max failed");
+      expect(reply(1)).not.toContain("I will reply");
+      expect(reply(2)).toContain("cancelled");
+      expect(reply(3)).toMatch(/retried task #\d+ as task #\d+ → luna/);
+      expect(reply(4)).toContain("Cannot");
+      expect(reply(5)).toContain("Usage");
+      expect(s.json(["run", "show", "2"]).run.state).toBe("cancelled");
+      const reassigned = s.json(["run", "show", "1"]).plan.slots[0];
+      expect(reassigned).toMatchObject({ key: "max", member: "luna" });
+      expect(reassigned.attempts).toHaveLength(2);
+      // A reply in the thread never acts.
+      emit({ channel: "D11", ts: "301.1", thread_ts: "300.3", text: "retry run #1 max to luna" });
+      await until(() => acked() && thread("300.3").length === 2);
+      expect(thread("300.3")[1]).toContain("Start a new DM");
+      // Follow an active run: one immediate status, then exactly one final reply.
+      const hold = s.scenarioPath + ".hold-worker-max";
+      writeFileSync(hold, "");
+      s.setScenario({ replies, holdWorkers: ["max"] });
+      s.json(["run", "add", "@team", "third private prompt"]);
+      await until(() => existsSync(s.scenarioPath + ".worker-max-ready"));
+      emit({ channel: "D11", ts: "302.1", text: "run #3" });
+      await until(() => thread("302.1").length === 1);
+      expect(thread("302.1")[0]).toContain("#3 @team active");
+      expect(thread("302.1")[0]).toContain("I will reply here once");
+      unlinkSync(hold);
+      await until(() => thread("302.1").length === 2);
+      expect(thread("302.1")[1]).toContain("#3 @team completed");
+      await Bun.sleep(1500);
+      expect(thread("302.1")).toHaveLength(2);
+      for (const secret of [
+        "very-private-run-prompt",
+        "third private prompt",
+        "Private result",
+        "auth logs",
+      ])
+        expect(JSON.stringify(posts)).not.toContain(secret);
+    },
+  );
+});
+
+const held = async (s: ReturnType<typeof sandbox>, stage: string, args: string[]) => {
+  writeFileSync(`${s.scenarioPath}.hold-${stage}`, "");
+  const child = Bun.spawn([bin, ...args], {
+    env: s.env({}),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  await eventually(() => existsSync(`${s.scenarioPath}.${stage}-ready`), 9000);
+  return child;
+};
+const inFlight = (view: any) =>
+  view.plan.slots.filter((x: any) => ["sending", "running", "uncertain"].includes(x.state)).length;
+
+describe("group run limits and races", () => {
+  // Identical instructions for two members and no synthesis requested by the plan.
+  const plan =
+    "Plan\n```friends-assignments\n" +
+    JSON.stringify({
+      synthesize: false,
+      assignments: [
+        { member: "max", instructions: "check the idea" },
+        { member: "luna", instructions: "check the idea" },
+      ],
+    }) +
+    "\n```";
+  const replies = [
+    { match: "## Group @team", text: plan },
+    { match: "## Final report", text: "final answer" },
+    { match: "", text: "worker response" },
+  ];
+  const setup = (extra: Record<string, unknown> = {}) => {
+    const s = sandbox({ replies, ...extra });
+    s.setup();
+    for (const f of ["luna", "backup"])
+      s.json(["create", f, "--preset", "engineer", "--model", "codex/gpt-6.2-sol"]);
+    s.json(["group", "create", "team", "--lead", "alex", "--members", "alex,max,luna,backup"]);
+    return s;
+  };
+  test("--limit holds across step and bare resume; cancel stays member-scoped", async () => {
+    const s = setup({ holdWorkers: ["max"] });
+    s.json(["run", "add", "@team", "check", "--limit", "1", "--request-id", "capacity"]);
+    const step = await held(s, "worker-max", ["run", "step", "1", "--json"]);
+    // max's turn outlives the step; luna must not start while max is in flight.
+    s.setScenario({ replies, faults: { await: "timeout" } });
+    unlinkSync(`${s.scenarioPath}.hold-worker-max`);
+    await step.exited;
+    let view = s.json(["run", "show", "1"]);
+    expect(inFlight(view)).toBe(1);
+    expect(view.plan.slots[1]).toMatchObject({ member: "luna", attempts: [] });
+    // `friends resume` on the run's lead keeps the run's cap.
+    s.run(["resume", String(view.run.leadTask), "--timeout", "1"]);
+    view = s.json(["run", "show", "1"]);
+    expect(inFlight(view)).toBeLessThanOrEqual(1);
+    expect(view.plan.slots[1]).toMatchObject({ member: "luna", attempts: [] });
+    expect(s.state().messages.filter((m) => m.prompt.includes("check the idea"))).toHaveLength(1);
+    // max's child has the same instructions; cancelling luna is still possible.
+    s.json(["run", "cancel", "1", "luna"]);
+    expect(s.json(["run", "show", "1"]).plan.slots[1].state).toBe("cancelled");
+    // max finishes; the run stops at the cancelled assignment without a final report.
+    s.setScenario({ replies });
+    for (let i = 0; i < 3 && s.json(["run", "show", "1"]).run.state === "active"; i++)
+      s.run(["run", "step", "1"]);
+    view = s.json(["run", "show", "1"]);
+    expect(view.run.state).toBe("blocked");
+    expect(view.plan.slots.map((x: any) => x.state)).toEqual(["completed", "cancelled"]);
+    expect(view.plan.synthesis).toBeNull();
+    expect(s.state().messages.filter((m) => m.prompt.includes("check the idea"))).toHaveLength(1);
+  }, 60000);
+
+  test("a second step during an in-progress start does not fail the run, which ends with a forced final report", async () => {
+    const s = setup({ holdStart: true });
+    s.json(["run", "add", "@team", "overlap", "--limit", "1"]);
+    const first = await held(s, "start", ["run", "step", "1", "--json"]);
+    s.setScenario({ replies });
+    // The overlapping step may wait or be refused, but it must not fail the run.
+    s.run(["run", "step", "1"]);
+    expect(s.json(["run", "show", "1"]).run.state).not.toMatch(/failed|blocked/);
+    unlinkSync(`${s.scenarioPath}.hold-start`);
+    await first.exited;
+    for (let i = 0; i < 4 && s.json(["run", "show", "1"]).run.state !== "completed"; i++)
+      s.run(["run", "step", "1"]);
+    const view = s.json(["run", "show", "1"]);
+    expect(view.run.state).toBe("completed");
+    expect(view.plan.slots.map((x: any) => x.state)).toEqual(["completed", "completed"]);
+    // The plan set synthesize: false; a queued run still ends with one final report.
+    expect(view.plan.synthesis.status).toBe("completed");
+    expect(s.state().messages.filter((m) => m.prompt.includes("## Final report"))).toHaveLength(1);
+  }, 60000);
+
+  test("a retry request id names one attempt even after the replacement fails", () => {
+    const s = setup({ rejectWorkers: ["max", "backup"] });
+    s.json(["run", "add", "@team", "retry", "--limit", "2"]);
+    s.run(["run", "step", "1"]);
+    expect(s.json(["run", "show", "1"]).plan.slots[0].state).toBe("failed");
+    const retry = ["run", "retry", "1", "max", "--to", "backup", "--request-id", "owner-1"];
+    s.run(retry);
+    const attempts = () => s.json(["run", "show", "1"]).plan.slots[0].attempts.length;
+    const after = attempts();
+    expect(after).toBe(2);
+    // The replacement failed; repeating the same request does not start a third attempt.
+    s.run(retry);
+    expect(attempts()).toBe(after);
+    s.setScenario({ replies });
+    s.run(retry);
+    expect(attempts()).toBe(after);
+    // A new request id is a new, deliberate retry.
+    s.json(["run", "retry", "1", "max", "--to", "backup", "--request-id", "owner-2"]);
+    expect(attempts()).toBe(after + 1);
+  }, 60000);
+
+  test("a claimed assignment keeps its member after a crash and a roster change", async () => {
+    const s = setup({ holdWorkers: ["luna"] });
+    s.json(["run", "add", "@team", "crash", "--limit", "2"]);
+    const step = await held(s, "worker-luna", ["run", "step", "1", "--json"]);
+    step.kill("SIGKILL");
+    await step.exited;
+    unlinkSync(`${s.scenarioPath}.hold-worker-luna`);
+    const file = join(s.home, "groups", "team.yaml");
+    writeFileSync(
+      file,
+      readFileSync(file, "utf8").replace("alex,max,luna,backup", "alex,max,backup"),
+    );
+    const view = s.json(["run", "show", "1"]);
+    const luna = view.plan.slots.find((x: any) => x.key === "luna");
+    expect(luna).toMatchObject({ member: "luna" });
+    expect(luna.attempts.length).toBe(1);
+  }, 60000);
+});

@@ -83,6 +83,23 @@ Use a completed task with a confirmed delivery on the connected host. For an unt
 
 The commands apply only to top-level owner DMs. In a linked thread, a reply such as `status #12` is a prompt for the Friend. To send a command as a literal top-level prompt, use an explicit prefix such as `max: tasks`. A channel mention cannot link an existing task.
 
+## Group runs
+
+Owner DMs can follow and control [queued group runs](../README.md#queue-a-group-run).
+
+| DM | Effect |
+| --- | --- |
+| `runs` | Show up to 15 recent runs with their group and state. |
+| `run #3` | Show the run and its assignments. For an unfinished run, post one more reply in the same thread when it completes or stops. |
+| `cancel run #3` | Cancel a queued run, or every unsent assignment of a running one. Sent work keeps running. |
+| `cancel run #3 qa` | Cancel one unsent assignment. |
+| `retry run #3 max` | Replace a definitely failed assignment. A repeat returns the same attempt. |
+| `retry run #3 max to luna` | Reassign it to another capable member. |
+
+Friends checks a followed run about every 2 seconds. It retries the final reply only if Slack definitely refused it, for example with a rate limit. When a post is cut off and the outcome is unknown, it is not sent again, so that reply can be missing but is never duplicated. A retry DM uses its Slack message as the request ID, so a redelivered DM returns the same attempt. Slack advances a run with the same `--limit` as the CLI.
+
+Replies show states, members and task numbers only, never prompts, notes or results. Group work stays read-only, so no message can grant edits or publish anything. These commands act only as new top-level DMs; in a thread they do nothing. They are available in Slack only. Telegram and Discord treat the same text as a prompt.
+
 ## Stalls and permissions
 
 A watched task with no reported progress for the [stall interval](../README.md#keep-watch-after-closing-the-terminal) gets a notice in its original Slack thread. Use `friends slack notify '#ops'` for status alerts about other watched work, including tasks started locally.

@@ -1,5 +1,13 @@
 import { type AdapterDescriptor, defineAdapterPackage } from "@uragentfriends/core";
 
+export {
+  type DeliveryPreview,
+  type DeliveryResult,
+  exclusionReason,
+  githubRepo,
+  previewDelivery,
+  publishDelivery,
+} from "./delivery.ts";
 export { isTerminalHost } from "./terminal-host.ts";
 export { makeTerminalRuntime } from "./terminal-runtime.ts";
 export { runTerminalWorker } from "./terminal-worker.ts";

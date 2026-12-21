@@ -442,6 +442,24 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
               }
             }
             const reclaim = existing !== null && existing.status === "failed";
+            if ((existing === null || reclaim) && input.guard) {
+              const slot = handle
+                .query("SELECT * FROM decisions WHERE task_id = ? AND ordinal = ?")
+                .get(input.guard.taskId, input.guard.ordinal) as Row | null;
+              const decision = slot === null ? null : readDecision(slot);
+              if (decision?.outcome === "rejected") return { _tag: "Cancelled" as const, decision };
+              if (input.guard.limit !== undefined) {
+                // Strict cap across processes: the count and the insert share this transaction.
+                const busy = handle
+                  .query(
+                    `SELECT COUNT(*) AS n FROM tasks WHERE parent_id = ? AND kind = 'delegated'
+                       AND status IN ('dispatching', 'running', 'needs-attention', 'uncertain')`,
+                  )
+                  .get(input.guard.taskId) as { n: number };
+                if (busy.n >= input.guard.limit)
+                  return { _tag: "AtCapacity" as const, inFlight: busy.n };
+              }
+            }
             if ((existing === null || reclaim) && input.task.sessionMode === "existing") {
               const busy = unsettledOn(handle, input.task.agentId, existing?.taskId ?? null);
               if (busy !== null) return { _tag: "SessionBusy" as const, task: busy };
@@ -649,5 +667,48 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
       }),
     decisions: (taskId) =>
       use(`list decisions for #${taskId}`, (handle) => readDecisions(handle, taskId)),
+    cancelAssignment: (decision) =>
+      use("cancel the assignment", (handle) =>
+        handle
+          .transaction(() => {
+            checkConversation(handle, decision.taskId);
+            const existing = readDecisions(handle, decision.taskId).find(
+              (d) => d.ordinal === decision.ordinal,
+            );
+            if (existing) return { _tag: "Decided" as const, decision: existing };
+            // Conservative: a claimed child for this member and instructions counts as dispatched.
+            const child = handle
+              .query(
+                "SELECT id FROM tasks WHERE parent_id = ? AND kind = 'delegated' AND friend = ? AND prompt = ? ORDER BY id LIMIT 1",
+              )
+              .get(decision.taskId, decision.member, decision.instructions) as {
+              id: number;
+            } | null;
+            if (child) return { _tag: "Dispatched" as const, task: readTask(handle, child.id) };
+            handle
+              .query(
+                `INSERT INTO decisions (task_id, ordinal, coordinator, member, instructions, outcome,
+                   reason, child_task_id, created_at) VALUES (?, ?, ?, ?, ?, 'rejected', ?, NULL, ?)`,
+              )
+              .run(
+                decision.taskId,
+                decision.ordinal,
+                decision.coordinator,
+                decision.member,
+                decision.instructions,
+                decision.reason,
+                decision.createdAt,
+              );
+            return {
+              _tag: "Cancelled" as const,
+              decision: readDecision(
+                handle
+                  .query("SELECT * FROM decisions WHERE task_id = ? AND ordinal = ?")
+                  .get(decision.taskId, decision.ordinal) as Row,
+              ),
+            };
+          })
+          .immediate(),
+      ),
   };
 };

@@ -564,3 +564,298 @@ test("an unusable worktrees directory refuses the first ask and allows a retry",
   expect(p.ok(ask).task.id).toBe(1);
   expect(p.calls()).toHaveLength(1);
 }, 30000);
+
+// Delivery: a real Git repository, real worktrees and a local bare repository standing in
+// for github.com. A git shim maps only the ls-remote, fetch and push transports of
+// https://github.com/acme/app.git to the bare repository; every other Git command, including
+// URL resolution, is real. gh is a fixture that records pull requests in a file. Nothing
+// leaves the machine.
+const writeScript = (path: string, src: string) => {
+  writeFileSync(path, "#!" + process.execPath + "\n" + src);
+  chmodSync(path, 0o700);
+};
+function forge() {
+  const p = project("rex");
+  writeFileSync(join(p.repo, ".gitignore"), "*.log\n");
+  git(p.repo, "add", ".gitignore");
+  git(p.repo, "commit", "-qm", "ignore logs");
+  const bare = join(p.dir, "remote.git");
+  git(p.dir, "init", "-q", "--bare", "-b", "main", bare);
+  git(p.repo, "push", "-q", bare, "HEAD:refs/heads/main");
+  git(p.repo, "remote", "add", "origin", "https://github.com/acme/app.git");
+  writeFileSync(join(p.dir, ".gitconfig"), "[user]\n\tname = Owner\n\temail = owner@example.com\n");
+  const shim = join(p.dir, "shim");
+  mkdirSync(shim);
+  const real = Bun.which("git")!;
+  writeScript(
+    join(shim, "git"),
+    `const args=process.argv.slice(2);let i=0;while(i<args.length&&args[i].startsWith("-"))i+=args[i]==="-c"||args[i]==="-C"?2:1;
+const map=["ls-remote","fetch","push"].includes(args[i])?["-c","url."+${JSON.stringify(bare)}+".insteadOf=https://github.com/acme/app.git"]:[];
+const r=Bun.spawnSync([${JSON.stringify(real)},...map,...args],{stdio:["inherit","inherit","inherit"]});process.exit(r.exitCode??1);`,
+  );
+  const db = join(p.dir, "prs.json");
+  writeScript(
+    join(shim, "gh"),
+    `import {readFileSync,writeFileSync,existsSync,appendFileSync} from "node:fs";
+const args=process.argv.slice(2);const flag=k=>args[args.indexOf(k)+1];
+const db=${JSON.stringify(db)};const prs=existsSync(db)?JSON.parse(readFileSync(db,"utf8")):[];
+appendFileSync(db+".log",JSON.stringify(args)+"\\n");
+if(args[0]==="--version"){console.log("gh fixture");process.exit(0)}
+if(flag("--repo")!=="github.com/acme/app")process.exit(9);
+if(args[1]==="list"){if(process.env.GH_MALFORMED){console.log(process.env.GH_MALFORMED);process.exit(0)}
+console.log(JSON.stringify(prs.filter(p=>p.head===flag("--head")&&p.base===flag("--base")).map(({number,url,state,headRefOid})=>({number,url,state,headRefOid}))));process.exit(0)}
+if(args[1]==="create"){if(process.env.GH_FAIL_CREATE){console.error("HTTP 502");process.exit(1)}
+const head=flag("--head");const sha=Bun.spawnSync([${JSON.stringify(real)},"--git-dir="+${JSON.stringify(bare)},"rev-parse","--verify","refs/heads/"+head]).stdout.toString().trim();
+if(!sha)process.exit(3);
+const n=prs.length+1;prs.push({number:n,url:"https://github.com/acme/app/pull/"+n,state:"OPEN",headRefOid:sha,head,base:flag("--base"),title:flag("--title"),body:readFileSync(flag("--body-file"),"utf8")});
+writeFileSync(db,JSON.stringify(prs));console.log(prs.at(-1).url);process.exit(process.env.GH_LOSE_CREATE?1:0)}
+process.exit(2)`,
+  );
+  const env = { PATH: shim + ":" + p.env.PATH };
+  const prs = (): any[] => (existsSync(db) ? JSON.parse(readFileSync(db, "utf8")) : []);
+  const branches = () =>
+    git(bare, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads")
+      .split("\n")
+      .filter(Boolean);
+  return {
+    ...p,
+    bare,
+    db,
+    prs,
+    branches,
+    ok: (args: string[], extra: Record<string, string> = {}) => p.ok(args, { ...env, ...extra }),
+    run: (args: string[], extra: Record<string, string> = {}) => p.run(args, { ...env, ...extra }),
+  };
+}
+
+test("deliver previews exactly, publishes once after checks and never changes local work", () => {
+  const f = forge();
+  const first = f.ok(["ask", "max", "WRITE private-prompt-text", "--edit"]);
+  const tree = first.workspace.path;
+  for (const [file, text] of [
+    ["new.txt", "new\n"],
+    ["docs/guide.md", "guide\n"],
+    [".env", "TOKEN=hunter2\n"],
+    ["key.pem", "-----BEGIN PRIVATE KEY-----\n"],
+    ["MEMORY.md", "private memory\n"],
+    ["build.log", "noise\n"],
+  ] as const) {
+    mkdirSync(join(tree, file, ".."), { recursive: true });
+    writeFileSync(join(tree, file), text);
+  }
+  const treeStatus = git(tree, "status", "--porcelain", "--ignored");
+  // A stale remote-tracking ref stays stale: preview fetches objects only.
+  git(f.repo, "update-ref", "refs/remotes/origin/main", "HEAD~1");
+  const stale = git(f.repo, "rev-parse", "refs/remotes/origin/main");
+  const check = ["--check", "test -f new.txt && ! ls -a | grep -q pem"];
+  const preview = f.ok(["deliver", "preview", "1", ...check]);
+  expect(git(f.repo, "rev-parse", "refs/remotes/origin/main")).toBe(stale);
+  expect(existsSync(join(f.repo, ".git", "FETCH_HEAD"))).toBe(false);
+  expect(preview).toMatchObject({
+    repo: "acme/app",
+    remote: "origin",
+    base: "main",
+    from: first.workspace.base,
+    branch: "friends/task-1",
+    title: "Deliver friends task #1",
+    remoteBranch: null,
+    pullRequests: [],
+  });
+  expect(preview.baseHead).toBe(git(f.bare, "rev-parse", "main"));
+  expect(preview.files).toEqual([
+    { status: "M", path: "a.txt" },
+    { status: "A", path: "docs/guide.md" },
+    { status: "A", path: "new.txt" },
+  ]);
+  expect(preview.excluded.map((e: any) => e.path).toSorted()).toEqual([
+    ".env",
+    "MEMORY.md",
+    "key.pem",
+  ]);
+  expect(preview.ignored).toEqual(["build.log"]);
+  // Preview writes nothing anywhere.
+  expect(f.branches()).toEqual([`main ${preview.baseHead}`]);
+  expect(git(tree, "status", "--porcelain", "--ignored")).toBe(treeStatus);
+  f.untouched();
+  const text = f.run(["deliver", "preview", "1", ...check]).stdout.toString();
+  expect(text).toContain(preview.approval);
+
+  // Refused without checks, approval, or with a changed approval.
+  expect(f.run(["deliver", "preview", "1"]).exitCode).toBe(2);
+  expect(f.run(["deliver", "publish", "1", ...check]).exitCode).toBe(2);
+  expect(
+    f.run(["deliver", "publish", "1", ...check, "--approve", "0000000000000000"]).exitCode,
+  ).toBe(5);
+  expect(
+    f.run(["deliver", "publish", "1", ...check, "--title", "x", "--approve", preview.approval])
+      .exitCode,
+  ).toBe(5);
+  // A failing check publishes nothing.
+  const failing = f.ok(["deliver", "preview", "1", "--check", "false"]);
+  const failed = f.run([
+    "deliver",
+    "publish",
+    "1",
+    "--check",
+    "false",
+    "--approve",
+    failing.approval,
+  ]);
+  expect(failed.exitCode).toBe(1);
+  expect(f.branches()).toHaveLength(1);
+  expect(f.prs()).toEqual([]);
+
+  // gh fails after the push: the repeat reconciles the branch, runs the checks again and
+  // opens exactly one pull request.
+  const publish = ["deliver", "publish", "1", ...check, "--approve", preview.approval];
+  expect(f.run(publish, { GH_FAIL_CREATE: "1" }).exitCode).toBe(1);
+  expect(f.branches()).toHaveLength(2);
+  const done = f.ok(publish, { GH_LOSE_CREATE: "1" });
+  expect(done).toMatchObject({ push: "existing", pr: { number: 1, action: "existing" } });
+  expect(done.checks.map((c: any) => c.exitCode)).toEqual([0]);
+  const again = f.ok(publish);
+  expect(again).toMatchObject({
+    commit: done.commit,
+    push: "existing",
+    pr: { number: 1, action: "existing" },
+  });
+  expect(f.prs()).toHaveLength(1);
+  expect(f.branches()).toContain(`friends/task-1 ${done.commit}`);
+  expect(git(f.bare, "log", "-1", "--format=%P", done.commit)).toBe(first.workspace.base);
+  expect(git(f.bare, "ls-tree", "-r", "--name-only", done.commit).split("\n").toSorted()).toEqual([
+    ".gitignore",
+    "a.txt",
+    "docs/guide.md",
+    "new.txt",
+  ]);
+  // Checks are bound by digest; their text, which may name local paths, is never published.
+  const message = git(f.bare, "log", "-1", "--format=%B", done.commit);
+  expect(message).toContain("Friends-Checks: 1 sha256:");
+  expect(message).not.toContain("pem");
+  // The pull request carries neither the private prompt nor excluded paths.
+  const pr = f.prs()[0];
+  expect(pr.title).toBe("Deliver friends task #1");
+  for (const secret of ["private-prompt-text", ".env", "key.pem", "MEMORY.md", "hunter2", "pem"])
+    expect(pr.title + pr.body).not.toContain(secret);
+  // A new check list is a new commit: refused before it could be claimed as passed.
+  const other = f.ok(["deliver", "preview", "1", ...check, "--check", "false"]);
+  const changed = f.run([
+    "deliver",
+    "publish",
+    "1",
+    ...check,
+    "--check",
+    "false",
+    "--approve",
+    other.approval,
+  ]);
+  expect(changed.exitCode).toBe(5);
+  expect(changed.stdout.toString() + changed.stderr.toString()).not.toContain("passed");
+  expect(f.prs()).toHaveLength(1);
+  // Never merged, local work intact, no check worktrees left behind.
+  expect(git(f.bare, "rev-parse", "main")).toBe(preview.baseHead);
+  expect(git(tree, "status", "--porcelain", "--ignored")).toBe(treeStatus);
+  expect(git(f.repo, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(2);
+  f.untouched();
+}, 90000);
+
+test("deliver refuses moved bases, closed pull requests, unreadable gh data and redirected remotes", () => {
+  const f = forge();
+  const first = f.ok(["ask", "max", "WRITE change", "--edit"]);
+  const check = ["--check", "true"];
+  const preview = f.ok(["deliver", "preview", "1", ...check]);
+  const publish = ["deliver", "publish", "1", ...check, "--approve", preview.approval];
+  // Unreadable gh data blocks before any push.
+  for (const bad of ["not json", '[{"number":1}]', '{"a":1}'])
+    expect(f.run(publish, { GH_MALFORMED: bad }).exitCode).toBe(4);
+  expect(f.branches()).toHaveLength(1);
+  // A closed pull request for the branch, whose branch was deleted, is reconciled before any push.
+  writeFileSync(
+    f.db,
+    JSON.stringify([
+      {
+        number: 7,
+        url: "https://github.com/acme/app/pull/7",
+        state: "CLOSED",
+        headRefOid: "a".repeat(40),
+        head: "friends/task-1",
+        base: "main",
+      },
+    ]),
+  );
+  expect(f.run(publish).exitCode).toBe(5);
+  expect(f.branches()).toHaveLength(1);
+  writeFileSync(f.db, "[]");
+  // Redirected or unsupported destinations.
+  for (const [key, value] of [
+    ["remote.origin.pushurl", "https://github.com/evil/app.git"],
+    ["url.https://github.com/evil/.insteadOf", "https://github.com/acme/"],
+    ["url.https://example.com/acme/app.git.pushInsteadOf", "https://github.com/acme/app.git"],
+  ] as const) {
+    git(f.repo, "config", key, value);
+    const refused = f.run(publish);
+    expect(refused.exitCode, key).toBe(1);
+    expect(refused.stderr.toString()).toContain("delivery destination");
+    expect(refused.stderr.toString()).not.toContain("evil");
+    git(f.repo, "config", "--unset", key);
+  }
+  git(f.repo, "config", "--add", "remote.origin.url", "https://github.com/acme/app.git");
+  expect(f.run(publish).exitCode).toBe(1);
+  git(f.repo, "config", "--unset-all", "remote.origin.url");
+  git(f.repo, "config", "remote.origin.url", "https://github.com/acme/app.git");
+  git(f.repo, "remote", "add", "lab", "https://gitlab.example/acme/app.git");
+  expect(f.run(["deliver", "preview", "1", ...check, "--remote", "lab"]).exitCode).toBe(1);
+  expect(f.run(["deliver", "preview", "1", ...check, "--branch", "main"]).exitCode).toBe(2);
+  // The base moved after approval.
+  const moved = join(f.dir, "moved");
+  git(f.dir, "clone", "-q", f.bare, moved);
+  writeFileSync(join(moved, "b.txt"), "b\n");
+  git(moved, "add", "b.txt");
+  git(moved, "commit", "-qm", "move");
+  git(moved, "push", "-q", "origin", "main");
+  expect(f.run(publish).exitCode).toBe(5);
+  expect(f.branches()).toHaveLength(1);
+  expect(f.prs()).toEqual([]);
+  // Changed work after approval is refused too.
+  const fresh = f.ok(["deliver", "preview", "1", ...check]);
+  writeFileSync(join(first.workspace.path, "late.txt"), "late\n");
+  expect(f.run(["deliver", "publish", "1", ...check, "--approve", fresh.approval]).exitCode).toBe(
+    5,
+  );
+  expect(f.branches()).toHaveLength(1);
+  // Only a Friend's own completed edit session can be delivered.
+  const plain = f.ok(["ask", "max", "read only"]);
+  expect(f.run(["deliver", "preview", String(plain.task.id), ...check]).exitCode).toBe(5);
+  f.untouched();
+}, 90000);
+
+test("deliver never re-pushes a deleted branch and re-checks the base before every write", () => {
+  const f = forge();
+  const first = f.ok(["ask", "max", "WRITE change", "--edit"]);
+  // gh fails after the push; the owner then deletes the branch. A repeat does not recreate it.
+  const check = ["--check", "true"];
+  const preview = f.ok(["deliver", "preview", "1", ...check]);
+  const publish = ["deliver", "publish", "1", ...check, "--approve", preview.approval];
+  expect(f.run(publish, { GH_FAIL_CREATE: "1" }).exitCode).toBe(1);
+  expect(f.branches()).toHaveLength(2);
+  git(f.bare, "branch", "-D", "friends/task-1");
+  const again = f.run(publish);
+  expect(again.exitCode).toBe(5);
+  expect(again.stderr.toString()).toContain("not recreated");
+  expect(f.branches()).toHaveLength(1);
+  expect(f.prs()).toEqual([]);
+  // The base moves while a check runs: nothing is pushed and no pull request is opened.
+  const moved = join(f.dir, "moved");
+  git(f.dir, "clone", "-q", f.bare, moved);
+  // The temporary directory name contains a quote; escape it for the shell.
+  const mover = `cd '${moved.replaceAll("'", `'\\''`)}' && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m move && git push -q origin main`;
+  const branch = ["--branch", "friends/moving-base", "--check", mover];
+  const racing = f.ok(["deliver", "preview", "1", ...branch]);
+  const raced = f.run(["deliver", "publish", "1", ...branch, "--approve", racing.approval]);
+  expect(raced.exitCode).toBe(5);
+  expect(raced.stderr.toString()).toContain("moved");
+  expect(f.branches().filter((b) => b.startsWith("friends/"))).toEqual([]);
+  expect(f.prs()).toEqual([]);
+  expect(readFileSync(join(first.workspace.path, "a.txt"), "utf8")).toBe("WRITE change");
+  f.untouched();
+}, 90000);

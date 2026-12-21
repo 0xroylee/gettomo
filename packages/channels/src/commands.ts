@@ -10,6 +10,8 @@ import {
   isGroupTarget,
   Ledger,
   nameProblem,
+  type RunView,
+  Runs,
   type Task,
 } from "@uragentfriends/core";
 import { Effect } from "effect";
@@ -17,14 +19,28 @@ import type { Execute } from "./config.ts";
 import type { Message, Pairing, Store } from "./state.ts";
 
 const usage =
-  "Usage: suggest [@group] <prompt>, briefing, tasks, sessions, status #12, link #12 or resume #12 <prompt>. Start a new DM for each command.";
+  "Usage: suggest [@group] <prompt>, briefing, tasks, sessions, status #12, link #12, resume #12 <prompt>, runs, run #3, cancel run #3 [member] or retry run #3 <member> [to <friend>]. Start a new DM for each command.";
+const RUN_COMMAND =
+  /^(?:(runs)|(run) #([1-9]\d*)|(cancel) run #([1-9]\d*)(?: ([a-z][a-z0-9-]*))?|(retry) run #([1-9]\d*) ([a-z][a-z0-9-]*)(?: to ([a-z][a-z0-9-]*))?)$/i;
 export const commandFailure =
   "Cannot use this task. Check its status and session in Friends or Paseo before retrying.";
 
 // Only unqualified top-level DMs use command syntax. An explicit Friend
 // prefix lets the owner send literal command text as a normal prompt.
-export function parseCommand(text: string, dm: boolean) {
+// Group run commands exist only where the transport supports them (Slack).
+export function parseCommand(text: string, dm: boolean, runs = false) {
   if (dm && /^briefing$/i.test(text)) return { command: "briefing", prompt: "" };
+  if (runs && dm && /^(?:runs$|run\s+#|(?:cancel|retry)\s+run(?:\s|$))/i.test(text)) {
+    // Validate the whole message, then keep it as the command in one canonical spacing.
+    const command = text.trim().replace(/\s+/g, " ").toLowerCase();
+    const m = RUN_COMMAND.exec(command);
+    if (
+      !m ||
+      [m[3], m[5], m[8]].some((id) => id !== undefined && !Number.isSafeInteger(Number(id)))
+    )
+      return { command: "invalid", prompt: "" };
+    return { command, prompt: "" };
+  }
   if (dm && /^suggest(?:\s|$)/i.test(text))
     return { command: text.length > 7 ? "suggest" : "invalid", prompt: text.slice(7).trim() };
   if (
@@ -57,6 +73,100 @@ const list = (label: string, lines: string[]) =>
     ...lines.slice(0, 15),
     ...(lines.length > 15 ? ["Showing 15. Use the CLI for the full list."] : []),
   ].join("\n");
+
+const describeRun = ({ run, plan }: RunView) =>
+  [
+    `Run #${run.id} @${run.group} ${run.state} (limit ${run.limit})`,
+    ...(plan?.slots ?? []).map(
+      (slot) =>
+        `#${slot.ordinal} ${slot.key} → ${slot.member} ${slot.state}${slot.taskId ? " · task #" + slot.taskId : ""}`,
+    ),
+    ...(plan?.synthesis
+      ? [`Final report: task #${plan.synthesis.id} ${plan.synthesis.status}`]
+      : []),
+  ].join("\n");
+
+/**
+ * Group run progress and controls. They change only read-only group work: no message can
+ * grant edits or publish anything. Repeats are safe: cancel is idempotent and a repeated
+ * retry returns the attempt it already made.
+ */
+const runReference = /^(run|cancel run|retry run) #(\d+)(?: (\S+))?(?: to (\S+))?$/;
+export const isRunCommand = (command: string | null) =>
+  command === "runs" || (command !== null && runReference.test(command));
+
+/**
+ * For a followed `run #N`: the final status once the run stops, or null while it continues.
+ * The reply carries states and task numbers only, never prompts, notes or results.
+ */
+export async function followRun(command: string, execute: Execute) {
+  const id = Number(/^run #(\d+)$/.exec(command)?.[1]);
+  if (!Number.isSafeInteger(id) || id < 1) throw new Error("not a followed run");
+  const view = await execute(Runs.runView(id));
+  return Runs.TERMINAL.includes(view.run.state) ? describeRun(view) : null;
+}
+
+interface RunReply {
+  readonly text: string;
+  readonly follow: boolean;
+  readonly linked?: never;
+  readonly report?: never;
+}
+
+async function runCommand(
+  command: string,
+  execute: Execute,
+  requestId: string,
+): Promise<RunReply | null> {
+  if (command === "runs") {
+    const entries = await execute(Runs.listRuns);
+    const text = list(
+      "Runs",
+      entries
+        .toReversed()
+        .map((e) =>
+          e._tag === "Run" ? `#${e.run.id} @${e.run.group} ${e.run.state}` : `#${e.id} unreadable`,
+        ),
+    );
+    return { text, follow: false };
+  }
+  const parts = runReference.exec(command);
+  if (!parts) return null;
+  const [, verb, ref, member, to] = parts;
+  const id = Number(ref);
+  if (verb === "run") {
+    const view = await execute(Runs.runView(id));
+    const follow = !Runs.TERMINAL.includes(view.run.state);
+    return {
+      text:
+        describeRun(view) + (follow ? "\nI will reply here once when it finishes or stops." : ""),
+      follow,
+    };
+  }
+  if (verb === "cancel run") {
+    const result = await execute(Runs.cancelRun(id, member));
+    const running = result.kept.filter((k) => k.state !== "cancelled");
+    const lines = [
+      `Run #${id}: ${result.run.state}.`,
+      result.cancelled.length
+        ? `Cancelled unsent assignments ${result.cancelled.map((o) => "#" + o).join(", ")}.`
+        : "",
+      running.length
+        ? `Already sent work keeps running: ${running.map((k) => k.member + " " + k.state).join(", ")}.`
+        : "",
+    ];
+    return { text: lines.filter(Boolean).join("\n"), follow: false };
+  }
+  if (verb === "retry run" && member) {
+    // The Slack message identifies the request, so a redelivered DM returns the same attempt.
+    const result = await execute(Runs.retryRun(id, member, to, requestId));
+    return {
+      text: `Run #${id}: retried task #${result.retried} as task #${result.result.task.id} → ${result.member} (${result.result.task.status}).`,
+      follow: false,
+    };
+  }
+  return null;
+}
 
 async function inspectCommand(command: string, prompt: string, execute: Execute) {
   if (command === "briefing") return briefingText(await execute(dailyBriefing));
@@ -178,6 +288,11 @@ export async function continueCommand(
 ) {
   const command = m.command;
   if (!command || !m.channel.startsWith("D")) return { text: commandFailure };
+  if (isRunCommand(command)) {
+    // Controls act once, on a new top-level Slack DM only, never on a reply.
+    if (previous || s.network !== "slack") return { text: usage };
+    return (await runCommand(command, execute, requestId)) ?? { text: usage };
+  }
   const info = await inspectCommand(command, m.prompt, execute);
   if (info !== null) return { text: previous ? usage : info };
   const match = /^(link|resume) #([1-9]\d*)$/.exec(command);

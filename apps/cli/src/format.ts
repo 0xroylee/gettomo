@@ -8,6 +8,8 @@ import type {
   SessionLink,
   SessionSummary,
   RoutePlan,
+  RunEntry,
+  RunView,
   Task,
   TaskEntry,
   Workspace,
@@ -353,3 +355,59 @@ export function formatCoordinator(data: unknown): string {
   if (row["state"] === "cancelled") return "Cancelled job #" + String(row["id"]) + ".\n";
   return `Queued job #${row["id"]} for ${row["target"]} at ${stamp(row["due"])}. Run 'friends daemon status' to check the worker.\n`;
 }
+
+export const formatRuns = (entries: ReadonlyArray<RunEntry>): string =>
+  entries.length === 0
+    ? "No runs. Queue one with 'friends run add @group \"<prompt>\"'.\n"
+    : table(
+        ["RUN", "STATE", "GROUP", "LIMIT", "LEAD", "PROMPT"],
+        entries.map((e) =>
+          e._tag === "Run"
+            ? [
+                `#${e.run.id}`,
+                e.run.state,
+                `@${e.run.group}`,
+                String(e.run.limit),
+                e.run.leadTask === null ? "-" : `#${e.run.leadTask}`,
+                oneLine(e.run.prompt, 50),
+              ]
+            : [`#${e.id}`, "unreadable", "-", "-", "-", oneLine(e.problem, 50)],
+        ),
+      );
+
+export const formatRun = (view: RunView): string => {
+  const { run, plan } = view;
+  const lines = [
+    `Run #${run.id} @${run.group}: ${run.state} (limit ${run.limit})`,
+    `  Lead:    ${run.leadTask === null ? "not sent yet" : `task #${run.leadTask} (${plan?.lead.status ?? "unknown"})`}`,
+    `  Project: ${run.cwd}`,
+  ];
+  if (run.note && run.note !== "closed") lines.push(`  Note:    ${oneLine(run.note, 200)}`);
+  if (plan?.problem) lines.push(`  Plan problem: ${plan.problem}`);
+  if (plan?.slots.length) {
+    lines.push("", "Plan:");
+    lines.push(
+      indent(
+        table(
+          ["#", "MEMBER", "STATE", "TASK", "AFTER", "INSTRUCTIONS"],
+          plan.slots.map((s) => [
+            String(s.ordinal),
+            s.member + (s.capability ? ` (${s.capability})` : ""),
+            s.state,
+            s.taskId === null
+              ? "-"
+              : `#${s.taskId}` + (s.attempts.length > 1 ? ` (retry of #${s.attempts.at(-2)})` : ""),
+            s.dependsOn.join(",") || "-",
+            oneLine(s.instructions, 50),
+          ]),
+        ).trimEnd(),
+        "  ",
+      ),
+    );
+  }
+  if (plan?.synthesis)
+    lines.push("", `Final report: task #${plan.synthesis.id} (${plan.synthesis.status})`);
+  else if (plan?.synthesisRequested)
+    lines.push("", "Final report: after every assignment succeeds");
+  return lines.join("\n") + "\n";
+};

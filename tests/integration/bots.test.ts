@@ -266,6 +266,11 @@ for (const network of ["telegram", "discord"] as const) {
       await run(network, "briefing", "00:00");
       await until(() => briefings().length === 2);
       expect(briefings()[1]?.["channel"]).toBe("777");
+      // Group run controls are Slack-only: here "runs" is an ordinary prompt for the DM Friend.
+      emit(18, "runs");
+      await until(() => posts.some((p) => p["text"].includes("#4 completed")));
+      expect(posts.some((p) => p["text"].startsWith("Runs ("))).toBe(false);
+      expect((await run("task", "4")).task.prompt).toBe("runs");
       await run(network, "disconnect");
       expect((await run(network, "status")).configured).toBe(false);
     } finally {

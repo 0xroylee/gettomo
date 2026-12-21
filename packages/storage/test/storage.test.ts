@@ -39,7 +39,12 @@ const claimInput = (requestId: string, prompt = "hi"): ClaimInput => ({
 test("exports a storage adapter descriptor through the public entry point", () => {
   expect(descriptor.kind).toBe("storage");
   expect(descriptor.package).toBe("@uragentfriends/storage");
-  expect(descriptor.adapters).toEqual(["file-registry", "sqlite-ledger"]);
+  expect(descriptor.adapters).toEqual([
+    "file-registry",
+    "sqlite-ledger",
+    "run-queue",
+    "project-notes",
+  ]);
 });
 
 describe("sqlite ledger", () => {
@@ -72,6 +77,7 @@ describe("sqlite ledger", () => {
     const ledger = makeSqliteLedger(join(temp(), "friends.db"));
     const first = await run(ledger.claim(claimInput("r1")));
     expect(first._tag).toBe("Claimed");
+    if (first._tag !== "Claimed") throw new Error("expected a claim");
     expect(first.task).toMatchObject({
       id: 1,
       status: "dispatching",

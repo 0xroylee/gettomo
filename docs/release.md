@@ -16,13 +16,13 @@ The tarball contains the Bun executable `friends.js`, the npm manifest, and a RE
 
 ## Verify and install
 
-Run verification with Bun and npm available. Pass a previous tarball to exercise upgrade and rollback with saved tasks, or omit `--previous` for a fresh install check.
+Run verification with Bun and npm available. Pass a previous tarball to exercise upgrade and rollback with saved tasks, a queued run and a project note, or omit `--previous` for a fresh install check.
 
 ```sh
 bun scripts/verify-release.ts dist/release/friends-<v>.tgz --previous <old.tgz>
 ```
 
-When `friends-<v>.json` sits next to the tarball, the verifier first checks its name, version, size and SHA-256 and stops on any difference, before anything from the archive runs. It then installs offline into temporary prefixes and runs the CLI with a scripted runtime outside the checkout. Use `--keep` to preserve the temporary files for inspection.
+The verifier requires `friends-<v>.json` next to the tarball. It checks the name, version, size and SHA-256 and stops on any difference or a missing manifest, before anything from the archive runs. A previous tarball from an older release may lack its manifest; when one is present, it is checked the same way. It then installs offline into temporary prefixes and runs the CLI with a scripted runtime outside the checkout. Use `--keep` to preserve the temporary files for inspection.
 
 Use a user-owned prefix to install the verified tarball.
 

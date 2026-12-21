@@ -83,12 +83,17 @@ function audit(run: Run, tarball: string, candidate = true): Manifest {
 }
 
 /**
- * Checks the companion `<name>.json` written by package-cli, when present, before anything
- * from the archive runs: name, version, file name, size and SHA-256 must all match.
+ * Checks the companion `<name>.json` written by package-cli before anything from the archive
+ * runs: name, version, file name, size and SHA-256 must all match. The candidate must have
+ * one. A previous package is checked when it has one; legacy packages had none.
  */
-function checkDigest(tarball: string, manifest: Manifest) {
+function checkDigest(tarball: string, manifest: Manifest, required: boolean) {
   const companion = tarball.replace(/\.tgz$/, ".json");
-  if (companion === tarball || !existsSync(companion)) return "no companion digest";
+  if (companion === tarball || !existsSync(companion)) {
+    if (required)
+      throw new Error(`${tarball} has no companion digest ${companion}; nothing was run`);
+    return "no companion digest for the previous package (legacy)";
+  }
   const bytes = readFileSync(tarball);
   const meta = JSON.parse(readFileSync(companion, "utf8")) as Record<string, unknown>;
   const sha256 = createHash("sha256").update(bytes).digest("hex");
@@ -106,6 +111,22 @@ function checkDigest(tarball: string, manifest: Manifest) {
       );
   return "digest matches " + companion;
 }
+
+const runIn = (dir: string, command: string, args: string[], childEnv: NodeJS.ProcessEnv) => {
+  const result = spawnSync(command, args, {
+    cwd: dir,
+    env: childEnv,
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  if (result.error || result.status !== 0)
+    throw new Error(
+      `${[command, ...args].join(" ")} failed in ${dir}: ${result.stderr || result.error?.message}`,
+    );
+  return result.stdout;
+};
+
+const fingerprint = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 
 function step<T>(label: string, action: () => T): T {
   try {
@@ -158,8 +179,9 @@ function verify(tarball: string, previous: string | undefined, keep: boolean) {
     const run: Run = (command, args) => execute(command, args, env);
     const { manifest, older, sha256 } = step("audit", () => {
       const current = audit(run, tarball);
-      console.log(checkDigest(tarball, current));
+      console.log(checkDigest(tarball, current, true));
       const prior = previous === undefined ? undefined : audit(run, previous, false);
+      if (previous !== undefined && prior) console.log(checkDigest(previous, prior, false));
       if (prior && Bun.semver.order(prior.version, current.version) >= 0) {
         throw new Error(`Previous version ${prior.version} must be older than ${current.version}`);
       }
@@ -188,11 +210,11 @@ function verify(tarball: string, previous: string | undefined, keep: boolean) {
         archive,
       ]);
     };
-    const cli = (prefix: string, state: string) => {
+    const cli = (prefix: string, state: string, dir = cwd) => {
       const scenario = state + "-scenario.json";
       writeFileSync(scenario, JSON.stringify({ replies: [{ match: "", text: "pong" }] }));
       return (...args: string[]) =>
-        execute(join(prefix, "bin", "friends"), args, {
+        runIn(dir, join(prefix, "bin", "friends"), args, {
           ...env,
           FRIENDS_HOME: state,
           FRIENDS_RUNTIME: "scripted",
@@ -240,7 +262,31 @@ function verify(tarball: string, previous: string | undefined, keep: boolean) {
 
     if (previous !== undefined && older !== undefined) {
       const upgradePrefix = join(cwd, "upgrade-prefix");
-      const runCli = cli(upgradePrefix, join(cwd, "upgrade-state"));
+      const state = join(cwd, "upgrade-state");
+      const runCli = cli(upgradePrefix, state);
+      // A Git checkout for project notes, outside any other repository.
+      const project = join(cwd, "project");
+      mkdirSync(project);
+      const gitEnv = { ...env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" };
+      runIn(project, "git", ["init", "-q"], gitEnv);
+      runIn(
+        project,
+        "git",
+        [
+          "-c",
+          "user.name=t",
+          "-c",
+          "user.email=t@example.com",
+          "commit",
+          "-q",
+          "--allow-empty",
+          "-m",
+          "init",
+        ],
+        gitEnv,
+      );
+      const inProject = cli(upgradePrefix, state, project);
+      const stores = [join(state, "runs.db"), join(state, "projects.db")];
       const saved = step("upgrade", () => {
         install(previous, upgradePrefix);
         checkVersion(runCli, older.version);
@@ -250,12 +296,28 @@ function verify(tarball: string, previous: string | undefined, keep: boolean) {
         checkSavedTask(tasks(runCli), previousTask);
         runCli("show", "max");
         if (ask(runCli).id === previousTask.id) throw new Error("New ask reused the saved task ID");
-        return previousTask;
+        // Data only the new version writes: a queued run and a project note.
+        runCli("group", "create", "team", "--lead", "max", "--members", "max");
+        inProject("run", "add", "@team", "queued before rollback", "--request-id", "rollback");
+        inProject("notes", "add", "kept across rollback");
+        return { task: previousTask, digests: stores.map(fingerprint) };
       });
       step("rollback", () => {
         install(previous, upgradePrefix);
         checkVersion(runCli, older.version);
-        checkSavedTask(tasks(runCli), saved);
+        checkSavedTask(tasks(runCli), saved.task);
+        ask(runCli);
+        // The previous version neither reads nor changes the new stores.
+        if (stores.map(fingerprint).join() !== saved.digests.join())
+          throw new Error("The previous version changed runs.db or projects.db");
+      });
+      step("upgrade again", () => {
+        install(tarball, upgradePrefix);
+        checkVersion(runCli, manifest.version);
+        const runs = JSON.parse(inProject("run", "list", "--json")) as unknown[];
+        const notes = JSON.parse(inProject("notes", "--json")) as { entries: unknown[] };
+        if (runs.length !== 1 || notes.entries.length !== 1)
+          throw new Error("The queued run and project note must survive rollback and upgrade");
       });
     }
     return `verified ${manifest.name}@${manifest.version} sha256 ${sha256}`;

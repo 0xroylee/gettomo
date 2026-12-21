@@ -14,11 +14,16 @@ export {
 } from "./directory.ts";
 export {
   AgentRuntime,
+  type CancelResult,
   type ClaimInput,
   type ClaimResult,
   FriendRegistry,
   HostEnv,
   Ledger,
+  ProjectNotes,
+  RunQueue,
+  type NewRun,
+  type RunPatch,
   type NewTask,
   type SendMessage,
   type SessionState,
@@ -44,6 +49,10 @@ export {
 } from "./prompts.ts";
 export { pendingTool, decideTool } from "./permissions.ts";
 export * as Friends from "./service.ts";
+export * as Runs from "./runs.ts";
+export * as Notes from "./notes.ts";
+export type { PlanSlot, PlanView, SlotState } from "./service.ts";
+export type { RunView, SubmitRun } from "./runs.ts";
 export type {
   AskInput,
   AssignmentReport,

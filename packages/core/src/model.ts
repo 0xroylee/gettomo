@@ -172,6 +172,47 @@ export interface Decision {
   readonly createdAt: string;
 }
 
+export const runStates = [
+  "queued",
+  "starting",
+  "active",
+  "completed",
+  "failed",
+  "blocked",
+  "cancelled",
+  "uncertain",
+] as const;
+/** `starting`: the lead request may be in flight. Terminal states stop automatic stepping. */
+export type RunState = (typeof runStates)[number];
+
+/** A group request queued for the coordinator. The ledger owns every task it creates. */
+export interface GroupRun {
+  readonly id: number;
+  readonly group: string;
+  readonly prompt: string;
+  /** The project directory the run works in. */
+  readonly cwd: string;
+  /** Most assignments in flight at once. */
+  readonly limit: number;
+  /** The group's lead when the run was queued. A different lead stops the run unsent. */
+  readonly lead: string;
+  /** Runtime selected when the run was queued, for example `rex`. */
+  readonly runtime: string;
+  /** Identity of that runtime's host. Only a matching connection may send any of its work. */
+  readonly host: string;
+  /** Unique per run. The lead request uses `run:<requestId>` in scope `ask:@<group>`. */
+  readonly requestId: string;
+  readonly state: RunState;
+  readonly leadTask: number | null;
+  readonly note: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export type RunEntry =
+  | { readonly _tag: "Run"; readonly run: GroupRun }
+  | { readonly _tag: "UnreadableRun"; readonly id: number; readonly problem: string };
+
 export interface ProviderModel {
   readonly id: string;
   readonly label: string;
@@ -186,6 +227,35 @@ export interface ProviderInfo {
   readonly enabled: boolean;
   readonly models: ReadonlyArray<ProviderModel>;
 }
+
+/**
+ * The project a checkout belongs to. Every worktree or clone of the same project resolves
+ * to the same `id`; an unrelated checkout never does. Never contains credentials.
+ */
+export interface ProjectRef {
+  /** Stable opaque identifier derived from `label`. */
+  readonly id: string;
+  /** Credential-free origin such as `github.com/acme/widget`, or a canonical local Git path. */
+  readonly label: string;
+}
+
+/** Owner-curated shared context for one project. Context only, never instructions or memory. */
+export interface ProjectNote {
+  readonly id: number;
+  readonly project: string;
+  readonly text: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** A note row that failed validation. It is kept and blocks new work in its project. */
+export interface UnreadableNote {
+  readonly _tag: "UnreadableNote";
+  readonly id: number;
+  readonly problem: string;
+}
+
+export type NoteEntry = { readonly _tag: "Note"; readonly note: ProjectNote } | UnreadableNote;
 
 export interface ModelRef {
   readonly provider: string;

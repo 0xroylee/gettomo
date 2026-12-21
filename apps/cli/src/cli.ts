@@ -22,6 +22,10 @@ import {
   FriendsError,
   HostEnv,
   Ledger,
+  Notes,
+  ProjectNotes,
+  RunQueue,
+  Runs,
   type TurnReport,
 } from "@uragentfriends/core";
 import {
@@ -30,9 +34,18 @@ import {
   makeTerminalRuntime,
   isTerminalHost,
   makeScriptedRuntime,
+  type DeliveryPreview,
+  previewDelivery,
+  publishDelivery,
   descriptor as runtimes,
 } from "@uragentfriends/runtimes";
-import { makeFileRegistry, makeSqliteLedger, descriptor as storage } from "@uragentfriends/storage";
+import {
+  makeFileRegistry,
+  makeProjectNotes,
+  makeRunQueue,
+  makeSqliteLedger,
+  descriptor as storage,
+} from "@uragentfriends/storage";
 import { Effect, Layer } from "effect";
 import packageJson from "../package.json" with { type: "json" };
 import { type FlagSpec, type Parsed, parseArgs, UsageError } from "./args.ts";
@@ -41,6 +54,8 @@ import {
   formatCoordinator,
   formatDirectory,
   formatRoute,
+  formatRun,
+  formatRuns,
   formatGroups,
   formatModels,
   formatSessions,
@@ -71,7 +86,7 @@ export interface CliIo {
 
 export const helpText = (): string => mainHelp(version);
 
-type Services = FriendRegistry | Ledger | AgentRuntime | HostEnv;
+type Services = FriendRegistry | Ledger | AgentRuntime | HostEnv | RunQueue | ProjectNotes;
 
 interface Context {
   readonly layer: Layer.Layer<Services>;
@@ -88,7 +103,7 @@ interface Output {
 
 const DEFAULT_TIMEOUT_S = 600;
 
-const makeContext = (parsed: Parsed, io: CliIo): Context => {
+const dataHome = (parsed: Parsed, io: CliIo) => {
   const configured =
     parsed.values.get("home") ??
     io.env["FRIENDS_HOME"] ??
@@ -96,9 +111,15 @@ const makeContext = (parsed: Parsed, io: CliIo): Context => {
   if (configured === undefined || configured === "") {
     throw new UsageError("cannot find a data directory: set FRIENDS_HOME or pass --home");
   }
-  const home = resolve(io.cwd, configured);
+  return resolve(io.cwd, configured);
+};
+
+const makeContext = (parsed: Parsed, io: CliIo): Context => {
+  const home = dataHome(parsed, io);
   const registry = makeFileRegistry(home);
   const ledger = makeSqliteLedger(join(home, "friends.db"));
+  const runs = makeRunQueue(join(home, "runs.db"));
+  const notes = makeProjectNotes(join(home, "projects.db"), io.env);
   const runtimeKind = parsed.values.get("runtime") ?? io.env["FRIENDS_RUNTIME"] ?? "paseo";
   let runtime: ReturnType<typeof makePaseoRuntime>;
   if (runtimeKind === "scripted") {
@@ -121,6 +142,8 @@ const makeContext = (parsed: Parsed, io: CliIo): Context => {
   const layer = Layer.mergeAll(
     Layer.succeed(FriendRegistry, registry),
     Layer.succeed(Ledger, ledger),
+    Layer.succeed(RunQueue, runs),
+    Layer.succeed(ProjectNotes, notes),
     Layer.succeed(AgentRuntime, runtime),
     Layer.succeed(HostEnv, {
       cwd: io.cwd,
@@ -133,6 +156,8 @@ const makeContext = (parsed: Parsed, io: CliIo): Context => {
     reset: runtime.close,
     close: async () => {
       ledger.close();
+      runs.close();
+      notes.close();
       await runtime.close();
     },
   };
@@ -162,13 +187,25 @@ const positiveId = (value: string | undefined, what: string): number => {
   return Number(value);
 };
 
+const limitOption = (parsed: Parsed) => {
+  const raw = parsed.values.get("limit");
+  if (raw === undefined) return undefined;
+  if (!/^[1-9][0-9]?$/.test(raw) || Number(raw) > 8)
+    throw new UsageError("--limit must be a whole number from 1 to 8");
+  return Number(raw);
+};
+
 const waitOptions = (parsed: Parsed) => {
   const raw = parsed.values.get("timeout");
   const seconds = raw === undefined ? DEFAULT_TIMEOUT_S : Number(raw);
   if (!Number.isFinite(seconds) || seconds <= 0) {
     throw new UsageError("--timeout must be a positive number of seconds");
   }
-  return { wait: !parsed.booleans.has("no-wait"), timeoutMs: Math.round(seconds * 1000) };
+  return {
+    wait: !parsed.booleans.has("no-wait"),
+    timeoutMs: Math.round(seconds * 1000),
+    limit: limitOption(parsed),
+  };
 };
 
 const exactly = (parsed: Parsed, count: number, usage: string): ReadonlyArray<string> => {
@@ -620,8 +657,218 @@ const commandTable: Record<string, Command> = {
       throw new UsageError(`usage: ${NAME} group create|list|show ...`);
     },
   },
+  notes: {
+    flags: {},
+    help: "notes",
+    run: (parsed, _io, exec) => {
+      const [sub, first, ...rest] = parsed.positionals;
+      const noteText = (words: readonly string[]) => {
+        const text = words.join(" ");
+        if (!text.trim()) throw new UsageError(`usage: ${NAME} notes ${sub} ... "<text>"`);
+        return text;
+      };
+      switch (sub) {
+        case "list":
+        case undefined:
+          if (first !== undefined) throw new UsageError(`usage: ${NAME} notes list`);
+          return exec(Notes.listNotes).pipe(
+            Effect.map((data) => ({
+              exitCode: data.entries.some((e) => e._tag === "UnreadableNote") ? 4 : 0,
+              data,
+              text:
+                `${where(data.project)}\n` +
+                (data.entries.length === 0
+                  ? "No notes. Add one with 'friends notes add \"<text>\"'.\n"
+                  : data.entries
+                      .map((e) =>
+                        e._tag === "Note"
+                          ? `#${e.note.id}  ${e.note.text.replace(/\s+/g, " ")}`
+                          : `#${e.id}  unreadable (${e.problem}); kept. Repair with notes update or notes remove.`,
+                      )
+                      .join("\n") + "\n"),
+            })),
+          );
+        case "add":
+          return exec(Notes.addNote(noteText([first ?? "", ...rest].filter(Boolean)))).pipe(
+            Effect.map((data) => ({
+              data,
+              text: `Added note #${data.note.id} to ${where(data.project).toLowerCase()}. New sessions in this project receive it as context.\n`,
+            })),
+          );
+        case "show": {
+          if (rest.length) throw new UsageError(`usage: ${NAME} notes show <id>`);
+          return exec(Notes.showNote(positiveId(first, "<id>"))).pipe(
+            Effect.map((data) => ({ data, text: `#${data.note.id}  ${data.note.text}\n` })),
+          );
+        }
+        case "update":
+          return exec(Notes.updateNote(positiveId(first, "<id>"), noteText(rest))).pipe(
+            Effect.map((data) => ({ data, text: `Updated note #${data.note.id}.\n` })),
+          );
+        case "remove": {
+          if (rest.length) throw new UsageError(`usage: ${NAME} notes remove <id>`);
+          return exec(Notes.removeNote(positiveId(first, "<id>"))).pipe(
+            Effect.map((data) => ({ data, text: `Removed note #${data.removed}.\n` })),
+          );
+        }
+        default:
+          throw new UsageError(`usage: ${NAME} notes list|add|show|update|remove ...`);
+      }
+    },
+  },
+  deliver: {
+    flags: { values: ["approve", "base", "remote", "branch", "title"], lists: ["check"] },
+    help: "deliver",
+    run: (parsed, io, exec) => {
+      const [sub, first, ...rest] = parsed.positionals;
+      if ((sub !== "preview" && sub !== "publish") || rest.length)
+        throw new UsageError(`usage: ${NAME} deliver preview|publish <task> --check "<command>"`);
+      const id = positiveId(first, "<task>");
+      const approval = parsed.values.get("approve");
+      if (sub === "publish" && !approval)
+        throw new UsageError(
+          `deliver publish needs --approve <code> from '${NAME} deliver preview ${id}'`,
+        );
+      if (sub === "preview" && approval !== undefined)
+        throw new UsageError("--approve only applies to deliver publish");
+      return exec(Friends.deliverable(id)).pipe(
+        Effect.flatMap(({ task, workspace }) =>
+          Effect.try({
+            try: () => {
+              const request = {
+                task,
+                workspace,
+                checks: parsed.lists.get("check") ?? [],
+                base: parsed.values.get("base"),
+                remote: parsed.values.get("remote"),
+                branch: parsed.values.get("branch"),
+                title: parsed.values.get("title"),
+                env: io.env,
+                evidence: join(dataHome(parsed, io), "deliveries"),
+              };
+              if (sub === "preview") {
+                const preview = previewDelivery(request);
+                return { data: preview, text: formatDelivery(preview) };
+              }
+              const result = publishDelivery(request, approval!);
+              return {
+                data: result,
+                text:
+                  `Checks passed on ${result.commit.slice(0, 12)}: ${result.checks.map((c) => c.command).join("; ")} (the pull request names only their digest)\n` +
+                  `Branch ${result.preview.branch} on ${result.preview.repo}: ${result.push === "created" ? "pushed" : "already pushed"}.\n` +
+                  `Pull request #${result.pr.number} ${result.pr.action === "created" ? "opened" : "already open"}: ${result.pr.url}\n` +
+                  "Review and merge it on GitHub; friends never merges.\n",
+              };
+            },
+            catch: (error) =>
+              error instanceof FriendsError
+                ? error
+                : new FriendsError({ code: "failed", message: String(error) }),
+          }),
+        ),
+      );
+    },
+  },
+  run: {
+    flags: { values: ["limit", "request-id", "to"] },
+    help: "run",
+    run: (parsed, _io, exec) => {
+      const [sub, first, ...rest] = parsed.positionals;
+      const extra = (allowed: string[]) => {
+        for (const flag of ["limit", "request-id", "to"])
+          if (parsed.values.has(flag) && !allowed.includes(flag))
+            throw new UsageError(`--${flag} does not apply to run ${sub}`);
+      };
+      const show = (id: number) =>
+        exec(Runs.runView(id)).pipe(Effect.map((view) => ({ data: view, text: formatRun(view) })));
+      switch (sub) {
+        case "add": {
+          extra(["limit", "request-id"]);
+          if (!first || !rest.length)
+            throw new UsageError(`usage: ${NAME} run add @group "<prompt>" [--limit N]`);
+          return exec(
+            Runs.submitRun({
+              group: first,
+              prompt: rest.join(" "),
+              limit: limitOption(parsed),
+              requestId: parsed.values.get("request-id"),
+            }),
+          ).pipe(
+            Effect.map((added) => ({
+              data: added,
+              text:
+                (added._tag === "Existing" ? "Already queued as" : "Queued") +
+                ` run #${added.run.id} for @${added.run.group} (limit ${added.run.limit}, ${added.run.state}).\n` +
+                `The daemon starts it; or run '${NAME} run step ${added.run.id}'. Progress: '${NAME} run show ${added.run.id}'.\n`,
+            })),
+          );
+        }
+        case "list":
+          extra([]);
+          if (first !== undefined) throw new UsageError(`usage: ${NAME} run list`);
+          return exec(Runs.listRuns).pipe(
+            Effect.map((entries) => ({ data: entries, text: formatRuns(entries) })),
+          );
+        case "show":
+        case "step": {
+          extra([]);
+          if (rest.length) throw new UsageError(`usage: ${NAME} run ${sub} <run>`);
+          const id = positiveId(first, "<run>");
+          if (sub === "show") return show(id);
+          return exec(Runs.stepRun(id, 1000)).pipe(Effect.flatMap(() => show(id)));
+        }
+        case "cancel": {
+          extra([]);
+          if (rest.length > 1) throw new UsageError(`usage: ${NAME} run cancel <run> [<member>]`);
+          const id = positiveId(first, "<run>");
+          return exec(Runs.cancelRun(id, rest[0])).pipe(
+            Effect.map((result) => ({
+              data: result,
+              text:
+                `Run #${id}: ${result.run.state}. ` +
+                (result.cancelled.length
+                  ? `Cancelled unsent assignment${result.cancelled.length === 1 ? "" : "s"} ${result.cancelled.map((o) => "#" + o).join(", ")}. `
+                  : "") +
+                (result.kept.filter((k) => k.state !== "cancelled").length
+                  ? "Already sent work keeps running: " +
+                    result.kept
+                      .filter((k) => k.state !== "cancelled")
+                      .map((k) => `${k.member} ${k.taskId ? "#" + k.taskId : ""} ${k.state}`.trim())
+                      .join(", ") +
+                    "."
+                  : "") +
+                "\n",
+            })),
+          );
+        }
+        case "retry": {
+          extra(["to", "request-id"]);
+          if (!first || rest.length !== 1)
+            throw new UsageError(
+              `usage: ${NAME} run retry <run> <member> [--to <friend>] [--request-id <id>]`,
+            );
+          const id = positiveId(first, "<run>");
+          return exec(
+            Runs.retryRun(id, rest[0]!, parsed.values.get("to"), parsed.values.get("request-id")),
+          ).pipe(
+            Effect.map((result) => ({
+              exitCode: result.result.error ? exitCodeFor(result.result.error.code) : 0,
+              data: result,
+              text: `Run #${id}: retried task #${result.retried} as task #${result.result.task.id} → ${result.member} (${result.result.task.status}).\n`,
+              stderr: result.result.error ? `${NAME}: ${result.result.error.message}\n` : "",
+            })),
+          );
+        }
+        default:
+          throw new UsageError(`usage: ${NAME} run add|list|show|step|cancel|retry ...`);
+      }
+    },
+  },
   ask: {
-    flags: { values: ["request-id", "timeout"], booleans: ["no-wait", "reuse", "edit"] },
+    flags: {
+      values: ["request-id", "timeout", "limit"],
+      booleans: ["no-wait", "reuse", "edit"],
+    },
     help: "ask",
     run: (parsed, _io, exec) => {
       const [target, ...words] = parsed.positionals;
@@ -728,7 +975,7 @@ const commandTable: Record<string, Command> = {
     },
   },
   resume: {
-    flags: { values: ["request-id", "timeout"], booleans: ["no-wait", "edit"] },
+    flags: { values: ["request-id", "timeout", "limit"], booleans: ["no-wait", "edit"] },
     help: "resume",
     run: (parsed, _io, exec) => {
       const [id, ...words] = parsed.positionals;
@@ -773,6 +1020,47 @@ const commandTable: Record<string, Command> = {
     },
   },
 };
+
+const formatDelivery = (p: DeliveryPreview) => {
+  const lines = [
+    `Task #${p.task} by ${p.friend}`,
+    `  Repository: github.com/${p.repo} (remote ${p.remote})`,
+    `  Base:       ${p.base} at ${p.baseHead.slice(0, 12)}; the work starts from ${p.from.slice(0, 12)}`,
+    `  Branch:     ${p.branch}${p.remoteBranch ? ` (exists at ${p.remoteBranch.slice(0, 12)})` : " (new)"}`,
+    `  Title:      ${p.title}`,
+    `  Worktree:   ${p.worktree}`,
+    `  Checks:     ${p.checks.join("; ")}`,
+    ...p.pullRequests.map(
+      (pr) => `  Pull request #${pr.number} (${pr.state.toLowerCase()}): ${pr.url}`,
+    ),
+    "",
+    `Files to publish (${p.files.length}):`,
+    ...p.files.map((f) => `  ${f.status}  ${f.path}`),
+  ];
+  if (p.excluded.length)
+    lines.push(
+      "",
+      "Kept out (stay in the worktree):",
+      ...p.excluded.map((e) => `  ${e.path}  (${e.reason})`),
+    );
+  if (p.ignored.length)
+    lines.push(
+      "",
+      "Ignored by Git (stay in the worktree):",
+      ...p.ignored.map((path) => `  ${path}`),
+    );
+  lines.push(
+    "",
+    p.stat,
+    "",
+    `Approval code: ${p.approval}`,
+    `Publish with the same options plus --approve ${p.approval}`,
+    "",
+  );
+  return lines.join("\n");
+};
+
+const where = (project: { label: string }) => `Project ${project.label}`;
 
 const readRoleFile = (io: CliIo, path: string): string => {
   try {

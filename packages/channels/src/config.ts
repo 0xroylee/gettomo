@@ -7,13 +7,18 @@ import {
   type AgentRuntime,
   type Ledger,
   type HostEnv,
+  type RunQueue,
 } from "@uragentfriends/core";
 import { identify } from "./bot-api.ts";
 import { openStore, type Network, validTime } from "./state.ts";
 import type { Tokens, Transport } from "./socket.ts";
 
 export type Execute = <A>(
-  program: Effect.Effect<A, FriendsError, AgentRuntime | Ledger | HostEnv | FriendRegistry>,
+  program: Effect.Effect<
+    A,
+    FriendsError,
+    AgentRuntime | Ledger | HostEnv | FriendRegistry | RunQueue
+  >,
 ) => Promise<A>;
 export const socket = async (tokens: Tokens): Promise<Transport> =>
   (await import("./socket.ts")).createSocket(tokens);
