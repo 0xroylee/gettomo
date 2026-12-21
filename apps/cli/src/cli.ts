@@ -1,3 +1,4 @@
+import { coordinator, type Execute } from "@uragentfriends/daemon";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { descriptor as channels } from "@uragentfriends/channels";
@@ -26,6 +27,7 @@ import packageJson from "../package.json" with { type: "json" };
 import { type FlagSpec, type Parsed, parseArgs, UsageError } from "./args.ts";
 import {
   formatFriends,
+  formatCoordinator,
   formatDirectory,
   formatRoute,
   formatGroups,
@@ -50,6 +52,7 @@ export interface CliResult {
 export interface CliIo {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly cwd: string;
+  readonly entry?: string;
   /** Opens a file in an interactive editor and resolves with its exit status. */
   readonly publish?: (snapshot: string) => void;
   readonly openEditor?: (editor: string, path: string) => Promise<number>;
@@ -61,6 +64,7 @@ type Services = FriendRegistry | Ledger | AgentRuntime | HostEnv;
 
 interface Context {
   readonly layer: Layer.Layer<Services>;
+  readonly reset: () => Promise<void>;
   readonly close: () => Promise<void>;
 }
 
@@ -109,6 +113,7 @@ const makeContext = (parsed: Parsed, io: CliIo): Context => {
   );
   return {
     layer,
+    reset: runtime.close,
     close: async () => {
       ledger.close();
       await runtime.close();
@@ -180,6 +185,7 @@ interface Command {
     parsed: Parsed,
     io: CliIo,
     exec: <A>(program: Effect.Effect<A, FriendsError, Services>) => Effect.Effect<A, FriendsError>,
+    reset: () => Promise<void>,
   ) => Effect.Effect<Output, FriendsError>;
 }
 
@@ -207,7 +213,40 @@ const directoryCommand = (inbox: boolean): Command => ({
   },
 });
 
+const daemonCommand = (first: "watch" | "daemon"): Command => ({
+  flags: first === "watch" ? { booleans: ["all"] } : { values: ["every", "after", "interval"] },
+  help: first,
+  run: (parsed, io, exec, reset) => {
+    if (first === "watch" && parsed.booleans.has("all") && parsed.positionals.length)
+      throw new UsageError("Use a group name or --all.");
+    const args =
+      first === "watch"
+        ? ["watch", ...(parsed.booleans.has("all") ? ["--all"] : parsed.positionals)]
+        : parsed.positionals;
+    if (first === "daemon" && args[0] === "watch")
+      throw new UsageError("Use friends watch @group.");
+    const execute: Execute = async (programToRun) => {
+      const outcome = await Effect.runPromise(Effect.result(exec(programToRun)));
+      if (outcome._tag === "Failure") throw outcome.failure;
+      return outcome.success;
+    };
+    return coordinator(
+      {
+        args,
+        entry: io.entry,
+        url: parsed.values.get("paseo-url"),
+        interval: parsed.values.get("interval"),
+        after: parsed.values.get("after"),
+        every: parsed.values.get("every"),
+        reset,
+      },
+      execute,
+    ).pipe(Effect.map((data) => ({ data, text: formatCoordinator(data) })));
+  },
+});
 const commandTable: Record<string, Command> = {
+  daemon: daemonCommand("daemon"),
+  watch: daemonCommand("watch"),
   init: {
     flags: {},
     help: "init",
@@ -631,7 +670,7 @@ export const run = async (
       Effect.provide(program, context.layer);
     const program = Effect.suspend(() => {
       try {
-        return command.run(parsed, io, exec);
+        return command.run(parsed, io, exec, context.reset);
       } catch (error) {
         if (error instanceof UsageError) {
           return Effect.fail(new FriendsError({ code: "usage", message: error.message }));

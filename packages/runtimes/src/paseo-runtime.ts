@@ -96,6 +96,7 @@ export const makePaseoRuntime = (
     close: async () => {
       const pending = connecting;
       connecting = null;
+      hostId = null;
       if (pending !== null) await pending.then((client) => client.close()).catch(() => undefined);
     },
     host: () =>
@@ -116,6 +117,14 @@ export const makePaseoRuntime = (
             },
             failWith("failed", "cannot read the Paseo host ID"),
           ),
+    subscribe: async (notify) => {
+      const client = await connect();
+      const { subscription } = await client.agents.list({ scope: "active", subscribe: {} });
+      subscription.subscribe({ snapshot: notify, update: notify });
+      return async () => {
+        await subscription.release();
+      };
+    },
     discover: () =>
       call(
         async (client) => {

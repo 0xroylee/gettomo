@@ -21,6 +21,7 @@
       "dependencies": {
         "@uragentfriends/channels": "workspace:*",
         "@uragentfriends/core": "workspace:*",
+        "@uragentfriends/daemon": "workspace:*",
         "@uragentfriends/runtimes": "workspace:*",
         "@uragentfriends/storage": "workspace:*",
         "effect": "4.2.1",
@@ -37,6 +38,14 @@
       "name": "@uragentfriends/core",
       "version": "0.0.0",
       "dependencies": {
+        "effect": "4.2.1",
+      },
+    },
+    "packages/daemon": {
+      "name": "@uragentfriends/daemon",
+      "version": "0.0.0",
+      "dependencies": {
+        "@uragentfriends/core": "workspace:*",
         "effect": "4.2.1",
       },
     },
@@ -222,6 +231,8 @@
     "@uragentfriends/cli": ["@uragentfriends/cli@workspace:apps/cli"],
 
     "@uragentfriends/core": ["@uragentfriends/core@workspace:packages/core"],
+
+    "@uragentfriends/daemon": ["@uragentfriends/daemon@workspace:packages/daemon"],
 
     "@uragentfriends/runtimes": ["@uragentfriends/runtimes@workspace:packages/runtimes"],
 

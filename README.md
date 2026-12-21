@@ -1,6 +1,6 @@
 # uragentfriends
 
-`friends` is a command-line tool for one person to coordinate local coding agents, called friends, through a [Paseo](https://paseo.sh) daemon. Each friend has a role, a model and its own memory, all stored as files you can edit. A group puts one friend in charge: the lead receives a request and assigns parts of it to the other members. Tasks, decisions, session links and delivery receipts live in one SQLite file. There is no database server and no background service.
+`friends` is a command-line tool for one person to coordinate local coding agents, called friends, through a [Paseo](https://paseo.sh) daemon. Each friend has a role, a model and its own memory, all stored as files you can edit. A group puts one friend in charge: the lead receives a request and assigns parts of it to the other members. Tasks, decisions, session links and delivery receipts live in one SQLite file. You can use the CLI on its own or start a local coordinator to monitor work after the terminal closes.
 
 ## Quick start
 
@@ -50,6 +50,39 @@ The first command previews the matching worker and shows the words that matched.
 
 Routing checks linked sessions in the current directory. Give a Friend name to search that Friend's work, or a group to search its workers. Group lead conversations are excluded to avoid triggering new delegations. Session topics rank first, followed by matching terms in each Friend's description. Weak, tied or visibly busy matches stop the send. If a turn starts externally between the status check and delivery, Paseo queues the follow-up. Its completion signal is session-wide, so avoid driving the same agent concurrently from another client. A miss never starts a new agent. Use `friends ask` for new work.
 
+## Keep watch after closing the terminal
+
+After `friends init`, run these commands from a built checkout.
+
+```sh
+friends daemon start
+friends watch @engineering
+friends daemon status
+friends daemon events
+friends daemon digest
+```
+
+The daemon watches linked Friends across directories on the selected Paseo host. `friends watch @engineering` limits notifications to that group's members. Use `friends watch --all` to clear the filter. This setting persists and only affects monitoring. Jobs keep their own targets.
+
+Check `events` for status changes and actions such as collecting a reply or answering a permission in Paseo. `digest` reports the current counts and up to seven daily snapshots taken at the first successful scan of each UTC day. No external notifications are sent.
+
+### Queue work explicitly
+
+Monitoring alone sends no prompts. The following commands authorize real work with your configured providers. They can consume quota and use your agents' tools. Choose an individual task for a follow-up and a Friend for a routine.
+
+```sh
+friends daemon follow 2 "Review the remaining failures" --after 10m
+friends daemon schedule max "Summarize open issues" --every 1d
+friends daemon jobs
+friends daemon cancel 2
+```
+
+Use the job ID printed by the command when cancelling. A follow-up waits for the original session to be ready. A routine opens a new session in the directory where you scheduled it. The first run defaults to one interval from now. Set `--after 0s` to start immediately. Durations are whole seconds, minutes, hours or days. The minimum repeat interval is one minute. After downtime, the daemon runs a missed routine at most once, then returns to its original cadence. It never approves permissions. Use `friends tasks` and inspect the original session before rescheduling an uncertain send.
+
+`friends daemon stop` stops only the local coordinator. It leaves Paseo, its agents and pending jobs intact. Run `friends daemon start` again after a reboot or to pick up a new build. To supervise the process yourself, use `friends daemon run` in the foreground. Both modes accept `--interval 15` to set the fallback scan interval in seconds. Only one coordinator can own a Friends home at a time.
+
+The local `coordinator.db` stores watch settings, activity and job prompts alongside `friends.db`. Job listings and event messages omit prompt text. Protect the entire Friends home as private data.
+
 ## How it works
 
 - **Friends** live in `~/.agent-friends/friends/<name>/`: `friend.yaml` (preset, model, description), `ROLE.md` and `MEMORY.md`. Use `friends edit`, `friends set` and `friends remember`, or edit the files directly. A model change applies to new sessions only.
@@ -82,6 +115,7 @@ bun run check           # every check CI runs
 | `packages/core`     | `@uragentfriends/core`     | Domain model, ports and orchestration built on Effect 4. Runtime-neutral.                  |
 | `packages/runtimes` | `@uragentfriends/runtimes` | `AgentRuntime` adapters: Paseo (public `@getpaseo/client` SDK) and a local scripted runtime for tests. |
 | `packages/storage`  | `@uragentfriends/storage`  | `FriendRegistry` (editable files) and `Ledger` (`bun:sqlite`) adapters.                    |
+| `packages/daemon` | `@uragentfriends/daemon` | Local monitoring, queue ownership, scheduling and restart recovery. |
 | `packages/channels` | `@uragentfriends/channels` | Chat channel adapters. None ship yet.                                                      |
 
 | Doc                                          | Covers                                             |

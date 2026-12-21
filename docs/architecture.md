@@ -5,6 +5,7 @@
 ```
 apps/cli ──► packages/runtimes ──┐
    │     ──► packages/storage  ──┼──► packages/core ──► effect
+   │     ──► packages/daemon   ──┤
    │     ──► packages/channels ──┘
    └────────────────────────────────►
 ```
@@ -12,7 +13,7 @@ apps/cli ──► packages/runtimes ──┐
 | Layer   | Workspaces                                                   | May depend on     |
 | ------- | ------------------------------------------------------------ | ----------------- |
 | core    | `packages/core`                                              | `effect` only     |
-| adapter | `packages/runtimes`, `packages/storage`, `packages/channels` | core              |
+| adapter | `packages/runtimes`, `packages/storage`, `packages/channels`, `packages/daemon` | core              |
 | app     | `apps/*`                                                     | core and adapters |
 
 Core defines ports as Effect services and implements the orchestration (`Friends.*` in `packages/core/src/service.ts`) against them:
@@ -46,6 +47,14 @@ A conversation is a first task plus every task linked to it by parent (follow-up
 Group requests go to the lead with its role and the member roster (names, presets, descriptions). No memory goes into this prompt, not even the lead's own: the lead's reply becomes instructions for members, so private notes could otherwise be relayed. A direct ask opens with the friend's own `MEMORY.md`, and a delegated task opens with the worker's own `MEMORY.md` plus the lead's instructions. This isolates memory files, not model output: a friend can still repeat what it was told, and no filesystem sandbox is added around agents. Core parses the last `friends-assignments` block in the lead's reply. Each valid assignment is claimed under the request ID `<member>:<hash of instructions>` in scope `delegate:<first turn of the conversation>`, so settling a turn again, or two turns of one conversation settling at the same time, never dispatches the same assignment twice; a later turn that repeats it records a rejected decision naming the earlier task. A turn's stored decisions are authoritative: settling the turn again reports the outcome already recorded. A recorded assignment never authorizes a new send on its own: a failed child is retried only while the member still passes validation. A later turn that repeats an assignment reports whether the earlier one was delivered, is still being sent, or is unconfirmed. An unreadable worker file blocks the turn instead of becoming a rejected decision. Delegated replies are never parsed for assignments, and groups cannot contain groups.
 
 Core is runtime-neutral: no `node:` or `bun:` imports, no platform globals such as `process` or `Bun`, and no platform packages. Bun-specific code, including `bun:sqlite` storage, belongs in an adapter. The `friends` CLI runs on Bun.
+
+## Local coordinator
+
+The CLI composes the daemon with the same Effect services as interactive commands. Keep the background process separate from the Paseo host. Stopping it requests shutdown of its recorded instance without signalling a user-supplied PID. A dedicated SQLite write lock elects one process per home and releases on process death. Keep the queue in a separate database so the lock does not block commands.
+
+Use a Paseo directory subscription as a wake-up signal and reconcile from a full snapshot after reconnect or on the fallback timer. A directory transition to idle can mean a reply is available. It cannot confirm which prompt completed. Collect replies only for explicitly queued individual work, and leave approval decisions and group settlement to the user. The watch filter limits stored notifications, not job authorization.
+
+Jobs use the original host, directory and target. The job token and occurrence deadline identify one delivery. A restart can find the Friends receipt before the next deadline has been recorded. Reconcile that receipt, preserve unconfirmed work for inspection and never resend an ambiguous occurrence. Keep the previous deadline when calculating cadence to avoid drifting after a late run.
 
 ## Live sessions and routing
 

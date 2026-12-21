@@ -25,6 +25,7 @@ body:
         - packages/runtimes
         - packages/storage
         - packages/channels
+        - packages/daemon
         - tooling, CI or docs
   - type: dropdown
     id: route
