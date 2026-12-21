@@ -8,6 +8,7 @@ import {
   type FriendPaths,
   type FriendProfile,
   type GroupConfig,
+  type GroupRun,
   formatModelRef,
   isGroupTarget,
   nameProblem,
@@ -970,24 +971,16 @@ export const capableMembers = (group: GroupConfig, capability: string) =>
     return found;
   });
 
-/** First attempts of a turn's assignments: delegated children that are not owner retries. */
-const firstAttempts = (tasks: readonly Task[], turnId: number) =>
-  tasks.filter(
-    (t) => t.parentId === turnId && t.kind === "delegated" && !t.requestId.startsWith("retry-of:"),
-  );
-
 /**
- * Turns capability assignments into members. The slot keeps the member that holds it: a
- * recorded decision, or else a claimed first attempt with the same instructions (a process
- * can stop between the claim and the decision). Only an unclaimed slot picks a member, the
- * first capable one not already used, so roster or description changes never move work
- * that may have been sent. `dependsOn` is rewritten to member names.
+ * Turns capability assignments into members. A slot keeps the member in its decision, which
+ * the ledger records atomically with the slot's first claim. Only an undecided slot picks a
+ * member, the first capable one not already used, so roster or description changes never move
+ * work that may have been sent. `dependsOn` is rewritten to member names.
  */
 export const resolvePlan = (
   items: readonly Assignment[],
   group: GroupConfig,
   stored: ReadonlyMap<number, Decision>,
-  claimed: readonly Task[] = [],
 ) =>
   Effect.gen(function* () {
     const used = new Set(items.filter((a) => !a.capability).map((a) => a.member));
@@ -1004,11 +997,6 @@ export const resolvePlan = (
       const prior = stored.get(index + 1);
       let member = prior?.instructions === item.instructions ? prior.member : "";
       if (!member) {
-        member =
-          claimed.find((t) => t.prompt === item.instructions && !used.has(t.friend))?.friend ?? "";
-        if (member) used.add(member);
-      }
-      if (!member) {
         member = (yield* capableMembers(group, item.capability)).find((m) => !used.has(m)) ?? "";
         if (member) used.add(member);
       }
@@ -1020,14 +1008,19 @@ export const resolvePlan = (
     );
   });
 
+/** Scope of a queued run's lead request. No other caller's request ID can land in it. */
+export const runScope = (group: string) => "run:@" + group;
+
 /**
- * The queued run that owns a group conversation, found by its lead request ID. Its limit and
- * final report apply to every caller that settles the conversation: `run step`, a bare
- * `resume`, Slack or the daemon. An unreadable run that might own it blocks the settle.
+ * The queued run that owns a group conversation, found by its lead request in the queue's own
+ * scope. Its limit, directory, cancellation and final report apply to every caller that settles
+ * the conversation: `run step`, a bare `resume`, Slack or the daemon. An unreadable run that
+ * might own it blocks the settle.
  */
 const owningRun = (root: Task) =>
   Effect.gen(function* () {
-    if (!root.requestScope.startsWith("ask:@") || !root.requestId.startsWith("run:")) return null;
+    if (root.requestScope !== "run:" + root.target || !root.requestId.startsWith("run:"))
+      return null;
     const queue = yield* Effect.serviceOption(RunQueue);
     if (Option.isNone(queue)) return null;
     const entries = yield* queue.value.list();
@@ -1047,8 +1040,25 @@ const owningRun = (root: Task) =>
     return null;
   });
 
-/** Validates a coordinator's assignments and dispatches each valid one exactly once. */
+/**
+ * Settles a coordinator turn. A queued run that owns the conversation settles it in the run's
+ * directory, so its workers and project notes never depend on the caller's checkout.
+ */
 const settleAssignments = (turn: Task, requested: WaitOptions) =>
+  Effect.gen(function* () {
+    const host = yield* HostEnv;
+    if (parseAssignments(turn.result ?? "")._tag !== "Found")
+      return yield* settleIn(turn, requested, null);
+    const { root } = yield* (yield* Ledger).conversation(turn.id);
+    const owner = yield* owningRun(root);
+    const settle = settleIn(turn, requested, owner);
+    return owner !== null && owner.cwd !== host.cwd
+      ? yield* Effect.provideService(settle, HostEnv, { ...host, cwd: owner.cwd })
+      : yield* settle;
+  });
+
+/** Validates a coordinator's assignments and dispatches each valid one exactly once. */
+const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
   Effect.gen(function* () {
     const registry = yield* FriendRegistry;
     const ledger = yield* Ledger;
@@ -1058,9 +1068,9 @@ const settleAssignments = (turn: Task, requested: WaitOptions) =>
     if (parsed._tag === "Malformed") return { assignments: [], problem: parsed.reason };
     // Integrity guard: every task, receipt, session link and decision of the conversation
     // must be readable before any member is contacted.
-    const { root, tasks } = yield* ledger.conversation(turn.id);
-    // A queued run's cap and final report hold whoever settles its conversation.
-    const owner = yield* owningRun(root);
+    const { root } = yield* ledger.conversation(turn.id);
+    // A queued run's cap, cancellation and final report hold whoever settles it.
+    const cancelled = owner?.state === "cancelled";
     const options: WaitOptions =
       owner === null ? requested : { ...requested, limit: owner.limit, synthesize: true };
     // Members' sessions start on the host that owns the lead's session, never another one.
@@ -1071,7 +1081,6 @@ const settleAssignments = (turn: Task, requested: WaitOptions) =>
       parsed.assignments,
       yield* registry.readGroup(turn.target.slice(1)),
       stored,
-      firstAttempts(tasks, turn.id),
     );
     const notes = yield* notesForWork;
     // One claim per member and instruction text across the whole conversation, so turns
@@ -1103,17 +1112,21 @@ const settleAssignments = (turn: Task, requested: WaitOptions) =>
             createdAt: host.now(),
             ...decision,
           });
-        const reason = item.member.startsWith("capability:")
-          ? `no free member of @${group.name} offers ${item.capability}`
-          : item.member.startsWith("@")
-            ? "groups cannot be assigned; delegation is one level deep"
-            : item.member === turn.friend
-              ? "the coordinator cannot assign work to itself"
-              : !group.members.includes(item.member)
-                ? `${item.member} is not a member of @${group.name}`
-                : plan.findIndex((a) => a.member === item.member) !== index
-                  ? `duplicate assignment for ${item.member} in this turn`
-                  : null;
+        // A cancelled run sends nothing more: undecided slots are cancelled, decided ones are
+        // reported as they are.
+        const reason = cancelled
+          ? CANCELLED
+          : item.member.startsWith("capability:")
+            ? `no free member of @${group.name} offers ${item.capability}`
+            : item.member.startsWith("@")
+              ? "groups cannot be assigned; delegation is one level deep"
+              : item.member === turn.friend
+                ? "the coordinator cannot assign work to itself"
+                : !group.members.includes(item.member)
+                  ? `${item.member} is not a member of @${group.name}`
+                  : plan.findIndex((a) => a.member === item.member) !== index
+                    ? `duplicate assignment for ${item.member} in this turn`
+                    : null;
         const prior = stored.get(ordinal);
         const decided =
           prior !== undefined &&
@@ -1219,7 +1232,12 @@ const settleAssignments = (turn: Task, requested: WaitOptions) =>
             ),
             access: "read-only",
             session: { mode: "new" },
-            guard: { taskId: turn.id, ordinal, limit: options.limit ?? DEFAULT_LIMIT },
+            guard: {
+              taskId: turn.id,
+              ordinal,
+              coordinator: turn.friend,
+              limit: options.limit ?? DEFAULT_LIMIT,
+            },
           }),
         );
         if (sent._tag === "Failure") {
@@ -1251,7 +1269,7 @@ const settleAssignments = (turn: Task, requested: WaitOptions) =>
       });
 
     const reports = yield* executePlan(plan, run, options);
-    const synthesize = !!parsed.synthesize || options.synthesize === true;
+    const synthesize = !cancelled && (!!parsed.synthesize || options.synthesize === true);
     if (!synthesize || !reports.length || !reports.every(succeeded))
       return {
         assignments: reports,
@@ -1291,6 +1309,8 @@ export interface AskInput extends WaitOptions {
   readonly target: string;
   readonly prompt: string;
   readonly requestId?: string | undefined;
+  /** Only the run queue sets it: the lead request then uses the queue's own scope. */
+  readonly queued?: boolean;
 }
 
 /** Both outcomes use the ask receipt. Never re-rank work on retry. */
@@ -1386,10 +1406,12 @@ export const ask = (input: AskInput) =>
           description: profile.description,
         });
       }
+      if (input.queued && input.reuse)
+        return yield* failWith("usage", "a queued run starts a new lead session");
       const binding = yield* askBinding(input, lead, requestId);
       if ("existing" in binding) return yield* finishTurn(binding.existing, input);
       const dispatched = yield* dispatch({
-        scope: `ask:@${name}`,
+        scope: input.queued ? runScope(name) : `ask:@${name}`,
         requestId,
         kind: binding.parentId === null ? "group" : "followup",
         target: `@${name}`,
@@ -1905,8 +1927,7 @@ export const planView = (leadId: number, options: { readonly synthesize?: boolea
       } satisfies PlanView;
     const stored = new Map((yield* ledger.decisions(leadId)).map((d) => [d.ordinal, d]));
     const group = yield* registry.readGroup(lead.target.slice(1));
-    const claimed = firstAttempts(tasks, leadId);
-    const plan = yield* resolvePlan(parsed.assignments, group, stored, claimed);
+    const plan = yield* resolvePlan(parsed.assignments, group, stored);
     const slots: PlanSlot[] = [];
     for (const [index, item] of plan.entries()) {
       const decision = stored.get(index + 1);
@@ -1915,13 +1936,8 @@ export const planView = (leadId: number, options: { readonly synthesize?: boolea
       let taskId: number | null = null;
       const attempts: number[] = [];
       let member = item.member;
-      // A claim without a decision (the process stopped in between) still holds the slot.
-      const childId =
-        decision?.childTaskId ??
-        (decision
-          ? null
-          : (claimed.find((t) => t.friend === item.member && t.prompt === item.instructions)?.id ??
-            null));
+      // The ledger records a slot's decision together with its first claim.
+      const childId = decision?.childTaskId ?? null;
       if (decision?.outcome === "rejected")
         state = decision.reason === CANCELLED ? "cancelled" : "rejected";
       else if (childId) {
@@ -2051,35 +2067,51 @@ export const retryPlan = (leadId: number, key: string, to?: string, options: Ret
     const ledger = yield* Ledger;
     const registry = yield* FriendRegistry;
     const view = yield* planView(leadId);
+    const marker =
+      options.requestId === undefined
+        ? undefined
+        : `friends-retry-${textHash(`${leadId}:${options.requestId}`)}`;
+    if (marker !== undefined) {
+      // The same owner request already made an attempt: report it, whatever happened since,
+      // before resolving the key, which a reassignment may have moved to another member.
+      for (const made of view.slots) {
+        for (const [index, id] of made.attempts.entries()) {
+          if (index === 0) continue;
+          const attempt = yield* ledger.getTask(id);
+          const receipt = yield* ledger.receipt(attempt.requestScope, attempt.requestId);
+          if (receipt?.messageId !== marker) continue;
+          // The key may name the slot or any member that held it.
+          const names: string[] = [made.key, made.planned, made.member];
+          for (const prior of made.attempts) names.push((yield* ledger.getTask(prior)).friend);
+          if (!names.includes(key) || (to ?? attempt.friend) !== attempt.friend)
+            return yield* failWith(
+              "conflict",
+              `request "${options.requestId}" already retried task #${made.attempts[index - 1]} on ${attempt.friend}; nothing was sent.`,
+            );
+          return {
+            retried: made.attempts[index - 1]!,
+            member: attempt.friend,
+            result:
+              receipt.status === "failed"
+                ? ({
+                    task: attempt,
+                    delivery: "failed",
+                    error: new FriendsError({
+                      code: "rejected",
+                      message: `retry task #${attempt.id} was not delivered: ${receipt.detail ?? "failed"}. Nothing was sent again; use a new request ID to try once more.`,
+                    }),
+                  } satisfies DispatchResult)
+                : existingOutcome(attempt, receipt),
+          };
+        }
+      }
+    }
     const slot = yield* findSlot(view, key);
     if (slot.taskId === null)
       return yield* failWith(
         "conflict",
         `${slot.member} has no attempt to retry (${slot.state}). Cancelled, rejected and unsent work is not retried.`,
       );
-    const marker =
-      options.requestId === undefined
-        ? undefined
-        : `friends-retry-${textHash(`${leadId}:${options.requestId}`)}`;
-    if (marker !== undefined) {
-      // The same owner request already made an attempt: report it, whatever happened since.
-      for (const [index, id] of slot.attempts.entries()) {
-        if (index === 0) continue;
-        const attempt = yield* ledger.getTask(id);
-        const made = yield* ledger.receipt(attempt.requestScope, attempt.requestId);
-        if (made?.messageId !== marker) continue;
-        if ((to ?? attempt.friend) !== attempt.friend)
-          return yield* failWith(
-            "conflict",
-            `request "${options.requestId}" already retried task #${slot.attempts[index - 1]} on ${attempt.friend}; nothing was sent.`,
-          );
-        return {
-          retried: slot.attempts[index - 1]!,
-          member: attempt.friend,
-          result: existingOutcome(attempt, made),
-        };
-      }
-    }
     const latest = yield* ledger.getTask(slot.taskId);
     const receipt = yield* ledger.receipt(latest.requestScope, latest.requestId);
     // Repeating a retry, for example after a lost acknowledgement, reports the same attempt.
@@ -2149,7 +2181,12 @@ export const retryPlan = (leadId: number, key: string, to?: string, options: Ret
       access: "read-only",
       session: { mode: "new" },
       ...(marker === undefined ? {} : { messageId: marker }),
-      guard: { taskId: leadId, ordinal: slot.ordinal, limit: options.limit },
+      guard: {
+        taskId: leadId,
+        ordinal: slot.ordinal,
+        coordinator: view.lead.friend,
+        limit: options.limit,
+      },
     }).pipe(
       Effect.mapError((error) =>
         error.code === "conflict" && error.message.includes("different request")

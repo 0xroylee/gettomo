@@ -11,6 +11,7 @@ import {
   planView,
   resume,
   retryPlan,
+  runScope,
   type TurnReport,
 } from "./service.ts";
 
@@ -111,7 +112,21 @@ const requireOwner = (run: GroupRun) =>
 const leadSent = (run: GroupRun) =>
   Effect.gen(function* () {
     const ledger = yield* Ledger;
-    return (yield* ledger.receipt("ask:@" + run.group, leadRequestId(run))) !== null;
+    return (yield* ledger.receipt(runScope(run.group), leadRequestId(run))) !== null;
+  });
+
+/** Whether no task or receipt in the run's conversation is unconfirmed or mid-send. */
+const confirmed = (leadTask: number) =>
+  Effect.gen(function* () {
+    const ledger = yield* Ledger;
+    const { tasks } = yield* ledger.conversation(leadTask);
+    for (const task of tasks) {
+      if (task.status === "uncertain" || task.status === "dispatching") return false;
+      const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
+      if (receipt === null || receipt.status === "uncertain" || receipt.status === "sending")
+        return false;
+    }
+    return true;
   });
 
 const inProject = <A, E, R>(run: GroupRun, effect: Effect.Effect<A, E, R>) =>
@@ -152,16 +167,16 @@ const stateOf = (report: TurnReport): { state: RunState; note: string | null } =
     return { state: "active", note: null };
   }
   const children = report.assignments.flatMap((a) => (a.child ? [a.child] : []));
-  if (
-    children.some((c) => (live(c.task.status) && !c.error) || c.delivery === "in-progress") ||
-    report.assignments.some((a) => a.outcome === "waiting")
-  )
+  if (children.some((c) => (live(c.task.status) && !c.error) || c.delivery === "in-progress"))
     return { state: "active", note: null };
+  // An unconfirmed delivery holds a slot of the limit, so it outranks work waiting for one.
   if (children.some((c) => c.error?.code === "uncertain" || c.task.status === "uncertain"))
     return {
       state: "uncertain",
-      note: "An assignment's delivery is unconfirmed. Inspect it with friends run show.",
+      note: "An assignment's delivery is unconfirmed. Check it with 'friends resume <task>', then run 'friends run step' again.",
     };
+  if (report.assignments.some((a) => a.outcome === "waiting"))
+    return { state: "active", note: null };
   const stopped = report.assignments.filter(
     (a) => a.outcome !== "assigned" || a.child?.error || a.child?.task.status !== "completed",
   );
@@ -204,6 +219,10 @@ export const stepRun = (id: number, waitMs = 500) =>
       }
       return run;
     }
+    // An unconfirmed run resumes once every delivery in it is confirmed, for example after
+    // 'friends resume <task>'. Nothing unconfirmed is ever sent again.
+    if (run.state === "uncertain" && run.leadTask !== null && (yield* confirmed(run.leadTask)))
+      run = yield* queue.update(run.id, { state: "active", note: null }, env.now(), "uncertain");
     if (TERMINAL.includes(run.state)) return run;
     // Checked before every state change, so a wrong runtime leaves the run queued.
     yield* requireOwner(run);
@@ -242,6 +261,7 @@ export const stepRun = (id: number, waitMs = 500) =>
             target: "@" + run.group,
             prompt: run.prompt,
             requestId: leadRequestId(run),
+            queued: true,
             ...options,
           }),
         ),

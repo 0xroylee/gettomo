@@ -200,7 +200,7 @@ export interface GroupRun {
   readonly runtime: string;
   /** Identity of that runtime's host. Only a matching connection may send any of its work. */
   readonly host: string;
-  /** Unique per run. The lead request uses `run:<requestId>` in scope `ask:@<group>`. */
+  /** Unique per run. The lead request uses `run:<requestId>` in the queue's scope `run:@<group>`. */
   readonly requestId: string;
   readonly state: RunState;
   readonly leadTask: number | null;

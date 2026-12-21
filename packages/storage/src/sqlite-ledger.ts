@@ -441,7 +441,15 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
                 return { _tag: "Mismatch" as const, task, field: "host" as const };
               }
             }
-            const reclaim = existing !== null && existing.status === "failed";
+            // An owner retry's fixed message ID names one attempt: once it failed, the same
+            // request reports that failure and never sends again.
+            const reclaim =
+              existing !== null &&
+              existing.status === "failed" &&
+              !(
+                input.messageId.startsWith("friends-retry-") &&
+                existing.messageId === input.messageId
+              );
             if ((existing === null || reclaim) && input.guard) {
               const slot = handle
                 .query("SELECT * FROM decisions WHERE task_id = ? AND ordinal = ?")
@@ -499,6 +507,25 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
                   input.messageId,
                   input.now,
                 );
+              if (input.guard)
+                // The slot's first child, bound by ordinal. A later claim for the slot (an owner
+                // retry) keeps the original decision.
+                handle
+                  .query(
+                    `INSERT INTO decisions (task_id, ordinal, coordinator, member, instructions,
+                       outcome, reason, child_task_id, created_at)
+                     VALUES (?, ?, ?, ?, ?, 'assigned', NULL, ?, ?)
+                     ON CONFLICT (task_id, ordinal) DO NOTHING`,
+                  )
+                  .run(
+                    input.guard.taskId,
+                    input.guard.ordinal,
+                    input.guard.coordinator,
+                    input.task.friend,
+                    input.task.prompt,
+                    inserted.id,
+                    input.now,
+                  );
               return {
                 _tag: "Claimed" as const,
                 task: readTask(handle, inserted.id),

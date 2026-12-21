@@ -76,9 +76,15 @@ export interface ClaimInput {
   readonly guard?: AssignmentGuard | undefined;
 }
 
+/**
+ * Binds a delegated claim to one slot of a coordinator turn. A new claim records the slot's
+ * decision (member and child) in the same transaction, so the slot keeps its member and child
+ * across crashes and roster changes without matching instruction text.
+ */
 export interface AssignmentGuard {
   readonly taskId: number;
   readonly ordinal: number;
+  readonly coordinator: string;
   readonly limit?: number | undefined;
 }
 

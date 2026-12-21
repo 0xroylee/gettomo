@@ -3473,3 +3473,186 @@ describe("group run limits and races", () => {
     expect(luna.attempts.length).toBe(1);
   }, 60000);
 });
+
+const planText = (plan: unknown) =>
+  "Plan\n```friends-assignments\n" + JSON.stringify(plan) + "\n```";
+const scenarioFor = (plan: unknown, extra: Record<string, unknown> = {}) => ({
+  replies: [
+    { match: "## Group @team", text: planText(plan) },
+    { match: "## Final report", text: "final answer" },
+    { match: "", text: "worker result" },
+  ],
+  ...extra,
+});
+const independent = {
+  synthesize: true,
+  assignments: [
+    { member: "max", instructions: "check the idea" },
+    { member: "luna", instructions: "review the idea" },
+  ],
+};
+const setupQueuedGroup = (scenario: Record<string, unknown>) => {
+  const s = sandbox(scenario);
+  s.setup();
+  for (const f of ["luna", "backup"])
+    s.json(["create", f, "--preset", "engineer", "--model", "codex/gpt-6.2-sol"]);
+  s.json(["group", "create", "team", "--lead", "alex", "--members", "alex,max,luna,backup"]);
+  return s;
+};
+const runFromCheckout = (s: ReturnType<typeof sandbox>, cwd: string, args: string[]) =>
+  spawnSync(bin, args, { cwd, env: s.env({}), encoding: "utf8", timeout: 30_000 });
+const countDelegated = (s: ReturnType<typeof sandbox>) =>
+  s.state().messages.filter((m) => !m.prompt.includes("## Group @team")).length;
+
+const retryRunCommand = (key: string) => [
+  "run",
+  "retry",
+  "1",
+  key,
+  "--to",
+  "luna",
+  "--request-id",
+  "idem",
+];
+
+describe("queued runs own their conversation", () => {
+  test("a run cancelled while its lead plans sends nothing, even through a bare resume", () => {
+    const s = setupQueuedGroup(scenarioFor(independent, { faults: { await: "timeout" } }));
+    s.json(["run", "add", "@team", "cancel me"]);
+    const lead = s.json(["run", "step", "1"]).run.leadTask;
+    s.json(["run", "cancel", "1"]);
+    s.setScenario(scenarioFor(independent));
+    s.run(["resume", String(lead)]);
+    s.run(["run", "step", "1"]);
+    expect(countDelegated(s)).toBe(0);
+    const view = s.json(["run", "show", "1"]);
+    expect(view.run.state).toBe("cancelled");
+    expect(view.plan.slots.map((x: any) => x.state)).toEqual(["cancelled", "cancelled"]);
+    expect(view.plan.synthesis).toBeNull();
+  });
+
+  test("a manual request ID cannot claim a queued run's lead request", () => {
+    const s = setupQueuedGroup(scenarioFor(independent));
+    const manual = s.json(["ask", "@team", "same words", "--request-id", "run:shared"]);
+    s.json(["run", "add", "@team", "same words", "--request-id", "shared"]);
+    const step = s.json(["run", "step", "1"]);
+    expect(step.run.leadTask).not.toBe(manual.task.id);
+    expect(s.json(["task", String(step.run.leadTask)]).task.requestScope).toBe("run:@team");
+  });
+
+  test("a bare resume from another checkout settles the run in its own project", () => {
+    const s = setupQueuedGroup(scenarioFor(independent, { faults: { await: "timeout" } }));
+    const [a, b] = ["a", "b"].map((name) => {
+      const dir = join(s.dir, name);
+      git(s.dir, "init", "-q", dir);
+      git(dir, "commit", "-q", "--allow-empty", "-m", "base");
+      expect(
+        runFromCheckout(s, dir, ["notes", "add", `NOTE_FROM_${name.toUpperCase()}`]).status,
+      ).toBe(0);
+      return dir;
+    });
+    expect(runFromCheckout(s, a!, ["run", "add", "@team", "plan here"]).status).toBe(0);
+    const lead = JSON.parse(runFromCheckout(s, a!, ["run", "step", "1", "--json"]).stdout).run
+      .leadTask;
+    s.setScenario(scenarioFor(independent));
+    runFromCheckout(s, b!, ["resume", String(lead)]);
+    const workers = s.state().messages.filter((m) => m.prompt.includes("check the idea"));
+    expect(workers.length).toBeGreaterThan(0);
+    for (const m of workers) {
+      expect(m.prompt).toContain("NOTE_FROM_A");
+      expect(m.prompt).not.toContain("NOTE_FROM_B");
+    }
+  });
+
+  test("an unconfirmed assignment stops the run until it is confirmed, then the run finishes", () => {
+    const s = setupQueuedGroup(scenarioFor(independent, { faults: { await: "timeout" } }));
+    s.json(["run", "add", "@team", "uncertain", "--limit", "1"]);
+    s.json(["run", "step", "1"]);
+    s.setScenario(
+      scenarioFor(independent, { faults: { start: "uncertain-after", inspect: "unavailable" } }),
+    );
+    let view = s.json(["run", "step", "1"]);
+    // The unconfirmed worker holds the only slot; the run reports it instead of waiting.
+    expect(view.run.state).toBe("uncertain");
+    const sent = countDelegated(s);
+    s.setScenario(scenarioFor(independent));
+    s.run(["run", "step", "1"]);
+    expect(countDelegated(s)).toBe(sent);
+    s.run(["resume", String(view.plan.slots[0].taskId)]);
+    for (let i = 0; i < 4 && s.json(["run", "show", "1"]).run.state !== "completed"; i++)
+      s.run(["run", "step", "1"]);
+    view = s.json(["run", "show", "1"]);
+    expect(view.run.state).toBe("completed");
+    expect(s.state().messages.filter((m) => m.prompt.includes("check the idea"))).toHaveLength(1);
+  }, 60000);
+
+  test("capability slots with identical instructions keep their own claims after a crash", async () => {
+    const plan = {
+      synthesize: true,
+      assignments: [
+        { capability: "api", instructions: "same task", dependsOn: ["backup"] },
+        { capability: "ui", instructions: "same task" },
+        { member: "backup", instructions: "prerequisite" },
+      ],
+    };
+    const s = setupQueuedGroup(scenarioFor(plan, { holdWorkers: ["luna", "backup"] }));
+    for (const [f, d] of [
+      ["max", "api ui"],
+      ["luna", "ui"],
+      ["backup", "build"],
+    ])
+      s.json(["set", f!, "description", d!]);
+    s.json(["run", "add", "@team", "slots", "--limit", "3"]);
+    for (const w of ["luna", "backup"]) writeFileSync(`${s.scenarioPath}.hold-worker-${w}`, "");
+    const step = Bun.spawn([bin, "run", "step", "1", "--json"], {
+      env: s.env({}),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    await eventually(
+      () => ["luna", "backup"].every((w) => existsSync(`${s.scenarioPath}.worker-${w}-ready`)),
+      9000,
+    );
+    step.kill("SIGKILL");
+    await step.exited;
+    for (const w of ["luna", "backup"]) unlinkSync(`${s.scenarioPath}.hold-worker-${w}`);
+    const file = join(s.home, "groups", "team.yaml");
+    writeFileSync(file, readFileSync(file, "utf8").replace("  - luna\n", ""));
+    s.setScenario(scenarioFor(plan));
+    s.run(["run", "step", "1"]);
+    const view = s.json(["run", "show", "1"]);
+    expect(view.plan.slots.map((x: any) => [x.key, x.member])).toEqual([
+      ["api", "max"],
+      ["ui", "luna"],
+      ["backup", "backup"],
+    ]);
+    const ui = view.plan.slots[1];
+    expect(ui.attempts).toHaveLength(1);
+    // The api slot waits for its prerequisite and never adopts luna's claim.
+    expect(view.plan.slots[0].taskId).toBeNull();
+  }, 60000);
+
+  test("a repeated retry request returns its failed attempt by member or slot key", () => {
+    const plan = {
+      synthesize: true,
+      assignments: [{ capability: "api", instructions: "build it" }],
+    };
+    const s = setupQueuedGroup(scenarioFor(plan, { rejectWorkers: ["max", "luna"] }));
+    for (const f of ["max", "luna"]) s.json(["set", f, "description", "api"]);
+    s.json(["run", "add", "@team", "retry"]);
+    s.run(["run", "step", "1"]);
+    const attempts = () => s.json(["run", "show", "1"]).plan.slots[0].attempts.length;
+    expect(attempts()).toBe(1);
+    const first = s.run(retryRunCommand("max"));
+    expect(attempts()).toBe(2);
+    s.setScenario(scenarioFor(plan));
+    for (const key of ["max", "api", "luna"]) {
+      const again = s.run(retryRunCommand(key));
+      expect(again.status).toBe(first.status);
+      expect(again.stderr).toContain("was not delivered");
+      expect(attempts()).toBe(2);
+    }
+    s.json(["run", "retry", "1", "api", "--to", "luna", "--request-id", "idem-2"]);
+    expect(attempts()).toBe(3);
+  });
+});
