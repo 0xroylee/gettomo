@@ -142,7 +142,7 @@ export function receive(s: Store, p: Pairing, body: Record<string, unknown>) {
   } else {
     // A reply in an unrelated thread must never start a new task.
     if (root !== ts || (!dm && !addressed)) return;
-    const parsed = parseCommand(prompt);
+    const parsed = parseCommand(prompt, dm);
     if (parsed) {
       if (!dm) return;
       command = parsed.command;
@@ -150,16 +150,16 @@ export function receive(s: Store, p: Pairing, body: Record<string, unknown>) {
     } else if (dm) {
       const match = /^(\S+?):\s+([\s\S]+)$/.exec(prompt);
       const label = match?.[1];
-      target = p.dm ?? "";
-      if (label) {
-        const problem = label.startsWith("@")
+      const explicit =
+        label &&
+        !(label.startsWith("@")
           ? nameProblem("group", label.slice(1))
-          : nameProblem("friend", label);
-        if (!problem) {
-          target = label;
-          prompt = match![2]!;
-        }
-      }
+          : nameProblem("friend", label));
+      if (explicit) {
+        target = label;
+        prompt = match![2]!;
+      } else if (s.current()?.suggestions === 1) command = "suggest";
+      else target = p.dm ?? "";
     } else target = binding!.target;
   }
   s.db.run(

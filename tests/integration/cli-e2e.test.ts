@@ -969,6 +969,205 @@ describe("friends e2e (scripted runtime)", () => {
       expect(s.json(["task", "2"]).task.prompt).toBe("resume writing the docs");
     },
   );
+  test("routing advice ranks ready sessions, refuses weak, tied or busy matches and falls back to expertise", () => {
+    const s = sandbox();
+    s.setup();
+    s.json([
+      "create",
+      "sam",
+      "--preset",
+      "engineer",
+      "--model",
+      "codex/gpt-6.2-sol",
+      "--description",
+      "invoice billing accounting",
+    ]);
+    const first = s.json(["ask", "max", "private-note login redirect timeout"]);
+    const suggest = (...args: string[]) => s.json(["suggest", ...args]);
+    const result = suggest("login redirect");
+    expect(result).toMatchObject({ decision: "session", friend: "max", taskId: first.task.id });
+    for (const secret of ["private-note", first.task.agentId, s.dir])
+      expect(JSON.stringify(result)).not.toContain(secret);
+    expect(suggest("plan the release")).toMatchObject({ decision: "friend", friend: "alex" });
+    expect(suggest("refactor the code").decision).toBe("ambiguous");
+    expect(suggest("@engineering", "refactor the code")).toMatchObject({
+      decision: "friend",
+      friend: "max",
+    });
+    expect(suggest("redirect").decision).toBe("ambiguous");
+    expect(suggest("invoices billing accounting")).toMatchObject({
+      decision: "friend",
+      friend: "sam",
+      taskId: null,
+    });
+    expect(suggest("@engineering", "billing accounting").decision).toBe("none");
+    expect(suggest("unrelated topic").decision).toBe("none");
+    s.setScenario({ sessions: [{ id: first.task.agentId, status: "running" }] });
+    const busy = suggest("login redirect");
+    expect(busy.decision).toBe("blocked");
+    expect(busy.reason).toContain("running");
+    s.setScenario({});
+    s.json(["ask", "max", "login redirect failure"]);
+    expect(suggest("login redirect").decision).toBe("ambiguous");
+    expect(s.state().messages).toHaveLength(2);
+  }, 15000);
+  test("routing advice includes group sessions but refuses mismatched links and excludes other directories", () => {
+    const s = sandbox();
+    s.setup();
+    const { task } = s.json(["ask", "@engineering", "search indexing"]);
+    expect(s.json(["suggest", "search indexing"])).toMatchObject({
+      decision: "session",
+      taskId: task.id,
+      friend: "alex",
+    });
+    s.setScenario({ sessions: [{ id: task.agentId, cwd: "/elsewhere" }] });
+    expect(s.json(["suggest", "search indexing"]).decision).toBe("none");
+    s.setScenario({});
+    const other = s.json(["ask", "alex", "different session"]);
+    const db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE sessions SET task_id=? WHERE agent_id=?", [other.task.id, task.agentId]);
+    db.close();
+    const mismatch = s.json(["suggest", "search indexing"]);
+    expect(mismatch.decision).toBe("blocked");
+    expect(mismatch.reason).toContain("session link");
+    expect(s.state().messages).toHaveLength(2);
+  }, 10000);
+  test("daily briefing includes open work across days and recent outcomes without private content", () => {
+    const s = sandbox();
+    s.setup();
+    const old = s.json(["ask", "max", "old secret"]);
+    s.json(["ask", "max", "new secret"]);
+    s.json(["ask", "alex", "waiting secret", "--no-wait"]);
+    s.setScenario({ faults: { await: "error" } });
+    s.run(["ask", "max", "failed secret"]);
+    const db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE tasks SET updated_at='2000-01-01T00:00:00.000Z' WHERE id IN (1,3)");
+    db.close();
+    const data = s.json(["briefing"]);
+    expect(data.completed.map((t: any) => t.id)).toEqual([2]);
+    expect(data.open.map((t: any) => t.id)).toEqual([3]);
+    expect(data.failed.map((t: any) => t.id)).toEqual([4]);
+    for (const secret of ["secret", old.task.agentId, s.dir])
+      expect(JSON.stringify(data)).not.toContain(secret);
+    expect(s.state().messages).toHaveLength(4);
+  }, 12000);
+  slackTest(
+    "owner suggestions preview bare DMs without dispatch and keep explicit targets and replies",
+    async ({ s, start, command, posts, until, emit, acked }) => {
+      const { task } = s.json(["ask", "max", "private-note login redirect"]);
+      expect((await command("slack", "status")).suggestions).toBe(false);
+      await start();
+      await command("slack", "suggestions", "on");
+      emit({ channel: "D11", text: "login redirect" });
+      emit({ channel: "D11", text: "suggest @engineering login redirect", ts: "101.1" });
+      emit({ channel: "D11", text: "briefing", ts: "102.1" });
+      emit({ channel: "D11", text: "suggest login redirect", ts: "103.1", user: "U2" });
+      await until(() => acked() && posts.length >= 3);
+      expect(posts.filter((p) => p["text"]?.includes("resume #1"))).toHaveLength(2);
+      expect(posts.some((p) => p["text"]?.includes("Completed"))).toBe(true);
+      for (const secret of ["private-note", "Private result", task.agentId, s.dir])
+        expect(JSON.stringify(posts)).not.toContain(secret);
+      expect(s.state().messages).toHaveLength(1);
+      emit({ channel: "D11", text: "max: literal", ts: "104.1" });
+      emit({ channel: "D11", text: "briefing", ts: "104.2", thread_ts: "104.1" });
+      await until(() => posts.some((p) => p["text"]?.includes("#3 completed")));
+      expect(s.json(["task", "3"]).task.prompt).toBe("briefing");
+      await command("slack", "suggestions", "off");
+      emit({ channel: "D11", text: "ordinary work", ts: "105.1" });
+      await until(() => posts.some((p) => p["text"]?.includes("#4 completed")));
+      expect(s.json(["task", "4"]).task.friend).toBe("alex");
+    },
+  );
+  slackTest(
+    "daily briefing sends once to the paired owner across restart and disable",
+    async ({ s, start, stop, command, posts, until, emit }) => {
+      s.json(["ask", "max", "do-not-share"]);
+      expect((await command("slack", "status")).briefing).toBeNull();
+      expect(s.run(["slack", "briefing", "24:10"]).status).toBe(2);
+      await command("slack", "briefing", "00:00");
+      await start();
+      const daily = () => posts.filter((p) => p["channel"] === "U1");
+      await until(() => daily().length === 1);
+      expect(daily()[0]?.["text"]).toContain("Completed");
+      expect(JSON.stringify(daily())).not.toContain("do-not-share");
+      await stop();
+      await start();
+      emit({ channel: "D11", text: "briefing" });
+      await until(() => posts.some((p) => p["channel"] === "D11"));
+      expect(daily()).toHaveLength(1);
+      await command("slack", "briefing", "off");
+      await stop();
+      const db = new Database(join(s.home, "slack.db"));
+      db.run("UPDATE pairing SET lastBriefing='2000-01-01'");
+      db.close();
+      await start();
+      emit({ channel: "D11", text: "tasks", ts: "105.1" });
+      await until(() => posts.some((p) => p["thread_ts"] === "105.1"));
+      expect(daily()).toHaveLength(1);
+      await command("slack", "briefing", "00:00");
+      await until(() => daily().length === 2);
+      expect(s.state().messages).toHaveLength(1);
+    },
+  );
+  slackTest(
+    "daily briefing preserves an unreadable schedule and refuses execution",
+    async ({ s, command }) => {
+      await command("slack", "briefing", "08:00");
+      const db = new Database(join(s.home, "slack.db"));
+      try {
+        db.run("UPDATE pairing SET briefing='invalid'");
+        expect(s.run(["slack", "status"]).status).toBe(4);
+        expect(s.run(["slack", "briefing", "00:00"]).status).toBe(4);
+        expect(db.query("SELECT briefing FROM pairing").get()).toEqual({ briefing: "invalid" });
+      } finally {
+        db.close();
+      }
+    },
+  );
+  slackTest(
+    "owner suggestions stay read-only when disabled after ACK and restarted before drain",
+    async ({ s, start, stop, command, emit, acked, posts, until }) => {
+      s.json(["ask", "max", "checkout redirect"]);
+      await command("slack", "suggestions", "on");
+      const db = new Database(join(s.home, "slack.db"));
+      try {
+        db.run(
+          "CREATE TRIGGER hold AFTER INSERT ON messages BEGIN UPDATE messages SET due=9000000000000 WHERE id=NEW.id; END",
+        );
+        await start();
+        emit({ channel: "D11", text: "checkout redirect" });
+        await until(acked);
+        expect(db.query("SELECT state FROM messages").get()).toEqual({ state: "queued" });
+        await command("slack", "suggestions", "off");
+        await stop();
+        db.exec("DROP TRIGGER hold; UPDATE messages SET due=0");
+        await start();
+        await until(() => posts.length > 0);
+        expect(posts[0]?.["text"]).toContain("resume #1");
+        expect(s.state().messages).toHaveLength(1);
+      } finally {
+        db.close();
+      }
+    },
+  );
+  slackTest(
+    "daily briefing rejects an impossible last delivery date without overwriting it or sending",
+    async ({ s, start, posts, until, disconnected }) => {
+      await start();
+      const db = new Database(join(s.home, "slack.db"));
+      try {
+        db.run("UPDATE pairing SET lastBriefing='2000-02-31',briefing='00:00'");
+        await until(() => disconnected() || posts.length > 0);
+        expect(posts).toHaveLength(0);
+        expect(s.run(["slack", "status"]).status).toBe(4);
+        expect(db.query("SELECT lastBriefing FROM pairing").get()).toEqual({
+          lastBriefing: "2000-02-31",
+        });
+      } finally {
+        db.close();
+      }
+    },
+  );
   test("Slack is opt-in and missing credentials cannot activate it or leak partial tokens", () => {
     const s = sandbox();
     s.json(["init"]);
@@ -1102,7 +1301,7 @@ describe("friends e2e (scripted runtime)", () => {
       // Reopen an original v1 database with existing pairing and thread rows.
       const previous = new Database(join(s.home, "slack.db"));
       previous.exec(
-        "ALTER TABLE messages DROP COLUMN command; ALTER TABLE messages DROP COLUMN anchor; DROP TABLE notices; DROP TABLE cards; ALTER TABLE pairing DROP COLUMN approvals; DROP TABLE retired; PRAGMA user_version=1",
+        "ALTER TABLE pairing DROP COLUMN suggestions; ALTER TABLE pairing DROP COLUMN briefing; ALTER TABLE pairing DROP COLUMN lastBriefing; ALTER TABLE messages DROP COLUMN command; ALTER TABLE messages DROP COLUMN anchor; DROP TABLE notices; DROP TABLE cards; ALTER TABLE pairing DROP COLUMN approvals; DROP TABLE retired; PRAGMA user_version=1",
       );
       previous.close();
       expect(s.run(["slack", "status"]).stdout).toContain("bot UBOT");

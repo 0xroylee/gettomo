@@ -8,7 +8,7 @@ import {
   type Ledger,
   type HostEnv,
 } from "@uragentfriends/core";
-import { openSlack } from "./state.ts";
+import { openSlack, validTime } from "./state.ts";
 import type { Tokens, Transport } from "./socket.ts";
 
 export type Execute = <A>(
@@ -53,13 +53,21 @@ async function configure(options: Options, execute: Execute) {
   const [action, channel, target] = args;
   if (
     !action ||
-    !["connect", "disconnect", "status", "bind", "unbind", "notify", "approvals"].includes(
-      action,
-    ) ||
+    ![
+      "connect",
+      "disconnect",
+      "status",
+      "bind",
+      "unbind",
+      "notify",
+      "approvals",
+      "suggestions",
+      "briefing",
+    ].includes(action) ||
     args.length !==
       (action === "bind"
         ? 3
-        : action === "notify" || action === "unbind" || action === "approvals"
+        : ["notify", "unbind", "approvals", "suggestions", "briefing"].includes(action)
           ? 2
           : 1) ||
     (action !== "connect" && (owner !== undefined || dm !== undefined)) ||
@@ -99,6 +107,21 @@ async function configure(options: Options, execute: Execute) {
       return status();
     }
     if (!p || !channel) return invalid("Connect Slack first.");
+    if (action === "briefing") {
+      if (channel !== "off" && !validTime(channel))
+        return invalid("Use friends slack briefing HH:MM or off.");
+      db.run("UPDATE pairing SET briefing=? WHERE id=?", [
+        channel === "off" ? null : channel,
+        p.id,
+      ]);
+      return status();
+    }
+    if (action === "suggestions") {
+      if (channel !== "on" && channel !== "off")
+        return invalid("Use friends slack suggestions on|off.");
+      db.run("UPDATE pairing SET suggestions=? WHERE id=?", [Number(channel === "on"), p.id]);
+      return status();
+    }
     if (action === "approvals") {
       if (channel !== "on" && channel !== "off")
         return invalid("Use friends slack approvals on|off.");

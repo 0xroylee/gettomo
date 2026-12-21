@@ -1,6 +1,12 @@
 import { Effect } from "effect";
 import { failWith } from "./errors.ts";
-import { isGroupTarget, nameProblem, type LiveSession, type Task } from "./model.ts";
+import {
+  isGroupTarget,
+  nameProblem,
+  type DeliveryReceipt,
+  type LiveSession,
+  type Task,
+} from "./model.ts";
 import { AgentRuntime, FriendRegistry, HostEnv, Ledger } from "./ports.ts";
 
 export interface SessionSummary extends LiveSession {
@@ -167,18 +173,24 @@ export const routingMembers = (target: string) =>
     return [name];
   });
 
-export const planRoute = (target: string, prompt: string, ask?: { name: string; model: string }) =>
+const rank = (
+  target: string | null,
+  prompt: string,
+  ask?: { name: string; model: string },
+  advice = false,
+) =>
   Effect.gen(function* () {
-    const members = ask ? [ask.name] : yield* routingMembers(target);
-    const ledger = yield* Ledger;
+    const members = ask ? [ask.name] : target === null ? null : yield* routingMembers(target);
     const terms = tokens(prompt);
     const rows = yield* directory(false, true);
     const registry = yield* FriendRegistry;
     const profiles = yield* registry.listFriends();
     const skills = new Map<string, Set<string>>();
+    const roles = new Map<string, string>();
     for (const entry of profiles) {
-      if (entry._tag === "Readable" && members.includes(entry.friend.name)) {
+      if (entry._tag === "Readable" && (!members || members.includes(entry.friend.name))) {
         skills.set(entry.friend.name, tokens(entry.friend.description));
+        roles.set(entry.friend.name, entry.friend.preset);
       }
     }
     const candidates = rows
@@ -186,7 +198,8 @@ export const planRoute = (target: string, prompt: string, ask?: { name: string; 
         if (
           !task ||
           !session.friend ||
-          !members.includes(session.friend) ||
+          (members && !members.includes(session.friend)) ||
+          (advice && !skills.has(session.friend)) ||
           session.friend !== task.friend
         )
           return [];
@@ -194,7 +207,7 @@ export const planRoute = (target: string, prompt: string, ask?: { name: string; 
         // or the same group's lead, never a Slack thread or a delegated session.
         if (ask) {
           if (!localAsk || task.target !== target || session.model !== ask.model) return [];
-        } else if (isGroupTarget(task.target)) return [];
+        } else if (isGroupTarget(task.target) && !(advice && !target)) return [];
         const vocabulary = tokens(topics);
         const matched = [...terms].filter((term) => vocabulary.has(term));
         const expertise = [...terms].filter((term) => skills.get(session.friend ?? "")?.has(term));
@@ -206,6 +219,18 @@ export const planRoute = (target: string, prompt: string, ask?: { name: string; 
           b.skills.length - a.skills.length ||
           b.session.updatedAt.localeCompare(a.session.updatedAt),
       );
+    return { terms, skills, candidates, roles };
+  });
+
+export const planRoute = (target: string, prompt: string, ask?: { name: string; model: string }) =>
+  Effect.gen(function* () {
+    const { terms, candidates } = yield* rank(target, prompt, ask);
+    return yield* select(candidates, ask ? 2 : Math.min(2, terms.size), !ask);
+  });
+
+const select = (candidates: RoutePlan["candidates"], minimum: number, allowClosed: boolean) =>
+  Effect.gen(function* () {
+    const ledger = yield* Ledger;
     const best = candidates[0];
     const result = (
       decision: RoutePlan["decision"],
@@ -225,7 +250,7 @@ export const planRoute = (target: string, prompt: string, ask?: { name: string; 
         "ambiguous",
         "Several sessions match equally. Choose one with friends resume <task>.",
       );
-    if (best.matched.length < (ask ? 2 : Math.min(2, terms.size)))
+    if (best.matched.length < minimum)
       return result("ambiguous", "The match is weak. Choose a task with friends resume <task>.");
     const s = best.session;
     if (s.taskId === null) return result("blocked", "No task belongs to this session.", s);
@@ -237,7 +262,7 @@ export const planRoute = (target: string, prompt: string, ask?: { name: string; 
         `Task #${pending.id} has unsettled work. Run friends resume ${pending.id} first.`,
         s,
       );
-    if (s.status !== "idle" && (ask || s.status !== "closed"))
+    if (s.status !== "idle" && (!allowClosed || s.status !== "closed"))
       return result("blocked", `Session is ${s.status}. Check it in Paseo.`, s);
     if (s.taskStatus !== "completed")
       return result("blocked", `Inspect task #${s.taskId} before continuing.`, s);
@@ -245,5 +270,148 @@ export const planRoute = (target: string, prompt: string, ask?: { name: string; 
       "reuse",
       `Matched ${best.matched.join(", ")}.${best.skills.length ? ` Friend expertise: ${best.skills.join(", ")}.` : ""}`,
       s,
+    );
+  });
+
+export const delivered = (task: Task, receipt: DeliveryReceipt | null) =>
+  receipt?.status === "delivered" &&
+  receipt.taskId === task.id &&
+  receipt.agentId === task.agentId &&
+  !!receipt.messageId;
+
+// Suggestions and explicit thread links must agree on the origin and current membership.
+export const canContinue = (source: Task) =>
+  Effect.gen(function* () {
+    const ledger = yield* Ledger;
+    if (
+      source.status !== "completed" ||
+      (source.target !== source.friend && !isGroupTarget(source.target))
+    )
+      return false;
+    const session = yield* ledger.session(source.agentId);
+    const receipt = yield* ledger.receipt(source.requestScope, source.requestId);
+    if (
+      !session ||
+      session.friend !== source.friend ||
+      session.host !== source.host ||
+      !session.taskId ||
+      !delivered(source, receipt)
+    )
+      return false;
+    // A follow-up shares the session created or linked by an earlier task.
+    const origin = yield* ledger.getTask(session.taskId);
+    if (
+      origin.agentId !== source.agentId ||
+      origin.host !== source.host ||
+      origin.friend !== source.friend
+    )
+      return false;
+    const profiles = yield* FriendRegistry;
+    yield* profiles.readFriend(source.friend);
+    const owner =
+      origin.kind === "delegated" && origin.parentId !== null
+        ? yield* ledger.getTask(origin.parentId)
+        : source;
+    if (isGroupTarget(owner.target)) {
+      const group = yield* profiles.readGroup(owner.target.slice(1));
+      if (group.lead !== owner.friend || !group.members.includes(source.friend)) return false;
+    }
+    return true;
+  });
+
+export interface Suggestion {
+  decision: "session" | "friend" | "ambiguous" | "blocked" | "none";
+  friend: string | null;
+  taskId: number | null;
+  reason: string;
+}
+
+const result = (
+  decision: Suggestion["decision"],
+  reason: string,
+  friend: string | null = null,
+  taskId: number | null = null,
+): Suggestion => ({ decision, reason, friend, taskId });
+
+// A shareable projection: never include the prompt, title, directory or matched terms.
+export const suggestWork = (input: string) =>
+  Effect.gen(function* () {
+    const [first, ...rest] = input.trim().split(/\s+/u);
+    const group = first?.startsWith("@") ? first : null;
+    const prompt = group ? rest.join(" ") : input.trim();
+    if (!prompt) return yield* failWith("usage", "Use suggest [@group] <prompt>.");
+    const { terms, skills, candidates, roles } = yield* rank(group, prompt, undefined, true);
+    const plan = yield* select(candidates, 2, true);
+    if (plan.decision === "ambiguous") {
+      const weak = (candidates[0]?.matched.length ?? 0) < 2;
+      return result(
+        "ambiguous",
+        weak
+          ? "Only one topic matched. Add more detail."
+          : "Several sessions match equally. Choose a task from sessions.",
+      );
+    }
+    if (plan.match) {
+      const { taskId, friend, agentId, host } = plan.match;
+      const ledger = yield* Ledger;
+      if (plan.decision === "reuse" && taskId && friend) {
+        const task = yield* ledger.getTask(taskId);
+        if (
+          task.agentId === agentId &&
+          task.host === host &&
+          task.friend === friend &&
+          (yield* canContinue(task))
+        )
+          return result(
+            "session",
+            "Unique session matching " + candidates[0]!.matched.length + " topics.",
+            friend,
+            taskId,
+          );
+      }
+      return result(
+        "blocked",
+        plan.decision === "blocked"
+          ? plan.reason
+          : "The session link, delivery receipt or current membership could not be verified.",
+        friend,
+        taskId,
+      );
+    }
+    // Only use role verbs if descriptions give no signal. A role never
+    // overrides evidence from the current session or an explicit description.
+    const hints = new Set(prompt.toLowerCase().match(/[a-z]+/g) ?? []);
+    const roleScore = (name: string) => {
+      const role = roles.get(name);
+      const words =
+        role === "engineer"
+          ? ["debug", "fix", "refactor", "implement", "bug", "code", "tests"]
+          : role === "manager"
+            ? ["plan", "assign", "coordinate", "delegate", "prioritize"]
+            : [];
+      return words.filter((w) => hints.has(w)).length;
+    };
+    const described = [...skills].map(([friend, words]) => ({
+      friend,
+      score: [...terms].filter((term) => words.has(term)).length,
+    }));
+    const byDescription = described.some((item) => item.score > 0);
+    const experts = (
+      byDescription
+        ? described
+        : described.map(({ friend }) => ({ friend, score: roleScore(friend) }))
+    ).toSorted((a, b) => b.score - a.score);
+    const best = experts[0];
+    if (!best?.score)
+      return result(
+        "none",
+        "No matching session or Friend description. Choose a Friend explicitly.",
+      );
+    if (best.score === experts[1]?.score)
+      return result("ambiguous", "Several Friends match equally. Choose a Friend explicitly.");
+    return result(
+      "friend",
+      byDescription ? "Best match by Friend description." : "Best match by preset role.",
+      best.friend,
     );
   });

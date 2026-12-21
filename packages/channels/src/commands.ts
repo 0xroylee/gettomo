@@ -1,12 +1,15 @@
 import {
   AgentRuntime,
+  suggestWork,
+  dailyBriefing,
+  briefingText,
   discoverSessions,
-  FriendRegistry,
+  canContinue,
+  delivered,
   Friends,
   isGroupTarget,
   Ledger,
   nameProblem,
-  type DeliveryReceipt,
   type Task,
 } from "@uragentfriends/core";
 import { Effect } from "effect";
@@ -14,13 +17,16 @@ import type { Execute } from "./config.ts";
 import type { Message, Pairing, Store } from "./state.ts";
 
 const usage =
-  "Usage: tasks, sessions, status #12, link #12 or resume #12 <prompt>. Start a new DM for each command.";
+  "Usage: suggest [@group] <prompt>, briefing, tasks, sessions, status #12, link #12 or resume #12 <prompt>. Start a new DM for each command.";
 export const commandFailure =
   "Cannot use this task. Check its status and session in Friends or Paseo before retrying.";
 
 // Only unqualified top-level DMs use command syntax. An explicit Friend
 // prefix lets the owner send literal command text as a normal prompt.
-export function parseCommand(text: string) {
+export function parseCommand(text: string, dm: boolean) {
+  if (dm && /^briefing$/i.test(text)) return { command: "briefing", prompt: "" };
+  if (dm && /^suggest(?:\s|$)/i.test(text))
+    return { command: text.length > 7 ? "suggest" : "invalid", prompt: text.slice(7).trim() };
   if (
     !/^(?:(?:tasks|sessions|status|link|resume)$|(?:status|link|resume)\s+(?:#|[0-9]))/i.test(text)
   )
@@ -52,7 +58,21 @@ const list = (label: string, lines: string[]) =>
     ...(lines.length > 15 ? ["Showing 15. Use the CLI for the full list."] : []),
   ].join("\n");
 
-async function inspectCommand(command: string, execute: Execute) {
+async function inspectCommand(command: string, prompt: string, execute: Execute) {
+  if (command === "briefing") return briefingText(await execute(dailyBriefing));
+  if (command === "suggest") {
+    if (!prompt.trim() || /^@\S+$/.test(prompt)) return usage;
+    const plan = await execute(suggestWork(prompt));
+    const next =
+      plan.decision === "session"
+        ? "Send a new DM: resume #" + plan.taskId + " <prompt> (" + plan.friend + ")"
+        : plan.decision === "friend"
+          ? "Send a new DM: " + plan.friend + ": <prompt>"
+          : plan.taskId
+            ? "Inspect with status #" + plan.taskId
+            : "";
+    return [plan.reason, next, "No work started."].filter(Boolean).join("\n");
+  }
   if (command === "invalid") return usage;
   if (command === "tasks") {
     const entries = await execute(Friends.listTasks);
@@ -97,12 +117,6 @@ const matches = (source: Task, task: Task) =>
   source.friend === task.friend &&
   source.target === task.target;
 
-const delivered = (task: Task, receipt: DeliveryReceipt | null) =>
-  receipt?.status === "delivered" &&
-  receipt.taskId === task.id &&
-  receipt.agentId === task.agentId &&
-  !!receipt.messageId;
-
 const checkBinding = (m: Message, previous: Message | null, id: number, requestId: string) =>
   Effect.gen(function* () {
     const ledger = yield* Ledger;
@@ -116,34 +130,7 @@ const checkBinding = (m: Message, previous: Message | null, id: number, requestI
       (!m.anchor && (previous || m.task))
     )
       return null;
-    const session = yield* ledger.session(source.agentId);
-    const receipt = yield* ledger.receipt(source.requestScope, source.requestId);
-    if (
-      !session ||
-      session.friend !== source.friend ||
-      session.host !== source.host ||
-      !session.taskId ||
-      !delivered(source, receipt)
-    )
-      return null;
-    // A follow-up shares the session created or linked by an earlier task.
-    const origin = yield* ledger.getTask(session.taskId);
-    if (
-      origin.agentId !== source.agentId ||
-      origin.host !== source.host ||
-      origin.friend !== source.friend
-    )
-      return null;
-    const profiles = yield* FriendRegistry;
-    yield* profiles.readFriend(source.friend);
-    const owner =
-      origin.kind === "delegated" && origin.parentId !== null
-        ? yield* ledger.getTask(origin.parentId)
-        : source;
-    if (isGroupTarget(owner.target)) {
-      const group = yield* profiles.readGroup(owner.target.slice(1));
-      if (group.lead !== owner.friend || !group.members.includes(source.friend)) return null;
-    }
+    if (!(yield* canContinue(source))) return null;
     const parent = previous?.task ?? source.id;
     const base = tasks.find((t) => t.id === parent);
     if (!base || !matches(source, base) || base.status !== "completed") return null;
@@ -191,7 +178,7 @@ export async function continueCommand(
 ) {
   const command = m.command;
   if (!command || !m.channel.startsWith("D")) return { text: commandFailure };
-  const info = await inspectCommand(command, execute);
+  const info = await inspectCommand(command, m.prompt, execute);
   if (info !== null) return { text: previous ? usage : info };
   const match = /^(link|resume) #([1-9]\d*)$/.exec(command);
   if (!match || !Number.isSafeInteger(Number(match[2]))) return { text: commandFailure };

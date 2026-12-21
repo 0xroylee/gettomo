@@ -3,6 +3,14 @@ import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Tokens } from "./socket.ts";
 
+export const validTime = (time: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+
+const validDay = (value: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const day = new Date(value + "T00:00:00.000Z");
+  return Number.isFinite(day.valueOf()) && day.toISOString().slice(0, 10) === value;
+};
+
 export interface Pairing extends Tokens {
   id: string;
   team: string;
@@ -11,6 +19,9 @@ export interface Pairing extends Tokens {
   dm: string | null;
   notify: string | null;
   approvals: number;
+  suggestions: number;
+  briefing: string | null;
+  lastBriefing: string | null;
   since: number;
   cursor: number;
   heartbeat: number;
@@ -73,14 +84,13 @@ export function openSlack(home: string) {
         .get()?.user_version;
       if (version === 0 && !db.query("SELECT name FROM sqlite_master WHERE type='table'").get())
         db.exec(schema);
-      else if (version !== 1 && version !== 2 && version !== 3 && version !== 4)
-        throw new Error("Unknown Slack store");
+      else if (!version || version < 1 || version > 5) throw new Error("Unknown Slack store");
       if (version === 0 || version === 1)
         db.exec(`
         CREATE TABLE retired(team TEXT NOT NULL, channel TEXT NOT NULL, stamp TEXT NOT NULL,
           PRIMARY KEY(team,channel,stamp)) STRICT;
         PRAGMA user_version=2;`);
-      if (version !== 3 && version !== 4)
+      if (version < 3)
         db.exec(`
         ALTER TABLE pairing ADD COLUMN approvals INTEGER NOT NULL DEFAULT 0 CHECK(approvals IN(0,1));
         CREATE TABLE notices(pairing TEXT NOT NULL,task INTEGER NOT NULL,at INTEGER NOT NULL,channel TEXT NOT NULL,
@@ -93,17 +103,31 @@ export function openSlack(home: string) {
         ) STRICT;
         CREATE INDEX cards_state ON cards(state);
         PRAGMA user_version=3;`);
-      if (version !== 4)
+      if (version < 4)
         db.exec(`
           ALTER TABLE messages ADD COLUMN command TEXT;
           ALTER TABLE messages ADD COLUMN anchor TEXT;
           PRAGMA user_version=4;`);
+      if (version < 5)
+        db.exec(`
+        ALTER TABLE pairing ADD COLUMN suggestions INTEGER NOT NULL DEFAULT 0 CHECK(suggestions IN(0,1));
+        ALTER TABLE pairing ADD COLUMN briefing TEXT;
+        ALTER TABLE pairing ADD COLUMN lastBriefing TEXT;
+        PRAGMA user_version=5;`);
     }).immediate();
     const current = () => {
       const now = lstatSync(path);
       if (now.dev !== stat.dev || now.ino !== stat.ino || (now.mode & 0o077) !== 0)
         throw new Error("Slack store replaced or insecure");
-      return db.query<Pairing, []>("SELECT * FROM pairing").get();
+      const p = db.query<Pairing, []>("SELECT * FROM pairing").get();
+      if (
+        p &&
+        ((p.suggestions !== 0 && p.suggestions !== 1) ||
+          (p.briefing !== null && !validTime(p.briefing)) ||
+          (p.lastBriefing !== null && !validDay(p.lastBriefing)))
+      )
+        throw new Error("Unreadable Slack preferences");
+      return p;
     };
     const forget = () =>
       db
@@ -129,6 +153,8 @@ export function openSlack(home: string) {
         dm: p.dm,
         notify: p.notify,
         approvals: p.approvals === 1,
+        suggestions: p.suggestions === 1,
+        briefing: p.briefing,
         bindings: db
           .query<{ channel: string; target: string; share: number }, []>(
             "SELECT channel,target,share FROM bindings ORDER BY channel",
