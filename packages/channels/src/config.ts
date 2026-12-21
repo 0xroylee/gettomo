@@ -14,8 +14,8 @@ import type { Tokens, Transport } from "./socket.ts";
 export type Execute = <A>(
   program: Effect.Effect<A, FriendsError, AgentRuntime | Ledger | HostEnv | FriendRegistry>,
 ) => Promise<A>;
-export type Factory = (tokens: Tokens) => Promise<Transport>;
-export const socket: Factory = async (tokens) => (await import("./socket.ts")).createSocket(tokens);
+export const socket = async (tokens: Tokens): Promise<Transport> =>
+  (await import("./socket.ts")).createSocket(tokens);
 
 interface Options {
   args: readonly string[];
@@ -48,7 +48,7 @@ async function checkTarget(execute: Execute, target: string) {
     await execute(FriendRegistry.use((reg) => reg.readFriend(target)));
   }
 }
-async function configure(options: Options, execute: Execute, make: Factory) {
+async function configure(options: Options, execute: Execute) {
   const { owner, dm, share, env, args } = options;
   const [action, channel, target] = args;
   if (
@@ -66,9 +66,7 @@ async function configure(options: Options, execute: Execute, make: Factory) {
     const p = current();
     if (action === "status") return status();
     if (action === "disconnect") {
-      db.transaction(() =>
-        db.exec("DELETE FROM pairing; DELETE FROM bindings; DELETE FROM messages;"),
-      ).immediate();
+      store.forget();
       return status();
     }
     if (action === "connect") {
@@ -81,7 +79,7 @@ async function configure(options: Options, execute: Execute, make: Factory) {
         return invalid("Set SLACK_BOT_TOKEN and SLACK_APP_TOKEN in the environment.");
       if (dm !== undefined) await checkTarget(execute, dm);
       const { team, bot } = await remote(async () => {
-        const client = await make({ botToken, appToken });
+        const client = await socket({ botToken, appToken });
         const identity = await client.identity();
         await client.verifyApp(appToken);
         return identity;
@@ -103,7 +101,7 @@ async function configure(options: Options, execute: Execute, make: Factory) {
       action === "unbind" && /^[CG][A-Z0-9]+$/.test(channel)
         ? channel
         : await remote(async () => {
-            const client = await make(p);
+            const client = await socket(p);
             return client.channel(channel);
           });
     if (!id) return invalid("Invite the bot to a non-shared channel and use its '#name' or ID.");
@@ -126,9 +124,9 @@ async function configure(options: Options, execute: Execute, make: Factory) {
     store.close();
   }
 }
-export const configureSlack = (options: Options, execute: Execute, make: Factory = socket) =>
+export const configureSlack = (options: Options, execute: Execute) =>
   Effect.tryPromise({
-    try: () => configure(options, execute, make),
+    try: () => configure(options, execute),
     catch: (error) =>
       error instanceof FriendsError
         ? error

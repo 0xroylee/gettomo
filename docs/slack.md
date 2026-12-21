@@ -43,11 +43,11 @@ Use a quoted channel name or its ID. Connect checks the bot identity and app tok
 | Bound channel | Mention the Slack app first, then type the request | Starts work with the bound Friend or group |
 | Reply in the same thread | `Now check the regression tests` | Waits for the prior turn and continues its session |
 
-Each top-level request starts fresh. A reply follows the original Friend or group lead across restarts. Changing a binding invalidates old threads. Start a new thread after a change. A blocked turn needs local inspection. Answer permission requests in Paseo. Use `friends task <id>` for details and `friends resume <id>` for uncertain deliveries.
+Each top-level request starts fresh. Replies follow the original Friend or group lead across restarts. The worker processes distinct replies in arrival order. Changing a binding invalidates old threads. Start a new thread after a change. A blocked turn needs local inspection. Answer permission requests in Paseo. Use `friends task <id>` for details and `friends resume <id>` for uncertain deliveries.
 
 The manifest requests channel and private-group read access for resolving names and checking membership. Message history scopes deliver unmentioned thread replies and DMs. Slack can send other channel messages to the app. The worker filters them before storage. It ignores other authors, bot messages, edits, external shared channels and unrelated threads. Only invite the app to channels where this access is appropriate.
 
-DMs include results. Bound channels get Friend names, task IDs and status by default. To publish replies to everyone in a trusted channel use `friends slack bind '#design' max --share-results`. Results can include code, private memory and secrets. Replies are limited to 3,500 characters before escaping. The optional notification channel gets status metadata for Slack turns and watched sessions, including work started locally. A session marked idle may still need collection.
+DMs include results. Bound channels get Friend names, task IDs and status by default. To publish replies to everyone in a trusted channel use `friends slack bind '#design' max --share-results`. Results can include code, private memory and secrets. Each update uses up to three posts in a DM or one post in a channel. Each post holds up to 3,500 characters before escaping. If the reply is longer, use the listed `friends task <id>` commands to read it locally. The optional notification channel gets status metadata for Slack turns and watched sessions, including work started locally. A session marked idle may still need collection.
 
 ## Recovery and removal
 
@@ -57,8 +57,8 @@ friends slack unbind '#design'
 friends slack disconnect
 ```
 
-Disconnect deletes the local credentials, queued Slack messages, bindings and thread mappings. Existing Friends tasks and Paseo sessions stay in place. Work already in progress can finish. Revoke tokens in Slack to invalidate other copies.
+Disconnect deletes the local credentials, queued prompts, bindings and thread mappings. The database retains workspace IDs, channel IDs and message timestamps to reject duplicate deliveries after reconnecting. Existing Friends tasks and Paseo sessions stay in place. Work already in progress can finish. Revoke tokens in Slack to invalidate other copies.
 
-Treat `$FRIENDS_HOME/slack.db` (default `~/.agent-friends/slack.db`) as a secret. It stores plaintext tokens in an owner-only SQLite file, plus routing, pending prompts and delivery state. Programs running as you can read it. Keep it out of source control and unprotected backups. A damaged or insecure file blocks Slack. Stop the Friends daemon and preserve a copy for recovery before repair.
+Treat `$FRIENDS_HOME/slack.db` (default `~/.agent-friends/slack.db`) as a secret. It stores plaintext tokens in an owner-only SQLite file, plus routing, pending prompts and delivery state. Programs running as you can read it. Keep it out of source control and unprotected backups. A damaged or insecure file blocks Slack. If a thread link is damaged, the worker preserves the affected record, flags it in `friends slack status` and continues serving other threads. Stop the Friends daemon and preserve a copy for recovery before repair.
 
 The worker stores accepted messages before acknowledgment. The task ledger deduplicates repeated requests. Outgoing Slack posts are best effort. A crash or network failure after a local state change can lose a notification. Check `friends tasks` before submitting work again. Messages sent while the daemon is offline can be missed.

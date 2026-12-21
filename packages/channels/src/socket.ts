@@ -10,7 +10,7 @@ export interface Transport {
   verifyApp(token: string): Promise<void>;
   channel(name: string): Promise<string | null>;
   listen(receive: (body: Record<string, unknown>) => void): Promise<void>;
-  post(channel: string, text: string, thread?: string): Promise<void>;
+  post(channel: string, text: string, authorized: () => boolean, thread?: string): Promise<void>;
   disconnect(): Promise<void>;
 }
 
@@ -79,12 +79,14 @@ export class SlackSocket extends SlackAdapter implements Transport {
     if (type === "events_api") this.receive?.(body);
     await ack();
   }
-  async post(channel: string, text: string, thread?: string) {
+  async post(channel: string, text: string, authorized: () => boolean, thread?: string) {
     if (!channel.startsWith("D")) {
       const { channel: info } = await this.webClient.conversations.info({ channel });
       if (!info?.is_member || info.is_archived || info.is_shared || info.is_ext_shared)
         throw new Error("Channel no longer private to workspace");
     }
+    // The owner may have revoked sharing while Slack checked membership.
+    if (!authorized()) return;
     const { postMessage: send } = this.webClient.chat;
     await send({
       channel,

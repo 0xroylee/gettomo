@@ -271,6 +271,8 @@ const commandTable: Record<string, Command> = {
             : [
                 "Slack " +
                   data.team +
+                  " • bot " +
+                  data.bot +
                   " • owner " +
                   data.owner +
                   " • " +
@@ -286,6 +288,7 @@ const commandTable: Record<string, Command> = {
                     b.target +
                     (b.share ? " (share results)" : " (status only)"),
                 ),
+                ...(data.damaged ? ["Blocked Slack records needing repair: " + data.damaged] : []),
                 data.problem ?? "",
               ]
                 .join("\n")

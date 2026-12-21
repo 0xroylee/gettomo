@@ -125,6 +125,177 @@ const sandbox = (scenario: Record<string, unknown> = {}) => {
   return { dir, home, scenarioPath, setScenario, run, runAsync, json, state, setup, env };
 };
 
+const slackSandbox = () => {
+  const s = sandbox({
+    replies: [
+      { match: "## Group @engineering", text: COORDINATOR_REPLY },
+      { match: "", text: "Private result <!here>" },
+    ],
+  });
+  s.setup();
+  const posts: Array<Record<string, string>> = [];
+  const acks: string[] = [];
+  let beforeInfo: (() => Promise<void>) | undefined;
+  const channels = [
+    { id: "C11", name: "engineering", is_member: true },
+    { id: "C22", name: "notify", is_member: true },
+  ];
+  let send: ((text: string) => void) | undefined;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req, listener) {
+      if (listener.upgrade(req)) return;
+      const method = new URL(req.url).pathname.split("/").pop();
+      const appRequest = method === "apps.connections.open";
+      const expected = appRequest ? "Bearer xapp-fake" : "Bearer xoxb-fake";
+      if (
+        req.headers.get("authorization") !== expected ||
+        (appRequest && (await req.text()).includes("token="))
+      ) {
+        return Response.json({ ok: false, error: "invalid_auth" });
+      }
+      switch (method) {
+        case "auth.test":
+          return Response.json({ ok: true, team_id: "T1", user_id: "UBOT", bot_id: "B1" });
+        case "apps.connections.open":
+          return Response.json({ ok: true, url: "ws://127.0.0.1:" + listener.port + "/socket" });
+        case "conversations.list":
+          return Response.json({ ok: true, channels });
+        case "conversations.info":
+          await beforeInfo?.();
+          return Response.json({ ok: true, channel: { is_member: true } });
+        case "chat.postMessage": {
+          const data = await req.text();
+          posts.push(
+            data.startsWith("{") ? JSON.parse(data) : Object.fromEntries(new URLSearchParams(data)),
+          );
+          return Response.json({ ok: true, ts: "900.000" });
+        }
+        default:
+          return Response.json({ ok: false, error: "unexpected_method" });
+      }
+    },
+    websocket: {
+      open(ws) {
+        send = (text) => ws.send(text);
+        ws.send(JSON.stringify({ type: "hello" }));
+      },
+      close() {
+        send = undefined;
+      },
+      message(_ws, msg) {
+        acks.push(JSON.parse(String(msg)).envelope_id);
+      },
+    },
+  });
+  // Redirect only a disposable copy of the production bundle. The installed
+  // CLI never takes an API URL from the environment or command line.
+  const executable = join(s.dir, "friends.js");
+  const bundle = readFileSync(bin, "utf8");
+  expect(bundle).toContain("https://slack.com/api/");
+  writeFileSync(executable, bundle.replaceAll("https://slack.com/api/", server.url.href + "api/"));
+  const spawn = (...args: string[]) =>
+    Bun.spawn([process.execPath, executable, ...args], {
+      cwd: s.dir,
+      env: s.env({ SLACK_APP_TOKEN: "xapp-fake", SLACK_BOT_TOKEN: "xoxb-fake" }),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  const command = async (...args: string[]) => {
+    const child = spawn(...args, "--json");
+    const out = await new Response(child.stdout).text();
+    const err = await new Response(child.stderr).text();
+    expect(await child.exited, err + out).toBe(0);
+    expect(out + err).not.toContain("xoxb-fake");
+    return JSON.parse(out);
+  };
+  const until = async (check: () => boolean) => {
+    for (let i = 0; i < 150; i++) {
+      if (check()) return;
+      await Bun.sleep(60);
+    }
+    throw new Error(JSON.stringify({ acks, posts, status: s.run(["slack", "status"]) }));
+  };
+  let count = 0;
+  function emit(event: Record<string, unknown>, extra: Record<string, unknown> = {}) {
+    send!(
+      JSON.stringify({
+        envelope_id: String(++count),
+        type: "events_api",
+        payload: {
+          type: "event_callback",
+          team_id: "T1",
+          authorizations: [{ team_id: "T1", user_id: "UBOT", is_bot: true }],
+          event: {
+            type: "message",
+            user: "U1",
+            channel: "C11",
+            text: "<@UBOT> investigate",
+            ts: "100.001",
+            ...event,
+          },
+          ...extra,
+        },
+      }),
+    );
+  }
+  let daemon: ReturnType<typeof spawn> | undefined;
+  const start = async () => {
+    send = undefined;
+    daemon = spawn("daemon", "run", "--interval", "1");
+    await until(() => !!send);
+  };
+  const stop = async () => {
+    if (!daemon) return;
+    daemon.kill("SIGTERM");
+    await daemon.exited;
+    daemon = undefined;
+  };
+  const pauseInfo = () => {
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    beforeInfo = async () => {
+      reached.resolve();
+      await release.promise;
+    };
+    return { reached: reached.promise, release: release.resolve };
+  };
+  const close = async () => {
+    await stop();
+    server.stop(true);
+  };
+  return {
+    s,
+    posts,
+    command,
+    until,
+    emit,
+    start,
+    stop,
+    close,
+    pauseInfo,
+    acked: () => acks.length === count,
+    disconnected: () => !send,
+  };
+};
+const slackTest = (
+  title: string,
+  check: (context: ReturnType<typeof slackSandbox>) => Promise<void>,
+) => {
+  test(title, async () => {
+    const ctx = slackSandbox();
+    try {
+      expect((await ctx.command("slack", "connect", "--owner", "U1", "--dm", "alex")).team).toBe(
+        "T1",
+      );
+      await check(ctx);
+    } finally {
+      await ctx.close();
+    }
+  }, 45000);
+};
+
 describe("friends e2e (scripted runtime)", () => {
   test("Slack is opt-in and missing credentials cannot activate it or leak partial tokens", () => {
     const s = sandbox();
@@ -155,135 +326,9 @@ describe("friends e2e (scripted runtime)", () => {
     expect(s.run(["tasks"]).status).toBe(0);
   });
 
-  test("Slack Socket Mode routes only the owner, survives restart and never duplicates a group", async () => {
-    const s = sandbox({
-      replies: [
-        { match: "## Group @engineering", text: COORDINATOR_REPLY },
-        { match: "", text: "Private result <!here>" },
-      ],
-    });
-    s.setup();
-    const posts: Array<Record<string, string>> = [];
-    const acks: string[] = [];
-    const channels = [
-      { id: "C11", name: "engineering", is_member: true },
-      { id: "C22", name: "notify", is_member: true },
-    ];
-    let send: ((text: string) => void) | undefined;
-    const server = Bun.serve({
-      hostname: "127.0.0.1",
-      port: 0,
-      async fetch(req, listener) {
-        if (listener.upgrade(req)) return;
-        const method = new URL(req.url).pathname.split("/").pop();
-        const appRequest = method === "apps.connections.open";
-        const expected = appRequest ? "Bearer xapp-fake" : "Bearer xoxb-fake";
-        if (
-          req.headers.get("authorization") !== expected ||
-          (appRequest && (await req.text()).includes("token="))
-        ) {
-          return Response.json({ ok: false, error: "invalid_auth" });
-        }
-        switch (method) {
-          case "auth.test":
-            return Response.json({ ok: true, team_id: "T1", user_id: "UBOT", bot_id: "B1" });
-          case "apps.connections.open":
-            return Response.json({ ok: true, url: "ws://127.0.0.1:" + listener.port + "/socket" });
-          case "conversations.list":
-            return Response.json({ ok: true, channels });
-          case "conversations.info":
-            return Response.json({ ok: true, channel: { is_member: true } });
-          case "chat.postMessage": {
-            const data = await req.text();
-            posts.push(
-              data.startsWith("{")
-                ? JSON.parse(data)
-                : Object.fromEntries(new URLSearchParams(data)),
-            );
-            return Response.json({ ok: true, ts: "900.000" });
-          }
-          default:
-            return Response.json({ ok: false, error: "unexpected_method" });
-        }
-      },
-      websocket: {
-        open(ws) {
-          send = (text) => ws.send(text);
-          ws.send(JSON.stringify({ type: "hello" }));
-        },
-        message(_ws, msg) {
-          acks.push(JSON.parse(String(msg)).envelope_id);
-        },
-      },
-    });
-    // Redirect only a disposable copy of the production bundle. The installed
-    // CLI never takes an API URL from the environment or command line.
-    const executable = join(s.dir, "friends.js");
-    const bundle = readFileSync(bin, "utf8");
-    expect(bundle).toContain("https://slack.com/api/");
-    writeFileSync(
-      executable,
-      bundle.replaceAll("https://slack.com/api/", server.url.href + "api/"),
-    );
-    const spawn = (...args: string[]) =>
-      Bun.spawn([process.execPath, executable, ...args], {
-        cwd: s.dir,
-        env: s.env({ SLACK_APP_TOKEN: "xapp-fake", SLACK_BOT_TOKEN: "xoxb-fake" }),
-        stdout: "pipe",
-        stderr: "pipe",
-      });
-    const command = async (...args: string[]) => {
-      const child = spawn(...args, "--json");
-      const out = await new Response(child.stdout).text();
-      const err = await new Response(child.stderr).text();
-      expect(await child.exited, err + out).toBe(0);
-      expect(out + err).not.toContain("xoxb-fake");
-      return JSON.parse(out);
-    };
-    const until = async (check: () => boolean) => {
-      for (let i = 0; i < 150; i++) {
-        if (check()) return;
-        await Bun.sleep(60);
-      }
-      throw new Error(JSON.stringify({ acks, posts, status: s.run(["slack", "status"]) }));
-    };
-    let count = 0;
-    function emit(event: Record<string, unknown>, extra: Record<string, unknown> = {}) {
-      send!(
-        JSON.stringify({
-          envelope_id: String(++count),
-          type: "events_api",
-          payload: {
-            type: "event_callback",
-            team_id: "T1",
-            authorizations: [{ team_id: "T1", user_id: "UBOT", is_bot: true }],
-            event: {
-              type: "message",
-              user: "U1",
-              channel: "C11",
-              text: "<@UBOT> investigate",
-              ts: "100.001",
-              ...event,
-            },
-            ...extra,
-          },
-        }),
-      );
-    }
-    let daemon: ReturnType<typeof spawn> | undefined;
-    const start = async () => {
-      send = undefined;
-      daemon = spawn("daemon", "run", "--interval", "1");
-      await until(() => !!send);
-    };
-    const stop = async () => {
-      if (!daemon) return;
-      daemon.kill("SIGTERM");
-      await daemon.exited;
-      daemon = undefined;
-    };
-    try {
-      expect((await command("slack", "connect", "--owner", "U1", "--dm", "alex")).team).toBe("T1");
+  slackTest(
+    "Slack Socket Mode routes only the owner, survives restart and never duplicates a group",
+    async ({ s, posts, command, until, emit, start, stop, acked }) => {
       await command("slack", "bind", "#engineering", "@engineering");
       await command("slack", "notify", "C22");
       await start();
@@ -303,7 +348,7 @@ describe("friends e2e (scripted runtime)", () => {
       emit({});
       await until(
         () =>
-          acks.length === count &&
+          acked() &&
           posts.some((p) => p["channel"] === "C11" && p["text"]?.includes("[max] #2 completed")),
       );
       expect(s.state().messages).toHaveLength(2);
@@ -322,9 +367,7 @@ describe("friends e2e (scripted runtime)", () => {
       await start();
       emit({});
       emit({ channel: "D11", text: "continue", ts: "200.002", thread_ts: "200.001" });
-      await until(
-        () => acks.length === count && posts.some((p) => p["text"]?.includes("[max] #4 completed")),
-      );
+      await until(() => acked() && posts.some((p) => p["text"]?.includes("[max] #4 completed")));
       const messages = s.state().messages;
       expect(messages).toHaveLength(4);
       expect(messages[3]?.agent_id).toBe(messages[2]?.agent_id);
@@ -354,11 +397,148 @@ describe("friends e2e (scripted runtime)", () => {
       await command("slack", "unbind", "C11");
       await command("slack", "notify", "off");
       expect((await command("slack", "disconnect")).configured).toBe(false);
-    } finally {
+    },
+  );
+
+  slackTest(
+    "Slack checks sharing after the last membership lookup",
+    async ({ command, start, emit, until, posts, pauseInfo, stop }) => {
+      await command("slack", "bind", "C11", "max", "--share-results");
+      await start();
+      emit({});
+      await until(() => posts.some((p) => p["text"]?.includes("running")));
+      const gate = pauseInfo();
+      try {
+        await gate.reached;
+        await command("slack", "bind", "C11", "max");
+      } finally {
+        gate.release();
+      }
       await stop();
-      server.stop(true);
-    }
-  }, 45000);
+      expect(JSON.stringify(posts)).not.toContain("Private result");
+    },
+  );
+
+  slackTest(
+    "Slack ignores replays even after a new pairing routes the channel to another Friend",
+    async ({ command, start, stop, emit, until, posts, s }) => {
+      await command("slack", "bind", "C11", "alex");
+      await start();
+      emit({});
+      await until(() => posts.some((p) => p["text"]?.includes("completed")));
+      await stop();
+      // Reopen an original v1 database with existing pairing and thread rows.
+      const previous = new Database(join(s.home, "slack.db"));
+      previous.exec("DROP TABLE retired; PRAGMA user_version=1");
+      previous.close();
+      expect(s.run(["slack", "status"]).stdout).toContain("bot UBOT");
+      await command("slack", "disconnect");
+      await command("slack", "connect", "--owner", "U1");
+      await command("slack", "bind", "C11", "max");
+      await start();
+      emit({});
+      emit({ ts: "100.002" });
+      await until(() =>
+        posts.some((p) => p["thread_ts"] === "100.002" && p["text"]?.includes("running")),
+      );
+      expect(s.state().messages).toHaveLength(2);
+    },
+  );
+
+  slackTest(
+    "Slack accepts distinct late replies in arrival order and preserves damaged links",
+    async ({ command, start, stop, emit, until, posts, s, acked }) => {
+      await start();
+      const reply = (ts: string, text: string) =>
+        emit({ ts, channel: "D11", thread_ts: "100.001", text });
+      emit({ channel: "D11", text: "original" });
+      await until(() => posts.some((p) => p["text"]?.includes("#1 completed")));
+      reply("100.003", "first");
+      reply("100.002", "late");
+      reply("100.003", "first");
+      await until(() => acked() && posts.some((p) => p["text"]?.includes("#3 completed")));
+      expect(
+        s
+          .state()
+          .messages.map((m) => m.prompt)
+          .slice(1),
+      ).toEqual(["first", "late"]);
+      await stop();
+      const db = new Database(join(s.home, "slack.db"));
+      try {
+        db.run(`INSERT INTO messages(pairing,channel,stamp,root,target,revision,prompt,previous)
+      SELECT pairing,channel,'100.004',root,target,revision,'preserve me',NULL FROM messages WHERE id=1`);
+        await start();
+        emit({ channel: "D11", text: "independent", ts: "101.001" });
+        await until(() => posts.some((p) => p["thread_ts"] === "101.001"));
+        expect(s.state().messages).toHaveLength(4);
+        expect(db.query("SELECT prompt FROM messages WHERE id=4").get()).toEqual({
+          prompt: "preserve me",
+        });
+        expect((await command("slack", "status")).damaged).toBe(1);
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  slackTest(
+    "Slack keeps long DM results in the same thread with a bounded local fallback",
+    async ({ start, s, posts, emit, until }) => {
+      s.setScenario({
+        replies: [{ match: "", text: "first line\n" + "x".repeat(4900) + "third finding" }],
+      });
+      await start();
+      emit({ channel: "D11", text: "review" });
+      await until(() => posts.some((p) => p["text"]?.includes("third finding")));
+      const replies = posts.filter((p) => p["thread_ts"] === "100.001");
+      expect(replies).toHaveLength(3);
+      expect(replies.every((p) => p["channel"] === "D11" && p["text"]!.length <= 3500)).toBe(true);
+      s.setScenario({ replies: [{ match: "", text: "y".repeat(12000) }] });
+      emit({ channel: "D11", text: "long", ts: "101.001" });
+      await until(() => posts.some((p) => p["text"]?.includes("friends task 2")));
+      expect(posts.filter((p) => p["thread_ts"] === "101.001")).toHaveLength(4);
+      expect(s.state().messages).toHaveLength(2);
+    },
+  );
+
+  slackTest(
+    "Slack preserves replies when the linked task is missing",
+    async ({ s, start, emit, posts, until, command }) => {
+      await start();
+      emit({ channel: "D11", text: "initial" });
+      await until(() => posts.some((p) => p["text"]?.includes("#1 completed")));
+      const db = new Database(join(s.home, "slack.db"));
+      try {
+        db.exec("PRAGMA busy_timeout=3000; UPDATE messages SET task=999 WHERE id=1");
+        emit({ channel: "D11", text: "unsent", ts: "100.002", thread_ts: "100.001" });
+        await until(
+          () => !!db.query("SELECT id FROM messages WHERE id=2 AND state<>'queued'").get(),
+        );
+        expect(db.query("SELECT state,prompt FROM messages WHERE id=2").get()).toEqual({
+          state: "damaged",
+          prompt: "unsent",
+        });
+        expect(s.state().messages).toHaveLength(1);
+        expect((await command("slack", "status")).damaged).toBe(1);
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  slackTest(
+    "Slack stops accepting messages when the open database loses owner-only permissions",
+    async ({ start, emit, s, until, posts, disconnected }) => {
+      await start();
+      emit({ channel: "D11", text: "initial" });
+      await until(() => posts.some((p) => p["text"]?.includes("#1 completed")));
+      chmodSync(join(s.home, "slack.db"), 0o644);
+      emit({ channel: "D11", ts: "101.001", text: "do not execute" });
+      await until(disconnected);
+      expect(s.state().messages).toHaveLength(1);
+    },
+  );
 
   test("the demo commands: two models, delegated work, tasks, sessions, resume", () => {
     const s = sandbox({ replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }] });

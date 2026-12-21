@@ -70,9 +70,29 @@ export function openSlack(home: string) {
         .get()?.user_version;
       if (version === 0 && !db.query("SELECT name FROM sqlite_master WHERE type='table'").get())
         db.exec(schema);
-      else if (version !== 1) throw new Error("Unknown Slack store");
+      else if (version !== 1 && version !== 2) throw new Error("Unknown Slack store");
+      if (version !== 2)
+        db.exec(`
+        CREATE TABLE retired(team TEXT NOT NULL, channel TEXT NOT NULL, stamp TEXT NOT NULL,
+          PRIMARY KEY(team,channel,stamp)) STRICT;
+        PRAGMA user_version=2;`);
     }).immediate();
-    const current = () => db.query<Pairing, []>("SELECT * FROM pairing").get();
+    const current = () => {
+      const now = lstatSync(path);
+      if (now.dev !== stat.dev || now.ino !== stat.ino || (now.mode & 0o077) !== 0)
+        throw new Error("Slack store replaced or insecure");
+      return db.query<Pairing, []>("SELECT * FROM pairing").get();
+    };
+    const forget = () =>
+      db
+        .transaction(() => {
+          // Drop all prompts, routes and credentials. Keep only enough to reject
+          // retries even if a new pairing would use a different task scope.
+          db.exec(`INSERT OR IGNORE INTO retired SELECT p.team,m.channel,m.stamp
+        FROM pairing p JOIN messages m ON m.pairing=p.id;
+        DELETE FROM pairing; DELETE FROM bindings; DELETE FROM messages;`);
+        })
+        .immediate();
     const binding = (channel: string) =>
       db.query<Binding, [string]>("SELECT * FROM bindings WHERE channel=?").get(channel);
     const status = () => {
@@ -91,10 +111,15 @@ export function openSlack(home: string) {
             "SELECT channel,target,share FROM bindings ORDER BY channel",
           )
           .all(),
+        damaged: db
+          .query<{ count: number }, []>(
+            "SELECT COUNT(*) AS count FROM messages WHERE state='damaged'",
+          )
+          .get()!.count,
         problem: p.problem,
       };
     };
-    return { db, current, binding, status, close: () => db.close() };
+    return { db, current, binding, forget, status, close: () => db.close() };
   } catch (error) {
     db.close();
     throw error;

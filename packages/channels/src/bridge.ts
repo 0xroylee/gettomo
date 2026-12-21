@@ -1,4 +1,10 @@
-import { Friends, Ledger, type TurnReport } from "@uragentfriends/core";
+import {
+  ASSIGNMENT_FENCE,
+  Friends,
+  Ledger,
+  nameProblem,
+  type TurnReport,
+} from "@uragentfriends/core";
 import type { Execute } from "./config.ts";
 import type { Transport } from "./socket.ts";
 import type { Message, Pairing, Store } from "./state.ts";
@@ -45,6 +51,12 @@ export function receive(s: Store, p: Pairing, body: Record<string, unknown>) {
     (thread !== undefined && (typeof thread !== "string" || !stampPattern.test(thread)))
   )
     return;
+  if (
+    s.db
+      .query("SELECT 1 FROM retired WHERE team=? AND channel=? AND stamp=?")
+      .get(p.team, channel, ts)
+  )
+    return;
   const root = thread ?? ts;
   const dm = channel.startsWith("D");
   const binding = s.binding(channel);
@@ -62,14 +74,25 @@ export function receive(s: Store, p: Pairing, body: Record<string, unknown>) {
     .get(p.id, channel, root);
   let target = previous?.target;
   if (previous) {
-    if (previous.revision !== revision || previous.stamp >= ts) return;
+    // Process distinct replies in arrival order. Slack may redeliver an
+    // older event after a newer one. The unique message key handles repeats.
+    if (previous.revision !== revision) return;
   } else {
     // A reply in an unrelated thread must never start a new task.
     if (root !== ts || (!dm && !addressed)) return;
     if (dm) {
-      const match = /^(@?[a-z][a-z0-9-]{0,31}):\s+([\s\S]+)$/.exec(prompt);
-      target = match?.[1] ?? p.dm ?? "";
-      if (match) prompt = match[2]!;
+      const match = /^(\S+?):\s+([\s\S]+)$/.exec(prompt);
+      const label = match?.[1];
+      target = p.dm ?? "";
+      if (label) {
+        const problem = label.startsWith("@")
+          ? nameProblem("group", label.slice(1))
+          : nameProblem("friend", label);
+        if (!problem) {
+          target = label;
+          prompt = match![2]!;
+        }
+      }
     } else target = binding!.target;
   }
   s.db.run(
@@ -99,13 +122,34 @@ function summarize(report: TurnReport, share: boolean) {
   const lines = tasks.map((t) => {
     const result =
       share && t.status === "completed" && t.result
-        ? t.result.split("```friends-assignments")[0]?.trim()
+        ? t.result.split("```" + ASSIGNMENT_FENCE)[0]?.trim()
         : "";
     return "[" + t.friend + "] #" + t.id + " " + t.status + (result ? "\n" + result : "");
   });
   if (state === "attention") lines.push("Answer in Paseo to continue.");
   if (blocked) lines.push("Check this task locally with friends task " + report.task.id + ".");
-  return { state, text: lines.join("\n") };
+  return { state, text: lines.join("\n"), tasks };
+}
+
+// Bound the number of posts per update. Keep long reviews readable in DMs
+// without sending a burst of messages into a shared conversation.
+function replyParts(text: string, dm: boolean, commands: string) {
+  const parts: string[] = [];
+  const limit = 3500;
+  const count = dm ? 3 : 1;
+  while (text.length > limit && parts.length < count - 1) {
+    const newline = text.lastIndexOf("\n", limit - 1);
+    const cut = newline > limit / 2 ? newline + 1 : limit;
+    const chunk = text.slice(0, cut).replace(/[\uD800-\uDBFF]$/, "");
+    parts.push(chunk);
+    text = text.slice(chunk.length);
+  }
+  if (text.length > limit) {
+    const hint = "\n… Full output locally: " + commands.slice(0, 500);
+    text = text.slice(0, limit - hint.length).trimEnd() + hint;
+  }
+  parts.push(text);
+  return parts;
 }
 
 // Only the daemon holding the coordinator lock drains this queue. Persist before
@@ -116,7 +160,7 @@ export async function drain(s: Store, p: Pairing, client: Transport, execute: Ex
     AND state IN ('queued','waiting','attention') ORDER BY due,id LIMIT 1`)
     .get(p.id, Date.now());
   if (!m) return;
-  const finish = async (state: string, text: string, task = m.task) => {
+  const finish = async (state: string, text: string, task = m.task, commands = "") => {
     const delay = state === "attention" ? 5000 : 1000;
     s.db.run("UPDATE messages SET state=?,due=?,task=?,prompt='' WHERE id=? AND pairing=?", [
       state,
@@ -125,8 +169,22 @@ export async function drain(s: Store, p: Pairing, client: Transport, execute: Ex
       m.id,
       p.id,
     ]);
-    if (text && active(s, p, m)) await client.post(m.channel, text, m.root);
+    if (!text) return;
+    for (const [i, part] of replyParts(text, m.channel.startsWith("D"), commands).entries()) {
+      if (i) await Bun.sleep(1000);
+      if (!active(s, p, m)) return;
+      await client.post(m.channel, part, () => active(s, p, m), m.root);
+    }
   };
+  const damaged = () => {
+    s.db.run("UPDATE messages SET state='damaged' WHERE pairing=? AND id=?", [p.id, m.id]);
+  };
+  if (
+    (m.stamp === m.root) !== (m.previous === null) ||
+    (m.task === null) !== (m.state === "queued") ||
+    (m.task !== null && (!Number.isSafeInteger(m.task) || m.task < 1))
+  )
+    return damaged();
   if (!active(s, p, m)) return finish("blocked", "");
   if (!m.target)
     return finish(
@@ -137,31 +195,41 @@ export async function drain(s: Store, p: Pairing, client: Transport, execute: Ex
     m.previous === null
       ? null
       : s.db
-          .query<Message, [number, string, string, string]>(
-            "SELECT * FROM messages WHERE id=? AND pairing=? AND channel=? AND root=?",
+          .query<Message, [string, string, string, number]>(
+            "SELECT * FROM messages WHERE pairing=? AND channel=? AND root=? AND id<? ORDER BY id DESC LIMIT 1",
           )
-          .get(m.previous, p.id, m.channel, m.root);
+          .get(p.id, m.channel, m.root, m.id);
+  if (
+    m.previous !== null &&
+    (!previous ||
+      previous.id !== m.previous ||
+      previous.revision !== m.revision ||
+      previous.target !== m.target ||
+      previous.state === "damaged")
+  )
+    return damaged();
   if (previous && ["waiting", "queued", "attention"].includes(previous.state)) {
     s.db.run("UPDATE messages SET due=? WHERE id=?", [Date.now() + 1500, m.id]);
     return;
   }
-  if (
-    m.previous !== null &&
-    (!previous?.task || previous.state !== "done" || previous.target !== m.target)
-  )
+  if (previous?.state === "done" && !previous.task) return damaged();
+  if (previous && previous.state !== "done")
     return finish(
       "blocked",
       "Previous turn blocked. Check Friends locally and start a new thread.",
     );
   const requestId = key(p, m);
+  const base = m.task ? m : previous;
+  if (base?.task) {
+    const id = base.task;
+    const conversation = await execute(Ledger.use((ledger) => ledger.conversation(id))).catch(
+      () => null,
+    );
+    const task = conversation?.tasks.find((t) => t.id === id);
+    if (!task || task.requestId !== key(p, base) || task.target !== m.target) return damaged();
+  }
   let report: TurnReport;
   try {
-    const base = m.task ? m : previous;
-    if (base?.task) {
-      const task = await execute(Ledger.use((ledger) => ledger.getTask(base.task!)));
-      if (task.requestId !== key(p, base) || task.target !== m.target)
-        throw new Error("Invalid Slack link");
-    }
     if (!active(s, p, m)) return finish("blocked", "");
     if (m.task) {
       report = await execute(Friends.resume({ taskId: m.task, wait: true, timeoutMs: 250 }));
@@ -179,11 +247,16 @@ export async function drain(s: Store, p: Pairing, client: Transport, execute: Ex
       "Could not confirm this turn. Check friends tasks and Paseo before retrying.",
     );
   }
-  const { state, text } = summarize(
+  const { state, text, tasks } = summarize(
     report,
     m.channel.startsWith("D") || s.binding(m.channel)?.share === 1,
   );
-  await finish(state, state === m.state ? "" : text, report.task.id);
+  await finish(
+    state,
+    state === m.state ? "" : text,
+    report.task.id,
+    tasks.map((t) => "friends task " + t.id).join(", "),
+  );
   const destination = s.current()?.notify;
   if (
     destination &&
@@ -201,6 +274,7 @@ export async function drain(s: Store, p: Pairing, client: Transport, execute: Ex
     await client.post(
       destination,
       "[" + report.task.friend + "] #" + report.task.id + " " + status + ".",
+      () => active(s, p, m) && s.current()?.notify === destination,
     );
   }
 }

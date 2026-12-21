@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { drain, receive } from "./bridge.ts";
-import { type Execute, type Factory, socket } from "./config.ts";
+import { type Execute, socket } from "./config.ts";
 import type { Transport } from "./socket.ts";
 import { openSlack, pathFor, type Store, type Pairing } from "./state.ts";
 
@@ -31,15 +31,13 @@ async function notify(s: Store, p: Pairing, client: Transport, next: NextEvent) 
       : event.kind === "idle"
         ? "is idle. Check the reply locally"
         : "needs attention in Paseo";
-  await client.post(p.notify, "[" + event.friend + "] #" + event.task + " " + detail + ".");
+  await client.post(p.notify, "[" + event.friend + "] #" + event.task + " " + detail + ".", () => {
+    const now = s.current();
+    return now?.id === p.id && now.notify === p.notify && now.since === p.since;
+  });
 }
 
-export function startSlack(
-  home: string,
-  execute: Execute,
-  next: NextEvent,
-  make: Factory = socket,
-) {
+export function startSlack(home: string, execute: Execute, next: NextEvent) {
   let store: Store | undefined;
   let client: Transport | undefined;
   let pairing: string | undefined;
@@ -53,14 +51,14 @@ export function startSlack(
     await old?.disconnect().catch(() => undefined);
   };
   async function tick() {
-    if (!store && !existsSync(pathFor(home))) return;
+    if (!store && (Date.now() < retry || !existsSync(pathFor(home)))) return;
     const s = (store ??= openSlack(home));
     const p = s.current();
     if (pairing !== p?.id) await disconnect();
     if (!p || stopped || Date.now() < retry) return;
     try {
       if (!client) {
-        const transport = await make({ botToken: p.botToken, appToken: p.appToken });
+        const transport = await socket({ botToken: p.botToken, appToken: p.appToken });
         if (stopped) return;
         client = transport;
         pairing = p.id;
@@ -90,8 +88,11 @@ export function startSlack(
   const timer = setInterval(() => {
     if (!current)
       current = tick()
-        .catch(() => {
+        .catch(async () => {
           retry = Date.now() + 10000;
+          await disconnect();
+          store?.close();
+          store = undefined;
         })
         .finally(() => {
           current = undefined;
