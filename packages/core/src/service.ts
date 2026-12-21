@@ -1157,6 +1157,8 @@ const reconcile = (task: Task) =>
     return yield* ledger.updateTask(task.id, { status: "running", error: null }, host.now(), task);
   });
 
+export const resumeScope = (taskId: number) => `resume:${taskId}`;
+
 export interface ResumeInput extends WaitOptions {
   readonly taskId: number;
   readonly prompt?: string | undefined;
@@ -1197,7 +1199,7 @@ export const resume = (input: ResumeInput) =>
     }
     const friend = yield* registry.readFriend(base.friend);
     const dispatched = yield* dispatch({
-      scope: `resume:${base.id}`,
+      scope: resumeScope(base.id),
       requestId: input.requestId ?? host.newId(),
       kind: "followup",
       target: base.target,

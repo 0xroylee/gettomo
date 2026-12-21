@@ -915,6 +915,60 @@ describe("friends e2e (scripted runtime)", () => {
       expect(s.json(["task", "4"]).task.prompt).toBe("tasks");
     },
   );
+  slackTest(
+    "DM commands refuse a mismatched session owner even for the same Friend",
+    async ({ s, start, posts, emit, until }) => {
+      s.json(["ask", "max", "first"]);
+      s.json(["ask", "max", "second"]);
+      const db = new Database(join(s.home, "friends.db"));
+      db.run("UPDATE sessions SET task_id=2 WHERE task_id=1");
+      db.close();
+      await start();
+      emit({ channel: "D11", text: "resume #1 do not send" });
+      await until(() => posts.length > 0);
+      expect(posts[0]?.["text"]).toContain("Cannot");
+      expect(s.state().messages).toHaveLength(2);
+    },
+  );
+  slackTest(
+    "DM commands distinguish a same-ID CLI route receipt from Slack continuation",
+    async ({ s, start, posts, emit, until }) => {
+      s.json(["ask", "max", "login redirect failure"]);
+      const prompt = "continue login redirect";
+      const cli = s.json([
+        "route",
+        "max",
+        prompt,
+        "--send",
+        "--request-id",
+        "slack:T1:UBOT:U1:D11:100.001",
+      ]);
+      expect(cli.task.parentId).toBe(1);
+      await start();
+      emit({ channel: "D11", text: "resume #1 " + prompt });
+      await until(() => posts.length > 0);
+      expect(posts[0]?.["text"]).toContain("#3");
+      await until(() => posts.some((p) => p["text"]?.includes("#3 completed")));
+      expect(s.json(["task", "3"]).task.requestScope).toBe("resume:1");
+      expect(s.state().messages).toHaveLength(3);
+    },
+  );
+  slackTest(
+    "DM commands preserve ordinary bound channel prompts starting with a verb",
+    async ({ s, start, posts, emit, until, command, acked }) => {
+      await command("slack", "bind", "#engineering", "max");
+      await start();
+      emit({ text: "<@UBOT> link the tests to this issue" });
+      emit({ text: "<@UBOT> link #1", ts: "100.002" });
+      emit({ text: "<@UBOT> resume writing the docs", ts: "100.003" });
+      emit({ text: "<@UBOT> status #1", ts: "100.004" });
+      await until(acked);
+      await until(() => posts.some((p) => p["text"]?.includes("#2 completed")));
+      expect(s.state().messages).toHaveLength(2);
+      expect(s.json(["task", "1"]).task.prompt).toBe("link the tests to this issue");
+      expect(s.json(["task", "2"]).task.prompt).toBe("resume writing the docs");
+    },
+  );
   test("Slack is opt-in and missing credentials cannot activate it or leak partial tokens", () => {
     const s = sandbox();
     s.json(["init"]);

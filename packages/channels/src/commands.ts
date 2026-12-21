@@ -6,6 +6,7 @@ import {
   isGroupTarget,
   Ledger,
   nameProblem,
+  type DeliveryReceipt,
   type Task,
 } from "@uragentfriends/core";
 import { Effect } from "effect";
@@ -20,7 +21,10 @@ export const commandFailure =
 // Only unqualified top-level DMs use command syntax. An explicit Friend
 // prefix lets the owner send literal command text as a normal prompt.
 export function parseCommand(text: string) {
-  if (!/^(tasks|sessions|status|link|resume)(?:\s|$)/i.test(text)) return null;
+  if (
+    !/^(?:(?:tasks|sessions|status|link|resume)$|(?:status|link|resume)\s+(?:#|[0-9]))/i.test(text)
+  )
+    return null;
   if (/^(tasks|sessions)$/i.test(text)) return { command: text.toLowerCase(), prompt: "" };
   const match = /^(status|link|resume)\s+#([1-9]\d*)(?:\s+([\s\S]+))?$/i.exec(text);
   const verb = match?.[1]?.toLowerCase();
@@ -93,6 +97,12 @@ const matches = (source: Task, task: Task) =>
   source.friend === task.friend &&
   source.target === task.target;
 
+const delivered = (task: Task, receipt: DeliveryReceipt | null) =>
+  receipt?.status === "delivered" &&
+  receipt.taskId === task.id &&
+  receipt.agentId === task.agentId &&
+  !!receipt.messageId;
+
 const checkBinding = (m: Message, previous: Message | null, id: number, requestId: string) =>
   Effect.gen(function* () {
     const ledger = yield* Ledger;
@@ -112,17 +122,24 @@ const checkBinding = (m: Message, previous: Message | null, id: number, requestI
       !session ||
       session.friend !== source.friend ||
       session.host !== source.host ||
-      receipt?.status !== "delivered" ||
-      receipt.taskId !== id ||
-      !receipt.messageId ||
-      receipt.agentId !== source.agentId
+      !session.taskId ||
+      !delivered(source, receipt)
+    )
+      return null;
+    // A follow-up shares the session created or linked by an earlier task.
+    const origin = yield* ledger.getTask(session.taskId);
+    if (
+      origin.agentId !== source.agentId ||
+      origin.host !== source.host ||
+      origin.friend !== source.friend
     )
       return null;
     const profiles = yield* FriendRegistry;
     yield* profiles.readFriend(source.friend);
     const owner =
-      source.kind === "delegated" ? tasks.find((t) => t.id === source.parentId) : source;
-    if (!owner) return null;
+      origin.kind === "delegated" && origin.parentId !== null
+        ? yield* ledger.getTask(origin.parentId)
+        : source;
     if (isGroupTarget(owner.target)) {
       const group = yield* profiles.readGroup(owner.target.slice(1));
       if (group.lead !== owner.friend || !group.members.includes(source.friend)) return null;
@@ -130,32 +147,26 @@ const checkBinding = (m: Message, previous: Message | null, id: number, requestI
     const parent = previous?.task ?? source.id;
     const base = tasks.find((t) => t.id === parent);
     if (!base || !matches(source, base) || base.status !== "completed") return null;
-    if (base !== source) {
-      const delivered = yield* ledger.receipt(base.requestScope, base.requestId);
-      if (
-        delivered?.status !== "delivered" ||
-        delivered.taskId !== parent ||
-        delivered.agentId !== source.agentId ||
-        !delivered.messageId
-      )
-        return null;
-    }
+    if (
+      base !== source &&
+      !delivered(base, yield* ledger.receipt(base.requestScope, base.requestId))
+    )
+      return null;
     // Recover the already claimed turn without replaying its prompt. If the
     // task survived but its receipt did not, a fresh send would duplicate it.
-    const turn = tasks.find((t) => t.parentId === parent && t.requestId === requestId);
-    if (turn) {
-      const prior = yield* ledger.receipt(turn.requestScope, turn.requestId);
-      if (
-        turn.kind !== "followup" ||
-        !matches(source, turn) ||
-        prior?.taskId !== turn.id ||
-        prior.agentId !== turn.agentId ||
-        prior.status !== "delivered" ||
-        !prior.messageId ||
-        (!m.task && turn.prompt !== m.prompt)
-      )
-        return null;
-    }
+    const scope = Friends.resumeScope(parent);
+    const turn = tasks.find((t) => t.requestScope === scope && t.requestId === requestId);
+    const prior = yield* ledger.receipt(scope, requestId);
+    if (
+      turn
+        ? turn.parentId !== parent ||
+          turn.kind !== "followup" ||
+          !matches(source, turn) ||
+          !delivered(turn, prior) ||
+          (!m.task && turn.prompt !== m.prompt)
+        : prior !== null
+    )
+      return null;
     if (m.task && m.task !== turn?.id) return null;
     const runtime = yield* AgentRuntime;
     if ((yield* runtime.host()) !== source.host) return null;
