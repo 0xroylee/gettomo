@@ -12,8 +12,8 @@ import type { Transport } from "./socket.ts";
 import type { Message, Pairing, Store } from "./state.ts";
 
 const stampPattern = /^\d{1,16}\.\d{1,9}$/;
-const key = (p: Pairing, m: Message) =>
-  ["slack", p.team, p.bot, p.owner, m.channel, m.stamp].join(":");
+const key = (s: Store, p: Pairing, m: Message) =>
+  [s.network, p.team, p.bot, p.owner, m.channel, m.stamp].join(":");
 const active = (s: Store, p: Pairing, m: Message) =>
   s.current()?.id === p.id &&
   (m.channel.startsWith("D") ? m.revision === p.id : s.binding(m.channel)?.revision === m.revision);
@@ -23,7 +23,7 @@ const active = (s: Store, p: Pairing, m: Message) =>
 export async function announceStall(
   s: Store,
   p: Pairing,
-  client: Transport,
+  client: Pick<Transport, "post">,
   execute: Execute,
   alert: Blocker,
 ) {
@@ -58,7 +58,7 @@ export async function announceStall(
       "SELECT * FROM messages WHERE pairing=? AND task=? AND state IN ('waiting','attention')",
     )
     .get(p.id, turn.id);
-  if (!m || turn.requestId !== key(p, m) || turn.target !== m.target || !active(s, p, m)) return;
+  if (!m || turn.requestId !== key(s, p, m) || turn.target !== m.target || !active(s, p, m)) return;
   s.db.run("INSERT OR REPLACE INTO notices VALUES(?,?,?,?)", [
     p.id,
     alert.task,
@@ -112,20 +112,41 @@ export function receive(s: Store, p: Pairing, body: Record<string, unknown>) {
     (thread !== undefined && (typeof thread !== "string" || !stampPattern.test(thread)))
   )
     return;
+  const mention = "<@" + p.bot + ">";
+  const trimmed = text.trim();
+  const addressed = trimmed.startsWith(mention);
+  enqueue(
+    s,
+    p,
+    channel,
+    ts,
+    thread ?? ts,
+    addressed ? trimmed.slice(mention.length) : trimmed,
+    addressed,
+  );
+}
+
+// Every transport authenticates its own envelope before entering the shared queue.
+export function enqueue(
+  s: Store,
+  p: Pairing,
+  channel: string,
+  ts: string,
+  root: string,
+  text: string,
+  addressed: boolean,
+) {
+  if (s.current()?.id !== p.id) return;
   if (
     s.db
       .query("SELECT 1 FROM retired WHERE team=? AND channel=? AND stamp=?")
       .get(p.team, channel, ts)
   )
     return;
-  const root = thread ?? ts;
   const dm = channel.startsWith("D");
   const binding = s.binding(channel);
   if (!dm && !binding) return;
   let prompt = text.trim();
-  const mention = "<@" + p.bot + ">";
-  const addressed = prompt.startsWith(mention);
-  if (addressed) prompt = prompt.slice(mention.length).trim();
   if (!prompt) return;
   const revision = dm ? p.id : binding!.revision;
   const previous = s.db
@@ -243,7 +264,12 @@ function replyParts(text: string, dm: boolean, commands: string) {
 
 // Only the daemon holding the coordinator lock drains this queue. Persist before
 // posting. An ambiguous Slack post never replays a coding task or posts twice.
-export async function drain(s: Store, p: Pairing, client: Transport, execute: Execute) {
+export async function drain(
+  s: Store,
+  p: Pairing,
+  client: Pick<Transport, "post">,
+  execute: Execute,
+) {
   const m = s.db
     .query<Message, [string, number]>(`SELECT * FROM messages WHERE pairing=? AND due<=?
     AND state IN ('queued','waiting','attention') ORDER BY due,id LIMIT 1`)
@@ -321,7 +347,7 @@ export async function drain(s: Store, p: Pairing, client: Transport, execute: Ex
       "blocked",
       "Previous turn blocked. Check Friends locally and start a new thread.",
     );
-  const requestId = key(p, m);
+  const requestId = key(s, p, m);
   const base = m.task ? m : previous;
   if (base?.task) {
     const id = base.task;
@@ -329,7 +355,7 @@ export async function drain(s: Store, p: Pairing, client: Transport, execute: Ex
       () => null,
     );
     const task = conversation?.tasks.find((t) => t.id === id);
-    if (!task || task.requestId !== key(p, base) || task.target !== m.target) return damaged();
+    if (!task || task.requestId !== key(s, p, base) || task.target !== m.target) return damaged();
   }
   let report: TurnReport;
   try {

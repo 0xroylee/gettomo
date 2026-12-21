@@ -33,6 +33,7 @@ export const mainHelp = (version: string): string =>
     "  group list | group show <name>",
     "",
     "Coordinator:",
+    "  telegram | discord                     Connect a bot and bind groups or channels",
     "  slack connect | status | bind | notify Set up Slack DMs and channel threads",
     "  daemon start | status | stop           Monitor linked work in the background",
     "  watch @group | --all                   Select which Friends to monitor",
@@ -157,6 +158,10 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "",
     "Shows a task, its delivery receipt, decisions and subtasks.",
   ],
+  panel: [
+    "Usage: friends panel --host-id <id> --json",
+    "Workspace data for the native Paseo plugin.",
+  ],
   slack: [
     "Usage: friends slack connect --owner U... [--dm <friend|@group>]",
     "       friends slack status | disconnect | approvals on|off",
@@ -247,6 +252,15 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
   ],
 };
 
+for (const network of ["telegram", "discord"])
+  commandHelp[network] = [
+    "Usage: friends " + network + " connect --owner <user-id> [--dm <friend|@group>]",
+    "       friends " + network + " status | disconnect | suggestions on|off | briefing HH:MM|off",
+    "       friends " + network + " bind <channel-id> <friend|@group> | unbind <channel-id>",
+    "Set " + network.toUpperCase() + "_BOT_TOKEN and use numeric IDs. Run friends daemon start.",
+    "Only the owner can send work. DM max: <prompt>, tasks, sessions, briefing, link #12 or resume #12 <prompt>.",
+    "Reply to a bot message to continue. Bound groups require a mention and show status only.",
+  ];
 commandHelp["help"] = [`Usage: ${NAME} help [command]`];
 
 export const helpFor = (command: string): string | undefined => {

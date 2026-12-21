@@ -8,7 +8,8 @@ import {
   type Ledger,
   type HostEnv,
 } from "@uragentfriends/core";
-import { openSlack, validTime } from "./state.ts";
+import { identify } from "./bot-api.ts";
+import { openStore, type Network, validTime } from "./state.ts";
 import type { Tokens, Transport } from "./socket.ts";
 
 export type Execute = <A>(
@@ -18,6 +19,7 @@ export const socket = async (tokens: Tokens): Promise<Transport> =>
   (await import("./socket.ts")).createSocket(tokens);
 
 interface Options {
+  network: Network;
   args: readonly string[];
   owner: string | undefined;
   dm: string | undefined;
@@ -50,9 +52,11 @@ async function checkTarget(execute: Execute, target: string) {
 }
 async function configure(options: Options, execute: Execute) {
   const { owner, dm, share, env, args } = options;
+  const { network } = options;
   const [action, channel, target] = args;
   if (
     !action ||
+    (network !== "slack" && (share || action === "notify" || action === "approvals")) ||
     ![
       "connect",
       "disconnect",
@@ -73,9 +77,9 @@ async function configure(options: Options, execute: Execute) {
     (action !== "connect" && (owner !== undefined || dm !== undefined)) ||
     (action !== "bind" && share)
   )
-    return invalid("See friends slack --help.");
+    return invalid("See friends " + network + " --help.");
   const home = await execute(FriendRegistry.use((reg) => Effect.succeed(reg.home)));
-  const store = openSlack(home);
+  const store = openStore(home, network);
   const { db, current, status } = store;
   try {
     const p = current();
@@ -85,7 +89,38 @@ async function configure(options: Options, execute: Execute) {
       return status();
     }
     if (action === "connect") {
-      if (p) return invalid("Disconnect Slack before changing the pairing.");
+      if (p) return invalid("Disconnect " + network + " before changing the pairing.");
+      if (network !== "slack") {
+        if (!owner || !/^[1-9]\d{0,19}$/.test(owner))
+          return invalid("Use --owner with your numeric user ID.");
+        const variable = network === "telegram" ? "TELEGRAM_BOT_TOKEN" : "DISCORD_BOT_TOKEN";
+        const token = env[variable];
+        if (
+          !token ||
+          !(network === "telegram" ? /^\d+:[A-Za-z0-9_-]+$/ : /^[A-Za-z0-9_.-]+$/).test(token)
+        )
+          return invalid("Set " + variable + " before connecting.");
+        if (dm !== undefined) await checkTarget(execute, dm);
+        const me = await identify(network, token).catch(() => null);
+        if (!me || me.id === owner)
+          return invalid(
+            "Verify the bot token, owner ID and connection. Telegram requires an unused webhook.",
+          );
+        db.run(
+          "INSERT INTO pairing(singleton,id,team,bot,owner,botToken,appToken,dm,since) VALUES(1,?,?,?,?,?,?,?,?)",
+          [
+            crypto.randomUUID(),
+            me.id,
+            me.id,
+            owner,
+            token,
+            "",
+            dm ?? null,
+            Math.floor(Date.now() / 1000),
+          ],
+        );
+        return status();
+      }
       if (!owner || !/^U[A-Z0-9]+$/.test(owner))
         return invalid("Use --owner with your Slack member ID (U...).");
       const botToken = env["SLACK_BOT_TOKEN"],
@@ -106,7 +141,7 @@ async function configure(options: Options, execute: Execute) {
       );
       return status();
     }
-    if (!p || !channel) return invalid("Connect Slack first.");
+    if (!p || !channel) return invalid("Connect " + network + " first.");
     if (action === "briefing") {
       if (channel !== "off" && !validTime(channel))
         return invalid("Use friends slack briefing HH:MM or off.");
@@ -141,12 +176,16 @@ async function configure(options: Options, execute: Execute) {
       return status();
     }
     const id =
-      action === "unbind" && /^[CG][A-Z0-9]+$/.test(channel)
-        ? channel
-        : await remote(async () => {
-            const client = await socket(p);
-            return client.channel(channel);
-          });
+      network !== "slack"
+        ? (network === "telegram" ? /^-[1-9]\d{0,18}$/ : /^[1-9]\d{0,19}$/).test(channel)
+          ? "C" + channel
+          : invalid("Choose a numeric group or channel ID.")
+        : action === "unbind" && /^[CG][A-Z0-9]+$/.test(channel)
+          ? channel
+          : await remote(async () => {
+              const client = await socket(p);
+              return client.channel(channel);
+            });
     if (!id) return invalid("Invite the bot to a non-shared channel and use its '#name' or ID.");
     db.transaction(() => {
       if (current()?.id !== p.id) invalid("Slack pairing changed. Try again.");
@@ -167,7 +206,7 @@ async function configure(options: Options, execute: Execute) {
     store.close();
   }
 }
-export const configureSlack = (options: Options, execute: Execute) =>
+export const configureChannel = (options: Options, execute: Execute) =>
   Effect.tryPromise({
     try: () => configure(options, execute),
     catch: (error) =>
@@ -175,6 +214,9 @@ export const configureSlack = (options: Options, execute: Execute) =>
         ? error
         : new FriendsError({
             code: "blocked",
-            message: "Cannot use slack.db. Check its contents and owner-only permissions.",
+            message:
+              "Cannot use " +
+              options.network +
+              ".db. Check its contents and owner-only permissions.",
           }),
   });

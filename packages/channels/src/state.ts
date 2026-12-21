@@ -64,10 +64,11 @@ CREATE INDEX conversation ON messages(pairing,channel,root,id);
 CREATE INDEX pending ON messages(pairing,due) WHERE state IN ('queued','waiting','attention');
 PRAGMA user_version=1;`;
 
-export const pathFor = (home: string) => join(home, "slack.db");
-export function openSlack(home: string) {
+export type Network = "slack" | "telegram" | "discord";
+export const pathFor = (home: string, network: Network = "slack") => join(home, network + ".db");
+export function openStore(home: string, network: Network = "slack") {
   mkdirSync(home, { recursive: true, mode: 0o700 });
-  const path = pathFor(home);
+  const path = pathFor(home, network);
   try {
     writeFileSync(path, "", { flag: "wx", mode: 0o600 });
   } catch (error) {
@@ -114,6 +115,10 @@ export function openSlack(home: string) {
         ALTER TABLE pairing ADD COLUMN briefing TEXT;
         ALTER TABLE pairing ADD COLUMN lastBriefing TEXT;
         PRAGMA user_version=5;`);
+      if (network !== "slack")
+        db.exec(`
+        CREATE TABLE IF NOT EXISTS replies(pairing TEXT,channel TEXT,stamp TEXT,root TEXT,PRIMARY KEY(pairing,channel,stamp)) STRICT;
+        CREATE TABLE IF NOT EXISTS polling(bot TEXT PRIMARY KEY,offset INTEGER NOT NULL) STRICT;`);
     }).immediate();
     const current = () => {
       const now = lstatSync(path);
@@ -132,6 +137,7 @@ export function openSlack(home: string) {
     const forget = () =>
       db
         .transaction(() => {
+          if (network !== "slack") db.exec("DELETE FROM replies; DELETE FROM polling;");
           // Drop all prompts, routes and credentials. Keep only enough to reject
           // retries even if a new pairing would use a different task scope.
           db.exec(`INSERT OR IGNORE INTO retired SELECT p.team,m.channel,m.stamp
@@ -168,10 +174,10 @@ export function openSlack(home: string) {
         problem: p.problem,
       };
     };
-    return { db, current, binding, forget, status, close: () => db.close() };
+    return { network, db, current, binding, forget, status, close: () => db.close() };
   } catch (error) {
     db.close();
     throw error;
   }
 }
-export type Store = ReturnType<typeof openSlack>;
+export type Store = ReturnType<typeof openStore>;

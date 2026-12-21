@@ -77,7 +77,15 @@ Use a Paseo directory subscription as a wake-up signal and reconcile from a full
 
 Jobs use the original host, directory and target. The job token and occurrence deadline identify one delivery. A restart can find the Friends receipt before the next deadline has been recorded. Reconcile that receipt, preserve unconfirmed work for inspection and never resend an ambiguous occurrence. Keep the previous deadline when calculating cadence to avoid drifting after a late run.
 
-## Slack
+## Native Paseo panel
+
+The plugin uses the local CLI as a process boundary. The server resolves the workspace directory from the host SDK and passes the host identity with each call. The client cannot supply a filesystem path or CLI flags. A request ID pins a new task until the response. Reading the panel never collects replies, since collection can dispatch group work. Keep transcripts and raw command errors off the plugin RPC.
+
+## Channels
+
+The coordinator owns one worker per paired service. [Telegram and Discord](bots.md) authenticate native events before the shared queue. Namespace receipts by service and bot, and resolve reply IDs only inside the same pairing and chat. Message IDs from different chats can collide. The provider databases own reply mappings, while task IDs and session history remain shared. A direct chat is private to the owner. Bound group posts never include agent output on these two services.
+
+### Slack
 
 The CLI starts an optional channel worker after the coordinator acquires its home lock. The worker uses the same Effect services as the CLI. A read-only event cursor supplies transitions. A separate snapshot supplies current blockers. A missing scan defers queued decisions until a successful refresh or expiry. An empty scan means no watched work qualifies. Persist quiet periods with the session identity so restarts do not reset the stall timer.
 
@@ -93,7 +101,7 @@ An explicit owner DM can start from a completed Friends task. Pin the host, sess
 
 The runtime projects directory pages to host-local session metadata. Keep titles and status separate from task state. A provider may be idle before the CLI collects its reply. A live session may have no local task at all. Directory reads neither attach nor wake agents. Do not put credentials, model output, or the raw provider snapshot in the directory.
 
-Automatic reuse is opt-in on `ask`. Rank only local asks with the same target, lead or Friend, and live model. Recheck the selected session's last message ID before sending. A retry uses the original ask receipt across both new and reused sessions. This keeps the original decision stable if membership, topics or availability change. Ordinary Slack prompts start fresh and thread replies use their explicit parent. The `slack:` and `daemon:` request ID prefixes identify adapter work. A CLI request using either prefix also opts that session out of automatic reuse.
+Automatic reuse is opt-in on `ask`. Rank only local asks with the same target, lead or Friend, and live model. Recheck the selected session's last message ID before sending. A retry uses the original ask receipt across both new and reused sessions. This keeps the original decision stable if membership, topics or availability change. Ordinary Slack prompts start fresh and thread replies use their explicit parent. The `slack:`, `telegram:`, `discord:` and `daemon:` request ID prefixes identify adapter work. A CLI request using either prefix also opts that session out of automatic reuse.
 
 The read-only suggestion path shares session ranking and readiness checks with routing. It can consider a group lead when the user has not specified a worker group. It checks the same session origin and membership as a DM link. Only a task number, Friend name and generic explanation cross into the response. Never pass raw routing candidates to Slack.
 

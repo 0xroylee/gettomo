@@ -1168,6 +1168,36 @@ describe("friends e2e (scripted runtime)", () => {
       }
     },
   );
+  test("Paseo panel scopes work by host and workspace, deduplicates requests and redacts output", () => {
+    const s = sandbox();
+    s.setup();
+    const panel = (...args: string[]) => {
+      const result = s.run(["panel", "--json", "--host-id", "scripted-host", ...args]);
+      expect(result.status, result.stderr).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+    expect(panel().targets.map((t: any) => t.name)).toContain("@engineering");
+    expect(
+      s.run(["panel", "--json", "--host-id", "other", "--request-id", "a", "max", "do not send"])
+        .status,
+    ).not.toBe(0);
+    const ask = ["--request-id", "sample", "--", "max", "--home private-prompt"];
+    const first = panel(...ask);
+    expect(first.receipt.id).toBe(1);
+    expect(panel(...ask).receipt.id).toBe(1);
+    expect(first.sessions[0].canCollect).toBe(true);
+    const id = first.sessions[0].agentId;
+    s.setScenario({ sessions: [{ id, cwd: "/elsewhere" }] });
+    expect(panel().sessions).toHaveLength(0);
+    expect(
+      s.run(["panel", "--json", "--host-id", "scripted-host", "--collect", "1"]).status,
+    ).not.toBe(0);
+    s.setScenario({});
+    const finish = panel("--collect", "1");
+    expect(finish.receipt.status).toBe("completed");
+    expect(JSON.stringify(finish)).not.toContain("private-prompt");
+    expect(s.state().messages).toHaveLength(1);
+  }, 15000);
   test("Slack is opt-in and missing credentials cannot activate it or leak partial tokens", () => {
     const s = sandbox();
     s.json(["init"]);

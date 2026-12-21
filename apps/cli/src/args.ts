@@ -28,7 +28,12 @@ export const parseArgs = (argv: ReadonlyArray<string>, spec: FlagSpec): Parsed =
   let flagsDone = false;
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i] as string;
-    if (flagsDone || !token.startsWith("-") || token === "-") {
+    if (
+      flagsDone ||
+      !token.startsWith("-") ||
+      token === "-" ||
+      (/^-\d+$/.test(token) && (positionals[0] === "bind" || positionals[0] === "unbind"))
+    ) {
       positionals.push(token);
       continue;
     }

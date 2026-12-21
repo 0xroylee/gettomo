@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { drain, receive, announceStall } from "./bridge.ts";
 import { type Execute, socket } from "./config.ts";
 import type { Transport } from "./socket.ts";
-import { openSlack, pathFor, type Store, type Pairing } from "./state.ts";
+import { openStore, pathFor, type Store, type Pairing } from "./state.ts";
 
 type NextEvent = (
   cursor: number,
@@ -52,10 +52,10 @@ const pad = (n: number) => String(n).padStart(2, "0");
 
 // Use local calendar dates so a repeated hour cannot send twice. Claim before
 // posting: after a lost acknowledgement we cannot safely repeat the DM.
-async function sendBriefing(
+export async function sendBriefing(
   s: Store,
   p: Pairing,
-  client: Transport,
+  client: Pick<Transport, "direct">,
   execute: Execute,
   stopped: () => boolean,
 ) {
@@ -97,7 +97,7 @@ export function startSlack(
   };
   async function tick() {
     if (!store && (Date.now() < retry || !existsSync(pathFor(home)))) return;
-    const s = (store ??= openSlack(home));
+    const s = (store ??= openStore(home));
     const p = s.current();
     if (pairing !== p?.id) await disconnect();
     if (!p || stopped || Date.now() < retry) return;

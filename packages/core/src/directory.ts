@@ -103,6 +103,8 @@ const directory = (all: boolean, routing = false) =>
         !recent.some(
           (t) =>
             t.requestId.startsWith("slack:") ||
+            t.requestId.startsWith("telegram:") ||
+            t.requestId.startsWith("discord:") ||
             t.requestId.startsWith("daemon:") ||
             t.kind === "attached",
         );
