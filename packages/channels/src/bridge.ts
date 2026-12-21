@@ -6,6 +6,7 @@ import {
   type TurnReport,
   type Blocker,
 } from "@uragentfriends/core";
+import { parseCommand, continueCommand, commandFailure } from "./commands.ts";
 import type { Execute } from "./config.ts";
 import type { Transport } from "./socket.ts";
 import type { Message, Pairing, Store } from "./state.ts";
@@ -133,6 +134,7 @@ export function receive(s: Store, p: Pairing, body: Record<string, unknown>) {
     )
     .get(p.id, channel, root);
   let target = previous?.target;
+  let command = previous?.command ?? null;
   if (previous) {
     // Process distinct replies in arrival order. Slack may redeliver an
     // older event after a newer one. The unique message key handles repeats.
@@ -140,7 +142,12 @@ export function receive(s: Store, p: Pairing, body: Record<string, unknown>) {
   } else {
     // A reply in an unrelated thread must never start a new task.
     if (root !== ts || (!dm && !addressed)) return;
-    if (dm) {
+    const parsed = parseCommand(prompt);
+    if (parsed) {
+      if (!dm) return;
+      command = parsed.command;
+      prompt = parsed.prompt;
+    } else if (dm) {
       const match = /^(\S+?):\s+([\s\S]+)$/.exec(prompt);
       const label = match?.[1];
       target = p.dm ?? "";
@@ -156,9 +163,20 @@ export function receive(s: Store, p: Pairing, body: Record<string, unknown>) {
     } else target = binding!.target;
   }
   s.db.run(
-    `INSERT INTO messages(pairing,channel,stamp,root,target,revision,prompt,previous)
-    VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(pairing,channel,stamp) DO NOTHING`,
-    [p.id, channel, ts, root, target ?? "", revision, prompt, previous?.id ?? null],
+    `INSERT INTO messages(pairing,channel,stamp,root,target,revision,prompt,previous,command,anchor)
+    VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(pairing,channel,stamp) DO NOTHING`,
+    [
+      p.id,
+      channel,
+      ts,
+      root,
+      target ?? "",
+      revision,
+      prompt,
+      previous?.id ?? null,
+      command,
+      previous?.anchor ?? null,
+    ],
   );
 }
 
@@ -251,13 +269,14 @@ export async function drain(s: Store, p: Pairing, client: Transport, execute: Ex
     s.db.run("UPDATE messages SET state='damaged' WHERE pairing=? AND id=?", [p.id, m.id]);
   };
   if (
+    (m.anchor !== null && !m.command) ||
     (m.stamp === m.root) !== (m.previous === null) ||
     (m.task === null) !== (m.state === "queued") ||
     (m.task !== null && (!Number.isSafeInteger(m.task) || m.task < 1))
   )
     return damaged();
   if (!active(s, p, m)) return finish("blocked", "");
-  if (!m.target)
+  if (!m.target && !m.command)
     return finish(
       "blocked",
       "Start a new DM with max: your request or @engineering: your request.",
@@ -276,6 +295,8 @@ export async function drain(s: Store, p: Pairing, client: Transport, execute: Ex
       previous.id !== m.previous ||
       previous.revision !== m.revision ||
       previous.target !== m.target ||
+      previous.command !== m.command ||
+      previous.anchor !== m.anchor ||
       previous.state === "damaged")
   )
     return damaged();
@@ -284,7 +305,18 @@ export async function drain(s: Store, p: Pairing, client: Transport, execute: Ex
     return;
   }
   if (previous?.state === "done" && !previous.task) return damaged();
-  if (previous && previous.state !== "done")
+  if (previous?.state === "info")
+    return finish("info", "Start a new DM with link #12 or resume #12 <prompt>.");
+  if (previous?.state === "linked" && previous.task !== null) return damaged();
+  if (
+    previous &&
+    previous.state !== "done" &&
+    !(
+      previous.state === "linked" &&
+      previous.previous === null &&
+      previous.command?.startsWith("link #")
+    )
+  )
     return finish(
       "blocked",
       "Previous turn blocked. Check Friends locally and start a new thread.",
@@ -302,7 +334,15 @@ export async function drain(s: Store, p: Pairing, client: Transport, execute: Ex
   let report: TurnReport;
   try {
     if (!active(s, p, m)) return finish("blocked", "");
-    if (m.task) {
+    if (m.command) {
+      if (!m.channel.startsWith("D")) return damaged();
+      const outcome = await continueCommand(s, p, m, previous, execute, requestId, () =>
+        active(s, p, m),
+      ).catch(() => null);
+      if (!outcome) return finish("blocked", commandFailure);
+      if (!outcome.report) return finish(outcome.linked ? "linked" : "info", outcome.text);
+      report = outcome.report;
+    } else if (m.task) {
       report = await execute(Friends.resume({ taskId: m.task, wait: true, timeoutMs: 250 }));
     } else {
       const options = { prompt: m.prompt, requestId, wait: false, timeoutMs: 1000 };

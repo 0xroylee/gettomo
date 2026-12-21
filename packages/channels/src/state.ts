@@ -32,6 +32,8 @@ export interface Message {
   prompt: string;
   task: number | null;
   previous: number | null;
+  command: string | null;
+  anchor: string | null;
   state: string;
 }
 const schema = `
@@ -71,14 +73,14 @@ export function openSlack(home: string) {
         .get()?.user_version;
       if (version === 0 && !db.query("SELECT name FROM sqlite_master WHERE type='table'").get())
         db.exec(schema);
-      else if (version !== 1 && version !== 2 && version !== 3)
+      else if (version !== 1 && version !== 2 && version !== 3 && version !== 4)
         throw new Error("Unknown Slack store");
       if (version === 0 || version === 1)
         db.exec(`
         CREATE TABLE retired(team TEXT NOT NULL, channel TEXT NOT NULL, stamp TEXT NOT NULL,
           PRIMARY KEY(team,channel,stamp)) STRICT;
         PRAGMA user_version=2;`);
-      if (version !== 3)
+      if (version !== 3 && version !== 4)
         db.exec(`
         ALTER TABLE pairing ADD COLUMN approvals INTEGER NOT NULL DEFAULT 0 CHECK(approvals IN(0,1));
         CREATE TABLE notices(pairing TEXT NOT NULL,task INTEGER NOT NULL,at INTEGER NOT NULL,channel TEXT NOT NULL,
@@ -91,6 +93,11 @@ export function openSlack(home: string) {
         ) STRICT;
         CREATE INDEX cards_state ON cards(state);
         PRAGMA user_version=3;`);
+      if (version !== 4)
+        db.exec(`
+          ALTER TABLE messages ADD COLUMN command TEXT;
+          ALTER TABLE messages ADD COLUMN anchor TEXT;
+          PRAGMA user_version=4;`);
     }).immediate();
     const current = () => {
       const now = lstatSync(path);

@@ -45,7 +45,25 @@ Use a quoted channel name or its ID. Connect checks the bot identity and app tok
 
 For a group plan with synthesis, the thread shows task status and the lead's final answer. Individual worker results remain available with `friends task <id>`. The lead can quote those results in its answer. The Slack worker continues after a permission pause clears.
 
-Each top-level request starts fresh. Replies follow the original Friend or group lead across restarts. The worker processes distinct replies in arrival order. Changing a binding invalidates old threads. Start a new thread after a change. A blocked turn needs local inspection. Use `friends task <id>` for details and `friends resume <id>` for uncertain deliveries.
+Each ordinary top-level prompt starts fresh. Replies follow the original Friend or group lead across restarts. The worker processes distinct replies in arrival order. Changing a binding invalidates old threads. Start a new thread after a change. A blocked turn needs local inspection. Use `friends task <id>` for details and `friends resume <id>` for uncertain deliveries.
+
+## Continue existing work
+
+Send a new message in the app DM as the paired owner. Use the Friends task number, including the `#`.
+
+| DM | Effect |
+| --- | --- |
+| `tasks` | Show up to 15 recent tasks with their Friend and status. |
+| `sessions` | Show up to 15 visible linked sessions on this Paseo host, with the latest task number and live status. |
+| `status #12` | Check the local task and its delivery receipt. |
+| `link #12` | Connect this thread without sending work or copying history. Reply in the thread to continue. |
+| `resume #12 Check the fix` | Send one follow-up and continue in the same thread. |
+
+Lists and status replies omit prompts, results, session IDs and project paths. An agent's response to a follow-up can include private context. Only link sessions you trust this Slack workspace to receive. A task number selects the existing session at its current point. Later work from the CLI or Paseo remains part of its context.
+
+Use a completed task with a confirmed delivery on the connected host. For an untracked Paseo session, first run `friends link max --agent <id>` locally, then `friends resume <task-number>` to collect its current reply. If the session is busy or needs attention, resolve it first, then start a new DM command.
+
+The commands apply only to top-level owner DMs. In a linked thread, a reply such as `status #12` is a prompt for the Friend. To send a command as a literal top-level prompt, use an explicit prefix such as `max: tasks`. A channel mention cannot link an existing task.
 
 ## Stalls and permissions
 

@@ -163,6 +163,8 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "",
     "Set SLACK_BOT_TOKEN and SLACK_APP_TOKEN for connect. Start friends daemon in the project.",
     "DM 'max: prompt' or mention the app in a bound channel. Reply in the thread to continue.",
+    "Top-level owner DMs: tasks, sessions, status #12, link #12 or resume #12 <prompt>.",
+    "Link starts a thread without sending a prompt. Resume sends a follow-up immediately.",
     "Use --share-results only in trusted channels. It publishes agent replies to all members.",
     "Approvals are off by default. Enable Slack Interactivity to use owner-only tool buttons.",
     "Disconnect removes local Slack credentials, pending messages and thread links.",
