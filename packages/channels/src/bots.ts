@@ -6,8 +6,8 @@ import { openStore, pathFor, type Store, type Pairing, type Network } from "./st
 import { sendBriefing } from "./worker.ts";
 import { gateway } from "./gateway.ts";
 
-type Bot = Exclude<Network, "slack">;
 import { identify, api, record, numeric, snowflake, type Data } from "./bot-api.ts";
+type Bot = Exclude<Network, "slack">;
 function receive(s: Store, p: Pairing, username: string, msg: Data) {
   const tg = s.network === "telegram";
   const author = record(msg[tg ? "from" : "author"]);
@@ -159,7 +159,7 @@ export function startBot(
     | {
         id: string;
         abort: AbortController;
-        client: ReturnType<typeof output>;
+        call: ReturnType<typeof api>;
         ready: boolean;
         failed: boolean;
       }
@@ -184,7 +184,7 @@ export function startBot(
         const c = (connection = {
           id: p.id,
           abort,
-          client: output(s, p, call),
+          call,
           ready: Boolean(false),
           failed: Boolean(false),
         });
@@ -212,7 +212,7 @@ export function startBot(
       if (!connection.ready) return;
       if (Date.now() - p.heartbeat > 5000)
         s.db.run("UPDATE pairing SET heartbeat=?,problem=NULL WHERE id=?", [Date.now(), p.id]);
-      const client = connection.client;
+      const client = output(s, p, connection.call);
       await drain(s, p, client, execute);
       if (stopped || s.current()?.id !== p.id) return;
       for (const alert of blockers() ?? [])

@@ -298,23 +298,14 @@ const channelCommand = (network: "slack" | "telegram" | "discord"): Command => (
         text: !data.configured
           ? network + " is disconnected.\n"
           : [
-              network === "slack"
-                ? "Slack " +
-                  data.team +
-                  " • bot " +
-                  data.bot +
-                  " • owner " +
-                  data.owner +
-                  (data.active
-                    ? " • worker active"
-                    : " • worker inactive (see friends daemon status)")
-                : network +
-                  " • bot " +
-                  data.bot +
-                  " • owner " +
-                  data.owner +
-                  " • " +
-                  (data.active ? "worker active" : "worker inactive (see friends daemon status)"),
+              (network === "slack" ? "Slack " + data.team : network) +
+                " • bot " +
+                data.bot +
+                " • owner " +
+                data.owner +
+                (data.active
+                  ? " • worker active"
+                  : " • worker inactive (see friends daemon status)"),
               "DM default: " +
                 (data.dm ?? "use name: prompt") +
                 " • notifications: " +

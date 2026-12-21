@@ -3,6 +3,8 @@ import {
   AgentRuntime,
   Friends,
   discoverSessions,
+  isGroupTarget,
+  parseAssignments,
   failWith,
   type TurnReport,
 } from "@uragentfriends/core";
@@ -52,6 +54,20 @@ export function panel(
         e._tag === "Readable" ? [{ name: e.friend.name, detail: e.friend.model }] : [],
       ),
     ];
+    // A completed lead may still have workers to collect, dependencies to
+    // release or synthesis to start. Settlement is idempotent for this turn.
+    const leads = new Set(
+      (yield* Friends.listTasks).flatMap((e) => {
+        if (e._tag !== "Task") return [];
+        const t = e.task;
+        return t.status === "completed" &&
+          t.kind !== "synthesis" &&
+          isGroupTarget(t.target) &&
+          parseAssignments(t.result ?? "")._tag === "Found"
+          ? [t.id]
+          : [];
+      }),
+    );
     const sessions = (yield* directory).flatMap((s) =>
       s.friend && s.taskId && s.taskStatus
         ? [
@@ -61,9 +77,9 @@ export function panel(
               taskId: s.taskId,
               status: s.status,
               taskStatus: s.taskStatus,
-              canCollect: ["running", "needs-attention", "dispatching", "uncertain"].includes(
-                s.taskStatus,
-              ),
+              canCollect:
+                leads.has(s.taskId) ||
+                ["running", "needs-attention", "dispatching", "uncertain"].includes(s.taskStatus),
             },
           ]
         : [],

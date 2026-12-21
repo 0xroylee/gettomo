@@ -9,6 +9,8 @@ export function gateway(
   receive: (msg: Record<string, unknown>) => void,
   failed: () => void,
 ) {
+  const endpoint = "wss://gateway.discord.gg";
+  let resumeAt = endpoint;
   let session: string | undefined,
     seq: number | null = null;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -16,7 +18,7 @@ export function gateway(
   let timer: ReturnType<typeof setTimeout> | undefined;
   function connect() {
     if (signal.aborted) return;
-    const ws = (active = new WebSocket("wss://gateway.discord.gg/?v=10&encoding=json"));
+    const ws = (active = new WebSocket((session ? resumeAt : endpoint) + "/?v=10&encoding=json"));
     let interval = 0,
       waiting = false;
     const send = (op: number, d: unknown) => ws.send(JSON.stringify({ op, d }));
@@ -55,6 +57,16 @@ export function gateway(
         } else if (op === 0) {
           if (t === "READY") {
             if (d.user.id !== p.bot || !d.session_id) throw new Error();
+            if (typeof d.resume_gateway_url === "string") {
+              const url = new URL(d.resume_gateway_url);
+              if (
+                url.protocol !== "wss:" ||
+                !/^(gateway|gateway-[a-z0-9-]+)\.discord\.gg$/.test(url.hostname) ||
+                url.port
+              )
+                throw new Error();
+              resumeAt = url.origin;
+            }
             session = d.session_id;
             ready(true);
           } else if (t === "RESUMED") ready(true);

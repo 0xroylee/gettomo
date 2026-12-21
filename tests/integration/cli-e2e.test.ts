@@ -436,6 +436,20 @@ describe("coordinated group work", () => {
     expect(report.synthesis).toBeUndefined();
     expect(s.state().messages).toHaveLength(2);
   });
+  test("Paseo panel keeps collection available when group workers outlive the lead", () => {
+    const s = setup();
+    s.json(["ask", "@team", "review", "--no-wait"]);
+    const db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE tasks SET status='completed',result=? WHERE id=1", [plan]);
+    db.close();
+    s.setScenario({ replies, faults: { await: "timeout" } });
+    const collect = () => s.json(["panel", "--host-id", "scripted-host", "--collect", "1"]);
+    expect(collect().sessions.find((x: any) => x.taskId === 1).canCollect).toBe(true);
+    s.setScenario({ replies });
+    collect();
+    expect(s.state().messages).toHaveLength(5);
+    expect(s.json(["task", "5"]).task.kind).toBe("synthesis");
+  }, 12000);
   test("worker permission gates downstream tasks and a final answer cannot create more work", () => {
     const s = setup();
     s.json(["ask", "@team", "review", "--no-wait"]);
@@ -1198,6 +1212,27 @@ describe("friends e2e (scripted runtime)", () => {
     expect(JSON.stringify(finish)).not.toContain("private-prompt");
     expect(s.state().messages).toHaveLength(1);
   }, 15000);
+  slackTest(
+    "status-only groups never publish model-generated dependency names or reasons",
+    async ({ s, command, start, posts, emit, until }) => {
+      s.setScenario({
+        replies: [
+          {
+            match: "## Group @engineering",
+            text: assignmentPlan([
+              { member: "PRIVATE-TEXT", instructions: "invalid" },
+              { member: "SECRET", instructions: "private", dependsOn: ["PRIVATE-TEXT"] },
+            ]),
+          },
+        ],
+      });
+      await command("slack", "bind", "#engineering", "@engineering");
+      await start();
+      emit({});
+      await until(() => posts.some((p) => p["text"]?.includes("Check this task locally")));
+      expect(JSON.stringify(posts)).not.toMatch(/PRIVATE-TEXT|SECRET/);
+    },
+  );
   test("Slack is opt-in and missing credentials cannot activate it or leak partial tokens", () => {
     const s = sandbox();
     s.json(["init"]);

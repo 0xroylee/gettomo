@@ -70,7 +70,13 @@ function Workspace({ workspaceId, theme, layout, navigation }: PluginWorkspacePa
     <ScrollView
       style={{ flex: 1, backgroundColor: colors.surface0 }}
       keyboardShouldPersistTaps="handled"
-      contentContainerStyle={{ padding: layout.compact ? 14 : 22, gap: 16 }}
+      contentContainerStyle={{
+        padding: layout.compact ? 14 : 22,
+        gap: 16,
+        maxWidth: 880,
+        width: "100%",
+        alignSelf: "center",
+      }}
     >
       <View style={row}>
         <View style={{ flex: 1, gap: 4 }}>
@@ -100,6 +106,7 @@ function Workspace({ workspaceId, theme, layout, navigation }: PluginWorkspacePa
                   disabled={busy}
                   onPress={() => setChoice(t.name)}
                   style={{
+                    maxWidth: "100%",
                     borderRadius: 10,
                     padding: 12,
                     borderWidth: 1,
@@ -116,7 +123,9 @@ function Workspace({ workspaceId, theme, layout, navigation }: PluginWorkspacePa
                   >
                     {t.name}
                   </Text>
-                  <Text style={muted}>{t.detail}</Text>
+                  <Text numberOfLines={2} style={muted}>
+                    {t.detail}
+                  </Text>
                 </Pressable>
               ))}
             </View>

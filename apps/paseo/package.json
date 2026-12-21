@@ -15,16 +15,18 @@
     "shared/"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "build": "bun build index.client.tsx --target=browser --packages=external --outdir=dist && bun build index.server.ts --target=node --packages=external --outdir=dist",
+    "test": "bun test ./test"
   },
   "devDependencies": {
     "@getpaseo/plugin": "0.21.5",
+    "@types/bun": "1.4.4",
     "@types/node": "26.6.12",
     "@types/react": "19.2.2",
     "react": "19.1.0",
     "react-native": "0.81.5",
-    "zod": "4.4.3",
-    "@tanstack/react-query": "5.90.11"
+    "zod": "4.4.3"
   },
   "type": "module",
   "exports": {

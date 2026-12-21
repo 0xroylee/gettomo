@@ -34,6 +34,8 @@ for (const network of ["telegram", "discord"] as const) {
     let send: ((x: string) => void) | undefined;
     let connected = false;
     let offset = 0;
+    let webhook = true;
+    let resumed = false;
     const server = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -48,7 +50,9 @@ for (const network of ["telegram", "discord"] as const) {
         const body = req.method === "GET" ? {} : ((await req.json()) as Data);
         const json = (result: unknown) => Response.json(tg ? { ok: true, result } : result);
         if (method === "getMe") return json({ id: 123456, username: "FriendsBot", is_bot: true });
-        if (method === "getWebhookInfo") return json({ url: "" });
+        if (method === "getWebhookInfo")
+          return json({ url: webhook ? "https://example.invalid/in-use" : "" });
+        if (method === "channels" && body["recipient_id"] === "777") return json({ id: "777" });
         if (method === "@me") return json({ id: "123456", bot: true });
         if (method === "getUpdates") {
           offset = body["offset"] ?? 0;
@@ -76,7 +80,11 @@ for (const network of ["telegram", "discord"] as const) {
         message(ws, x) {
           const pkt = JSON.parse(String(x));
           if (pkt.op === 1) ws.send(JSON.stringify({ op: 11 }));
-          if (pkt.op === 2 || pkt.op === 6) {
+          if (pkt.op === 6) {
+            resumed = pkt.d.session_id === "a" && pkt.d.seq === seq - 1;
+            ws.send(JSON.stringify({ op: 0, s: seq++, t: "RESUMED", d: {} }));
+          }
+          if (pkt.op === 2) {
             ws.send(
               JSON.stringify({
                 op: 0,
@@ -185,6 +193,12 @@ for (const network of ["telegram", "discord"] as const) {
       await run("init");
       await run("create", "max", "--preset", "engineer", "--model", "codex/gpt-6.2-sol");
       const { task } = await run("ask", "max", "private login redirect");
+      if (tg) {
+        const refused = spawn(["telegram", "connect", "--owner", "777"]);
+        expect(await refused.exited).not.toBe(0);
+        expect((await run(network, "status")).configured).toBe(false);
+        webhook = false;
+      }
       await run(network, "connect", "--owner", "777", "--dm", "max");
       await run(network, "bind", tg ? "-222" : "222", "max");
       await start();
@@ -201,6 +215,36 @@ for (const network of ["telegram", "discord"] as const) {
       emit(13, "continue", 500);
       await until(() => posts.some((p) => p["text"].includes("#2 completed")));
       expect((await run("task", "2")).task.agentId).toBe(task.agentId);
+      if (!tg) {
+        send!(JSON.stringify({ op: 7, d: null }));
+        await until(() => resumed);
+        send!(
+          JSON.stringify({
+            op: 0,
+            t: "MESSAGE_CREATE",
+            s: seq++,
+            d: {
+              id: "1001",
+              channel_id: "777",
+              type: 0,
+              author: { id: "777" },
+              webhook_id: "2",
+              content: "ignore",
+            },
+          }),
+        );
+      } else {
+        updates.push({
+          update_id: seq++,
+          message: {
+            message_id: 1111,
+            chat: { type: "private", id: 777 },
+            from: { id: 777, is_bot: true },
+            text: "ignore",
+            date: Math.floor(Date.now() / 1000),
+          },
+        });
+      }
       emit(14, "briefing");
       emit(15, "suggest login redirect");
       emit(16, "random", undefined, 777, true);
@@ -217,6 +261,11 @@ for (const network of ["telegram", "discord"] as const) {
       if (!tg) expect(posts.every((p) => p["mentions"]?.parse?.length === 0)).toBe(true);
       else expect(offset).toBeGreaterThan(3);
       expect(await run("tasks")).toHaveLength(3);
+      const briefings = () => posts.filter((p) => p["text"].includes("Friends daily briefing"));
+      expect(briefings()).toHaveLength(1);
+      await run(network, "briefing", "00:00");
+      await until(() => briefings().length === 2);
+      expect(briefings()[1]?.["channel"]).toBe("777");
       await run(network, "disconnect");
       expect((await run(network, "status")).configured).toBe(false);
     } finally {

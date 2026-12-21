@@ -234,7 +234,7 @@ function summarize(report: TurnReport, share: boolean) {
   });
   for (const a of report.assignments) {
     if (a.outcome === "waiting" || a.outcome === "blocked")
-      lines.push(`[${a.member}] ${a.outcome} (${a.reason})`);
+      lines.push(share ? `[${a.member}] ${a.outcome} (${a.reason})` : `Assignment ${a.outcome}`);
   }
   if (state === "attention") lines.push("Answer in Paseo to continue.");
   if (blocked) lines.push("Check this task locally with friends task " + report.task.id + ".");

@@ -39,6 +39,8 @@ Run these from the repository root.
 4. Declare each dependency, using `"workspace:*"` for internal packages. A package in `packages/` other than core is an adapter: it may depend on core only.
 5. Run `bun install` and `bun run check`.
 
+Paseo loads `apps/paseo/index.client.tsx` and `index.server.ts` directly. Its loader requires shared code under `shared/`, so the workspace exports `shared/contracts.ts` instead of adding a `src/index.ts` wrapper. Check both runtime bundles, the runner tests and the workspace typecheck before loading the plugin.
+
 ## Editor
 
 Use an editor with TypeScript 7 support and the Biome extension. Biome formats; Oxlint lints.
