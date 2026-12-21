@@ -1,7 +1,7 @@
 import { coordinator, type Execute } from "@uragentfriends/daemon";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { descriptor as channels } from "@uragentfriends/channels";
+import { configureSlack, startSlack, descriptor as channels } from "@uragentfriends/channels";
 import {
   type AdapterDescriptor,
   AgentRuntime,
@@ -213,6 +213,14 @@ const directoryCommand = (inbox: boolean): Command => ({
   },
 });
 
+const executor =
+  (exec: Parameters<Command["run"]>[2]): Execute =>
+  async (programToRun) => {
+    const outcome = await Effect.runPromise(Effect.result(exec(programToRun)));
+    if (outcome._tag === "Failure") throw outcome.failure;
+    return outcome.success;
+  };
+
 const daemonCommand = (first: "watch" | "daemon"): Command => ({
   flags: first === "watch" ? { booleans: ["all"] } : { values: ["every", "after", "interval"] },
   help: first,
@@ -225,14 +233,11 @@ const daemonCommand = (first: "watch" | "daemon"): Command => ({
         : parsed.positionals;
     if (first === "daemon" && args[0] === "watch")
       throw new UsageError("Use friends watch @group.");
-    const execute: Execute = async (programToRun) => {
-      const outcome = await Effect.runPromise(Effect.result(exec(programToRun)));
-      if (outcome._tag === "Failure") throw outcome.failure;
-      return outcome.success;
-    };
+    const execute = executor(exec);
     return coordinator(
       {
         args,
+        startChannels: (home, next) => startSlack(home, execute, next),
         entry: io.entry,
         url: parsed.values.get("paseo-url"),
         interval: parsed.values.get("interval"),
@@ -245,6 +250,49 @@ const daemonCommand = (first: "watch" | "daemon"): Command => ({
   },
 });
 const commandTable: Record<string, Command> = {
+  slack: {
+    flags: { values: ["owner", "dm"], booleans: ["share-results"] },
+    help: "slack",
+    run: (parsed, io, exec) =>
+      configureSlack(
+        {
+          args: parsed.positionals,
+          owner: parsed.values.get("owner"),
+          dm: parsed.values.get("dm"),
+          share: parsed.booleans.has("share-results"),
+          env: io.env,
+        },
+        executor(exec),
+      ).pipe(
+        Effect.map((data) => ({
+          data,
+          text: !data.configured
+            ? "Slack is disconnected.\n"
+            : [
+                "Slack " +
+                  data.team +
+                  " • owner " +
+                  data.owner +
+                  " • " +
+                  (data.active ? "worker active" : "worker inactive (see friends daemon status)"),
+                "DM default: " +
+                  (data.dm ?? "use name: prompt") +
+                  " • notifications: " +
+                  (data.notify ?? "off"),
+                ...(data.bindings ?? []).map(
+                  (b) =>
+                    b.channel +
+                    " → " +
+                    b.target +
+                    (b.share ? " (share results)" : " (status only)"),
+                ),
+                data.problem ?? "",
+              ]
+                .join("\n")
+                .trim() + "\n",
+        })),
+      ),
+  },
   daemon: daemonCommand("daemon"),
   watch: daemonCommand("watch"),
   init: {

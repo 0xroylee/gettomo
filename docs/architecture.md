@@ -56,6 +56,12 @@ Use a Paseo directory subscription as a wake-up signal and reconcile from a full
 
 Jobs use the original host, directory and target. The job token and occurrence deadline identify one delivery. A restart can find the Friends receipt before the next deadline has been recorded. Reconcile that receipt, preserve unconfirmed work for inspection and never resend an ambiguous occurrence. Keep the previous deadline when calculating cadence to avoid drifting after a late run.
 
+## Slack
+
+The CLI starts an optional channel worker after the coordinator acquires its home lock. The worker uses the same Effect services as the CLI. A read-only event cursor supplies watched-session changes without importing the daemon from channels.
+
+The [Slack adapter](slack.md) uses the Chat SDK Socket Mode transport. Filter the raw envelope before acknowledging it so the workspace, bot authorization and owner are available when persisting the request. Slack can deliver one message as both a mention and a message event. Use the message timestamp and channel in the paired workspace for deduplication. A thread owns its task chain and binding revision. A Slack follow-up must never select a session by similarity.
+
 ## Live sessions and routing
 
 The runtime projects directory pages to host-local session metadata. Keep titles and status separate from task state. A provider may be idle before the CLI collects its reply. A live session may have no local task at all. Directory reads neither attach nor wake agents. Do not put credentials, model output, or the raw provider snapshot in the directory.

@@ -83,6 +83,10 @@ Use the job ID printed by the command when cancelling. A follow-up waits for the
 
 The local `coordinator.db` stores watch settings, activity and job prompts alongside `friends.db`. Job listings and event messages omit prompt text. Protect the entire Friends home as private data.
 
+## Slack
+
+[Connect one Slack app](docs/slack.md) to DM a Friend, mention the app in a channel bound to a group and continue the same session in a thread. Only the configured owner can start work. Channels show status by default. Keep the local Friends daemon running in the project you want agents to work on.
+
 ## How it works
 
 - **Friends** live in `~/.agent-friends/friends/<name>/`: `friend.yaml` (preset, model, description), `ROLE.md` and `MEMORY.md`. Use `friends edit`, `friends set` and `friends remember`, or edit the files directly. A model change applies to new sessions only.
@@ -116,7 +120,7 @@ bun run check           # every check CI runs
 | `packages/runtimes` | `@uragentfriends/runtimes` | `AgentRuntime` adapters: Paseo (public `@getpaseo/client` SDK) and a local scripted runtime for tests. |
 | `packages/storage`  | `@uragentfriends/storage`  | `FriendRegistry` (editable files) and `Ledger` (`bun:sqlite`) adapters.                    |
 | `packages/daemon` | `@uragentfriends/daemon` | Local monitoring, queue ownership, scheduling and restart recovery. |
-| `packages/channels` | `@uragentfriends/channels` | Chat channel adapters. None ship yet.                                                      |
+| `packages/channels` | `@uragentfriends/channels` | Slack Socket Mode, owner checks, thread routing and notifications.                                                      |
 
 | Doc                                          | Covers                                             |
 | -------------------------------------------- | -------------------------------------------------- |

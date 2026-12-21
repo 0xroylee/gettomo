@@ -1,0 +1,108 @@
+import { existsSync } from "node:fs";
+import { drain, receive } from "./bridge.ts";
+import { type Execute, type Factory, socket } from "./config.ts";
+import type { Transport } from "./socket.ts";
+import { openSlack, pathFor, type Store, type Pairing } from "./state.ts";
+
+type NextEvent = (
+  cursor: number,
+  since: number,
+) => { id: number; friend: string; task: number; kind: string } | null;
+
+async function notify(s: Store, p: Pairing, client: Transport, next: NextEvent) {
+  if (!p.notify) return;
+  const event = next(p.cursor, p.since);
+  if (!event) return;
+  const claimed = s.db
+    .query("UPDATE pairing SET cursor=? WHERE id=? AND notify=? AND since=? AND cursor=?")
+    .run(event.id, p.id, p.notify, p.since, p.cursor);
+  if (!claimed.changes) return;
+  const turn = s.db
+    .query<{ state: string }, [string, number]>(
+      "SELECT state FROM messages WHERE pairing=? AND task=?",
+    )
+    .get(p.id, event.task);
+  // Slack tasks announce their confirmed outcome in drain. A directory
+  // transition can precede settlement and its action can change twice.
+  if (turn) return;
+  const detail =
+    event.kind === "permission"
+      ? "needs permission in Paseo"
+      : event.kind === "idle"
+        ? "is idle. Check the reply locally"
+        : "needs attention in Paseo";
+  await client.post(p.notify, "[" + event.friend + "] #" + event.task + " " + detail + ".");
+}
+
+export function startSlack(
+  home: string,
+  execute: Execute,
+  next: NextEvent,
+  make: Factory = socket,
+) {
+  let store: Store | undefined;
+  let client: Transport | undefined;
+  let pairing: string | undefined;
+  let stopped = false;
+  let retry = 0;
+  let current: Promise<void> | undefined;
+  const disconnect = async () => {
+    const old = client;
+    client = undefined;
+    pairing = undefined;
+    await old?.disconnect().catch(() => undefined);
+  };
+  async function tick() {
+    if (!store && !existsSync(pathFor(home))) return;
+    const s = (store ??= openSlack(home));
+    const p = s.current();
+    if (pairing !== p?.id) await disconnect();
+    if (!p || stopped || Date.now() < retry) return;
+    try {
+      if (!client) {
+        const transport = await make({ botToken: p.botToken, appToken: p.appToken });
+        if (stopped) return;
+        client = transport;
+        pairing = p.id;
+        const identity = await transport.identity();
+        if (identity.team !== p.team || identity.bot !== p.bot)
+          throw new Error("Unexpected Slack identity");
+        if (stopped || s.current()?.id !== p.id) return;
+        await transport.listen((body) => {
+          if (!stopped && client === transport) receive(s, p, body);
+        });
+        s.db.run("UPDATE pairing SET problem=NULL WHERE id=?", [p.id]);
+      }
+      if (stopped || s.current()?.id !== p.id) return;
+      if (Date.now() - p.heartbeat > 5000)
+        s.db.run("UPDATE pairing SET heartbeat=? WHERE id=?", [Date.now(), p.id]);
+      await drain(s, p, client, execute);
+      if (!stopped) await notify(s, p, client, next);
+    } catch {
+      retry = Date.now() + 10000;
+      s.db.run("UPDATE pairing SET heartbeat=0,problem=? WHERE id=?", [
+        "Slack connection or delivery failed. Check tokens and channel membership.",
+        p.id,
+      ]);
+      await disconnect();
+    }
+  }
+  const timer = setInterval(() => {
+    if (!current)
+      current = tick()
+        .catch(() => {
+          retry = Date.now() + 10000;
+        })
+        .finally(() => {
+          current = undefined;
+        });
+  }, 400);
+  return async () => {
+    stopped = true;
+    clearInterval(timer);
+    if (pairing) store?.db.run("UPDATE pairing SET heartbeat=0 WHERE id=?", [pairing]);
+    await disconnect();
+    await current;
+    store?.close();
+  };
+}

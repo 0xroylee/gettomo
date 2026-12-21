@@ -9,10 +9,11 @@ import {
   isGroupTarget,
   nameProblem,
 } from "@uragentfriends/core";
-import { runCoordinator, type Execute } from "./coordinator.ts";
+import { runCoordinator, type Execute, type StartChannels } from "./coordinator.ts";
 import { openState } from "./state.ts";
 
 export interface CommandOptions {
+  startChannels?: StartChannels;
   args: readonly string[];
   every?: string | undefined;
   after?: string | undefined;
@@ -115,7 +116,14 @@ async function command(options: CommandOptions, execute: Execute) {
         return state.watch(name);
       }
       case "run": {
-        await runCoordinator(home, state, execute, options.reset, interval * 1000);
+        await runCoordinator(
+          home,
+          state,
+          execute,
+          options.reset,
+          interval * 1000,
+          options.startChannels,
+        );
         return state.status();
       }
       case "start": {

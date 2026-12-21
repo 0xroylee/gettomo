@@ -1,0 +1,64 @@
+# Slack
+
+Use one Slack app for one workspace and one owner. The local Friends daemon connects to Slack over [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/). It needs outbound internet access and a running Paseo host. No public callback URL is required.
+
+## Connect
+
+1. Create your Friends and group using the [quick start](../README.md#quick-start). Choose a project directory you trust. Slack requests run with the same project access and provider costs as local asks.
+2. In [Your Apps](https://api.slack.com/apps), choose **Create New App** → **From a manifest**. Select your workspace, paste [slack-manifest.yaml](slack-manifest.yaml), review the scopes and install the app. Use a dedicated app. Another Socket Mode consumer could receive events meant for this machine.
+3. Under **Basic Information** create an app-level token with `connections:write`. Under **OAuth & Permissions** find the bot user OAuth token. In Slack, copy your own member ID from your profile. The ID you configure can run local agents. Check it carefully.
+4. Put the two tokens in your environment for the connect command only. For example, in Bash or Zsh, use a subshell so they expire from the shell environment after pairing. Replace `U0123456789` with your member ID.
+
+```sh
+(
+  printf 'App token (xapp-): '
+  read -rs SLACK_APP_TOKEN
+  printf '\nBot token (xoxb-): '
+  read -rs SLACK_BOT_TOKEN
+  printf '\n'
+  export SLACK_APP_TOKEN SLACK_BOT_TOKEN
+  friends slack connect --owner U0123456789 --dm alex
+)
+```
+
+Invite the app to each channel you want to use. From the project directory, start the Friends daemon if needed. Restart an older Friends build with `friends daemon stop` followed by `friends daemon start`. The current build detects changes to the pairing automatically.
+
+```sh
+friends daemon start
+friends slack bind '#engineering' @engineering
+friends slack bind '#design' max
+friends slack notify '#agent-notifications'
+friends slack status
+```
+
+Use a quoted channel name or its ID. Connect checks the bot identity and app token. Status shows the workspace, bot, owner, routes and worker heartbeat. A recent heartbeat means the local worker initialized, without guaranteeing current network connectivity.
+
+## Send work
+
+| Where | Example | What happens |
+| --- | --- | --- |
+| DM | `max: Investigate the login issue` | Starts a session with Max |
+| DM | `@engineering: Investigate the login issue` | The lead can delegate to members |
+| DM | `Summarize the tests` | Uses the optional `--dm` default |
+| Bound channel | Mention the Slack app first, then type the request | Starts work with the bound Friend or group |
+| Reply in the same thread | `Now check the regression tests` | Waits for the prior turn and continues its session |
+
+Each top-level request starts fresh. A reply follows the original Friend or group lead across restarts. Changing a binding invalidates old threads. Start a new thread after a change. A blocked turn needs local inspection. Answer permission requests in Paseo. Use `friends task <id>` for details and `friends resume <id>` for uncertain deliveries.
+
+The manifest requests channel and private-group read access for resolving names and checking membership. Message history scopes deliver unmentioned thread replies and DMs. Slack can send other channel messages to the app. The worker filters them before storage. It ignores other authors, bot messages, edits, external shared channels and unrelated threads. Only invite the app to channels where this access is appropriate.
+
+DMs include results. Bound channels get Friend names, task IDs and status by default. To publish replies to everyone in a trusted channel use `friends slack bind '#design' max --share-results`. Results can include code, private memory and secrets. Replies are limited to 3,500 characters before escaping. The optional notification channel gets status metadata for Slack turns and watched sessions, including work started locally. A session marked idle may still need collection.
+
+## Recovery and removal
+
+```sh
+friends slack notify off
+friends slack unbind '#design'
+friends slack disconnect
+```
+
+Disconnect deletes the local credentials, queued Slack messages, bindings and thread mappings. Existing Friends tasks and Paseo sessions stay in place. Work already in progress can finish. Revoke tokens in Slack to invalidate other copies.
+
+Treat `$FRIENDS_HOME/slack.db` (default `~/.agent-friends/slack.db`) as a secret. It stores plaintext tokens in an owner-only SQLite file, plus routing, pending prompts and delivery state. Programs running as you can read it. Keep it out of source control and unprotected backups. A damaged or insecure file blocks Slack. Stop the Friends daemon and preserve a copy for recovery before repair.
+
+The worker stores accepted messages before acknowledgment. The task ledger deduplicates repeated requests. Outgoing Slack posts are best effort. A crash or network failure after a local state change can lose a notification. Check `friends tasks` before submitting work again. Messages sent while the daemon is offline can be missed.
