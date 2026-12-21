@@ -4,6 +4,7 @@ import {
   Ledger,
   nameProblem,
   type TurnReport,
+  type Blocker,
 } from "@uragentfriends/core";
 import type { Execute } from "./config.ts";
 import type { Transport } from "./socket.ts";
@@ -15,6 +16,65 @@ const key = (p: Pairing, m: Message) =>
 const active = (s: Store, p: Pairing, m: Message) =>
   s.current()?.id === p.id &&
   (m.channel.startsWith("D") ? m.revision === p.id : s.binding(m.channel)?.revision === m.revision);
+
+// A worker or synthesis belongs to the Slack turn that dispatched it.
+// Validate the original message against the ledger before posting any metadata.
+export async function announceStall(
+  s: Store,
+  p: Pairing,
+  client: Transport,
+  execute: Execute,
+  alert: Blocker,
+) {
+  if (
+    s.db
+      .query("SELECT 1 FROM notices WHERE pairing=? AND task=? AND at=?")
+      .get(p.id, alert.task, alert.at)
+  )
+    return;
+  if (
+    !s.db
+      .query("SELECT 1 FROM messages WHERE pairing=? AND state IN ('waiting','attention') LIMIT 1")
+      .get(p.id)
+  )
+    return;
+  const work = await execute(Ledger.use((l) => l.conversation(alert.task))).catch(() => null);
+  const task = work?.tasks.find((t) => t.id === alert.task);
+  if (
+    !task ||
+    task.host !== alert.host ||
+    task.agentId !== alert.agent ||
+    task.friend !== alert.friend
+  )
+    return;
+  const turn =
+    task.kind === "delegated" || task.kind === "synthesis"
+      ? work?.tasks.find((t) => t.id === task.parentId)
+      : task;
+  if (!turn) return;
+  const m = s.db
+    .query<Message, [string, number]>(
+      "SELECT * FROM messages WHERE pairing=? AND task=? AND state IN ('waiting','attention')",
+    )
+    .get(p.id, turn.id);
+  if (!m || turn.requestId !== key(p, m) || turn.target !== m.target || !active(s, p, m)) return;
+  s.db.run("INSERT OR REPLACE INTO notices VALUES(?,?,?,?)", [
+    p.id,
+    alert.task,
+    alert.at,
+    m.channel,
+  ]);
+  await client.post(
+    m.channel,
+    "[" +
+      alert.friend +
+      "] #" +
+      alert.task +
+      " has no reported progress. Inspect the session in Paseo.",
+    () => active(s, p, m),
+    m.root,
+  );
+}
 
 export function receive(s: Store, p: Pairing, body: Record<string, unknown>) {
   const event = body["event"];

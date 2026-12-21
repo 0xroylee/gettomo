@@ -122,6 +122,17 @@ export interface LiveSession {
   readonly attention: boolean;
 }
 
+/** A transition requiring attention in the current watch. Contains no prompt or tool arguments. */
+export interface Blocker {
+  readonly agent: string;
+  readonly host: string;
+  readonly friend: string;
+  readonly task: number;
+  readonly kind: "permission" | "error" | "unavailable" | "blocked" | "stalled";
+  readonly message: string;
+  readonly at: number;
+}
+
 export interface SessionLink {
   readonly agentId: string;
   readonly host: string;

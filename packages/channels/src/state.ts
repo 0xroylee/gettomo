@@ -10,6 +10,7 @@ export interface Pairing extends Tokens {
   owner: string;
   dm: string | null;
   notify: string | null;
+  approvals: number;
   since: number;
   cursor: number;
   heartbeat: number;
@@ -70,12 +71,26 @@ export function openSlack(home: string) {
         .get()?.user_version;
       if (version === 0 && !db.query("SELECT name FROM sqlite_master WHERE type='table'").get())
         db.exec(schema);
-      else if (version !== 1 && version !== 2) throw new Error("Unknown Slack store");
-      if (version !== 2)
+      else if (version !== 1 && version !== 2 && version !== 3)
+        throw new Error("Unknown Slack store");
+      if (version === 0 || version === 1)
         db.exec(`
         CREATE TABLE retired(team TEXT NOT NULL, channel TEXT NOT NULL, stamp TEXT NOT NULL,
           PRIMARY KEY(team,channel,stamp)) STRICT;
         PRAGMA user_version=2;`);
+      if (version !== 3)
+        db.exec(`
+        ALTER TABLE pairing ADD COLUMN approvals INTEGER NOT NULL DEFAULT 0 CHECK(approvals IN(0,1));
+        CREATE TABLE notices(pairing TEXT NOT NULL,task INTEGER NOT NULL,at INTEGER NOT NULL,channel TEXT NOT NULL,
+          PRIMARY KEY(pairing,task)) STRICT;
+        CREATE TABLE cards(
+          token TEXT PRIMARY KEY,pairing TEXT NOT NULL,host TEXT NOT NULL,agent TEXT NOT NULL,
+          task INTEGER NOT NULL,request TEXT NOT NULL,fingerprint TEXT NOT NULL,expires INTEGER NOT NULL,
+          channel TEXT,stamp TEXT,app TEXT,state TEXT NOT NULL,
+          UNIQUE(pairing,task,request)
+        ) STRICT;
+        CREATE INDEX cards_state ON cards(state);
+        PRAGMA user_version=3;`);
     }).immediate();
     const current = () => {
       const now = lstatSync(path);
@@ -90,7 +105,7 @@ export function openSlack(home: string) {
           // retries even if a new pairing would use a different task scope.
           db.exec(`INSERT OR IGNORE INTO retired SELECT p.team,m.channel,m.stamp
         FROM pairing p JOIN messages m ON m.pairing=p.id;
-        DELETE FROM pairing; DELETE FROM bindings; DELETE FROM messages;`);
+        DELETE FROM pairing; DELETE FROM bindings; DELETE FROM messages; DELETE FROM cards; DELETE FROM notices;`);
         })
         .immediate();
     const binding = (channel: string) =>
@@ -106,6 +121,7 @@ export function openSlack(home: string) {
         owner: p.owner,
         dm: p.dm,
         notify: p.notify,
+        approvals: p.approvals === 1,
         bindings: db
           .query<{ channel: string; target: string; share: number }, []>(
             "SELECT channel,target,share FROM bindings ORDER BY channel",

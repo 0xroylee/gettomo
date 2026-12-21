@@ -79,7 +79,9 @@ Jobs use the original host, directory and target. The job token and occurrence d
 
 ## Slack
 
-The CLI starts an optional channel worker after the coordinator acquires its home lock. The worker uses the same Effect services as the CLI. A read-only event cursor supplies watched-session changes without importing the daemon from channels.
+The CLI starts an optional channel worker after the coordinator acquires its home lock. The worker uses the same Effect services as the CLI. A read-only event cursor supplies transitions. A separate snapshot supplies current blockers. A missing scan defers queued decisions until a successful refresh or expiry. An empty scan means no watched work qualifies. Persist quiet periods with the session identity so restarts do not reset the stall timer.
+
+Only the owner can claim a one-use button bound to the issuing app and DM. Core checks the conversation, membership, session and delivered receipt. The runtime matches the host, latest user turn and full pending request fingerprint again before sending. Slack stores no tool arguments. A crash before claiming a queued decision allows recovery. A crash once the send has begun leaves it for inspection because the SDK cannot confirm the outcome.
 
 The [Slack adapter](slack.md) uses the Chat SDK Socket Mode transport. Filter the raw envelope before acknowledging it so the workspace, bot authorization and owner are available when persisting the request. Slack can deliver one message as both a mention and a message event. Use the message timestamp and channel in the paired workspace for deduplication. A thread owns its task chain and binding revision. A Slack follow-up must never select a session by similarity.
 

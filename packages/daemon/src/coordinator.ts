@@ -9,6 +9,7 @@ import {
   HostEnv,
   Ledger,
   type SessionSummary,
+  type Blocker,
   isGroupTarget,
 } from "@uragentfriends/core";
 import { acquire, type Job, type State } from "./state.ts";
@@ -233,6 +234,7 @@ export type StartChannels = (
     cursor: number,
     since: number,
   ) => { id: number; friend: string; task: number; kind: string } | null,
+  blockers: () => readonly Blocker[] | null,
 ) => () => Promise<void>;
 
 export async function runCoordinator(
@@ -241,6 +243,7 @@ export async function runCoordinator(
   execute: Execute,
   reset: () => Promise<void>,
   intervalMs: number,
+  stallMs: number,
   startChannels?: StartChannels,
 ) {
   const { db } = state;
@@ -281,16 +284,22 @@ export async function runCoordinator(
   };
   let closeChannels: (() => Promise<void>) | undefined;
   try {
-    closeChannels = startChannels?.(home, (cursor, since) =>
-      db
-        .query<{ id: number; friend: string; task: number; kind: string }, [number, number]>(
-          `SELECT id,friend,task,kind FROM events e WHERE id>? AND at>? AND friend IS NOT NULL
-            AND task IS NOT NULL AND kind IN ('permission','error','idle','unavailable')
+    closeChannels = startChannels?.(
+      home,
+      (cursor, since) =>
+        db
+          .query<{ id: number; friend: string; task: number; kind: string }, [number, number]>(
+            `SELECT id,friend,task,kind FROM events e WHERE id>? AND at>? AND friend IS NOT NULL
+            AND task IS NOT NULL AND kind IN ('permission','error','idle','unavailable','blocked','stalled')
             AND kind IS NOT (SELECT prior.kind FROM events prior WHERE prior.task=e.task AND prior.id<e.id
-              AND prior.kind IN ('permission','error','idle','unavailable','running') ORDER BY prior.id DESC LIMIT 1)
+              AND prior.kind IN ('permission','error','idle','unavailable','running','stalled','blocked','unlisted') ORDER BY prior.id DESC LIMIT 1)
             ORDER BY id LIMIT 1`,
-        )
-        .get(cursor, since),
+          )
+          .get(cursor, since),
+      () => {
+        const control = state.control();
+        return stopping() || !control.checked || control.problem ? null : state.blockers();
+      },
     );
     process.on("SIGINT", stop);
     process.on("SIGTERM", stop);
@@ -328,6 +337,7 @@ export async function runCoordinator(
           state.refresh(
             members ? rows.filter((row) => row.friend && members.has(row.friend)) : rows,
             group,
+            stallMs,
           );
           if (retries) state.event("reconnected", "Monitoring resumed");
           retries = 0;

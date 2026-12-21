@@ -229,7 +229,10 @@ const executor =
   };
 
 const daemonCommand = (first: "watch" | "daemon"): Command => ({
-  flags: first === "watch" ? { booleans: ["all"] } : { values: ["every", "after", "interval"] },
+  flags:
+    first === "watch"
+      ? { booleans: ["all"] }
+      : { values: ["every", "after", "interval", "stall-after"] },
   help: first,
   run: (parsed, io, exec, reset) => {
     if (first === "watch" && parsed.booleans.has("all") && parsed.positionals.length)
@@ -244,10 +247,11 @@ const daemonCommand = (first: "watch" | "daemon"): Command => ({
     return coordinator(
       {
         args,
-        startChannels: (home, next) => startSlack(home, execute, next),
+        startChannels: (home, next, blockers) => startSlack(home, execute, next, blockers),
         entry: io.entry,
         url: parsed.values.get("paseo-url"),
         interval: parsed.values.get("interval"),
+        stallAfter: parsed.values.get("stall-after"),
         after: parsed.values.get("after"),
         every: parsed.values.get("every"),
         reset,
@@ -287,7 +291,9 @@ const commandTable: Record<string, Command> = {
                 "DM default: " +
                   (data.dm ?? "use name: prompt") +
                   " • notifications: " +
-                  (data.notify ?? "off"),
+                  (data.notify ?? "off") +
+                  " • private approvals: " +
+                  (data.approvals ? "on" : "off"),
                 ...(data.bindings ?? []).map(
                   (b) =>
                     b.channel +

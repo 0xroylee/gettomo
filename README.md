@@ -90,12 +90,15 @@ friends daemon start
 friends watch @engineering
 friends daemon status
 friends daemon events
+friends daemon blockers
 friends daemon digest
 ```
 
 The daemon watches linked Friends across directories on the selected Paseo host. `friends watch @engineering` limits notifications to that group's members. Use `friends watch --all` to clear the filter. This setting persists and only affects monitoring. Jobs keep their own targets.
 
-Check `events` for status changes and actions such as collecting a reply or answering a permission in Paseo. `digest` reports the current counts and up to seven daily snapshots taken at the first successful scan of each UTC day. No external notifications are sent.
+Check `events` for status changes and actions such as collecting a reply or answering a permission in Paseo. `digest` reports the current counts and up to seven daily snapshots taken at the first successful scan of each UTC day. Use `friends daemon blockers` to see permissions, failed or uncertain idle work, errors, unavailable sessions and stalls from the last successful scan. Check `friends daemon status` for scan freshness.
+
+A running session with an unchanged Paseo update timestamp for 15 minutes gets one stall alert. A newer timestamp resets the timer. A long tool call can be quiet, so Friends leaves the session running. To change the threshold, start the daemon with `friends daemon start --stall-after 30m`. [Slack](docs/slack.md) can deliver alerts and optional owner-only tool decisions.
 
 ### Queue work explicitly
 
@@ -108,7 +111,7 @@ friends daemon jobs
 friends daemon cancel 2
 ```
 
-Use the job ID printed by the command when cancelling. A follow-up waits for the original session to be ready. A routine opens a new session in the directory where you scheduled it. The first run defaults to one interval from now. Set `--after 0s` to start immediately. Durations are whole seconds, minutes, hours or days. The minimum repeat interval is one minute. After downtime, the daemon runs a missed routine at most once, then returns to its original cadence. It never approves permissions. Use `friends tasks` and inspect the original session before rescheduling an uncertain send.
+Use the job ID printed by the command when cancelling. A follow-up waits for the original session to be ready. A routine opens a new session in the directory where you scheduled it. The first run defaults to one interval from now. Set `--after 0s` to start immediately. Durations are whole seconds, minutes, hours or days. The minimum repeat interval is one minute. After downtime, the daemon runs a missed routine at most once, then returns to its original cadence. Jobs never approve permissions automatically. Use `friends tasks` and inspect the original session before rescheduling an uncertain send.
 
 `friends daemon stop` stops only the local coordinator. It leaves Paseo, its agents and pending jobs intact. Run `friends daemon start` again after a reboot or to pick up a new build. To supervise the process yourself, use `friends daemon run` in the foreground. Both modes accept `--interval 15` to set the fallback scan interval in seconds. Only one coordinator can own a Friends home at a time.
 

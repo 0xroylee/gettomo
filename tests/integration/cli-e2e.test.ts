@@ -97,6 +97,11 @@ const sandbox = (scenario: Record<string, unknown> = {}) => {
     const db = new Database(`${scenarioPath}.state.db`, { readonly: true });
     try {
       return {
+        answers: db.query("SELECT request,decision FROM answers").all(),
+        inspected: db
+          .query<{ request: string }, []>("SELECT request FROM inspections")
+          .all()
+          .map((r) => r.request),
         agents: db.query("SELECT id, model FROM agents ORDER BY created_at").all() as Array<{
           id: string;
           model: string;
@@ -135,6 +140,7 @@ const slackSandbox = () => {
   s.setup();
   const posts: Array<Record<string, string>> = [];
   const acks: string[] = [];
+  const edits: Record<string, string>[] = [];
   let beforeInfo: (() => Promise<void>) | undefined;
   const channels = [
     { id: "C11", name: "engineering", is_member: true },
@@ -165,12 +171,19 @@ const slackSandbox = () => {
         case "conversations.info":
           await beforeInfo?.();
           return Response.json({ ok: true, channel: { is_member: true } });
+        case "chat.update":
         case "chat.postMessage": {
           const data = await req.text();
-          posts.push(
-            data.startsWith("{") ? JSON.parse(data) : Object.fromEntries(new URLSearchParams(data)),
-          );
-          return Response.json({ ok: true, ts: "900.000" });
+          const item = data.startsWith("{")
+            ? JSON.parse(data)
+            : Object.fromEntries(new URLSearchParams(data));
+          (method === "chat.update" ? edits : posts).push(item);
+          return Response.json({
+            ok: true,
+            channel: item.channel === "U1" ? "D11" : item.channel,
+            ts: "900." + posts.length,
+            message: { app_id: "A1", user: "UBOT" },
+          });
         }
         default:
           return Response.json({ ok: false, error: "unexpected_method" });
@@ -240,10 +253,38 @@ const slackSandbox = () => {
       }),
     );
   }
+  function click(
+    card: Record<string, string>,
+    choice: "allow" | "deny",
+    extra: Record<string, unknown> = {},
+  ) {
+    const blocks = JSON.parse(card["blocks"]!);
+    const button = blocks.find((b: any) => b.type === "actions").elements[
+      choice === "allow" ? 0 : 1
+    ];
+    const ts = "900." + (posts.indexOf(card) + 1);
+    send!(
+      JSON.stringify({
+        envelope_id: String(++count),
+        type: "interactive",
+        payload: {
+          type: "block_actions",
+          api_app_id: "A1",
+          team: { id: "T1" },
+          user: { id: "U1" },
+          channel: { id: "D11" },
+          container: { type: "message", channel_id: "D11", message_ts: ts },
+          message: { ts, user: "UBOT" },
+          actions: [{ type: "button", action_id: button.action_id, value: button.value }],
+          ...extra,
+        },
+      }),
+    );
+  }
   let daemon: ReturnType<typeof spawn> | undefined;
-  const start = async () => {
+  const start = async (...options: string[]) => {
     send = undefined;
-    daemon = spawn("daemon", "run", "--interval", "1");
+    daemon = spawn("daemon", "run", "--interval", "1", ...options);
     await until(() => !!send);
   };
   const stop = async () => {
@@ -275,7 +316,11 @@ const slackSandbox = () => {
     stop,
     close,
     pauseInfo,
+    cards: () => posts.filter((p) => p["blocks"]),
+    answers: () => s.state().answers,
     acked: () => acks.length === count,
+    edits,
+    click,
     disconnected: () => !send,
   };
 };
@@ -539,6 +584,182 @@ describe("friends e2e (scripted runtime)", () => {
       expect(s.state().messages).toHaveLength(3);
     },
   );
+  slackTest(
+    "only the owner can decide a pending tool once from the exact private Slack card",
+    async ({ s, start, stop, command, cards, answers, until, click, acked, edits }) => {
+      const { task } = s.json(["ask", "max", "build", "--no-wait"]);
+      const pending = {
+        id: "request-1",
+        name: "Bash",
+        kind: "tool",
+        input: { command: "private-secret" },
+      };
+      s.setScenario({ sessions: [{ id: task.agentId, permission: true, request: pending }] });
+      expect((await command("slack", "status")).approvals).toBe(false);
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+      const card = cards()[0]!;
+      expect(card["channel"]).toBe("U1");
+      expect(JSON.stringify(card)).not.toContain("private-secret");
+      expect(card["blocks"]).toContain("Approve once");
+      click(card, "allow", { user: { id: "U2" } });
+      click(card, "allow", { team: { id: "T2" } });
+      click(card, "allow", { channel: { id: "C11" } });
+      click(card, "allow", {
+        container: { type: "message", channel_id: "D11", message_ts: "999.0" },
+      });
+      await until(acked);
+      expect(answers()).toEqual([]);
+      await stop();
+      await start();
+      click(card, "deny");
+      click(card, "allow");
+      await until(() => acked() && edits.length > 0);
+      expect(answers()).toEqual([{ request: "request-1", decision: "deny" }]);
+      expect(cards()).toHaveLength(1);
+      expect(edits[0]?.["text"]).toContain("Denial sent");
+      expect(s.state().messages).toHaveLength(1);
+    },
+  );
+  slackTest(
+    "changed requests, non-tool prompts and revoked approvals cannot be approved",
+    async ({ s, start, command, cards, answers, until, click, acked, edits }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      const permission = (id: string, kind: string, content: string, name = "Read") =>
+        s.setScenario({
+          sessions: [
+            {
+              id: task.agentId,
+              permission: true,
+              request: { id, kind, name, input: { command: content } },
+            },
+          ],
+        });
+      permission("one", "tool", "first");
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+      permission("one", "tool", "changed");
+      click(cards()[0]!, "allow");
+      await until(() => acked() && edits.length > 0);
+      expect(edits[0]?.["text"]).toContain("expired or changed");
+      permission("two", "question", "secret");
+      await until(() => s.state().inspected.includes("two"));
+      s.setScenario({
+        sessions: [
+          {
+            id: task.agentId,
+            permission: true,
+            request: {
+              id: "custom",
+              kind: "tool",
+              name: "Read",
+              actions: [
+                { id: "allow_once", behavior: "allow", label: "Always allow" },
+                { id: "deny", behavior: "deny" },
+              ],
+            },
+          },
+        ],
+      });
+      await until(() => s.state().inspected.includes("custom"));
+      permission("three", "tool", "another", "Write");
+      await until(() => cards().some((c) => c["text"]?.includes("requests Write.")));
+      expect(cards()).toHaveLength(2);
+      await command("slack", "approvals", "off");
+      click(cards().at(-1)!, "allow");
+      await until(acked);
+      expect(answers()).toEqual([]);
+    },
+  );
+  slackTest(
+    "stalled Slack work posts once in the originating thread across restarts",
+    async ({ s, start, stop, emit, posts, until }) => {
+      const faults = { await: "timeout" };
+      s.setScenario({ faults });
+      await start("--stall-after", "2s");
+      emit({ channel: "D11", text: "work" });
+      await until(() => posts.length > 0);
+      const id = s.state().agents[0]!.id;
+      s.setScenario({ faults, sessions: [{ id, status: "running" }] });
+      const notices = () => posts.filter((p) => p["text"]?.includes("no reported progress"));
+      await until(() => notices().length > 0);
+      expect(notices()[0]).toMatchObject({ channel: "D11", thread_ts: "100.001" });
+      await stop();
+      await start("--stall-after", "2s");
+      await until(() => s.json(["daemon", "status"]).lastScan !== null);
+      s.setScenario({ sessions: [{ id, status: "idle" }] });
+      await until(() => posts.some((p) => p["text"]?.includes("#1 completed")));
+      expect(notices()).toHaveLength(1);
+    },
+  );
+  slackTest(
+    "expired buttons cannot authorize a tool and queued approvals wait for the first scan",
+    async ({ s, start, stop, cards, click, acked, edits, until, command, answers }) => {
+      const { task } = s.json(["ask", "max", "test", "--no-wait"]);
+      const pending = (id: string, holdHost = false) =>
+        s.setScenario({
+          holdHost,
+          sessions: [
+            { id: task.agentId, permission: true, request: { kind: "tool", name: "Read", id } },
+          ],
+        });
+      pending("expired");
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+      const db = new Database(join(s.home, "slack.db"));
+      try {
+        db.run("UPDATE cards SET expires=0");
+        click(cards()[0]!, "allow");
+        await until(() => acked() && edits.some((e) => e["text"]?.includes("Expired")));
+        expect(answers()).toEqual([]);
+        pending("valid");
+        await until(() => cards().length === 2);
+        await stop();
+        // A click was durably accepted just before a crash. Delay the next directory scan.
+        db.run("UPDATE cards SET state='allow' WHERE request='valid'");
+        writeFileSync(s.scenarioPath + ".hold-host", "");
+        pending("valid", true);
+        await start();
+        await until(() => existsSync(s.scenarioPath + ".host-ready"));
+        click(cards()[1]!, "deny");
+        await until(acked);
+        expect(answers()).toEqual([]);
+        unlinkSync(s.scenarioPath + ".hold-host");
+        await until(() => edits.some((e) => e["text"]?.includes("Approval sent")));
+        expect(answers()).toEqual([{ request: "valid", decision: "allow" }]);
+      } finally {
+        db.close();
+      }
+    },
+  );
+  slackTest(
+    "Slack failure alerts have one owner even when the directory also reports a blocker",
+    async ({ s, start, posts, command, until, emit }) => {
+      s.setScenario({ faults: { await: "error" } });
+      await command("slack", "notify", "C22");
+      await start();
+      emit({ channel: "D11", text: "work" });
+      const notices = () => posts.filter((p) => p["channel"] === "C22");
+      await until(() => notices().length > 0);
+      await until(() =>
+        s.json(["daemon", "blockers"]).some((b: any) => b.task === 1 && b.kind === "blocked"),
+      );
+      const event = s
+        .json(["daemon", "events"])
+        .find((e: any) => e.task === 1 && e.kind === "blocked");
+      const db = new Database(join(s.home, "slack.db"), { readonly: true });
+      try {
+        await until(() => !!db.query("SELECT 1 FROM pairing WHERE cursor>=?").get(event.id));
+        expect(notices()).toHaveLength(1);
+        expect(notices()[0]?.["text"]).toContain("needs attention in Friends");
+      } finally {
+        db.close();
+      }
+    },
+  );
   test("Slack is opt-in and missing credentials cannot activate it or leak partial tokens", () => {
     const s = sandbox();
     s.json(["init"]);
@@ -671,7 +892,9 @@ describe("friends e2e (scripted runtime)", () => {
       await stop();
       // Reopen an original v1 database with existing pairing and thread rows.
       const previous = new Database(join(s.home, "slack.db"));
-      previous.exec("DROP TABLE retired; PRAGMA user_version=1");
+      previous.exec(
+        "DROP TABLE notices; DROP TABLE cards; ALTER TABLE pairing DROP COLUMN approvals; DROP TABLE retired; PRAGMA user_version=1",
+      );
       previous.close();
       expect(s.run(["slack", "status"]).stdout).toContain("bot UBOT");
       await command("slack", "disconnect");
@@ -2095,6 +2318,37 @@ const eventually = async (condition: () => boolean, timeout = 9000) => {
 };
 
 describe("local coordinator", () => {
+  test("stalled work alerts once per quiet period across restarts and clears on progress", async () => {
+    const s = sandbox();
+    s.setup();
+    const { task } = s.json(["ask", "max", "look", "--no-wait"]);
+    const running = { id: task.agentId, status: "running" };
+    s.setScenario({ sessions: [running] });
+    const blockers = () => s.json(["daemon", "blockers"]);
+    const start = () => s.json(["daemon", "start", "--interval", "1", "--stall-after", "2s"]);
+    const events = () => s.json(["daemon", "events"]).filter((e: any) => e.kind === "stalled");
+    try {
+      expect(s.run(["daemon", "start", "--stall-after", "0s"]).status).toBe(2);
+      start();
+      await eventually(() =>
+        blockers().some((b: any) => b.kind === "stalled" && b.task === task.id),
+      );
+      expect(s.json(["daemon", "status"]).stalled).toBe(1);
+      s.json(["daemon", "stop"]);
+      start();
+      await eventually(() => s.json(["daemon", "status"]).lastScan !== null);
+      expect(events()).toHaveLength(1);
+      s.setScenario({ sessions: [{ ...running, updatedAt: new Date().toISOString() }] });
+      await eventually(() => blockers().length === 0);
+      await eventually(() => events().length === 2);
+      s.setScenario({ sessions: [{ ...running, status: "unavailable" }] });
+      await eventually(() => blockers()[0]?.kind === "unavailable");
+      expect(s.json(["daemon", "status"]).stalled).toBe(0);
+      expect(s.state().messages).toHaveLength(1);
+    } finally {
+      s.run(["daemon", "stop"]);
+    }
+  }, 20000);
   test("one detached monitor per home, durable watches, transitions and no auto-send", async () => {
     const s = sandbox();
     s.setup();

@@ -6,8 +6,10 @@ import {
   type ProviderInfo,
   type LiveSession,
   type TurnOutcome,
+  type TurnRef,
 } from "@uragentfriends/core";
 import { Effect } from "effect";
+import { type ToolRequest, toolPermission } from "./tool-permission.ts";
 
 type RuntimeShape = (typeof AgentRuntime)["Service"];
 
@@ -31,6 +33,8 @@ export interface Scenario {
     readonly title?: string;
     readonly status?: LiveSession["status"];
     readonly permission?: boolean;
+    readonly request?: ToolRequest;
+    readonly updatedAt?: string;
     readonly attention?: boolean;
     readonly archived?: boolean;
     readonly background?: boolean;
@@ -76,6 +80,8 @@ CREATE TABLE IF NOT EXISTS agents (
   id TEXT PRIMARY KEY, idempotency_key TEXT, model TEXT NOT NULL, cwd TEXT, title TEXT,
   last_message TEXT, created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS inspections(request TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS answers(agent TEXT,request TEXT,decision TEXT,PRIMARY KEY(agent,request));
 CREATE TABLE IF NOT EXISTS messages (
   seq INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT NOT NULL, message_id TEXT UNIQUE,
   prompt TEXT NOT NULL, created_at TEXT NOT NULL
@@ -115,6 +121,23 @@ const seed = (handle: Database, current: Scenario) => {
       .run(session.id, session.model ?? "codex/gpt-6.2-sol", session.lastMessage ?? "", now());
   }
 };
+
+function pending(handle: Database, current: Scenario, turn: TurnRef) {
+  const entry = current.sessions?.find((s) => s.id === turn.agentId);
+  if (
+    (current.host ?? "scripted-host") !== turn.host ||
+    !entry?.permission ||
+    !entry.request ||
+    entry.archived ||
+    lastId(handle, turn.agentId) !== turn.messageId ||
+    handle
+      .query("SELECT 1 FROM answers WHERE agent=? AND request=?")
+      .get(turn.agentId, entry.request.id)
+  )
+    return null;
+  handle.run("INSERT OR IGNORE INTO inspections VALUES(?)", [entry.request.id]);
+  return toolPermission(turn, entry.request);
+}
 
 const before = async (fault: DeliveryFault | undefined, current: Scenario) => {
   if (fault === "unavailable") throw fail("unavailable", "scripted runtime is unreachable");
@@ -196,10 +219,19 @@ export const makeScriptedRuntime = (
               title: entry?.title ?? row.title ?? "",
               status: entry?.permission ? "permission" : (entry?.status ?? "idle"),
               attention: entry?.attention ?? false,
-              updatedAt: row.created_at,
+              updatedAt: entry?.updatedAt ?? row.created_at,
             },
           ];
         });
+      }),
+    pendingTool: (turn) => run((handle, current) => pending(handle, current, turn)),
+    decideTool: (turn, decision) =>
+      run((handle, current) => {
+        const tool = pending(handle, current, turn);
+        if (!tool || tool.fingerprint !== decision.fingerprint || !decision.authorized())
+          return false;
+        handle.run("INSERT INTO answers VALUES(?,?,?)", [turn.agentId, tool.id, decision.behavior]);
+        return true;
       }),
     providers: () => run((_handle, current) => current.providers ?? defaultScenarioProviders),
     start: (request) =>

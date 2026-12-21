@@ -53,8 +53,15 @@ async function configure(options: Options, execute: Execute) {
   const [action, channel, target] = args;
   if (
     !action ||
-    !["connect", "disconnect", "status", "bind", "unbind", "notify"].includes(action) ||
-    args.length !== (action === "bind" ? 3 : action === "notify" || action === "unbind" ? 2 : 1) ||
+    !["connect", "disconnect", "status", "bind", "unbind", "notify", "approvals"].includes(
+      action,
+    ) ||
+    args.length !==
+      (action === "bind"
+        ? 3
+        : action === "notify" || action === "unbind" || action === "approvals"
+          ? 2
+          : 1) ||
     (action !== "connect" && (owner !== undefined || dm !== undefined)) ||
     (action !== "bind" && share)
   )
@@ -92,6 +99,19 @@ async function configure(options: Options, execute: Execute) {
       return status();
     }
     if (!p || !channel) return invalid("Connect Slack first.");
+    if (action === "approvals") {
+      if (channel !== "on" && channel !== "off")
+        return invalid("Use friends slack approvals on|off.");
+      db.transaction(() => {
+        db.run("UPDATE pairing SET approvals=? WHERE id=?", [Number(channel === "on"), p.id]);
+        if (channel === "off")
+          db.run(
+            "UPDATE cards SET state='revoked' WHERE pairing=? AND state IN ('issuing','pending','allow','deny','acting')",
+            [p.id],
+          );
+      }).immediate();
+      return status();
+    }
     if (target) await checkTarget(execute, target);
     if (action === "notify" && channel === "off") {
       db.run("UPDATE pairing SET notify=NULL WHERE id=?", [p.id]);

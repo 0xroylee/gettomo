@@ -43,9 +43,21 @@ Use a quoted channel name or its ID. Connect checks the bot identity and app tok
 | Bound channel | Mention the Slack app first, then type the request | Starts work with the bound Friend or group |
 | Reply in the same thread | `Now check the regression tests` | Waits for the prior turn and continues its session |
 
-For a group plan with synthesis, the thread shows task status and the lead's final answer. Individual worker results remain available with `friends task <id>`. The lead can quote those results in its answer. A permission pause requires action in Paseo. The Slack worker continues the plan when you approve.
+For a group plan with synthesis, the thread shows task status and the lead's final answer. Individual worker results remain available with `friends task <id>`. The lead can quote those results in its answer. The Slack worker continues after a permission pause clears.
 
-Each top-level request starts fresh. Replies follow the original Friend or group lead across restarts. The worker processes distinct replies in arrival order. Changing a binding invalidates old threads. Start a new thread after a change. A blocked turn needs local inspection. Answer permission requests in Paseo. Use `friends task <id>` for details and `friends resume <id>` for uncertain deliveries.
+Each top-level request starts fresh. Replies follow the original Friend or group lead across restarts. The worker processes distinct replies in arrival order. Changing a binding invalidates old threads. Start a new thread after a change. A blocked turn needs local inspection. Use `friends task <id>` for details and `friends resume <id>` for uncertain deliveries.
+
+## Stalls and permissions
+
+A watched task with no reported progress for the [stall interval](../README.md#keep-watch-after-closing-the-terminal) gets a notice in its original Slack thread. Use `friends slack notify '#ops'` for status alerts about other watched work, including tasks started locally.
+
+Answer permissions in Paseo by default. To receive buttons for eligible tool requests, check **Interactivity & Shortcuts → Interactivity** in your [Slack app settings](https://docs.slack.dev/interactivity/handling-user-interaction/), then run `friends slack approvals on`. Use `friends slack status` to verify. This applies to all watched Friends turns, including those started outside Slack. A linked session alone does not authorize a decision.
+
+Only the paired owner's DM receives **Approve once** and **Deny**. The card names the Friend, task and tool. It omits arguments. Review the exact operation in Paseo before approving. A tool can run commands with your local privileges. Questions, plans, custom provider choices and multiple simultaneous requests stay in Paseo.
+
+The first valid click wins. Buttons expire after ten minutes. Run `friends slack approvals off` to revoke outstanding buttons. This cannot undo a decision already sent. Check Paseo for the result, especially if Slack still shows old buttons after a restart. Delivery is never retried after an uncertain send.
+
+## Visibility and access
 
 The manifest requests channel and private-group read access for resolving names and checking membership. Message history scopes deliver unmentioned thread replies and DMs. Slack can send other channel messages to the app. The worker filters them before storage. It ignores other authors, bot messages, edits, external shared channels and unrelated threads. Only invite the app to channels where this access is appropriate.
 

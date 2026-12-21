@@ -1,6 +1,8 @@
 import { SlackAdapter } from "@chat-adapter/slack";
 import { ConsoleLogger } from "chat";
 
+const label = (text: string) => ({ type: "plain_text" as const, text });
+
 export interface Tokens {
   botToken: string;
   appToken: string;
@@ -9,7 +11,16 @@ export interface Transport {
   identity(): Promise<{ team: string; bot: string }>;
   verifyApp(token: string): Promise<void>;
   channel(name: string): Promise<string | null>;
-  listen(receive: (body: Record<string, unknown>) => void): Promise<void>;
+  listen(
+    receive: (body: Record<string, unknown>) => void,
+    action: (body: Record<string, unknown>) => void,
+  ): Promise<void>;
+  card(
+    owner: string,
+    token: string,
+    text: string,
+  ): Promise<{ channel: string; stamp: string; app: string }>;
+  resolveCard(channel: string, stamp: string, text: string): Promise<void>;
   post(channel: string, text: string, authorized: () => boolean, thread?: string): Promise<void>;
   disconnect(): Promise<void>;
 }
@@ -18,6 +29,7 @@ export interface Transport {
 // pass. The generic Chat message path acknowledges before durable ingestion.
 export class SlackSocket extends SlackAdapter implements Transport {
   private receive?: (body: Record<string, unknown>) => void;
+  private action?: (body: Record<string, unknown>) => void;
   constructor(tokens: Tokens) {
     super({
       appToken: tokens.appToken,
@@ -67,8 +79,12 @@ export class SlackSocket extends SlackAdapter implements Transport {
     } while (cursor);
     return null;
   }
-  async listen(receive: (body: Record<string, unknown>) => void) {
+  async listen(
+    receive: (body: Record<string, unknown>) => void,
+    action: (body: Record<string, unknown>) => void,
+  ) {
     this.receive = receive;
+    this.action = action;
     await this.startSocketMode();
   }
   protected override async routeSocketEvent(
@@ -77,7 +93,55 @@ export class SlackSocket extends SlackAdapter implements Transport {
     ack: () => Promise<void>,
   ) {
     if (type === "events_api") this.receive?.(body);
+    if (type === "interactive") this.action?.(body);
     await ack();
+  }
+  async card(owner: string, token: string, text: string) {
+    const { postMessage: send } = this.webClient.chat;
+    const result = await send({
+      channel: owner,
+      text,
+      mrkdwn: false,
+      unfurl_links: false,
+      unfurl_media: false,
+      blocks: [
+        { type: "section", text: label(text) },
+        {
+          type: "actions",
+          elements: [
+            {
+              type: "button",
+              action_id: "friends_allow",
+              value: token,
+              text: label("Approve once"),
+              style: "primary",
+              confirm: {
+                title: label("Allow this tool once?"),
+                text: label(
+                  "Check the exact request in Paseo first. This can run a tool on your computer.",
+                ),
+                confirm: label("Approve once"),
+                deny: label("Cancel"),
+              },
+            },
+            {
+              type: "button",
+              action_id: "friends_deny",
+              value: token,
+              text: label("Deny"),
+              style: "danger",
+            },
+          ],
+        },
+      ],
+    });
+    const app = result.message?.app_id ?? result.message?.bot_profile?.app_id;
+    if (!result.channel?.startsWith("D") || !result.ts || !app)
+      throw new Error("Unverified Slack card");
+    return { channel: result.channel, stamp: result.ts, app };
+  }
+  async resolveCard(channel: string, stamp: string, text: string) {
+    await this.webClient.chat.update({ channel, ts: stamp, text, blocks: [] });
   }
   async post(channel: string, text: string, authorized: () => boolean, thread?: string) {
     if (!channel.startsWith("D")) {
