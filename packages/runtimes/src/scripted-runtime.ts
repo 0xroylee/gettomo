@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import {
   type AgentRuntime,
   FriendsError,
@@ -184,6 +184,9 @@ export const makeScriptedRuntime = (
     start: (request) =>
       run(async (handle, current) => {
         if (current.holdStart) {
+          // Signal after the claim has committed. A separate reader polling the
+          // ledger here can race SQLite WAL recovery on a new connection.
+          writeFileSync(scenarioPath + ".start-ready", "", { flag: "wx", mode: 0o600 });
           const deadline = Date.now() + 10_000;
           while (existsSync(scenarioPath + ".hold-start")) {
             if (Date.now() >= deadline) throw fail("rejected", "scripted start gate timed out");
