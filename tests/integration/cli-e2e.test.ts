@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -699,7 +699,9 @@ describe("friends e2e (scripted runtime)", () => {
     s.setup();
     expect(s.run(["ask", "@engineering", "first group prompt", "--no-wait"]).status).toBe(0);
     // Turn #1 settles slowly: its worker start is still in flight when turn #3 settles.
-    s.setScenario({ replies, delayMs: 3000 });
+    const gate = s.scenarioPath + ".hold-start";
+    writeFileSync(gate, "");
+    s.setScenario({ replies, holdStart: true });
     const slow = s.runAsync(["resume", "1", "--json"]);
     const dispatching = () => {
       const db = new Database(join(s.home, "friends.db"), { readonly: true });
@@ -709,19 +711,21 @@ describe("friends e2e (scripted runtime)", () => {
         db.close();
       }
     };
-    for (let i = 0; i < 200 && !dispatching(); i++) await Bun.sleep(25);
-    expect(dispatching()).toBe(true);
-    await Bun.sleep(300);
-    s.setScenario({ replies });
-    const second = s.json(["resume", "1", "second group prompt"]);
-    expect(second.assignments.map((a: any) => [a.member, a.outcome, a.reason])).toEqual([
-      [
-        "max",
-        "rejected",
-        "this assignment is already being sent to max as task #2 by an earlier turn",
-      ],
-    ]);
-    const first = await slow;
+    let first: Run;
+    try {
+      await eventually(dispatching, 5000);
+      const second = s.json(["resume", "1", "second group prompt"]);
+      expect(second.assignments.map((a: any) => [a.member, a.outcome, a.reason])).toEqual([
+        [
+          "max",
+          "rejected",
+          "this assignment is already being sent to max as task #2 by an earlier turn",
+        ],
+      ]);
+    } finally {
+      unlinkSync(gate);
+      first = await slow;
+    }
     expect(first.status).toBe(0);
     expect(JSON.parse(first.stdout).assignments[0]).toMatchObject({ outcome: "assigned" });
     const workerPrompts = s
@@ -741,7 +745,7 @@ describe("friends e2e (scripted runtime)", () => {
     const third = s.json(["resume", "1", "third group prompt"]);
     expect(third.assignments[0]).toMatchObject({ member: "max", outcome: "assigned" });
     expect(s.state().messages.filter((m) => m.prompt.includes("Check the"))).toHaveLength(2);
-  });
+  }, 25000);
 
   test("review: an unreadable coordinator decision blocks a worker retry and is kept", () => {
     const replies = [{ match: "## Group @engineering", text: COORDINATOR_REPLY }];
