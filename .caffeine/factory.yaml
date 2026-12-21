@@ -1,0 +1,11 @@
+schemaVersion: "0.2.0"
+name: uragentfriends
+repositories: [{owner: 0xroylee, name: uragentfriends}]
+workerDefaults: {model: auto}
+x-caffeine:
+  runtime: paseo
+  requiredChecks: [check]
+  workflowPolicy:
+    checkpoints: {strategy: explicit}
+    review: {maxReviewers: 1}
+    delivery: {target: pr}

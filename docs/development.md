@@ -1,0 +1,43 @@
+# Development
+
+## Setup
+
+Install [Bun](https://bun.sh) 1.4.4 or newer (`packageManager` in `package.json` pins the version CI uses).
+
+```sh
+bun install --frozen-lockfile
+bun run check
+```
+
+`--frozen-lockfile` fails if `bun.lock` does not match the manifests. When you change dependencies, run `bun install` and commit `bun.lock`. `bunfig.toml` pins exact versions on `bun add`.
+
+## Commands
+
+Run these from the repository root.
+
+| Command                                          | What it does                                                                                      |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
+| `bun run dev [args]`                             | Run the `friends` CLI from source, such as `bun run dev --help`. Exits when the command finishes. |
+| `bun run --filter @uragentfriends/cli dev:watch` | Run the CLI from source and restart on changes.                                                   |
+| `bun run build`                                  | Bundle every workspace to its `dist/`. The CLI becomes `apps/cli/dist/friends.js`.                |
+| `bun run typecheck`                              | Type check root scripts and tests, then every workspace with its own `tsconfig.json`.             |
+| `bun run lint`                                   | Oxlint, warnings fail.                                                                            |
+| `bun run format`                                 | Biome formats files in place.                                                                     |
+| `bun run format:check`                           | Biome reports unformatted files and fails.                                                        |
+| `bun run test`                                   | Unit tests in every workspace.                                                                    |
+| `bun run test:architecture`                      | Boundary checker on this repo, then its negative tests.                                           |
+| `bun run test:integration`                       | Builds the CLI and smoke-tests the executable and `bun run dev --help`.                           |
+| `bun run test:isolation`                         | Builds and tests core in a copy that contains only core.                                          |
+| `bun run check`                                  | All of the above in CI order.                                                                     |
+
+## Add a workspace
+
+1. Create `packages/<name>` (or `apps/<name>`) with `package.json`, `src/index.ts`, `test/` and a `tsconfig.json` that extends `../../tsconfig.base.json`.
+2. Name it `@uragentfriends/<name>`, set `"private": true` and `"exports": {".": "./src/index.ts"}`.
+3. Add `build`, `typecheck` and `test` scripts like the existing workspaces.
+4. Declare each dependency, using `"workspace:*"` for internal packages. A package in `packages/` other than core is an adapter: it may depend on core only.
+5. Run `bun install` and `bun run check`.
+
+## Editor
+
+Use an editor with TypeScript 7 support and the Biome extension. Biome formats; Oxlint lints.

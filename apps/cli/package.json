@@ -1,0 +1,26 @@
+{
+  "name": "@uragentfriends/cli",
+  "version": "0.0.0",
+  "private": true,
+  "description": "The friends command-line interface for uragentfriends. Runs on Bun.",
+  "type": "module",
+  "bin": {
+    "friends": "./dist/friends.js"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "dev": "bun ./src/main.ts",
+    "dev:watch": "bun --watch ./src/main.ts",
+    "build": "bun build ./src/main.ts --outfile dist/friends.js --target=bun",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "bun test ./test"
+  },
+  "dependencies": {
+    "@uragentfriends/channels": "workspace:*",
+    "@uragentfriends/core": "workspace:*",
+    "@uragentfriends/runtimes": "workspace:*",
+    "@uragentfriends/storage": "workspace:*"
+  }
+}

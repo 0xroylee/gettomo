@@ -1,0 +1,27 @@
+name: Core isolation
+
+# Reusable: builds @uragentfriends/core in a copy of the repository that
+# contains only core and its declared dependencies. See docs/testing.md.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core-only:
+    name: core-only
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Install the pinned toolchain
+        run: bun install --frozen-lockfile
+      - name: Build and test core alone
+        run: bun run test:isolation

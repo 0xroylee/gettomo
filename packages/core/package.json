@@ -1,0 +1,18 @@
+{
+  "name": "@uragentfriends/core",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Runtime-neutral domain model and ports for uragentfriends. Depends on Effect only.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "bun build ./src/index.ts --outdir dist --target=browser --packages=external",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.test.json",
+    "test": "bun test ./test"
+  },
+  "dependencies": {
+    "effect": "4.2.1"
+  }
+}

@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Install with the frozen lockfile
+        run: bun install --frozen-lockfile
+      - name: Format, lint, typecheck, tests, architecture, build, CLI smoke and core isolation
+        run: bun run check
+
+  core-isolation:
+    name: core-isolation
+    uses: ./.github/workflows/core-isolation.yml
+
+  # The single required status check. It fails unless every job above succeeded,
+  # so a skipped or cancelled job can never count as a pass.
+  check:
+    name: check
+    needs: [verify, core-isolation]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every job
+        env:
+          VERIFY: ${{ needs.verify.result }}
+          ISOLATION: ${{ needs.core-isolation.result }}
+        run: |
+          echo "verify=$VERIFY core-isolation=$ISOLATION"
+          test "$VERIFY" = success
+          test "$ISOLATION" = success
