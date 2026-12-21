@@ -1,0 +1,49 @@
+import { Effect, Schema } from "effect";
+
+/**
+ * Every failure the friends domain reports. The code decides the CLI exit status,
+ * so callers can tell "fix your input" from "nothing was sent" from "maybe sent".
+ */
+export const ErrorCode = Schema.Literals([
+  "usage",
+  "invalid",
+  "not-found",
+  "blocked",
+  "conflict",
+  "uncertain",
+  "unavailable",
+  "rejected",
+  "storage",
+  "failed",
+]);
+export type ErrorCode = typeof ErrorCode.Type;
+
+export class FriendsError extends Schema.TaggedError<FriendsError>()("FriendsError", {
+  code: ErrorCode,
+  message: Schema.String,
+}) {}
+
+export const failWith = (code: ErrorCode, message: string): Effect.Effect<never, FriendsError> =>
+  Effect.fail(new FriendsError({ code, message }));
+
+/** Exit statuses documented in `friends --help`. */
+export const exitCodeFor = (code: ErrorCode): number => {
+  switch (code) {
+    case "usage":
+    case "invalid":
+      return 2;
+    case "not-found":
+      return 3;
+    case "blocked":
+      return 4;
+    case "conflict":
+    case "uncertain":
+      return 5;
+    case "unavailable":
+      return 6;
+    case "rejected":
+    case "storage":
+    case "failed":
+      return 1;
+  }
+};

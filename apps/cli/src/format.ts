@@ -1,0 +1,202 @@
+import type {
+  AssignmentReport,
+  Decision,
+  DeliveryReceipt,
+  FriendEntry,
+  GroupEntry,
+  ProviderInfo,
+  SessionLink,
+  Task,
+  TaskEntry,
+  TurnReport,
+} from "@uragentfriends/core";
+
+export const table = (
+  headers: ReadonlyArray<string>,
+  rows: ReadonlyArray<ReadonlyArray<string>>,
+): string => {
+  const widths = headers.map((h, i) => Math.max(h.length, ...rows.map((r) => (r[i] ?? "").length)));
+  const line = (cells: ReadonlyArray<string>) =>
+    cells
+      .map((c, i) => (i === cells.length - 1 ? c : c.padEnd(widths[i] ?? 0)))
+      .join("  ")
+      .trimEnd();
+  return [line(headers), ...rows.map(line)].join("\n") + "\n";
+};
+
+const oneLine = (text: string, max = 60): string => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+};
+
+const indent = (text: string, prefix = "    "): string =>
+  text
+    .split("\n")
+    .map((line) => (line === "" ? "" : prefix + line))
+    .join("\n");
+
+export const formatModels = (providers: ReadonlyArray<ProviderInfo>, all: boolean): string => {
+  const rows: Array<Array<string>> = [];
+  for (const provider of providers) {
+    const ready = provider.enabled && provider.status === "ready";
+    if (!ready && !all) continue;
+    if (provider.models.length === 0) {
+      rows.push([`${provider.id}/-`, provider.enabled ? provider.status : "disabled", ""]);
+    }
+    for (const model of provider.models) {
+      rows.push([
+        `${provider.id}/${model.id}${model.isDefault ? " *" : ""}`,
+        provider.enabled ? provider.status : "disabled",
+        model.label === model.id ? "" : model.label,
+      ]);
+    }
+  }
+  return rows.length === 0 ? "No models available.\n" : table(["MODEL", "STATUS", "LABEL"], rows);
+};
+
+export const formatFriends = (entries: ReadonlyArray<FriendEntry>): string =>
+  entries.length === 0
+    ? "No friends yet. Create one with 'friends create'.\n"
+    : table(
+        ["NAME", "PRESET", "MODEL", "STATUS", "DESCRIPTION"],
+        entries.map((e) =>
+          e._tag === "Readable"
+            ? [
+                e.friend.name,
+                e.friend.preset,
+                e.friend.model,
+                "ok",
+                oneLine(e.friend.description, 50),
+              ]
+            : [e.name, "-", "-", "UNREADABLE", oneLine(e.problem, 70)],
+        ),
+      );
+
+export const formatGroups = (entries: ReadonlyArray<GroupEntry>): string =>
+  entries.length === 0
+    ? "No groups yet. Create one with 'friends group create'.\n"
+    : table(
+        ["NAME", "LEAD", "MEMBERS", "STATUS"],
+        entries.map((e) =>
+          e._tag === "Readable"
+            ? [`@${e.group.name}`, e.group.lead, e.group.members.join(","), "ok"]
+            : [`@${e.name}`, "-", "-", `UNREADABLE: ${oneLine(e.problem, 60)}`],
+        ),
+      );
+
+export const formatTasks = (entries: ReadonlyArray<TaskEntry>): string =>
+  entries.length === 0
+    ? "No tasks yet.\n"
+    : table(
+        ["ID", "KIND", "TARGET", "FRIEND", "STATUS", "PARENT", "PROMPT"],
+        entries.map((e) =>
+          e._tag === "Task"
+            ? [
+                `#${e.task.id}`,
+                e.task.kind,
+                e.task.target,
+                e.task.friend,
+                e.task.status,
+                e.task.parentId === null ? "-" : `#${e.task.parentId}`,
+                e.task.kind === "attached" ? "(attached session)" : oneLine(e.task.prompt, 50),
+              ]
+            : [`#${e.id}`, "-", "-", "-", "UNREADABLE", "-", oneLine(e.problem, 50)],
+        ),
+      );
+
+export const formatSessions = (sessions: ReadonlyArray<SessionLink>): string =>
+  sessions.length === 0
+    ? "No sessions yet.\n"
+    : table(
+        ["AGENT", "FRIEND", "MODEL", "TASK", "ORIGIN", "HOST"],
+        sessions.map((s) => [
+          s.agentId,
+          s.friend,
+          s.model,
+          s.taskId === null ? "-" : `#${s.taskId}`,
+          s.origin,
+          s.host,
+        ]),
+      );
+
+const statusLine = (task: Task): string => {
+  const who =
+    task.kind === "group" || (task.target.startsWith("@") && task.kind === "followup")
+      ? `${task.friend} (${task.target} lead)`
+      : task.friend;
+  return `Task #${task.id} → ${who}: ${task.status}`;
+};
+
+const taskBody = (task: Task): Array<string> => {
+  if (task.status === "completed" && task.result !== null) return [indent(task.result.trim())];
+  if (task.status === "running") {
+    return [`    No reply yet. Run 'friends resume ${task.id}' to wait again.`];
+  }
+  if (task.error !== null) return [indent(task.error)];
+  return [];
+};
+
+const assignmentLines = (report: AssignmentReport): Array<string> => {
+  if (report.outcome === "rejected" || report.child === null) {
+    return [`  rejected ${report.member}: ${report.reason ?? "no reason"}`];
+  }
+  const { task } = report.child;
+  return [
+    `  ${statusLine(task)}${report.child.delivery === "already-sent" ? " (already delivered)" : ""}`,
+    `    Assignment: ${oneLine(report.instructions, 100)}`,
+    ...taskBody(task).map((line) => indent(line, "  ")),
+  ];
+};
+
+export const formatTurn = (report: TurnReport): string => {
+  const lines = [
+    `${statusLine(report.task)}${report.delivery === "already-sent" ? " (already delivered)" : ""}`,
+    ...taskBody(report.task),
+  ];
+  if (report.assignmentProblem !== null) {
+    lines.push("", `Assignments ignored: ${report.assignmentProblem}`);
+  }
+  if (report.assignments.length > 0) {
+    lines.push("", `Assignments from ${report.task.friend}:`);
+    for (const a of report.assignments) lines.push(...assignmentLines(a));
+  }
+  return lines.join("\n") + "\n";
+};
+
+export const formatTaskDetail = (detail: {
+  readonly task: Task;
+  readonly receipt: DeliveryReceipt | null;
+  readonly decisions: ReadonlyArray<Decision>;
+  readonly children: ReadonlyArray<Task>;
+}): string => {
+  const { task, receipt } = detail;
+  const lines = [
+    statusLine(task),
+    `  Kind:     ${task.kind}${task.parentId === null ? "" : ` (from #${task.parentId})`}`,
+    `  Target:   ${task.target}`,
+    `  Session:  ${task.agentId} on ${task.host}`,
+    `  Request:  ${task.requestScope} ${task.requestId}`,
+    `  Delivery: ${receipt === null ? "no receipt" : `${receipt.status} (attempts ${receipt.attempts})${receipt.detail ? `: ${receipt.detail}` : ""}`}`,
+    `  Created:  ${task.createdAt}`,
+  ];
+  if (task.kind !== "attached") lines.push("", "Prompt:", indent(task.prompt));
+  if (task.result !== null) lines.push("", "Reply:", indent(task.result.trim()));
+  if (task.error !== null) lines.push("", "Problem:", indent(task.error));
+  if (detail.decisions.length > 0) {
+    lines.push("", "Decisions:");
+    for (const d of detail.decisions) {
+      lines.push(
+        d.outcome === "assigned"
+          ? `  ${d.ordinal}. assigned ${d.member} → #${d.childTaskId ?? "?"}: ${oneLine(d.instructions, 80)}`
+          : `  ${d.ordinal}. rejected ${d.member}: ${d.reason ?? ""}`,
+      );
+    }
+  }
+  if (detail.children.length > 0) {
+    lines.push("", "Subtasks:");
+    for (const child of detail.children) {
+      lines.push(`  #${child.id} ${child.kind} ${child.friend}: ${child.status}`);
+    }
+  }
+  return lines.join("\n") + "\n";
+};

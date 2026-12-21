@@ -2,7 +2,7 @@
   "name": "@uragentfriends/cli",
   "version": "0.0.0",
   "private": true,
-  "description": "The friends command-line interface for uragentfriends. Runs on Bun.",
+  "description": "The friends command-line interface: coordinate local coding agents through Paseo. Runs on Bun.",
   "type": "module",
   "bin": {
     "friends": "./dist/friends.js"
@@ -21,6 +21,7 @@
     "@uragentfriends/channels": "workspace:*",
     "@uragentfriends/core": "workspace:*",
     "@uragentfriends/runtimes": "workspace:*",
-    "@uragentfriends/storage": "workspace:*"
+    "@uragentfriends/storage": "workspace:*",
+    "effect": "4.2.1"
   }
 }

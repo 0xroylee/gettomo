@@ -1,0 +1,1009 @@
+import { Database } from "bun:sqlite";
+import { beforeAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+/**
+ * Drives the built `friends` executable against the scripted runtime: no daemon, no credentials.
+ * Each test gets its own data directory, working directory and runtime state.
+ */
+const repo = join(import.meta.dir, "..", "..");
+const bin = join(repo, "apps", "cli", "dist", "friends.js");
+
+beforeAll(() => {
+  const build = spawnSync("bun", ["run", "build"], {
+    cwd: join(repo, "apps", "cli"),
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  if (build.status !== 0) throw new Error(`CLI build failed:\n${build.stdout}${build.stderr}`);
+});
+
+interface Run {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+const COORDINATOR_REPLY = [
+  "I'll ask max to look.",
+  "```friends-assignments",
+  JSON.stringify({
+    assignments: [{ member: "max", instructions: "Check the auth logs for the login failure" }],
+  }),
+  "```",
+].join("\n");
+
+const sandbox = (scenario: Record<string, unknown> = {}) => {
+  const dir = mkdtempSync(join(tmpdir(), "friends-e2e-"));
+  const home = join(dir, "home");
+  const scenarioPath = join(dir, "scenario.json");
+  const setScenario = (value: Record<string, unknown>) =>
+    writeFileSync(scenarioPath, JSON.stringify(value));
+  setScenario(scenario);
+  const env = (extra: Record<string, string>) => ({
+    PATH: process.env["PATH"] ?? "",
+    HOME: dir,
+    FRIENDS_HOME: home,
+    FRIENDS_RUNTIME: "scripted",
+    FRIENDS_SCRIPTED_SCENARIO: scenarioPath,
+    ...extra,
+  });
+  const run = (args: ReadonlyArray<string>, extra: Record<string, string> = {}): Run => {
+    const result = spawnSync(bin, args, {
+      cwd: dir,
+      env: env(extra),
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    if (result.error) throw result.error;
+    return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+  };
+  const runAsync = async (args: ReadonlyArray<string>): Promise<Run> => {
+    const child = Bun.spawn([bin, ...args], {
+      cwd: dir,
+      env: env({}),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [stdout, stderr, status] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    return { status, stdout, stderr };
+  };
+  const json = <T = any>(args: ReadonlyArray<string>, expected = 0): T => {
+    const result = run([...args, "--json"]);
+    if (result.status !== expected) {
+      throw new Error(
+        `friends ${args.join(" ")} exited ${result.status}:\n${result.stdout}${result.stderr}`,
+      );
+    }
+    return JSON.parse(result.stdout) as T;
+  };
+  /** Rows the scripted runtime recorded: what each session actually received. */
+  const state = () => {
+    const db = new Database(`${scenarioPath}.state.db`, { readonly: true });
+    try {
+      return {
+        agents: db.query("SELECT id, model FROM agents ORDER BY created_at").all() as Array<{
+          id: string;
+          model: string;
+        }>,
+        messages: db.query("SELECT agent_id, prompt FROM messages ORDER BY seq").all() as Array<{
+          agent_id: string;
+          prompt: string;
+        }>,
+      };
+    } finally {
+      db.close();
+    }
+  };
+  const setup = () => {
+    expect(run(["init"]).status).toBe(0);
+    expect(
+      run(["create", "alex", "--preset", "manager", "--model", "claude/claude-opus-5-5"]).status,
+    ).toBe(0);
+    expect(
+      run(["create", "max", "--preset", "engineer", "--model", "codex/gpt-6.2-sol"]).status,
+    ).toBe(0);
+    expect(
+      run(["group", "create", "engineering", "--lead", "alex", "--members", "alex,max"]).status,
+    ).toBe(0);
+  };
+  return { dir, home, scenarioPath, setScenario, run, runAsync, json, state, setup };
+};
+
+describe("friends e2e (scripted runtime)", () => {
+  test("the demo commands: two models, delegated work, tasks, sessions, resume", () => {
+    const s = sandbox({ replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }] });
+    expect(s.run(["init"]).stdout).toContain("Initialized.");
+    const models = s.run(["models"]);
+    expect(models.status).toBe(0);
+    expect(models.stdout).toContain("claude/claude-opus-5-5");
+    expect(models.stdout).toContain("codex/gpt-6.2-sol");
+    expect(models.stdout).not.toContain("copilot");
+    s.setup();
+
+    const asked = s.run(["ask", "@engineering", "Investigate the login issue"]);
+    expect(asked.status).toBe(0);
+    expect(asked.stdout).toContain("Task #1 → alex (@engineering lead): completed");
+    expect(asked.stdout).toContain("Task #2 → max: completed");
+
+    const tasks = s.json<Array<any>>(["tasks"]);
+    expect(
+      tasks.map((t) => [t.task.id, t.task.kind, t.task.friend, t.task.status, t.task.parentId]),
+    ).toEqual([
+      [1, "group", "alex", "completed", null],
+      [2, "delegated", "max", "completed", 1],
+    ]);
+    const sessions = s.json<Array<any>>(["sessions"]);
+    expect(sessions.map((x) => [x.friend, x.model])).toEqual([
+      ["alex", "claude/claude-opus-5-5"],
+      ["max", "codex/gpt-6.2-sol"],
+    ]);
+    expect(s.state().agents.map((a) => a.model)).toEqual([
+      "claude/claude-opus-5-5",
+      "codex/gpt-6.2-sol",
+    ]);
+
+    // Resume after the previous processes exited: same agents, no duplicate dispatch.
+    const resumed = s.run(["resume", "1"]);
+    expect(resumed.status).toBe(0);
+    expect(resumed.stdout).toContain("already delivered");
+    expect(s.state().agents).toHaveLength(2);
+    expect(s.json<Array<any>>(["tasks"])).toHaveLength(2);
+
+    // A follow-up on main task #1 continues alex's original session.
+    const followUp = s.json(["resume", "1", "Summarize what max found"]);
+    expect(followUp.task).toMatchObject({
+      id: 3,
+      kind: "followup",
+      parentId: 1,
+      agentId: sessions[0].agentId,
+    });
+    const { agents, messages } = s.state();
+    expect(agents).toHaveLength(2);
+    expect(messages.filter((m) => m.agent_id === sessions[0].agentId).at(-1)?.prompt).toBe(
+      "Summarize what max found",
+    );
+
+    const direct = s.json(["ask", "max", "Run the unit tests"]);
+    expect(direct.task).toMatchObject({ kind: "direct", friend: "max", status: "completed" });
+    expect(direct.task.result).toBe("Done: Run the unit tests");
+  });
+
+  test("memory stays private: lead notes stay out of group dispatch and never reach a worker", () => {
+    const s = sandbox({ replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }] });
+    s.setup();
+    expect(s.run(["remember", "alex", "Manager-only note: ORCHID-7"]).status).toBe(0);
+    expect(s.run(["remember", "max", "Worker note: COBALT-3"]).status).toBe(0);
+    expect(s.json(["memory", "alex"]).entries).toEqual([expect.stringContaining("ORCHID-7")]);
+    expect(s.json(["memory", "max"]).entries).toEqual([expect.stringContaining("COBALT-3")]);
+    expect(s.run(["ask", "@engineering", "Investigate the login issue"]).status).toBe(0);
+    expect(s.run(["resume", "1", "Any update?"]).status).toBe(0);
+    const sessions = s.json<Array<any>>(["sessions"]);
+    const prompts = (friend: string) =>
+      s
+        .state()
+        .messages.filter((m) => m.agent_id === sessions.find((x) => x.friend === friend).agentId)
+        .map((m) => m.prompt)
+        .join("\n");
+    // The lead's reply turns into members' instructions, so its private notes are not in its group prompt.
+    expect(prompts("alex")).toContain("Investigate the login issue");
+    expect(prompts("alex")).not.toContain("ORCHID-7");
+    expect(prompts("alex")).not.toContain("COBALT-3");
+    expect(prompts("max")).toContain("COBALT-3");
+    expect(prompts("max")).toContain("Check the auth logs for the login failure");
+    expect(prompts("max")).not.toContain("ORCHID-7");
+    // A direct ask still opens with the friend's own memory.
+    const direct = s.json(["ask", "alex", "Plan the release"]);
+    const directPrompt = s.state().messages.find((m) => m.agent_id === direct.task.agentId)?.prompt;
+    expect(directPrompt).toContain("ORCHID-7");
+    expect(directPrompt).not.toContain("COBALT-3");
+  });
+
+  test("only valid members get work, once each, and workers cannot delegate further", () => {
+    const assignments = [
+      { member: "max", instructions: "Read the auth module" },
+      { member: "alex", instructions: "Do it yourself" },
+      { member: "zed", instructions: "Not a member" },
+      { member: "@engineering", instructions: "Recursive" },
+      { member: "max", instructions: "Duplicate" },
+    ];
+    const s = sandbox({
+      replies: [
+        {
+          match: "## Group @engineering",
+          text: `Plan\n\`\`\`friends-assignments\n${JSON.stringify({ assignments })}\n\`\`\``,
+        },
+        {
+          // A worker that tries to delegate: its reply must never be parsed for assignments.
+          match: "## Assignment from alex",
+          text: `Delegating\n\`\`\`friends-assignments\n${JSON.stringify({ assignments: [{ member: "alex", instructions: "loop" }] })}\n\`\`\``,
+        },
+      ],
+    });
+    s.setup();
+    const report = s.json(["ask", "@engineering", "Investigate the login issue"]);
+    expect(report.assignments.map((a: any) => [a.member, a.outcome, a.reason])).toEqual([
+      ["max", "assigned", null],
+      ["alex", "rejected", "the coordinator cannot assign work to itself"],
+      ["zed", "rejected", "zed is not a member of @engineering"],
+      ["@engineering", "rejected", "groups cannot be assigned; delegation is one level deep"],
+      ["max", "rejected", "duplicate assignment for max in this turn"],
+    ]);
+    expect(s.json<Array<any>>(["tasks"])).toHaveLength(2);
+    expect(s.json(["task", "1"]).decisions).toHaveLength(5);
+    // Re-settling the turn does not dispatch again.
+    expect(s.run(["resume", "1"]).status).toBe(0);
+    expect(s.run(["resume", "2"]).status).toBe(0);
+    expect(s.json<Array<any>>(["tasks"])).toHaveLength(2);
+    expect(s.state().agents).toHaveLength(2);
+  });
+
+  test("concurrent retries with one request ID execute exactly once", async () => {
+    const s = sandbox({ delayMs: 400 });
+    s.setup();
+    const results = await Promise.all(
+      [1, 2, 3, 4, 5, 6, 7, 8].map(() =>
+        s.runAsync(["ask", "max", "Fix the flaky test", "--request-id", "fix-1"]),
+      ),
+    );
+    const codes = results.map((r) => r.status).toSorted();
+    expect(codes.filter((c) => c === 0).length).toBeGreaterThanOrEqual(1);
+    expect(codes.every((c) => c === 0 || c === 5)).toBe(true);
+    for (const r of results.filter((x) => x.status === 5)) {
+      expect(r.stderr).toContain("it was not sent again");
+    }
+    // Lock contention must wait, never be mistaken for an unreadable database.
+    expect(results.map((r) => r.stderr).join("")).not.toContain("unreadable");
+    expect(s.state().agents).toHaveLength(1);
+    expect(s.state().messages).toHaveLength(1);
+    const again = s.run(["ask", "max", "Fix the flaky test", "--request-id", "fix-1"]);
+    expect(again.status).toBe(0);
+    expect(again.stdout).toContain("already delivered");
+    expect(s.state().agents).toHaveLength(1);
+    expect(s.json<Array<any>>(["tasks"])).toHaveLength(1);
+    // Reusing the ID for a different prompt is a conflict, not a silent replay.
+    expect(s.run(["ask", "max", "Something else", "--request-id", "fix-1"]).status).toBe(5);
+  });
+
+  test("a lost acknowledgement is confirmed at once by looking up the pre-assigned agent ID", () => {
+    const s = sandbox({ faults: { start: "uncertain-after" } });
+    s.setup();
+    const result = s.json(["ask", "max", "Investigate"]);
+    expect(result).toMatchObject({ delivery: "sent", task: { status: "completed" } });
+    expect(s.state().agents.map((a) => a.id)).toEqual([result.task.agentId]);
+  });
+
+  test("an unconfirmed send is never resent; resume confirms it by the original agent ID", () => {
+    const s = sandbox({ faults: { start: "uncertain-after", inspect: "unavailable" } });
+    s.setup();
+    const first = s.run(["ask", "max", "Investigate", "--request-id", "r1"]);
+    expect(first.status).toBe(5);
+    expect(first.stderr).toContain("unconfirmed");
+    const task = s.json(["task", "1"]).task;
+    expect(task.status).toBe("uncertain");
+    expect(s.state().agents.map((a) => a.id)).toEqual([task.agentId]);
+
+    s.setScenario({});
+    const retry = s.run(["ask", "max", "Investigate", "--request-id", "r1"]);
+    expect(retry.status).toBe(5);
+    expect(s.state().agents).toHaveLength(1);
+    expect(s.state().messages).toHaveLength(1);
+
+    const resumed = s.json(["resume", "1"]);
+    expect(resumed.task).toMatchObject({ id: 1, status: "completed", agentId: task.agentId });
+    expect(s.json<Array<any>>(["sessions"]).map((x) => x.agentId)).toEqual([task.agentId]);
+    expect(s.json(["task", "1"]).receipt.status).toBe("delivered");
+    expect(s.state().messages).toHaveLength(1);
+  });
+
+  test("a lost request stays blocked until an operator links a session", () => {
+    const s = sandbox({
+      faults: { start: "uncertain-before" },
+      sessions: [
+        { id: "manual-1", model: "codex/gpt-6.2-sol", lastMessage: "Manual run finished" },
+      ],
+    });
+    s.setup();
+    expect(s.run(["ask", "max", "Investigate", "--request-id", "r1"]).status).toBe(5);
+    s.setScenario({
+      sessions: [
+        { id: "manual-1", model: "codex/gpt-6.2-sol", lastMessage: "Manual run finished" },
+      ],
+    });
+    const resumed = s.run(["resume", "1"]);
+    expect(resumed.status).toBe(5);
+    expect(resumed.stderr).toContain("will not be resent");
+    expect(s.run(["ask", "max", "Investigate", "--request-id", "r1"]).status).toBe(5);
+    expect(s.run(["resume", "1", "follow up"]).status).toBe(5);
+    expect(s.state().agents.map((a) => a.id)).toEqual(["manual-1"]);
+
+    const linked = s.json(["link", "1", "--agent", "manual-1"]);
+    expect(linked.task).toMatchObject({ id: 1, status: "running", agentId: "manual-1" });
+    expect(s.json(["resume", "1"]).task).toMatchObject({
+      status: "completed",
+      result: "Manual run finished",
+    });
+    expect(s.state().messages).toHaveLength(0);
+  });
+
+  test("a definite failure can be retried with the same request ID", () => {
+    const s = sandbox({ faults: { start: "rejected" } });
+    s.setup();
+    expect(s.run(["ask", "max", "Investigate", "--request-id", "r1"]).status).toBe(1);
+    expect(s.json(["task", "1"]).task.status).toBe("failed");
+    expect(s.state().agents).toHaveLength(0);
+    s.setScenario({});
+    const retry = s.json(["ask", "max", "Investigate", "--request-id", "r1"]);
+    expect(retry.task).toMatchObject({ id: 1, status: "completed" });
+    expect(s.json(["task", "1"]).receipt).toMatchObject({ status: "delivered", attempts: 2 });
+    expect(s.state().agents).toHaveLength(1);
+  });
+
+  test("an unreachable runtime fails with exit 6 and nothing is sent", () => {
+    const s = sandbox({ faults: { start: "unavailable" } });
+    s.setup();
+    const result = s.run(["ask", "max", "Investigate"]);
+    expect(result.status).toBe(6);
+    expect(s.state().agents).toHaveLength(0);
+  });
+
+  test("an unreadable friend file is flagged, preserved and blocks only affected work", () => {
+    const s = sandbox();
+    s.setup();
+    const config = join(s.home, "friends", "max", "friend.yaml");
+    writeFileSync(config, "name: [unclosed\n");
+    const before = readFileSync(config);
+    const list = s.run(["list"]);
+    expect(list.status).toBe(0);
+    expect(list.stdout).toMatch(/max\s+-\s+-\s+UNREADABLE/);
+    for (const args of [
+      ["ask", "max", "hi"],
+      ["ask", "@engineering", "hi"],
+      ["set", "max", "model", "claude/claude-opus-5-5"],
+      ["remember", "max", "x"],
+      ["show", "max"],
+    ]) {
+      const result = s.run(args);
+      expect(result.status).toBe(4);
+      expect(result.stderr).toContain("left unchanged");
+    }
+    expect(readFileSync(config)).toEqual(before);
+    expect(s.run(["ask", "alex", "Unrelated work"]).status).toBe(0);
+
+    // Editing is the repair path, even while the friend is unreadable.
+    const fixed = join(s.dir, "fixed.yaml");
+    writeFileSync(
+      fixed,
+      "name: max\npreset: engineer\nmodel: codex/gpt-6.2-sol\ndescription: repaired\ncreatedAt: 2026-01-01T00:00:00Z\n",
+    );
+    expect(s.run(["edit", "max", "--file", "config"], { EDITOR: `cp ${fixed}` }).status).toBe(0);
+    expect(s.run(["ask", "max", "hi"]).status).toBe(0);
+  });
+
+  test("an unreadable task database is left byte-for-byte unchanged", () => {
+    const s = sandbox();
+    s.setup();
+    const db = join(s.home, "friends.db");
+    writeFileSync(db, "this is not a sqlite database, keep me\n".repeat(200));
+    const before = readFileSync(db);
+    for (const args of [["tasks"], ["sessions"], ["ask", "max", "hi"], ["resume", "1"], ["init"]]) {
+      const result = s.run(args);
+      expect(result.status).toBe(4);
+      expect(result.stderr).toContain("left unchanged");
+    }
+    expect(readFileSync(db)).toEqual(before);
+    expect(s.run(["list"]).status).toBe(0);
+  });
+
+  test("link <friend> tracks an existing session and resume refuses another host", () => {
+    const s = sandbox({
+      host: "host-a",
+      sessions: [
+        { id: "existing-1", model: "claude/claude-sonnet-5-5", lastMessage: "Earlier work done" },
+      ],
+    });
+    s.setup();
+    const attached = s.json(["link", "max", "--agent", "existing-1"]);
+    expect(attached.task).toMatchObject({
+      id: 1,
+      kind: "attached",
+      friend: "max",
+      host: "host-a",
+      status: "running",
+    });
+    expect(attached.session).toMatchObject({
+      agentId: "existing-1",
+      model: "claude/claude-sonnet-5-5",
+      origin: "linked",
+    });
+    expect(s.state().messages).toHaveLength(0);
+    expect(s.json(["link", "max", "--agent", "existing-1"]).delivery).toBe("already-sent");
+    expect(s.json<Array<any>>(["tasks"])).toHaveLength(1);
+
+    expect(s.json(["resume", "1"]).task).toMatchObject({
+      status: "completed",
+      result: "Earlier work done",
+    });
+    expect(s.json(["resume", "1", "Continue with the next step"]).task).toMatchObject({
+      kind: "followup",
+      agentId: "existing-1",
+      status: "completed",
+    });
+    expect(s.state().messages.map((m) => [m.agent_id, m.prompt])).toEqual([
+      ["existing-1", "Continue with the next step"],
+    ]);
+
+    expect(s.run(["link", "alex", "--agent", "existing-1"]).status).toBe(5);
+    expect(s.run(["link", "max", "--agent", "missing-9"]).status).toBe(3);
+    expect(s.run(["link", "@engineering", "--agent", "existing-1"]).status).toBe(2);
+
+    s.setScenario({
+      host: "host-b",
+      sessions: [{ id: "existing-1", model: "claude/claude-sonnet-5-5" }],
+    });
+    const moved = s.run(["resume", "1", "Again"]);
+    expect(moved.status).toBe(5);
+    expect(moved.stderr).toContain("host-a");
+    expect(moved.stderr).toContain("host-b");
+    expect(s.run(["link", "max", "--agent", "existing-1"]).status).toBe(5);
+    expect(s.state().messages).toHaveLength(1);
+  });
+
+  test("a busy session is refused without sending; the follow-up can be retried", () => {
+    const s = sandbox();
+    s.setup();
+    expect(s.run(["ask", "max", "Start"]).status).toBe(0);
+    s.setScenario({ faults: { send: "busy" } });
+    const busy = s.run(["resume", "1", "Next", "--request-id", "n1"]);
+    expect(busy.status).toBe(5);
+    expect(busy.stderr).toContain("busy");
+    expect(s.state().messages).toHaveLength(1);
+    s.setScenario({});
+    expect(s.json(["resume", "1", "Next", "--request-id", "n1"]).task).toMatchObject({
+      id: 2,
+      status: "completed",
+    });
+    expect(s.state().messages).toHaveLength(2);
+  });
+
+  test("a model change applies to new sessions only", () => {
+    const s = sandbox();
+    s.setup();
+    expect(s.run(["ask", "max", "First"]).status).toBe(0);
+    const set = s.run(["set", "max", "model", "claude/claude-sonnet-5-5"]);
+    expect(set.status).toBe(0);
+    expect(set.stdout).toContain("new sessions only");
+    expect(s.run(["resume", "1", "Continue"]).status).toBe(0);
+    expect(s.run(["ask", "max", "Second"]).status).toBe(0);
+    expect(s.state().agents.map((a) => a.model)).toEqual([
+      "codex/gpt-6.2-sol",
+      "claude/claude-sonnet-5-5",
+    ]);
+    expect(s.json<Array<any>>(["sessions"]).map((x) => x.model)).toEqual([
+      "codex/gpt-6.2-sol",
+      "claude/claude-sonnet-5-5",
+    ]);
+    expect(readFileSync(join(s.home, "friends", "max", "friend.yaml"), "utf8")).toContain(
+      "model: claude/claude-sonnet-5-5",
+    );
+  });
+
+  test("models are validated against the runtime's live catalog", () => {
+    const s = sandbox();
+    expect(s.run(["init"]).status).toBe(0);
+    for (const [model, message] of [
+      ["nope/x", 'unknown provider "nope"'],
+      ["claude/claude-nope", 'has no model "claude-nope"'],
+      ["copilot/gpt", 'provider "copilot" is not available'],
+      ["claude", "must look like provider/model"],
+    ] as const) {
+      const result = s.run(["create", "zed", "--preset", "engineer", "--model", model]);
+      expect(result.status).toBe(2);
+      expect(result.stderr).toContain(message);
+    }
+    expect(s.json<Array<any>>(["list"])).toEqual([]);
+    expect(
+      s.run(["create", "zed", "--role", "Custom reviewer", "--model", "codex/gpt-6.1-terra"])
+        .status,
+    ).toBe(0);
+    expect(readFileSync(join(s.home, "friends", "zed", "ROLE.md"), "utf8")).toBe(
+      "Custom reviewer\n",
+    );
+    expect(
+      s.run(["create", "zed", "--preset", "engineer", "--model", "codex/gpt-6.1-terra"]).status,
+    ).toBe(5);
+    expect(
+      s.run(["create", "Bad_Name", "--preset", "engineer", "--model", "codex/gpt-6.1-terra"])
+        .status,
+    ).toBe(2);
+  });
+
+  test("--no-wait and timeouts leave work running; resume settles it without duplicates", () => {
+    const s = sandbox({ replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }] });
+    s.setup();
+    const queued = s.json(["ask", "@engineering", "Investigate the login issue", "--no-wait"]);
+    expect(queued.task.status).toBe("running");
+    expect(queued.assignments).toEqual([]);
+    s.setScenario({
+      replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }],
+      faults: { await: "timeout" },
+    });
+    const pending = s.run(["resume", "1"]);
+    expect(pending.status).toBe(0);
+    expect(pending.stdout).toContain("No reply yet");
+    s.setScenario({ replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }] });
+    const settled = s.json(["resume", "1"]);
+    expect(settled.task.status).toBe("completed");
+    expect(settled.assignments[0].child.task).toMatchObject({
+      id: 2,
+      friend: "max",
+      status: "completed",
+    });
+    expect(s.json(["resume", "1"]).assignments[0].child.delivery).toBe("already-sent");
+    expect(s.state().agents).toHaveLength(2);
+  });
+
+  test("friends are customized through editable files and noninteractive flags", () => {
+    const s = sandbox();
+    s.setup();
+    expect(s.run(["edit", "max", "--role", "# Role: reviewer\nReview carefully."]).status).toBe(0);
+    expect(readFileSync(join(s.home, "friends", "max", "ROLE.md"), "utf8")).toBe(
+      "# Role: reviewer\nReview carefully.\n",
+    );
+    expect(s.run(["edit", "max"]).status).toBe(2);
+    expect(s.run(["set", "max", "description", "Reviews PRs"]).status).toBe(0);
+    const shown = s.json(["show", "max"]);
+    expect(shown.friend).toMatchObject({
+      name: "max",
+      description: "Reviews PRs",
+      model: "codex/gpt-6.2-sol",
+    });
+    expect(shown.role).toContain("Review carefully.");
+    expect(s.json(["group", "show", "engineering"]).group).toMatchObject({
+      lead: "alex",
+      members: ["alex", "max"],
+    });
+    expect(
+      s.run(["group", "create", "bad", "--lead", "alex", "--members", "@engineering"]).status,
+    ).toBe(2);
+    expect(
+      s.run(["group", "create", "ghosts", "--lead", "alex", "--members", "nobody"]).status,
+    ).toBe(3);
+  });
+
+  test("review: each turn keeps its own reply and an assignment is dispatched once across turns", () => {
+    const s = sandbox({ replies: [{ match: "group prompt", text: COORDINATOR_REPLY }] });
+    s.setup();
+    expect(s.run(["ask", "@engineering", "first group prompt", "--no-wait"]).status).toBe(0);
+    // Task #1 has no recorded reply yet, so a follow-up would make its reply ambiguous.
+    const early = s.run(["resume", "1", "second group prompt"]);
+    expect(early.status).toBe(5);
+    expect(early.stderr).toContain("friends resume 1");
+    expect(s.state().messages).toHaveLength(1);
+
+    const first = s.json(["resume", "1"]);
+    expect(first.assignments.map((a: any) => [a.member, a.outcome])).toEqual([["max", "assigned"]]);
+    // The lead repeats the same assignment in its follow-up reply: it is not dispatched again.
+    const second = s.json(["resume", "1", "second group prompt"]);
+    expect(second.task).toMatchObject({ id: 3, kind: "followup", status: "completed" });
+    expect(second.assignments.map((a: any) => [a.member, a.outcome, a.reason])).toEqual([
+      ["max", "rejected", "max already received this assignment as task #2 in an earlier turn"],
+    ]);
+    expect(s.json(["resume", "1"]).assignments).toHaveLength(1);
+    expect(s.json(["resume", "3"]).assignments[0].outcome).toBe("rejected");
+    const workerPrompts = s
+      .state()
+      .messages.filter((m) => m.prompt.includes("Check the auth logs"));
+    expect(workerPrompts).toHaveLength(1);
+    expect(s.json<Array<any>>(["tasks"]).map((t) => t.task.kind)).toEqual([
+      "group",
+      "delegated",
+      "followup",
+    ]);
+  });
+
+  test("review: a retried request is checked for its prompt and host before anything is sent", () => {
+    const s = sandbox({ host: "host-a", faults: { start: "rejected" } });
+    s.setup();
+    expect(s.run(["ask", "max", "same prompt", "--request-id", "retry-1"]).status).toBe(1);
+    s.setScenario({ host: "host-a" });
+    const changed = s.run(["ask", "max", "different payload", "--request-id", "retry-1"]);
+    expect(changed.status).toBe(5);
+    expect(changed.stderr).toContain("different request");
+    s.setScenario({ host: "host-b" });
+    const moved = s.run(["ask", "max", "same prompt", "--request-id", "retry-1"]);
+    expect(moved.status).toBe(5);
+    expect(moved.stderr).toContain("host-a");
+    expect(s.state().messages).toHaveLength(0);
+    expect(s.json(["task", "1"]).task).toMatchObject({ prompt: "same prompt", status: "failed" });
+    expect(s.json(["task", "1"]).receipt).toMatchObject({ status: "failed", attempts: 1 });
+    expect(s.json<Array<any>>(["sessions"])).toEqual([]);
+    s.setScenario({ host: "host-a" });
+    expect(s.json(["ask", "max", "same prompt", "--request-id", "retry-1"]).task.status).toBe(
+      "completed",
+    );
+  });
+
+  test("review: a completed lead turn settles assignments only on its own host", () => {
+    const s = sandbox({
+      host: "host-a",
+      replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }],
+    });
+    s.setup();
+    expect(s.run(["ask", "@engineering", "Investigate the login issue", "--no-wait"]).status).toBe(
+      0,
+    );
+    const group = join(s.home, "groups", "engineering.yaml");
+    const original = readFileSync(group);
+    writeFileSync(group, "name: [broken\n");
+    expect(s.run(["resume", "1"]).status).toBe(4);
+    expect(s.json(["task", "1"]).task.status).toBe("completed");
+    writeFileSync(group, original);
+    s.setScenario({
+      host: "host-b",
+      replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }],
+    });
+    const moved = s.run(["resume", "1"]);
+    expect(moved.status).toBe(5);
+    expect(moved.stderr).toContain("host-a");
+    expect(s.state().agents).toHaveLength(1);
+    s.setScenario({
+      host: "host-a",
+      replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }],
+    });
+    expect(s.json(["resume", "1"]).assignments[0].child.task.host).toBe("host-a");
+  });
+
+  test("review: an unreadable delivery receipt blocks work and is never overwritten", () => {
+    for (const status of ["delivered", "uncertain"] as const) {
+      const s = sandbox(status === "uncertain" ? { faults: { start: "uncertain-before" } } : {});
+      s.setup();
+      s.run(["ask", "max", "original", "--request-id", "original"]);
+      s.setScenario({});
+      const dbPath = join(s.home, "friends.db");
+      const db = new Database(dbPath);
+      db.run("UPDATE receipts SET status = 'broken_state', detail = 'keep me'");
+      db.close();
+      const before = s.state().messages.length;
+      for (const args of [
+        ["task", "1"],
+        ["ask", "max", "original", "--request-id", "original"],
+        ["resume", "1"],
+        ["resume", "1", "continued despite corrupt receipt"],
+        ["link", "1", "--agent", "anything"],
+      ]) {
+        const result = s.run(args);
+        expect(result.status).toBe(4);
+        expect(result.stderr).toContain("receipt");
+      }
+      const check = new Database(dbPath, { readonly: true });
+      expect(check.query("SELECT status, detail FROM receipts").get()).toEqual({
+        status: "broken_state",
+        detail: "keep me",
+      });
+      check.close();
+      expect(s.state().messages).toHaveLength(before);
+    }
+  });
+
+  test("review: overlapping settlements of two turns dispatch an assignment once", async () => {
+    const replies = [{ match: "group prompt", text: COORDINATOR_REPLY }];
+    const s = sandbox({ replies });
+    s.setup();
+    expect(s.run(["ask", "@engineering", "first group prompt", "--no-wait"]).status).toBe(0);
+    // Turn #1 settles slowly: its worker start is still in flight when turn #3 settles.
+    s.setScenario({ replies, delayMs: 3000 });
+    const slow = s.runAsync(["resume", "1", "--json"]);
+    const dispatching = () => {
+      const db = new Database(join(s.home, "friends.db"), { readonly: true });
+      try {
+        return db.query("SELECT id FROM tasks WHERE kind = 'delegated'").all().length > 0;
+      } finally {
+        db.close();
+      }
+    };
+    for (let i = 0; i < 200 && !dispatching(); i++) await Bun.sleep(25);
+    expect(dispatching()).toBe(true);
+    await Bun.sleep(300);
+    s.setScenario({ replies });
+    const second = s.json(["resume", "1", "second group prompt"]);
+    expect(second.assignments.map((a: any) => [a.member, a.outcome, a.reason])).toEqual([
+      [
+        "max",
+        "rejected",
+        "this assignment is already being sent to max as task #2 by an earlier turn",
+      ],
+    ]);
+    const first = await slow;
+    expect(first.status).toBe(0);
+    expect(JSON.parse(first.stdout).assignments[0]).toMatchObject({ outcome: "assigned" });
+    const workerPrompts = s
+      .state()
+      .messages.filter((m) => m.prompt.includes("Check the auth logs"));
+    expect(workerPrompts).toHaveLength(1);
+    // Control: a different instruction for the same member in a later turn is new work.
+    s.setScenario({
+      replies: [
+        {
+          match: "third group prompt",
+          text: COORDINATOR_REPLY.replace("Check the auth logs", "Check the session cookies"),
+        },
+        ...replies,
+      ],
+    });
+    const third = s.json(["resume", "1", "third group prompt"]);
+    expect(third.assignments[0]).toMatchObject({ member: "max", outcome: "assigned" });
+    expect(s.state().messages.filter((m) => m.prompt.includes("Check the"))).toHaveLength(2);
+  });
+
+  test("review: an unreadable coordinator decision blocks a worker retry and is kept", () => {
+    const replies = [{ match: "## Group @engineering", text: COORDINATOR_REPLY }];
+    const s = sandbox({ replies });
+    s.setup();
+    expect(s.run(["ask", "@engineering", "Investigate the login issue", "--no-wait"]).status).toBe(
+      0,
+    );
+    s.setScenario({ replies, faults: { start: "rejected" } });
+    s.run(["resume", "1"]);
+    expect(s.json(["task", "2"]).receipt).toMatchObject({ status: "failed", attempts: 1 });
+    const dbPath = join(s.home, "friends.db");
+    const db = new Database(dbPath);
+    db.run("UPDATE decisions SET outcome = 'broken_state' WHERE task_id = 1 AND ordinal = 1");
+    db.close();
+    s.setScenario({ replies });
+    for (const args of [
+      ["resume", "1"],
+      ["task", "1"],
+    ]) {
+      const result = s.run(args);
+      expect(result.status).toBe(4);
+      expect(result.stderr).toContain("decision");
+    }
+    expect(s.state().messages.filter((m) => m.prompt.includes("Check the auth logs"))).toEqual([]);
+    expect(s.json(["task", "2"]).receipt).toMatchObject({ status: "failed", attempts: 1 });
+    const check = new Database(dbPath);
+    expect(check.query("SELECT outcome FROM decisions").get()).toEqual({ outcome: "broken_state" });
+    // Control: once repaired, the failed worker request is retried exactly once.
+    check.run("UPDATE decisions SET outcome = 'assigned'");
+    check.close();
+    expect(s.json(["resume", "1"]).assignments[0]).toMatchObject({ outcome: "assigned" });
+    expect(s.json(["task", "2"]).receipt).toMatchObject({ status: "delivered", attempts: 2 });
+    expect(s.state().messages.filter((m) => m.prompt.includes("Check the auth logs"))).toHaveLength(
+      1,
+    );
+  });
+
+  test("review: an unreadable session link blocks a follow-up and is kept", () => {
+    const s = sandbox();
+    s.setup();
+    expect(s.run(["ask", "max", "hello"]).status).toBe(0);
+    const dbPath = join(s.home, "friends.db");
+    const db = new Database(dbPath);
+    db.run("UPDATE sessions SET origin = 'broken_state'");
+    db.close();
+    const before = s.state().messages.length;
+    for (const args of [["resume", "1", "follow up"], ["sessions"]]) {
+      const result = s.run(args);
+      expect(result.status).toBe(4);
+      expect(result.stderr).toContain("session link");
+    }
+    expect(s.state().messages).toHaveLength(before);
+    const check = new Database(dbPath, { readonly: true });
+    expect(check.query("SELECT origin FROM sessions").get()).toEqual({ origin: "broken_state" });
+    check.close();
+  });
+
+  test("review: an unreadable decision blocks a later turn's worker retry", () => {
+    const replies = [{ match: "group turn", text: COORDINATOR_REPLY }];
+    const s = sandbox({ replies });
+    s.setup();
+    expect(s.run(["ask", "@engineering", "first group turn", "--no-wait"]).status).toBe(0);
+    s.setScenario({ replies, faults: { start: "rejected" } });
+    s.run(["resume", "1"]);
+    const dbPath = join(s.home, "friends.db");
+    const db = new Database(dbPath);
+    db.run("UPDATE decisions SET outcome = 'broken_state' WHERE task_id = 1");
+    db.close();
+    s.setScenario({ replies });
+    const later = s.run(["resume", "1", "second group turn"]);
+    expect(later.status).toBe(4);
+    expect(later.stderr).toContain("left unchanged");
+    const workerPrompts = () =>
+      s.state().messages.filter((m) => m.prompt.includes("Check the auth logs"));
+    expect(workerPrompts()).toEqual([]);
+    expect(s.json(["task", "2"]).receipt).toMatchObject({ status: "failed", attempts: 1 });
+    const check = new Database(dbPath);
+    expect(check.query("SELECT outcome FROM decisions").get()).toEqual({ outcome: "broken_state" });
+    // Control: after repair, one settlement retries the failed worker exactly once, and
+    // settling either turn again reports the stored decision.
+    check.run("UPDATE decisions SET outcome = 'assigned'");
+    check.close();
+    expect(s.json(["resume", "1"]).assignments[0]).toMatchObject({ outcome: "assigned" });
+    expect(s.json(["task", "2"]).receipt).toMatchObject({ status: "delivered", attempts: 2 });
+    expect(s.json(["resume", "1", "second group turn"]).assignments[0]).toMatchObject({
+      outcome: "rejected",
+      reason: "max already received this assignment as task #2 in an earlier turn",
+    });
+    const third = s.json<Array<any>>(["tasks"]).at(-1).task.id;
+    expect(s.json(["resume", String(third)]).assignments[0].outcome).toBe("rejected");
+    expect(s.json(["task", String(third)]).decisions[0].outcome).toBe("rejected");
+    expect(workerPrompts()).toHaveLength(1);
+  });
+
+  test("review: a bare resume is blocked by an unreadable session link in its conversation", () => {
+    const replies = [{ match: "## Group @engineering", text: COORDINATOR_REPLY }];
+    const s = sandbox({ replies });
+    s.setup();
+    expect(s.run(["ask", "@engineering", "Investigate the login issue", "--no-wait"]).status).toBe(
+      0,
+    );
+    const dbPath = join(s.home, "friends.db");
+    const lead = s.json(["task", "1"]).task.agentId;
+    const db = new Database(dbPath);
+    db.query("UPDATE sessions SET origin = 'broken_state' WHERE agent_id = ?").run(lead);
+    db.close();
+    const blocked = s.run(["resume", "1"]);
+    expect(blocked.status).toBe(4);
+    expect(blocked.stderr).toContain("session link");
+    expect(s.state().agents).toHaveLength(1);
+    expect(s.json(["task", "1"]).task.status).toBe("running");
+    // Unrelated work stays usable.
+    expect(s.run(["ask", "max", "Unrelated work"]).status).toBe(0);
+    const fix = new Database(dbPath);
+    fix.query("UPDATE sessions SET origin = 'created' WHERE agent_id = ?").run(lead);
+    fix.close();
+    expect(s.json(["resume", "1"]).assignments[0]).toMatchObject({ outcome: "assigned" });
+  });
+
+  test("review: a parent-link cycle blocks its conversation without looping", () => {
+    const replies = [{ match: "## Group @engineering", text: COORDINATOR_REPLY }];
+    const s = sandbox({ replies });
+    s.setup();
+    expect(s.json(["ask", "@engineering", "Investigate the login issue"]).assignments).toHaveLength(
+      1,
+    );
+    const db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE tasks SET parent_id = 2 WHERE id = 1");
+    db.close();
+    const before = s.state().messages.length;
+    for (const args of [
+      ["resume", "1"],
+      ["resume", "2", "follow up"],
+      ["link", "2", "--agent", "other-agent"],
+    ]) {
+      const result = s.run(args);
+      expect(result.status).toBe(4);
+      expect(result.stderr).toContain("cycle");
+    }
+    expect(s.state().messages).toHaveLength(before);
+    expect(s.run(["tasks"]).status).toBe(0);
+    expect(s.run(["ask", "max", "Unrelated work"]).status).toBe(0);
+  });
+
+  test("review: a recorded assignment is not retried to a member who left the group", () => {
+    const replies = [{ match: "## Group @engineering", text: COORDINATOR_REPLY }];
+    const s = sandbox({ replies });
+    s.setup();
+    expect(s.run(["ask", "@engineering", "Investigate the login issue", "--no-wait"]).status).toBe(
+      0,
+    );
+    s.setScenario({ replies, faults: { start: "rejected" } });
+    s.run(["resume", "1"]);
+    const group = join(s.home, "groups", "engineering.yaml");
+    const original = readFileSync(group, "utf8");
+    writeFileSync(group, original.replace(/\n\s*- max/, ""));
+    expect(s.json(["group", "show", "engineering"]).group.members).toEqual(["alex"]);
+    s.setScenario({ replies });
+    // Exit 1: the recorded assignment's work did not happen and was not retried.
+    const report = s.json(["resume", "1"], 1).assignments[0];
+    expect(report).toMatchObject({ member: "max", outcome: "assigned" });
+    expect(report.child.error.message).toContain("not retried");
+    const workerPrompts = () =>
+      s.state().messages.filter((m) => m.prompt.includes("Check the auth logs"));
+    expect(workerPrompts()).toEqual([]);
+    expect(s.json(["task", "2"]).receipt).toMatchObject({ status: "failed", attempts: 1 });
+    // Control: once max is a member again, the failed request is retried exactly once.
+    writeFileSync(group, original);
+    expect(s.json(["resume", "1"]).assignments[0].child.task.status).toBe("completed");
+    expect(s.json(["task", "2"]).receipt).toMatchObject({ status: "delivered", attempts: 2 });
+    expect(workerPrompts()).toHaveLength(1);
+  });
+
+  test("review: a member leaving the group keeps an unconfirmed assignment unconfirmed", () => {
+    const replies = [{ match: "## Group @engineering", text: COORDINATOR_REPLY }];
+    const s = sandbox({ replies });
+    s.setup();
+    expect(s.run(["ask", "@engineering", "Investigate the login issue", "--no-wait"]).status).toBe(
+      0,
+    );
+    s.setScenario({ replies, faults: { start: "uncertain-before" } });
+    expect(s.run(["resume", "1"]).status).toBe(5);
+    const group = join(s.home, "groups", "engineering.yaml");
+    const original = readFileSync(group, "utf8");
+    writeFileSync(group, original.replace(/\n\s*- max/, ""));
+    s.setScenario({ replies });
+    const removed = s.run(["resume", "1", "--json"]);
+    expect(removed.status).toBe(5);
+    const child = JSON.parse(removed.stdout).assignments[0].child;
+    expect(child.delivery).toBe("uncertain");
+    expect(child.error.code).toBe("uncertain");
+    expect(s.state().messages.filter((m) => m.prompt.includes("Check the auth logs"))).toEqual([]);
+    expect(s.json(["task", "2"]).receipt).toMatchObject({ status: "uncertain", attempts: 1 });
+    // Control: with max restored the same command still reports exit 5 without resending.
+    writeFileSync(group, original);
+    expect(s.run(["resume", "1"]).status).toBe(5);
+  });
+
+  test("review: a later turn reports an unconfirmed earlier assignment as unconfirmed", () => {
+    const replies = [{ match: "group turn", text: COORDINATOR_REPLY }];
+    const s = sandbox({ replies });
+    s.setup();
+    expect(s.run(["ask", "@engineering", "first group turn", "--no-wait"]).status).toBe(0);
+    s.setScenario({ replies, faults: { start: "uncertain-before" } });
+    s.run(["resume", "1"]);
+    expect(s.json(["task", "2"]).receipt.status).toBe("uncertain");
+    s.setScenario({ replies });
+    const later = s.json(["resume", "1", "second group turn"]).assignments[0];
+    expect(later.outcome).toBe("rejected");
+    expect(later.reason).toContain("unconfirmed");
+    expect(later.reason).toContain("friends resume 2");
+    expect(s.state().messages.filter((m) => m.prompt.includes("Check the auth logs"))).toEqual([]);
+    expect(s.json(["task", "2"]).receipt.status).toBe("uncertain");
+  });
+
+  test("review: a repeated request reports damaged local data before contacting the runtime", () => {
+    const s = sandbox();
+    s.setup();
+    expect(s.run(["ask", "max", "hello", "--request-id", "same-1"]).status).toBe(0);
+    const db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE sessions SET origin = 'broken_state'");
+    db.close();
+    // An unusable runtime would fail any call; the guard must answer first.
+    writeFileSync(s.scenarioPath, "not a scenario");
+    const retry = s.run(["ask", "max", "hello", "--request-id", "same-1"]);
+    expect(retry.status).toBe(4);
+    expect(retry.stderr).toContain("session link");
+  });
+
+  test("help covers every command and errors are machine readable", () => {
+    const s = sandbox();
+    const help = s.run(["--help"]);
+    for (const command of [
+      "init",
+      "models",
+      "create",
+      "list",
+      "show",
+      "edit",
+      "set",
+      "remember",
+      "memory",
+      "group",
+      "ask",
+      "tasks",
+      "sessions",
+      "resume",
+      "link",
+    ]) {
+      expect(help.stdout).toContain(`  ${command}`);
+      const own = s.run([command, "--help"]);
+      expect(own.status).toBe(0);
+      expect(own.stdout).toContain("Usage: friends");
+    }
+    const missing = s.run(["show", "nobody", "--json"]);
+    expect(missing.status).toBe(3);
+    expect(JSON.parse(missing.stdout)).toEqual({
+      error: { code: "not-found", message: expect.any(String) },
+    });
+    expect(s.run(["ask", "max"]).status).toBe(2);
+    expect(s.run(["resume", "x"]).status).toBe(2);
+    expect(s.run(["tasks", "--bogus"]).status).toBe(2);
+  });
+});

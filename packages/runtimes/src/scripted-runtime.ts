@@ -1,0 +1,231 @@
+import { Database } from "bun:sqlite";
+import { readFileSync } from "node:fs";
+import {
+  type AgentRuntime,
+  FriendsError,
+  type ProviderInfo,
+  type TurnOutcome,
+} from "@uragentfriends/core";
+import { Effect } from "effect";
+
+type RuntimeShape = (typeof AgentRuntime)["Service"];
+
+type DeliveryFault = "unavailable" | "rejected" | "busy" | "uncertain-before" | "uncertain-after";
+
+/**
+ * A scenario file drives the scripted runtime. It is reread on every call, so a test can
+ * change faults between commands. Session state lives in a SQLite file shared by processes.
+ */
+export interface Scenario {
+  readonly host?: string;
+  readonly providers?: ReadonlyArray<ProviderInfo>;
+  /** The first reply whose `match` occurs in the prompt wins; otherwise the reply echoes it. */
+  readonly replies?: ReadonlyArray<{ readonly match: string; readonly text: string }>;
+  /** Existing sessions, as if started outside the CLI. */
+  readonly sessions?: ReadonlyArray<{
+    readonly id: string;
+    readonly model: string;
+    readonly lastMessage?: string;
+  }>;
+  readonly faults?: {
+    readonly start?: DeliveryFault;
+    readonly send?: DeliveryFault;
+    readonly await?: "timeout" | "error" | "permission";
+    /** Makes session lookups fail, as when the connection drops right after a send. */
+    readonly inspect?: "unavailable";
+  };
+  /** Delay inside start and send, to widen race windows in concurrency tests. */
+  readonly delayMs?: number;
+}
+
+const model = (id: string, isDefault = false) => ({ id, label: id, isDefault, aliases: [] });
+
+export const defaultScenarioProviders: ReadonlyArray<ProviderInfo> = [
+  {
+    id: "claude",
+    label: "Claude",
+    status: "ready",
+    enabled: true,
+    models: [model("claude-opus-5-5", true), model("claude-sonnet-5-5")],
+  },
+  {
+    id: "codex",
+    label: "Codex",
+    status: "ready",
+    enabled: true,
+    models: [model("gpt-6.2-sol", true), model("gpt-6.1-terra")],
+  },
+  { id: "copilot", label: "Copilot", status: "unavailable", enabled: false, models: [] },
+];
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS agents (
+  id TEXT PRIMARY KEY, idempotency_key TEXT, model TEXT NOT NULL, cwd TEXT, title TEXT,
+  last_message TEXT, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT, agent_id TEXT NOT NULL, message_id TEXT UNIQUE,
+  prompt TEXT NOT NULL, created_at TEXT NOT NULL
+);
+`;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const replyTo = (scenario: Scenario, prompt: string): string => {
+  const rule = scenario.replies?.find((r) => prompt.includes(r.match));
+  if (rule !== undefined) return rule.text;
+  const last = prompt
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "")
+    .at(-1);
+  return `Done: ${(last ?? "").slice(0, 120)}`;
+};
+
+const now = () => new Date().toISOString();
+const fail = (code: FriendsError["code"], message: string) => new FriendsError({ code, message });
+const exists = (handle: Database, id: string) =>
+  handle.query("SELECT id FROM agents WHERE id = ?").get(id) !== null;
+
+const seed = (handle: Database, current: Scenario) => {
+  for (const session of current.sessions ?? []) {
+    handle
+      .query(
+        "INSERT OR IGNORE INTO agents (id, model, last_message, created_at) VALUES (?, ?, ?, ?)",
+      )
+      .run(session.id, session.model, session.lastMessage ?? "", now());
+  }
+};
+
+const before = async (fault: DeliveryFault | undefined, current: Scenario) => {
+  if (fault === "unavailable") throw fail("unavailable", "scripted runtime is unreachable");
+  if (current.delayMs !== undefined) await sleep(current.delayMs);
+  if (fault === "rejected") throw fail("rejected", "scripted runtime rejected the request");
+  if (fault === "busy") throw fail("conflict", "scripted session is busy; nothing was sent");
+  if (fault === "uncertain-before") throw fail("uncertain", "scripted connection dropped");
+};
+
+/** Deterministic runtime for tests and demos without a daemon or credentials. */
+export const makeScriptedRuntime = (
+  scenarioPath: string,
+): RuntimeShape & { readonly close: () => Promise<void> } => {
+  let db: Database | null = null;
+  const scenario = (): Scenario => JSON.parse(readFileSync(scenarioPath, "utf8")) as Scenario;
+  const open = (): Database => {
+    if (db !== null) return db;
+    const handle = new Database(`${scenarioPath}.state.db`, { create: true, strict: true });
+    handle.run("PRAGMA busy_timeout = 10000");
+    handle.run("PRAGMA journal_mode = WAL");
+    handle.run(SCHEMA);
+    db = handle;
+    return handle;
+  };
+  const run = <A>(body: (handle: Database, current: Scenario) => Promise<A> | A) =>
+    Effect.tryPromise({
+      try: async () => {
+        const current = scenario();
+        const handle = open();
+        seed(handle, current);
+        return body(handle, current);
+      },
+      catch: (error) =>
+        error instanceof FriendsError
+          ? error
+          : fail("failed", `scripted runtime: ${String(error)}`),
+    });
+  return {
+    name: "scripted",
+    close: async () => {
+      db?.close();
+      db = null;
+    },
+    host: () => run((_handle, current) => current.host ?? "scripted-host"),
+    providers: () => run((_handle, current) => current.providers ?? defaultScenarioProviders),
+    start: (request) =>
+      run(async (handle, current) => {
+        await before(current.faults?.start, current);
+        const prior = handle
+          .query("SELECT idempotency_key AS key FROM agents WHERE id = ?")
+          .get(request.agentId) as { key: string | null } | null;
+        if (prior !== null && prior.key !== request.idempotencyKey) {
+          throw fail("rejected", "agent_request_key_conflict");
+        }
+        if (prior === null) {
+          handle.transaction(() => {
+            handle
+              .query(
+                `INSERT INTO agents (id, idempotency_key, model, cwd, title, last_message, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+              )
+              .run(
+                request.agentId,
+                request.idempotencyKey,
+                request.model,
+                request.cwd,
+                request.title,
+                replyTo(current, request.prompt),
+                now(),
+              );
+            handle
+              .query(
+                "INSERT INTO messages (agent_id, message_id, prompt, created_at) VALUES (?, ?, ?, ?)",
+              )
+              .run(request.agentId, request.idempotencyKey, request.prompt, now());
+          })();
+        }
+        if (current.faults?.start === "uncertain-after") {
+          throw fail("uncertain", "scripted acknowledgement was lost");
+        }
+      }),
+    send: (request) =>
+      run(async (handle, current) => {
+        await before(current.faults?.send, current);
+        if (!exists(handle, request.agentId)) {
+          throw fail("rejected", `no session ${request.agentId}`);
+        }
+        handle.transaction(() => {
+          const inserted = handle
+            .query(
+              "INSERT OR IGNORE INTO messages (agent_id, message_id, prompt, created_at) VALUES (?, ?, ?, ?)",
+            )
+            .run(request.agentId, request.messageId, request.prompt, now());
+          if (inserted.changes > 0) {
+            handle
+              .query("UPDATE agents SET last_message = ? WHERE id = ?")
+              .run(replyTo(current, request.prompt), request.agentId);
+          }
+        })();
+        if (current.faults?.send === "uncertain-after") {
+          throw fail("uncertain", "scripted acknowledgement was lost");
+        }
+      }),
+    awaitTurn: (agentId) =>
+      run((handle, current): TurnOutcome => {
+        const row = handle.query("SELECT last_message FROM agents WHERE id = ?").get(agentId) as {
+          last_message: string | null;
+        } | null;
+        if (row === null) return { status: "failed", error: `session ${agentId} no longer exists` };
+        switch (current.faults?.await) {
+          case "timeout":
+            return { status: "running" };
+          case "error":
+            return { status: "failed", error: "scripted agent error" };
+          case "permission":
+            return { status: "needs-attention", detail: "waiting for a permission decision" };
+          default:
+            return { status: "completed", text: row.last_message ?? "" };
+        }
+      }),
+    inspect: (agentId) =>
+      run((handle, current) => {
+        if (current.faults?.inspect === "unavailable") {
+          throw fail("unavailable", "scripted runtime is unreachable");
+        }
+        const row = handle.query("SELECT id, model FROM agents WHERE id = ?").get(agentId) as {
+          id: string;
+          model: string;
+        } | null;
+        return row === null ? null : { agentId: row.id, model: row.model, status: "idle" };
+      }),
+  };
+};

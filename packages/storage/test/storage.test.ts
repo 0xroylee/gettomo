@@ -1,0 +1,255 @@
+import { Database } from "bun:sqlite";
+import { describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { ClaimInput, FriendsError } from "@uragentfriends/core";
+import { Effect } from "effect";
+import {
+  descriptor,
+  makeFileRegistry,
+  makeSqliteLedger,
+  PRIVATE_DIR_MODE,
+  PRIVATE_FILE_MODE,
+  SCHEMA_VERSION,
+} from "../src/index.ts";
+
+const temp = () => mkdtempSync(join(tmpdir(), "friends-storage-"));
+const run = <A>(effect: Effect.Effect<A, FriendsError>) => Effect.runPromise(effect);
+const code = <A>(effect: Effect.Effect<A, FriendsError>) =>
+  Effect.runPromise(Effect.flip(effect)).then((error) => error.code);
+
+const claimInput = (requestId: string, prompt = "hi"): ClaimInput => ({
+  scope: "ask:max",
+  requestId,
+  messageId: `m-${requestId}`,
+  now: "2026-01-01T00:00:00Z",
+  task: {
+    kind: "direct",
+    target: "max",
+    friend: "max",
+    parentId: null,
+    prompt,
+    agentId: `agent-${requestId}`,
+    host: "h1",
+    sessionMode: "new",
+  },
+});
+
+test("exports a storage adapter descriptor through the public entry point", () => {
+  expect(descriptor.kind).toBe("storage");
+  expect(descriptor.package).toBe("@uragentfriends/storage");
+  expect(descriptor.adapters).toEqual(["file-registry", "sqlite-ledger"]);
+});
+
+describe("sqlite ledger", () => {
+  test("a request is claimed once; a failed one is re-claimed by exactly one retry", async () => {
+    const ledger = makeSqliteLedger(join(temp(), "friends.db"));
+    const first = await run(ledger.claim(claimInput("r1")));
+    expect(first._tag).toBe("Claimed");
+    expect(first.task).toMatchObject({
+      id: 1,
+      status: "dispatching",
+      agentId: "agent-r1",
+      host: "h1",
+    });
+    const second = await run(ledger.claim(claimInput("r1")));
+    expect(second).toMatchObject({ _tag: "Existing", receipt: { status: "sending" } });
+
+    await run(
+      ledger.settleReceipt({
+        scope: "ask:max",
+        requestId: "r1",
+        status: "failed",
+        detail: "x",
+        now: "t",
+      }),
+    );
+    const retry = await run(ledger.claim(claimInput("r1")));
+    expect(retry).toMatchObject({
+      _tag: "Claimed",
+      task: { id: 1 },
+      receipt: { attempts: 2, messageId: "m-r1" },
+    });
+    expect((await run(ledger.claim(claimInput("r1"))))._tag).toBe("Existing");
+    ledger.close();
+  });
+
+  test("a confirmed delivery is never downgraded", async () => {
+    const ledger = makeSqliteLedger(join(temp(), "friends.db"));
+    await run(ledger.claim(claimInput("r1")));
+    await run(
+      ledger.settleReceipt({
+        scope: "ask:max",
+        requestId: "r1",
+        status: "delivered",
+        detail: null,
+        now: "t",
+      }),
+    );
+    await run(
+      ledger.settleReceipt({
+        scope: "ask:max",
+        requestId: "r1",
+        status: "uncertain",
+        detail: null,
+        now: "t",
+      }),
+    );
+    expect((await run(ledger.receipt("ask:max", "r1")))?.status).toBe("delivered");
+    ledger.close();
+  });
+
+  test("databases it does not recognize are refused and left unchanged", async () => {
+    const dir = temp();
+    const garbage = join(dir, "garbage.db");
+    writeFileSync(garbage, "not sqlite ".repeat(500));
+    const newer = join(dir, "newer.db");
+    const db = new Database(newer, { create: true });
+    db.run(`PRAGMA user_version = ${SCHEMA_VERSION + 1}`);
+    db.close();
+    const foreign = join(dir, "foreign.db");
+    const other = new Database(foreign, { create: true });
+    other.run("CREATE TABLE notes (x TEXT)");
+    other.close();
+    for (const path of [garbage, newer, foreign]) {
+      const before = readFileSync(path);
+      const ledger = makeSqliteLedger(path);
+      expect(await code(ledger.listTasks())).toBe("blocked");
+      expect(await code(ledger.claim(claimInput("r1")))).toBe("blocked");
+      ledger.close();
+      expect(readFileSync(path)).toEqual(before);
+    }
+  });
+
+  test("an invalid task row is flagged and blocks work on that task only", async () => {
+    const path = join(temp(), "friends.db");
+    const ledger = makeSqliteLedger(path);
+    await run(ledger.claim(claimInput("r1")));
+    await run(ledger.claim(claimInput("r2")));
+    ledger.close();
+    const db = new Database(path);
+    db.run("UPDATE tasks SET status = 'exploded' WHERE id = 1");
+    db.close();
+    const reopened = makeSqliteLedger(path);
+    const entries = await run(reopened.listTasks());
+    expect(entries.map((e) => e._tag)).toEqual(["UnreadableTask", "Task"]);
+    expect(await code(reopened.getTask(1))).toBe("blocked");
+    expect((await run(reopened.getTask(2))).id).toBe(2);
+    reopened.close();
+  });
+});
+
+describe("file registry", () => {
+  const profile = {
+    name: "max",
+    preset: "engineer" as const,
+    model: "codex/gpt-6.2-sol",
+    description: "d",
+    createdAt: "2026-01-01T00:00:00Z",
+    role: "# Role\n",
+    memory: "# Memory: max\n\n",
+  };
+
+  test("friends round-trip through editable files and memory appends", async () => {
+    const registry = makeFileRegistry(temp());
+    await run(registry.init());
+    await run(registry.createFriend(profile));
+    expect(await code(registry.createFriend(profile))).toBe("conflict");
+    await run(registry.appendMemory("max", "2026-01-02: likes tests"));
+    const read = await run(registry.readFriend("max"));
+    expect(read).toMatchObject({ name: "max", model: "codex/gpt-6.2-sol", role: "# Role\n" });
+    expect(read.memory).toBe("# Memory: max\n\n- 2026-01-02: likes tests\n");
+    expect(await code(registry.readFriend("nobody"))).toBe("not-found");
+  });
+
+  test("damaged files are flagged, refused and never rewritten", async () => {
+    const registry = makeFileRegistry(temp());
+    await run(registry.createFriend(profile));
+    const paths = registry.paths("max");
+    for (const [file, content] of [
+      [paths.config, "name: other\npreset: engineer\nmodel: a/b\ncreatedAt: x\n"],
+      [paths.config, "- just\n- a list\n"],
+      [paths.config, "name: max\npreset: wizard\nmodel: a/b\ncreatedAt: x\n"],
+      [paths.role, Buffer.from([0xff, 0xfe, 0x00])],
+    ] as const) {
+      const original = readFileSync(file);
+      writeFileSync(file, content);
+      const before = readFileSync(file);
+      expect(await code(registry.readFriend("max"))).toBe("blocked");
+      const [entry] = await run(registry.listFriends());
+      expect(entry?._tag).toBe("Unreadable");
+      expect(readFileSync(file)).toEqual(before);
+      writeFileSync(file, original);
+    }
+    expect((await run(registry.readFriend("max"))).name).toBe("max");
+  });
+
+  test("groups contain friends only and the lead must be a member", async () => {
+    const registry = makeFileRegistry(temp());
+    await run(
+      registry.createGroup({ name: "eng", lead: "a", members: ["a", "b"], createdAt: "x" }),
+    );
+    expect(await run(registry.readGroup("eng"))).toMatchObject({ lead: "a", members: ["a", "b"] });
+    writeFileSync(
+      registry.groupPath("eng"),
+      "name: eng\nlead: a\nmembers: [a, '@ops']\ncreatedAt: x\n",
+    );
+    expect(await code(registry.readGroup("eng"))).toBe("blocked");
+    writeFileSync(registry.groupPath("eng"), "name: eng\nlead: z\nmembers: [a]\ncreatedAt: x\n");
+    expect(await code(registry.readGroup("eng"))).toBe("blocked");
+  });
+});
+
+const mode = (path: string) => statSync(path).mode & 0o777;
+
+describe.skipIf(process.platform === "win32")("private permissions", () => {
+  test("new state directories are 0700 and friend, group and database files are 0600", async () => {
+    const home = join(temp(), "new-home");
+    const registry = makeFileRegistry(home);
+    await run(registry.init());
+    await run(
+      registry.createFriend({
+        name: "max",
+        preset: "engineer",
+        model: "codex/gpt-6.2-sol",
+        description: "",
+        createdAt: "x",
+        role: "# Role\n",
+        memory: "# Memory: max\n\n",
+      }),
+    );
+    await run(registry.writeRole("max", "# New role\n"));
+    await run(registry.createGroup({ name: "eng", lead: "max", members: ["max"], createdAt: "x" }));
+    const ledger = makeSqliteLedger(join(home, "friends.db"));
+    await run(ledger.claim(claimInput("r1")));
+    const paths = registry.paths("max");
+    for (const dir of [home, join(home, "friends"), join(home, "groups"), paths.dir]) {
+      expect(mode(dir)).toBe(PRIVATE_DIR_MODE);
+    }
+    for (const file of [
+      paths.config,
+      paths.role,
+      paths.memory,
+      registry.groupPath("eng"),
+      join(home, "friends.db"),
+      join(home, "friends.db-wal"),
+    ]) {
+      expect(mode(file)).toBe(PRIVATE_FILE_MODE);
+    }
+    ledger.close();
+  });
+
+  test("an existing user-supplied directory keeps its permissions", async () => {
+    const home = join(temp(), "existing-home");
+    mkdirSync(home, { mode: 0o755 });
+    chmodSync(home, 0o755);
+    await run(makeFileRegistry(home).init());
+    const ledger = makeSqliteLedger(join(home, "friends.db"));
+    await run(ledger.init());
+    ledger.close();
+    expect(mode(home)).toBe(0o755);
+    expect(mode(join(home, "friends"))).toBe(PRIVATE_DIR_MODE);
+    expect(mode(join(home, "friends.db"))).toBe(PRIVATE_FILE_MODE);
+  });
+});
