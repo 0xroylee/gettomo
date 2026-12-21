@@ -38,7 +38,7 @@ The valid fixture must pass, so each negative case shows one rule failing.
 
 `tests/integration/cli-e2e.test.ts` builds the CLI and drives `apps/cli/dist/friends.js` in fresh temporary data and working directories. Setting `FRIENDS_RUNTIME=scripted` explicitly selects the local scripted runtime from `packages/runtimes`, which exists for tests and never contacts an agent. It reads a scenario file that sets the provider catalog, replies, existing sessions, host ID and faults, and it records every session and message in SQLite so tests can check what each agent received. The suite covers:
 
-- Slack pairing, owner and bot authorization, duplicate events, scope changes, expired and replayed approval buttons, changed tool arguments, recovery before a first scan, stall notices across restarts, notification privacy and thread continuity after restart. A disposable copy of the bundle redirects the Slack SDK to a loopback Web API and WebSocket server.
+- Slack pairing, owner and bot authorization, duplicate events, scope changes, expired and replayed approval buttons, changed tool arguments, recovery before a first scan, stall notices across restarts, notification privacy, owner DM commands, CLI-to-thread continuity and recovery after delivery but before Slack records the new turn. A disposable copy of the bundle redirects the Slack SDK to a loopback Web API and WebSocket server.
 - the demo commands with two friends on different models, delegation, `resume` and follow-ups on task #1
 - memory isolation: the lead's memory is left out of its group prompt and never reaches the worker; a direct ask still includes the friend's own memory
 - assignment validation: self, non-member, group and duplicate assignments are rejected, and worker replies are never parsed

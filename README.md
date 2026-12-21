@@ -119,7 +119,7 @@ The local `coordinator.db` stores watch settings, activity and job prompts along
 
 ## Slack
 
-[Connect one Slack app](docs/slack.md) to DM a Friend, mention the app in a channel bound to a group and continue the same session in a thread. Only the configured owner can start work. Channels show status by default. Keep the local Friends daemon running in the project you want agents to work on.
+[Connect one Slack app](docs/slack.md) to DM a Friend, mention the app in a channel bound to a group and continue the same session in a thread. Only the configured owner can start work. In the app DM, send `tasks`, then `link #12` to [continue existing work](docs/slack.md#continue-existing-work) in a thread. Use `resume #12 Check the fix` to send a follow-up immediately. Channels show status by default. Keep the local Friends daemon running in the project you want agents to work on.
 
 ## How it works
 
