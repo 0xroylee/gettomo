@@ -1,6 +1,6 @@
 {
   "name": "@uragentfriends/cli",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
   "description": "The friends command-line interface: coordinate local coding agents through Paseo. Runs on Bun.",
   "type": "module",

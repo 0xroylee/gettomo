@@ -1,0 +1,284 @@
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { parseArgs } from "node:util";
+
+const expectedFiles = ["package/README.md", "package/friends.js", "package/package.json"];
+// Real credential values and build-machine paths, not the public prefixes the CLI checks for.
+const secrets: ReadonlyArray<[string, RegExp]> = [
+  ["a Slack token", /\bxox[abposr]-\d+-[A-Za-z0-9-]{8,}/],
+  ["a Slack app token", /\bxapp-\d+-[A-Z0-9]+-\d+-[a-f0-9]{16,}/],
+  ["a GitHub token", /\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,})/],
+  ["an npm token", /\bnpm_[A-Za-z0-9]{36}\b/],
+  ["a private key", /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
+  ["a home directory path", /\/(?:Users|home)\/[A-Za-z0-9._-]+\/(?!\.\.\.)/],
+];
+const absoluteFriendPath = /(?:^|[\s"'`=(:])\/(?:[^\s"'`/]+\/)*\.agent-friends\/friends\//;
+
+type Run = (command: string, args: string[]) => string;
+type Manifest = { name: string; version: string };
+type Task = { id: number; status: string; result: string | null };
+type TaskEntry = { task: Task };
+
+function audit(run: Run, tarball: string, candidate = true): Manifest {
+  const entries = run("tar", ["-tzf", tarball]).replace(/\n$/, "").split("\n").toSorted();
+  if (JSON.stringify(entries) !== JSON.stringify(expectedFiles)) {
+    throw new Error(
+      `${tarball} must contain exactly ${expectedFiles.join(", ")}. Found ${entries.join(", ")}`,
+    );
+  }
+  const types = run("tar", ["-tvzf", tarball]).trimEnd().split("\n");
+  if (types.length !== expectedFiles.length || types.some((line) => !line.startsWith("-"))) {
+    throw new Error(`${tarball} must contain three regular files`);
+  }
+  const read = (path: string) => run("tar", ["-xOzf", tarball, path]);
+  const pkg = JSON.parse(read("package/package.json")) as Record<string, unknown> | null;
+  if (
+    pkg?.["name"] !== "friends" ||
+    typeof pkg["version"] !== "string" ||
+    !pkg["version"] ||
+    JSON.stringify(pkg["bin"]) !== '{"friends":"friends.js"}'
+  ) {
+    throw new Error(
+      `${tarball} needs a friends manifest with a version and bin.friends set to friends.js`,
+    );
+  }
+  for (const key of [
+    "dependencies",
+    "devDependencies",
+    "optionalDependencies",
+    "peerDependencies",
+    "bundleDependencies",
+    "bundledDependencies",
+    "workspaces",
+  ]) {
+    if (key in pkg) throw new Error(`${tarball} has forbidden manifest field ${key}`);
+  }
+  if (/(workspace|file|link):/.test(JSON.stringify(pkg))) {
+    throw new Error(`${tarball} has a workspace:, file:, or link: reference in package.json`);
+  }
+  // Older bundles embedded the workspace manifest; only the candidate must be free of it.
+  if (candidate && /"(?:workspace|link):/.test(read("package/friends.js")))
+    throw new Error(`${tarball}: friends.js embeds a workspace or link dependency reference`);
+  for (const path of ["package/friends.js", "package/README.md"]) {
+    const contents = read(path);
+    const found = secrets.find(([, pattern]) => pattern.test(contents));
+    if (found || absoluteFriendPath.test(contents)) {
+      throw new Error(
+        `${tarball}: ${path} contains ${found ? found[0] : "an absolute Friends home path"}`,
+      );
+    }
+  }
+  return { name: pkg["name"], version: pkg["version"] };
+}
+
+/**
+ * Checks the companion `<name>.json` written by package-cli, when present, before anything
+ * from the archive runs: name, version, file name, size and SHA-256 must all match.
+ */
+function checkDigest(tarball: string, manifest: Manifest) {
+  const companion = tarball.replace(/\.tgz$/, ".json");
+  if (companion === tarball || !existsSync(companion)) return "no companion digest";
+  const bytes = readFileSync(tarball);
+  const meta = JSON.parse(readFileSync(companion, "utf8")) as Record<string, unknown>;
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  const expected = {
+    name: manifest.name,
+    version: manifest.version,
+    file: tarball.split("/").at(-1),
+    size: bytes.byteLength,
+    sha256,
+  };
+  for (const [key, value] of Object.entries(expected))
+    if (meta[key] !== value)
+      throw new Error(
+        `${companion}: ${key} is ${JSON.stringify(meta[key])}, expected ${JSON.stringify(value)}`,
+      );
+  return "digest matches " + companion;
+}
+
+function step<T>(label: string, action: () => T): T {
+  try {
+    const result = action();
+    console.log(`ok ${label}`);
+    return result;
+  } catch (error) {
+    throw new Error(`${label}: ${error instanceof Error ? error.message : String(error)}`, {
+      cause: error,
+    });
+  }
+}
+
+function verify(tarball: string, previous: string | undefined, keep: boolean) {
+  const temp = mkdtempSync(join(tmpdir(), "friends-verify-"));
+  try {
+    const cwd = realpathSync(temp);
+    for (let parent = cwd; ; parent = dirname(parent)) {
+      if (existsSync(join(parent, ".git"))) {
+        throw new Error(`Temporary directory is inside a Git checkout: ${cwd}`);
+      }
+      if (dirname(parent) === parent) break;
+    }
+    const home = join(cwd, "home");
+    mkdirSync(home);
+    const userconfig = join(cwd, "npmrc");
+    const globalconfig = join(cwd, "global-npmrc");
+    writeFileSync(userconfig, "");
+    writeFileSync(globalconfig, "");
+    // Start with an allowlist so registry credentials and Friends settings cannot leak in.
+    const env = { PATH: process.env["PATH"], HOME: home };
+    const execute = (command: string, args: string[], childEnv: NodeJS.ProcessEnv): string => {
+      const result = spawnSync(command, args, {
+        cwd,
+        env: childEnv,
+        encoding: "utf8",
+        timeout: 60_000,
+        maxBuffer: 32 * 1024 * 1024,
+      });
+      const invocation = [command, ...args].join(" ");
+      if (result.error) throw new Error(`${invocation}: ${result.error.message}`);
+      if (result.status !== 0) {
+        const details = [result.stderr.trim(), result.stdout.trim()].filter(Boolean).join("\n");
+        throw new Error(
+          `${invocation} failed (${result.signal ?? `exit ${result.status}`})${details ? `\n${details}` : ""}`,
+        );
+      }
+      return result.stdout;
+    };
+    const run: Run = (command, args) => execute(command, args, env);
+    const { manifest, older, sha256 } = step("audit", () => {
+      const current = audit(run, tarball);
+      console.log(checkDigest(tarball, current));
+      const prior = previous === undefined ? undefined : audit(run, previous, false);
+      if (prior && Bun.semver.order(prior.version, current.version) >= 0) {
+        throw new Error(`Previous version ${prior.version} must be older than ${current.version}`);
+      }
+      return {
+        manifest: current,
+        older: prior,
+        sha256: createHash("sha256").update(readFileSync(tarball)).digest("hex"),
+      };
+    });
+
+    const install = (archive: string, prefix: string) => {
+      run("npm", [
+        "install",
+        "--global",
+        "--prefix",
+        prefix,
+        "--offline",
+        "--no-audit",
+        "--no-fund",
+        "--ignore-scripts",
+        "--no-update-notifier",
+        "--userconfig",
+        userconfig,
+        "--globalconfig",
+        globalconfig,
+        archive,
+      ]);
+    };
+    const cli = (prefix: string, state: string) => {
+      const scenario = state + "-scenario.json";
+      writeFileSync(scenario, JSON.stringify({ replies: [{ match: "", text: "pong" }] }));
+      return (...args: string[]) =>
+        execute(join(prefix, "bin", "friends"), args, {
+          ...env,
+          FRIENDS_HOME: state,
+          FRIENDS_RUNTIME: "scripted",
+          FRIENDS_SCRIPTED_SCENARIO: scenario,
+        });
+    };
+    const checkVersion = (runCli: ReturnType<typeof cli>, expected: string) => {
+      const actual = runCli("--version").trim();
+      if (actual !== expected)
+        throw new Error(`Expected version ${expected}, got ${JSON.stringify(actual)}`);
+    };
+    const ask = (runCli: ReturnType<typeof cli>): Task => {
+      const { task } = JSON.parse(runCli("ask", "max", "ping", "--json")) as TaskEntry;
+      if (task?.status !== "completed" || task.result !== "pong" || !Number.isInteger(task.id)) {
+        throw new Error("friends ask max ping must complete with result pong and a task ID");
+      }
+      return task;
+    };
+    const createState = (runCli: ReturnType<typeof cli>): Task => {
+      runCli("init");
+      runCli("create", "max", "--preset", "engineer", "--model", "codex/gpt-6.2-sol");
+      return ask(runCli);
+    };
+    const tasks = (runCli: ReturnType<typeof cli>): TaskEntry[] => {
+      const entries: unknown = JSON.parse(runCli("tasks", "--json"));
+      if (!Array.isArray(entries)) throw new Error("friends tasks --json must return an array");
+      return entries;
+    };
+    const checkSavedTask = (entries: TaskEntry[], saved: Task) => {
+      if (!entries.some(({ task }) => task?.id === saved.id && task.result === saved.result)) {
+        throw new Error(`friends tasks --json is missing saved task ${saved.id} with result pong`);
+      }
+    };
+
+    const prefix = join(cwd, "prefix");
+    step("isolated install", () => install(tarball, prefix));
+    step("smoke", () => {
+      const runCli = cli(prefix, join(cwd, "state"));
+      checkVersion(runCli, manifest.version);
+      const saved = createState(runCli);
+      const entries = tasks(runCli);
+      if (entries.length !== 1) throw new Error(`Expected one task, got ${entries.length}`);
+      checkSavedTask(entries, saved);
+    });
+
+    if (previous !== undefined && older !== undefined) {
+      const upgradePrefix = join(cwd, "upgrade-prefix");
+      const runCli = cli(upgradePrefix, join(cwd, "upgrade-state"));
+      const saved = step("upgrade", () => {
+        install(previous, upgradePrefix);
+        checkVersion(runCli, older.version);
+        const previousTask = createState(runCli);
+        install(tarball, upgradePrefix);
+        checkVersion(runCli, manifest.version);
+        checkSavedTask(tasks(runCli), previousTask);
+        runCli("show", "max");
+        if (ask(runCli).id === previousTask.id) throw new Error("New ask reused the saved task ID");
+        return previousTask;
+      });
+      step("rollback", () => {
+        install(previous, upgradePrefix);
+        checkVersion(runCli, older.version);
+        checkSavedTask(tasks(runCli), saved);
+      });
+    }
+    return `verified ${manifest.name}@${manifest.version} sha256 ${sha256}`;
+  } finally {
+    if (keep) console.error(`Kept temporary directory ${temp}`);
+    else rmSync(temp, { recursive: true, force: true });
+  }
+}
+
+try {
+  const { positionals, values } = parseArgs({
+    allowPositionals: true,
+    options: { previous: { type: "string" }, keep: { type: "boolean" } },
+  });
+  const [tarball] = positionals;
+  if (!tarball || positionals.length !== 1 || values.previous === "") {
+    throw new Error(
+      "Usage: bun scripts/verify-release.ts <tarball> [--previous <older.tgz>] [--keep]",
+    );
+  }
+  const previous = values.previous === undefined ? undefined : resolve(values.previous);
+  console.log(verify(resolve(tarball), previous, values.keep ?? false));
+} catch (error) {
+  console.error(`verify-release: ${error instanceof Error ? error.message : String(error)}`);
+  process.exitCode = 1;
+}
