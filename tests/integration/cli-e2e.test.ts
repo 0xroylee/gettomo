@@ -1,7 +1,14 @@
 import { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -703,17 +710,9 @@ describe("friends e2e (scripted runtime)", () => {
     writeFileSync(gate, "");
     s.setScenario({ replies, holdStart: true });
     const slow = s.runAsync(["resume", "1", "--json"]);
-    const dispatching = () => {
-      const db = new Database(join(s.home, "friends.db"), { readonly: true });
-      try {
-        return db.query("SELECT id FROM tasks WHERE kind = 'delegated'").all().length > 0;
-      } finally {
-        db.close();
-      }
-    };
     let first: Run;
     try {
-      await eventually(dispatching, 5000);
+      await eventually(() => existsSync(s.scenarioPath + ".start-ready"), 5000);
       const second = s.json(["resume", "1", "second group prompt"]);
       expect(second.assignments.map((a: any) => [a.member, a.outcome, a.reason])).toEqual([
         [
