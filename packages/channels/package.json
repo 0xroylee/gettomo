@@ -13,6 +13,9 @@
     "test": "bun test ./test"
   },
   "dependencies": {
-    "@uragentfriends/core": "workspace:*"
+    "@chat-adapter/slack": "4.49.0",
+    "@uragentfriends/core": "workspace:*",
+    "chat": "4.49.0",
+    "effect": "4.2.1"
   }
 }

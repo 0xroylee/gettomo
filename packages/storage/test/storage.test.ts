@@ -43,6 +43,31 @@ test("exports a storage adapter descriptor through the public entry point", () =
 });
 
 describe("sqlite ledger", () => {
+  test("a slower recovery cannot reopen a completed turn", async () => {
+    const path = join(temp(), "friends.db"),
+      fast = makeSqliteLedger(path),
+      slow = makeSqliteLedger(path);
+    try {
+      const request = claimInput("race");
+      await run(fast.claim(request));
+      const before = await run(slow.getTask(1));
+      const running = await run(fast.updateTask(1, { status: "running" }, request.now, before));
+      const done = await run(
+        fast.updateTask(1, { status: "completed", result: "original" }, request.now, running),
+      );
+      expect(await run(slow.updateTask(1, { status: "running" }, request.now, before))).toEqual(
+        done,
+      );
+      expect(
+        await run(
+          slow.updateTask(1, { status: "completed", result: "unrelated" }, request.now, running),
+        ),
+      ).toEqual(done);
+    } finally {
+      fast.close();
+      slow.close();
+    }
+  });
   test("a request is claimed once; a failed one is re-claimed by exactly one retry", async () => {
     const ledger = makeSqliteLedger(join(temp(), "friends.db"));
     const first = await run(ledger.claim(claimInput("r1")));

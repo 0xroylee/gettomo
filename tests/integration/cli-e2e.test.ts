@@ -3,6 +3,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
+  chmodSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -124,7 +125,489 @@ const sandbox = (scenario: Record<string, unknown> = {}) => {
   return { dir, home, scenarioPath, setScenario, run, runAsync, json, state, setup, env };
 };
 
+const slackSandbox = () => {
+  const s = sandbox({
+    replies: [
+      { match: "## Group @engineering", text: COORDINATOR_REPLY },
+      { match: "", text: "Private result <!here>" },
+    ],
+  });
+  s.setup();
+  const posts: Array<Record<string, string>> = [];
+  const acks: string[] = [];
+  let beforeInfo: (() => Promise<void>) | undefined;
+  const channels = [
+    { id: "C11", name: "engineering", is_member: true },
+    { id: "C22", name: "notify", is_member: true },
+  ];
+  let send: ((text: string) => void) | undefined;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(req, listener) {
+      if (listener.upgrade(req)) return;
+      const method = new URL(req.url).pathname.split("/").pop();
+      const appRequest = method === "apps.connections.open";
+      const expected = appRequest ? "Bearer xapp-fake" : "Bearer xoxb-fake";
+      if (
+        req.headers.get("authorization") !== expected ||
+        (appRequest && (await req.text()).includes("token="))
+      ) {
+        return Response.json({ ok: false, error: "invalid_auth" });
+      }
+      switch (method) {
+        case "auth.test":
+          return Response.json({ ok: true, team_id: "T1", user_id: "UBOT", bot_id: "B1" });
+        case "apps.connections.open":
+          return Response.json({ ok: true, url: "ws://127.0.0.1:" + listener.port + "/socket" });
+        case "conversations.list":
+          return Response.json({ ok: true, channels });
+        case "conversations.info":
+          await beforeInfo?.();
+          return Response.json({ ok: true, channel: { is_member: true } });
+        case "chat.postMessage": {
+          const data = await req.text();
+          posts.push(
+            data.startsWith("{") ? JSON.parse(data) : Object.fromEntries(new URLSearchParams(data)),
+          );
+          return Response.json({ ok: true, ts: "900.000" });
+        }
+        default:
+          return Response.json({ ok: false, error: "unexpected_method" });
+      }
+    },
+    websocket: {
+      open(ws) {
+        send = (text) => ws.send(text);
+        ws.send(JSON.stringify({ type: "hello" }));
+      },
+      close() {
+        send = undefined;
+      },
+      message(_ws, msg) {
+        acks.push(JSON.parse(String(msg)).envelope_id);
+      },
+    },
+  });
+  // Redirect only a disposable copy of the production bundle. The installed
+  // CLI never takes an API URL from the environment or command line.
+  const executable = join(s.dir, "friends.js");
+  const bundle = readFileSync(bin, "utf8");
+  expect(bundle).toContain("https://slack.com/api/");
+  writeFileSync(executable, bundle.replaceAll("https://slack.com/api/", server.url.href + "api/"));
+  const spawn = (...args: string[]) =>
+    Bun.spawn([process.execPath, executable, ...args], {
+      cwd: s.dir,
+      env: s.env({ SLACK_APP_TOKEN: "xapp-fake", SLACK_BOT_TOKEN: "xoxb-fake" }),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  const command = async (...args: string[]) => {
+    const child = spawn(...args, "--json");
+    const out = await new Response(child.stdout).text();
+    const err = await new Response(child.stderr).text();
+    expect(await child.exited, err + out).toBe(0);
+    expect(out + err).not.toContain("xoxb-fake");
+    return JSON.parse(out);
+  };
+  const until = async (check: () => boolean) => {
+    for (let i = 0; i < 150; i++) {
+      if (check()) return;
+      await Bun.sleep(60);
+    }
+    throw new Error(JSON.stringify({ acks, posts, status: s.run(["slack", "status"]) }));
+  };
+  let count = 0;
+  function emit(event: Record<string, unknown>, extra: Record<string, unknown> = {}) {
+    send!(
+      JSON.stringify({
+        envelope_id: String(++count),
+        type: "events_api",
+        payload: {
+          type: "event_callback",
+          team_id: "T1",
+          authorizations: [{ team_id: "T1", user_id: "UBOT", is_bot: true }],
+          event: {
+            type: "message",
+            user: "U1",
+            channel: "C11",
+            text: "<@UBOT> investigate",
+            ts: "100.001",
+            ...event,
+          },
+          ...extra,
+        },
+      }),
+    );
+  }
+  let daemon: ReturnType<typeof spawn> | undefined;
+  const start = async () => {
+    send = undefined;
+    daemon = spawn("daemon", "run", "--interval", "1");
+    await until(() => !!send);
+  };
+  const stop = async () => {
+    if (!daemon) return;
+    daemon.kill("SIGTERM");
+    await daemon.exited;
+    daemon = undefined;
+  };
+  const pauseInfo = () => {
+    const reached = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    beforeInfo = async () => {
+      reached.resolve();
+      await release.promise;
+    };
+    return { reached: reached.promise, release: release.resolve };
+  };
+  const close = async () => {
+    await stop();
+    server.stop(true);
+  };
+  return {
+    s,
+    posts,
+    command,
+    until,
+    emit,
+    start,
+    stop,
+    close,
+    pauseInfo,
+    acked: () => acks.length === count,
+    disconnected: () => !send,
+  };
+};
+const slackTest = (
+  title: string,
+  check: (context: ReturnType<typeof slackSandbox>) => Promise<void>,
+) => {
+  test(title, async () => {
+    const ctx = slackSandbox();
+    try {
+      expect((await ctx.command("slack", "connect", "--owner", "U1", "--dm", "alex")).team).toBe(
+        "T1",
+      );
+      await check(ctx);
+    } finally {
+      await ctx.close();
+    }
+  }, 45000);
+};
+
 describe("friends e2e (scripted runtime)", () => {
+  test("Slack is opt-in and missing credentials cannot activate it or leak partial tokens", () => {
+    const s = sandbox();
+    s.json(["init"]);
+    expect(s.json(["slack", "status"]).configured).toBe(false);
+    const result = s.run(["slack", "connect", "--owner", "U012345", "--json"], {
+      SLACK_APP_TOKEN: "",
+      SLACK_BOT_TOKEN: "xoxb-do-not-print",
+    });
+    expect(result.status).toBe(2);
+    expect(result.stdout + result.stderr).toContain("SLACK_APP_TOKEN");
+    expect(result.stdout + result.stderr).not.toContain("do-not-print");
+    expect(s.json(["slack", "disconnect"]).configured).toBe(false);
+    expect(s.run(["slack", "--help"]).stdout).toContain("bind");
+  });
+  test("Slack refuses to overwrite damaged or insecure local state", () => {
+    const s = sandbox();
+    s.json(["init"]);
+    const file = join(s.home, "slack.db");
+    writeFileSync(file, "damaged Slack store", { mode: 0o600 });
+    expect(s.json(["slack", "status"], 4).error.code).toBe("blocked");
+    expect(s.run(["slack", "disconnect"]).status).toBe(4);
+    expect(readFileSync(file, "utf8")).toBe("damaged Slack store");
+    unlinkSync(file);
+    s.json(["slack", "status"]);
+    chmodSync(file, 0o644);
+    expect(s.run(["slack", "status"]).status).toBe(4);
+    expect(s.run(["tasks"]).status).toBe(0);
+  });
+
+  slackTest(
+    "Slack Socket Mode routes only the owner, survives restart and never duplicates a group",
+    async ({ s, posts, command, until, emit, start, stop, acked }) => {
+      await command("slack", "bind", "#engineering", "@engineering");
+      await command("slack", "notify", "C22");
+      await start();
+      emit({ user: "U2", ts: "101.001" });
+      emit({ ts: "102.001" }, { team_id: "T2" });
+      emit({ ts: "103.001", bot_id: "B1" });
+      emit({ ts: "104.001", subtype: "message_changed" });
+      emit({ ts: "105.001", text: "do not route" });
+      emit({ ts: "106.001" }, { is_ext_shared_channel: true });
+      emit({ ts: "107.001", channel: "C22" });
+      emit(
+        { ts: "107.002" },
+        { authorizations: [{ team_id: "T1", user_id: "UOTHER", is_bot: true }] },
+      );
+      emit({ ts: "108.001", thread_ts: "099.001" });
+      emit({ type: "app_mention" });
+      emit({});
+      await until(
+        () =>
+          acked() &&
+          posts.some((p) => p["channel"] === "C11" && p["text"]?.includes("[max] #2 completed")),
+      );
+      expect(s.state().messages).toHaveLength(2);
+      expect(
+        posts.filter((p) => p["channel"] === "C11").every((p) => p["thread_ts"] === "100.001"),
+      ).toBe(true);
+      await until(() => posts.some((p) => p["channel"] === "C22"));
+      expect(JSON.stringify(posts)).not.toContain("Private result");
+      emit({ channel: "D11", text: "max: report", ts: "200.001" });
+      await until(() =>
+        posts.some(
+          (p) => p["channel"] === "D11" && p["text"]?.includes("Private result &lt;!here&gt;"),
+        ),
+      );
+      await stop();
+      await start();
+      emit({});
+      emit({ channel: "D11", text: "continue", ts: "200.002", thread_ts: "200.001" });
+      await until(() => acked() && posts.some((p) => p["text"]?.includes("[max] #4 completed")));
+      const messages = s.state().messages;
+      expect(messages).toHaveLength(4);
+      expect(messages[3]?.agent_id).toBe(messages[2]?.agent_id);
+      expect(messages[3]?.agent_id).not.toBe(messages[1]?.agent_id);
+      await command("slack", "bind", "C11", "max", "--share-results");
+      emit({ ts: "300.000", thread_ts: "100.001", text: "ignore old thread" });
+      s.setScenario({
+        faults: { await: "permission" },
+        replies: [{ match: "", text: "Permission granted locally" }],
+      });
+      emit({ ts: "300.001", text: "<@UBOT> ask permission" });
+      await until(() =>
+        posts.some((p) => p["thread_ts"] === "300.001" && p["text"]?.includes("Answer in Paseo")),
+      );
+      expect(s.state().messages).toHaveLength(5);
+      s.setScenario({});
+      await until(() =>
+        posts.some(
+          (p) => p["thread_ts"] === "300.001" && p["text"]?.includes("Permission granted locally"),
+        ),
+      );
+      expect(s.state().messages).toHaveLength(5);
+      const alerts = posts.filter((p) => p["channel"] === "C22").map((p) => p["text"]);
+      expect(alerts.length).toBe(new Set(alerts).size);
+      expect(alerts).toContain("[max] #5 needs permission in Paseo.");
+      expect(alerts).toContain("[alex] #1 completed.");
+      await command("slack", "unbind", "C11");
+      await command("slack", "notify", "off");
+      expect((await command("slack", "disconnect")).configured).toBe(false);
+    },
+  );
+
+  slackTest(
+    "Slack checks sharing after the last membership lookup",
+    async ({ command, start, emit, until, posts, pauseInfo, stop }) => {
+      await command("slack", "bind", "C11", "max", "--share-results");
+      await start();
+      emit({});
+      await until(() => posts.some((p) => p["text"]?.includes("running")));
+      const gate = pauseInfo();
+      try {
+        await gate.reached;
+        await command("slack", "bind", "C11", "max");
+      } finally {
+        gate.release();
+      }
+      await stop();
+      expect(JSON.stringify(posts)).not.toContain("Private result");
+    },
+  );
+
+  slackTest(
+    "Slack ignores replays even after a new pairing routes the channel to another Friend",
+    async ({ command, start, stop, emit, until, posts, s }) => {
+      await command("slack", "bind", "C11", "alex");
+      await start();
+      emit({});
+      await until(() => posts.some((p) => p["text"]?.includes("completed")));
+      await stop();
+      // Reopen an original v1 database with existing pairing and thread rows.
+      const previous = new Database(join(s.home, "slack.db"));
+      previous.exec("DROP TABLE retired; PRAGMA user_version=1");
+      previous.close();
+      expect(s.run(["slack", "status"]).stdout).toContain("bot UBOT");
+      await command("slack", "disconnect");
+      await command("slack", "connect", "--owner", "U1");
+      await command("slack", "bind", "C11", "max");
+      await start();
+      emit({});
+      emit({ ts: "100.002" });
+      await until(() =>
+        posts.some((p) => p["thread_ts"] === "100.002" && p["text"]?.includes("running")),
+      );
+      expect(s.state().messages).toHaveLength(2);
+    },
+  );
+
+  slackTest(
+    "Slack accepts distinct late replies in arrival order and preserves damaged links",
+    async ({ command, start, stop, emit, until, posts, s, acked }) => {
+      await start();
+      const reply = (ts: string, text: string) =>
+        emit({ ts, channel: "D11", thread_ts: "100.001", text });
+      emit({ channel: "D11", text: "original" });
+      await until(() => posts.some((p) => p["text"]?.includes("#1 completed")));
+      reply("100.003", "first");
+      reply("100.002", "late");
+      reply("100.003", "first");
+      await until(() => acked() && posts.some((p) => p["text"]?.includes("#3 completed")));
+      expect(
+        s
+          .state()
+          .messages.map((m) => m.prompt)
+          .slice(1),
+      ).toEqual(["first", "late"]);
+      await stop();
+      const db = new Database(join(s.home, "slack.db"));
+      try {
+        db.run(`INSERT INTO messages(pairing,channel,stamp,root,target,revision,prompt,previous)
+      SELECT pairing,channel,'100.004',root,target,revision,'preserve me',NULL FROM messages WHERE id=1`);
+        await start();
+        emit({ channel: "D11", text: "independent", ts: "101.001" });
+        await until(() => posts.some((p) => p["thread_ts"] === "101.001"));
+        expect(s.state().messages).toHaveLength(4);
+        expect(db.query("SELECT prompt FROM messages WHERE id=4").get()).toEqual({
+          prompt: "preserve me",
+        });
+        expect((await command("slack", "status")).damaged).toBe(1);
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  test("a resumed group collects its acknowledged child after a crash without assigning twice", () => {
+    const s = sandbox({ replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }] });
+    s.setup();
+    s.json(["ask", "@engineering", "review"]);
+    const db = new Database(join(s.home, "friends.db"));
+    db.exec(
+      "DELETE FROM sessions WHERE task_id=2; UPDATE tasks SET status='dispatching',result=NULL WHERE id=2",
+    );
+    db.close();
+    const turn = s.json(["resume", "1"]);
+    expect(turn.assignments[0].child.task.status).toBe("completed");
+    expect(s.state().messages).toHaveLength(2);
+    expect(s.json(["sessions"])).toHaveLength(2);
+  });
+
+  slackTest(
+    "Slack recovers a delivered follow-up after a crash without resending",
+    async ({ start, stop, emit, until, posts, s }) => {
+      await start();
+      emit({ channel: "D11", text: "original" });
+      await until(() => posts.some((p) => p["text"]?.includes("#1 completed")));
+      await stop();
+      // Crash between the ledger's delivered receipt and its task status write.
+      const turn = s.json([
+        "resume",
+        "1",
+        "confirmed",
+        "--no-wait",
+        "--request-id",
+        "slack:T1:UBOT:U1:D11:100.002",
+      ]);
+      const ledger = new Database(join(s.home, "friends.db"));
+      ledger.run("UPDATE tasks SET status='dispatching' WHERE id=?", [turn.task.id]);
+      ledger.close();
+      await start();
+      const reply = (ts: string, text: string) =>
+        emit({ ts, channel: "D11", thread_ts: "100.001", text });
+      reply("100.002", "confirmed");
+      await until(() =>
+        posts.some(
+          (p) => p["text"]?.includes("#2 completed") || p["text"]?.includes("#2 dispatching"),
+        ),
+      );
+      expect(s.json(["task", "2"]).task.status).toBe("completed");
+      reply("100.003", "next");
+      await until(() => posts.some((p) => p["text"]?.includes("#3 completed")));
+      expect(
+        s
+          .state()
+          .messages.slice(1)
+          .map((m) => m.prompt),
+      ).toEqual(["confirmed", "next"]);
+      await stop();
+      s.setScenario({ faults: { send: "uncertain-after" } });
+      s.json(
+        ["resume", "3", "ambiguous", "--no-wait", "--request-id", "slack:T1:UBOT:U1:D11:100.004"],
+        5,
+      );
+      s.setScenario({});
+      await start();
+      reply("100.004", "ambiguous");
+      await until(() => posts.some((p) => p["text"]?.includes("#4 uncertain")));
+      expect(s.run(["resume", "4"]).status).toBe(5);
+      expect(s.state().messages.filter((m) => m.prompt === "ambiguous")).toHaveLength(1);
+      expect(new Set(s.state().messages.map((m) => m.agent_id)).size).toBe(1);
+    },
+  );
+
+  slackTest(
+    "Slack keeps long DM results in the same thread with a bounded local fallback",
+    async ({ start, s, posts, emit, until }) => {
+      s.setScenario({
+        replies: [{ match: "", text: "first line\n" + "x".repeat(4900) + "third finding" }],
+      });
+      await start();
+      emit({ channel: "D11", text: "review" });
+      await until(() => posts.some((p) => p["text"]?.includes("third finding")));
+      const replies = posts.filter((p) => p["thread_ts"] === "100.001");
+      expect(replies).toHaveLength(3);
+      expect(replies.every((p) => p["channel"] === "D11" && p["text"]!.length <= 3500)).toBe(true);
+      s.setScenario({ replies: [{ match: "", text: "y".repeat(12000) }] });
+      emit({ channel: "D11", text: "long", ts: "101.001" });
+      await until(() => posts.some((p) => p["text"]?.includes("friends task 2")));
+      expect(posts.filter((p) => p["thread_ts"] === "101.001")).toHaveLength(4);
+      expect(s.state().messages).toHaveLength(2);
+    },
+  );
+
+  slackTest(
+    "Slack preserves replies when the linked task is missing",
+    async ({ s, start, emit, posts, until, command }) => {
+      await start();
+      emit({ channel: "D11", text: "initial" });
+      await until(() => posts.some((p) => p["text"]?.includes("#1 completed")));
+      const db = new Database(join(s.home, "slack.db"));
+      try {
+        db.exec("PRAGMA busy_timeout=3000; UPDATE messages SET task=999 WHERE id=1");
+        emit({ channel: "D11", text: "unsent", ts: "100.002", thread_ts: "100.001" });
+        await until(
+          () => !!db.query("SELECT id FROM messages WHERE id=2 AND state<>'queued'").get(),
+        );
+        expect(db.query("SELECT state,prompt FROM messages WHERE id=2").get()).toEqual({
+          state: "damaged",
+          prompt: "unsent",
+        });
+        expect(s.state().messages).toHaveLength(1);
+        expect((await command("slack", "status")).damaged).toBe(1);
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  slackTest(
+    "Slack stops accepting messages when the open database loses owner-only permissions",
+    async ({ start, emit, s, until, posts, disconnected }) => {
+      await start();
+      emit({ channel: "D11", text: "initial" });
+      await until(() => posts.some((p) => p["text"]?.includes("#1 completed")));
+      chmodSync(join(s.home, "slack.db"), 0o644);
+      emit({ channel: "D11", ts: "101.001", text: "do not execute" });
+      await until(disconnected);
+      expect(s.state().messages).toHaveLength(1);
+    },
+  );
+
   test("the demo commands: two models, delegated work, tasks, sessions, resume", () => {
     const s = sandbox({ replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }] });
     expect(s.run(["init"]).stdout).toContain("Initialized.");

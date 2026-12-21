@@ -8,3 +8,7 @@ coverage/
 .env.*
 !.env.example
 .codegraph/
+
+# Local Slack pairing and SQLite sidecars
+slack.db
+slack.db-*

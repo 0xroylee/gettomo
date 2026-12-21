@@ -468,6 +468,7 @@ const dispatch = (
         task.id,
         { status: "running", error: null },
         host.now(),
+        task,
       );
       return { task: running, delivery: "sent", error: null } satisfies DispatchResult;
     });
@@ -556,23 +557,26 @@ const awaitTask = (task: Task, timeoutMs: number) =>
           task.id,
           { status: "completed", result: outcome.text, error: null },
           host.now(),
+          task,
         );
       case "failed":
         return yield* ledger.updateTask(
           task.id,
           { status: "failed", error: outcome.error },
           host.now(),
+          task,
         );
       case "needs-attention":
         return yield* ledger.updateTask(
           task.id,
           { status: "needs-attention", error: outcome.detail },
           host.now(),
+          task,
         );
       case "running":
         return task.status === "running"
           ? task
-          : yield* ledger.updateTask(task.id, { status: "running" }, host.now());
+          : yield* ledger.updateTask(task.id, { status: "running" }, host.now(), task);
     }
   });
 
@@ -595,6 +599,17 @@ const textHash = (text: string): string => {
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
 };
+
+const collectDispatch = (dispatched: DispatchResult, options: WaitOptions) =>
+  Effect.gen(function* () {
+    let task = dispatched.task;
+    // A duplicate can observe a committed delivery receipt before the task
+    // or its session link was saved. Recover that acknowledgement without sending.
+    if (dispatched.delivery === "already-sent" && task.status === "dispatching")
+      task = yield* reconcile(task);
+    if (options.wait && awaitable(task)) task = yield* awaitTask(task, options.timeoutMs);
+    return task;
+  });
 
 /** Validates a coordinator's assignments and dispatches each valid one exactly once. */
 const settleAssignments = (turn: Task, options: WaitOptions) =>
@@ -731,8 +746,8 @@ const settleAssignments = (turn: Task, options: WaitOptions) =>
     const settled = yield* Effect.forEach(
       reports,
       (report) =>
-        report.child !== null && report.child.error === null && awaitable(report.child.task)
-          ? awaitTask(report.child.task, options.timeoutMs).pipe(
+        report.child !== null && report.child.error === null
+          ? collectDispatch(report.child, options).pipe(
               Effect.map((task) => ({
                 ...report,
                 child: { ...(report.child as DispatchResult), task },
@@ -749,8 +764,7 @@ const finishTurn = (dispatched: DispatchResult, options: WaitOptions) =>
     if (dispatched.error !== null) {
       return { ...dispatched, assignments: [], assignmentProblem: null } satisfies TurnReport;
     }
-    let task = dispatched.task;
-    if (options.wait && awaitable(task)) task = yield* awaitTask(task, options.timeoutMs);
+    const task = yield* collectDispatch(dispatched, options);
     if (isCoordinatorTurn(task) && task.status === "completed") {
       const settled = yield* settleAssignments(task, options);
       return {
@@ -820,7 +834,7 @@ export const ask = (input: AskInput) =>
     return yield* finishTurn(dispatched, input);
   });
 
-/** Confirms a new session by its pre-assigned ID; never resends. */
+/** Use the receipt for follow-ups or inspect the pre-assigned new session. Never resend. */
 const reconcile = (task: Task) =>
   Effect.gen(function* () {
     const ledger = yield* Ledger;
@@ -828,6 +842,27 @@ const reconcile = (task: Task) =>
     const registry = yield* FriendRegistry;
     const host = yield* HostEnv;
     if (task.sessionMode === "existing") {
+      const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
+      if (task.kind === "followup" && receipt?.status === "delivered") {
+        const session = yield* ledger.session(task.agentId);
+        if (
+          receipt.taskId !== task.id ||
+          receipt.agentId !== task.agentId ||
+          session?.host !== task.host ||
+          session.friend !== task.friend
+        )
+          return yield* failWith(
+            "blocked",
+            "Follow-up delivery does not match the original task and session.",
+          );
+        yield* requireHost(task.host, `task #${task.id}`);
+        return yield* ledger.updateTask(
+          task.id,
+          { status: "running", error: null },
+          host.now(),
+          task,
+        );
+      }
       return yield* failWith(
         "uncertain",
         `follow-up task #${task.id} to session ${task.agentId} is unconfirmed and will not be resent. Check the session, then confirm it with 'friends link ${task.id} --agent ${task.agentId}'.`,
@@ -843,7 +878,7 @@ const reconcile = (task: Task) =>
         detail: "no session found when resuming",
         now: host.now(),
       });
-      yield* ledger.updateTask(task.id, { status: "uncertain" }, host.now());
+      yield* ledger.updateTask(task.id, { status: "uncertain" }, host.now(), task);
       return yield* failWith(
         "uncertain",
         `no session ${task.agentId} exists for task #${task.id}; the request may not have arrived and will not be resent. Ask again with a new request, or attach a session with 'friends link ${task.id} --agent <id>'.`,
@@ -871,7 +906,7 @@ const reconcile = (task: Task) =>
       origin: "created",
       createdAt: host.now(),
     });
-    return yield* ledger.updateTask(task.id, { status: "running", error: null }, host.now());
+    return yield* ledger.updateTask(task.id, { status: "running", error: null }, host.now(), task);
   });
 
 export interface ResumeInput extends WaitOptions {

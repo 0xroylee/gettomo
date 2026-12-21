@@ -91,19 +91,12 @@ async function recover(state: State, execute: Execute, host: string) {
       (record.task.status === "dispatching" || record.task.status === "uncertain")
     ) {
       const task = record.task;
-      if (task.sessionMode === "new") {
-        // Reconcile once, via core. Inspecting first would race with removal
-        // of the session between the two lookups.
-        try {
-          await execute(Friends.resume({ taskId: task.id, ...noWait }));
-        } catch (error) {
-          if (!(error instanceof FriendsError) || error.code !== "uncertain") throw error;
-          finish(state, job, "uncertain", task.id);
-          continue;
-        }
-      } else {
-        const ledger = await execute(Ledger.use(Effect.succeed));
-        await execute(ledger.updateTask(task.id, { status: "running" }, new Date().toISOString()));
+      try {
+        await execute(Friends.resume({ taskId: task.id, ...noWait }));
+      } catch (error) {
+        if (!(error instanceof FriendsError) || error.code !== "uncertain") throw error;
+        finish(state, job, "uncertain", task.id);
+        continue;
       }
     }
     const verdict =
@@ -234,12 +227,21 @@ async function submit(
   }
 }
 
+export type StartChannels = (
+  home: string,
+  next: (
+    cursor: number,
+    since: number,
+  ) => { id: number; friend: string; task: number; kind: string } | null,
+) => () => Promise<void>;
+
 export async function runCoordinator(
   home: string,
   state: State,
   execute: Execute,
   reset: () => Promise<void>,
   intervalMs: number,
+  startChannels?: StartChannels,
 ) {
   const { db } = state;
   const instance = crypto.randomUUID();
@@ -277,7 +279,19 @@ export async function runCoordinator(
     unsubscribe = undefined;
     await reset();
   };
+  let closeChannels: (() => Promise<void>) | undefined;
   try {
+    closeChannels = startChannels?.(home, (cursor, since) =>
+      db
+        .query<{ id: number; friend: string; task: number; kind: string }, [number, number]>(
+          `SELECT id,friend,task,kind FROM events e WHERE id>? AND at>? AND friend IS NOT NULL
+            AND task IS NOT NULL AND kind IN ('permission','error','idle','unavailable')
+            AND kind IS NOT (SELECT prior.kind FROM events prior WHERE prior.task=e.task AND prior.id<e.id
+              AND prior.kind IN ('permission','error','idle','unavailable','running') ORDER BY prior.id DESC LIMIT 1)
+            ORDER BY id LIMIT 1`,
+        )
+        .get(cursor, since),
+    );
     process.on("SIGINT", stop);
     process.on("SIGTERM", stop);
     let nextScan = 0;
@@ -354,6 +368,7 @@ export async function runCoordinator(
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
     try {
+      await closeChannels?.().catch(() => undefined);
       await disconnect();
       db.run("UPDATE control SET instance=NULL,pid=NULL,stopped=0 WHERE instance=?", [instance]);
     } finally {
