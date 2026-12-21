@@ -12,7 +12,7 @@ const flip = <A>(effect: Effect.Effect<A, FriendsError>) => Effect.runPromise(Ef
 test("exports a runtime adapter descriptor through the public entry point", () => {
   expect(descriptor.kind).toBe("runtime");
   expect(descriptor.package).toBe("@uragentfriends/runtimes");
-  expect(descriptor.adapters).toEqual(["paseo", "scripted"]);
+  expect(descriptor.adapters).toEqual(["paseo", "orca", "herdr", "rex", "scripted"]);
 });
 
 describe("paseo runtime", () => {

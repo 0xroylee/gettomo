@@ -1,10 +1,10 @@
 # uragentfriends
 
-`friends` is a command-line tool for one person to coordinate local coding agents, called friends, through a [Paseo](https://paseo.sh) daemon. Each friend has a role, a model and its own memory, all stored as files you can edit. A group puts one friend in charge: the lead receives a request and assigns parts of it to the other members. Tasks, decisions, session links and delivery receipts live in one SQLite file. You can use the CLI on its own or start a local coordinator to monitor work after the terminal closes.
+`friends` is a command-line tool for one person to coordinate local coding agents, called friends, through [Paseo](https://paseo.sh) or a [local terminal runtime](docs/terminal-runtimes.md). Each friend has a role, a model and its own memory, all stored as files you can edit. A group puts one friend in charge: the lead receives a request and assigns parts of it to the other members. Tasks, decisions, session links and delivery receipts live in one SQLite file. You can use the CLI on its own or start a local coordinator to monitor work after the terminal closes.
 
 ## Quick start
 
-You need [Bun](https://bun.sh) 1.4.4 or newer and a running Paseo daemon (default `ws://127.0.0.1:6767/ws`).
+This default setup uses [Bun](https://bun.sh) 1.4.4 or newer and a running Paseo daemon (default `ws://127.0.0.1:6767/ws`).
 
 ```sh
 bun install --frozen-lockfile
@@ -40,6 +40,10 @@ The lead decides how to divide the work. Each worker gets its own session, instr
 Use `friends resume <lead-task>` after a timeout, restart or permission pause. Approve requests in Paseo. A failed prerequisite blocks its dependents and the final report. Use `friends task <worker-task>` for the original result and `--json` to inspect the plan, assignments and synthesis. A final report uses an additional model turn. Saved plans without dependencies or a synthesis request keep their original behavior.
 
 Workers share the project directory. Give them separate files to edit or order overlapping changes with dependencies. Friends does not create isolated worktrees.
+
+## Other execution hosts
+
+Run `friends models --runtime rex` to see the available provider choices. Use `FRIENDS_RUNTIME=orca`, `herdr` or `rex` for a shell or coordinator. These hosts launch a new terminal per turn and keep the same Codex or Claude Code conversation for follow-ups. See [setup, model selection and recovery](docs/terminal-runtimes.md).
 
 ## Find and continue a session
 
@@ -178,7 +182,7 @@ bun run check           # every check CI runs
 | ------------------- | -------------------------- | ------------------------------------------------------------------------------------------ |
 | `apps/cli`          | `@uragentfriends/cli`      | The `friends` executable. Parses commands and wires adapters into core.                    |
 | `packages/core`     | `@uragentfriends/core`     | Domain model, ports and orchestration built on Effect 4. Runtime-neutral.                  |
-| `packages/runtimes` | `@uragentfriends/runtimes` | `AgentRuntime` adapters: Paseo (public `@getpaseo/client` SDK) and a local scripted runtime for tests. |
+| `packages/runtimes` | `@uragentfriends/runtimes` | `AgentRuntime` adapters: Paseo, Orca, Herdr, Rex and the scripted test runtime. |
 | `packages/storage`  | `@uragentfriends/storage`  | `FriendRegistry` (editable files) and `Ledger` (`bun:sqlite`) adapters.                    |
 | `packages/daemon` | `@uragentfriends/daemon` | Local monitoring, queue ownership, scheduling and restart recovery. |
 | `apps/paseo` | `@uragentfriends/paseo` | Native workspace panel and daemon RPC. |

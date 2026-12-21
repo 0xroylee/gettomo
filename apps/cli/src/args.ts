@@ -15,7 +15,7 @@ export class UsageError extends Error {}
 
 /** Flags accepted by every command. */
 export const globalFlags: Required<FlagSpec> = {
-  values: ["home", "paseo-url"],
+  values: ["home", "paseo-url", "runtime"],
   booleans: ["json", "help"],
 };
 

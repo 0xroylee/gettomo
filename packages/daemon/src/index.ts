@@ -20,6 +20,7 @@ export interface CommandOptions {
   interval?: string | undefined;
   stallAfter?: string | undefined;
   entry?: string | undefined;
+  runtime?: string | undefined;
   url?: string | undefined;
   reset: () => Promise<void>;
 }
@@ -156,6 +157,7 @@ async function command(options: CommandOptions, execute: Execute) {
             env: {
               ...process.env,
               FRIENDS_HOME: home,
+              ...(options.runtime ? { FRIENDS_RUNTIME: options.runtime } : {}),
               ...(options.url ? { FRIENDS_PASEO_URL: options.url } : {}),
             },
           },

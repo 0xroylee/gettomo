@@ -409,6 +409,40 @@ const dispatch = (
       input.session.mode === "existing"
         ? yield* requireHost(input.session.host, `session ${input.session.agentId}`)
         : yield* runtime.host();
+    let lastMessageId: string | undefined;
+    if (
+      input.session.mode === "existing" &&
+      runtime.validateSession &&
+      (!prior || prior.status === "failed")
+    ) {
+      // A retry keeps its old task number, so task order cannot tell us
+      // which message ran last. Let the runtime reconcile all delivered IDs.
+      const messages: string[] = [];
+      for (const row of yield* ledger.listTasks()) {
+        if (
+          row._tag !== "Task" ||
+          row.task.agentId !== input.session.agentId ||
+          row.task.host !== runtimeHost ||
+          row.task.kind === "attached"
+        )
+          continue;
+        const previous = yield* ledger.receipt(row.task.requestScope, row.task.requestId);
+        if (
+          !previous ||
+          previous.taskId !== row.task.id ||
+          previous.agentId !== row.task.agentId ||
+          !previous.messageId
+        )
+          return yield* failWith("blocked", "Missing or inconsistent session receipt.");
+        if (previous.status === "failed") continue;
+        if (previous.status !== "delivered")
+          return yield* failWith("conflict", unsettledMessage(row.task));
+        messages.push(previous.messageId);
+      }
+      if (!messages.length)
+        return yield* failWith("blocked", "No verified delivery for this session.");
+      lastMessageId = yield* runtime.validateSession(input.session.agentId, messages);
+    }
     const claim = yield* ledger.claim({
       scope: input.scope,
       requestId: input.requestId,
@@ -449,6 +483,7 @@ const dispatch = (
             labels: { "agent-friends.friend": input.friend.name },
           })
         : runtime.send({
+            lastMessageId,
             agentId: task.agentId,
             prompt: input.wire,
             messageId: receipt.messageId,

@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { runTerminalWorker } from "@uragentfriends/runtimes";
 import { spawn } from "node:child_process";
 import { run } from "./cli.ts";
 
@@ -13,6 +14,10 @@ const openEditor = (editor: string, path: string): Promise<number> =>
     child.on("error", reject);
     child.on("exit", (code) => resolve(code ?? 1));
   });
+
+if (process.argv[2] === "__terminal-worker") {
+  process.exit(await runTerminalWorker(process.argv.slice(3)).catch(() => 1));
+}
 
 const result = await run(process.argv.slice(2), {
   env: process.env,

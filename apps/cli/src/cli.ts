@@ -27,6 +27,8 @@ import {
 import {
   DEFAULT_PASEO_URL,
   makePaseoRuntime,
+  makeTerminalRuntime,
+  isTerminalHost,
   makeScriptedRuntime,
   descriptor as runtimes,
 } from "@uragentfriends/runtimes";
@@ -97,18 +99,24 @@ const makeContext = (parsed: Parsed, io: CliIo): Context => {
   const home = resolve(io.cwd, configured);
   const registry = makeFileRegistry(home);
   const ledger = makeSqliteLedger(join(home, "friends.db"));
-  const runtimeKind = io.env["FRIENDS_RUNTIME"] ?? "paseo";
+  const runtimeKind = parsed.values.get("runtime") ?? io.env["FRIENDS_RUNTIME"] ?? "paseo";
   let runtime: ReturnType<typeof makePaseoRuntime>;
   if (runtimeKind === "scripted") {
     const scenario = io.env["FRIENDS_SCRIPTED_SCENARIO"];
     if (!scenario) throw new UsageError("FRIENDS_RUNTIME=scripted needs FRIENDS_SCRIPTED_SCENARIO");
     runtime = makeScriptedRuntime(resolve(io.cwd, scenario));
+  } else if (isTerminalHost(runtimeKind)) {
+    if (!io.entry) throw new UsageError("Terminal hosts require the Friends executable.");
+    if (parsed.values.has("paseo-url")) throw new UsageError("--paseo-url only applies to Paseo.");
+    runtime = makeTerminalRuntime({ kind: runtimeKind, home, entry: io.entry, env: io.env });
   } else if (runtimeKind === "paseo") {
     runtime = makePaseoRuntime({
       url: parsed.values.get("paseo-url") ?? io.env["FRIENDS_PASEO_URL"] ?? DEFAULT_PASEO_URL,
     });
   } else {
-    throw new UsageError(`unknown FRIENDS_RUNTIME "${runtimeKind}" (use paseo or scripted)`);
+    throw new UsageError(
+      `unknown FRIENDS_RUNTIME "${runtimeKind}" (use paseo, orca, herdr, rex or scripted)`,
+    );
   }
   const layer = Layer.mergeAll(
     Layer.succeed(FriendRegistry, registry),
@@ -267,6 +275,7 @@ const daemonCommand = (first: "watch" | "daemon"): Command => ({
           };
         },
         entry: io.entry,
+        runtime: parsed.values.get("runtime"),
         url: parsed.values.get("paseo-url"),
         interval: parsed.values.get("interval"),
         stallAfter: parsed.values.get("stall-after"),

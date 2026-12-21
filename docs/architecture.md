@@ -22,10 +22,16 @@ Core defines ports as Effect services and implements the orchestration (`Friends
 | ---------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------- |
 | `FriendRegistry` | Friend directories (`friend.yaml`, `ROLE.md`, `MEMORY.md`) and group files          | `makeFileRegistry` in `packages/storage`       |
 | `Ledger`         | Tasks, delivery receipts, session links and coordinator decisions                  | `makeSqliteLedger` (`bun:sqlite`)              |
-| `AgentRuntime`   | Host identity, provider catalog, start, send, await a turn, inspect a session      | `makePaseoRuntime`, `makeScriptedRuntime`      |
+| `AgentRuntime`   | Host identity, provider catalog, start, send, await a turn, inspect a session      | `makePaseoRuntime`, `makeTerminalRuntime`, `makeScriptedRuntime`      |
 | `HostEnv`        | Working directory, clock and ID generation, which core cannot read itself          | provided by the CLI                            |
 
-`makeScriptedRuntime` is a local runtime for tests. The CLI uses it only when `FRIENDS_RUNTIME=scripted` is set explicitly; otherwise it uses Paseo.
+Paseo is the default. The CLI selects one runtime per process. `--runtime` overrides `FRIENDS_RUNTIME`. The scripted runtime is only for explicit tests and demos.
+
+## Terminal execution
+
+[Terminal runtimes](terminal-runtimes.md) separate the host that launches a process from the provider that owns the conversation. Never put prompts in shell commands or collect model output from a terminal screen. Pass a one-use ticket and validate the pending record before launching the provider. Require structured completion with the correct provider session ID before publishing a reply. A follow-up uses a fresh terminal, never a selected interactive pane.
+
+The shared ledger owns logical delivery. A private per-host database binds the receipt message ID to an execution attempt. The worker and launcher compete for the same SQLite write lock. A revoked attempt cannot run later, and an already claimed attempt cannot be launched twice even if the manager loses its acknowledgement. Check the full set of delivered message IDs before claiming a follow-up. The runtime supplies the head in execution order and checks it again at send time. Retried tasks keep their original numbers, so sorting by task ID cannot establish the head. A provider session belongs to one Friends agent. Store checksums detect accidental changes. The local account is trusted.
 
 Every failure is a `FriendsError` with a code (`invalid`, `not-found`, `blocked`, `conflict`, `uncertain`, `unavailable`, ...). The CLI maps each code to a documented exit status. An adapter package implements ports and exports an `AdapterDescriptor`. The app chooses implementations and provides them as layers.
 
