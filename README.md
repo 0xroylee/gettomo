@@ -129,6 +129,21 @@ Use the job ID printed by the command when cancelling. A follow-up waits for the
 
 The local `coordinator.db` stores watch settings, activity and job prompts alongside `friends.db`. Job listings and event messages omit prompt text. Protect the entire Friends home as private data.
 
+## Telegram and Discord
+
+[Pair a bot](docs/bots.md) to DM a Friend or group, bind a group channel for status updates, and continue existing work from another service. Both adapters are off until connected. The same Friends daemon runs all three channels.
+
+## Native Paseo panel
+
+Build the CLI with `bun run build` and make it available at `~/.local/bin/friends` on the daemon host. If necessary, set `FRIENDS_BIN` to its absolute path in the host environment. Enable plugins in Paseo. Install only trusted code. Plugins run unsandboxed and connected clients can start tasks.
+
+```sh
+paseo plugin install "$PWD/apps/paseo"
+paseo plugin ls agent-friends
+```
+
+Open a workspace, then choose **Open Agent Friends** in the Command Center. Select a Friend or group, enter a prompt and start the task. Use **Refresh** to update session status. **Open** takes you to the agent. **Collect reply** records the result and may dispatch group assignments. See the [plugin overview](apps/paseo/OVERVIEW.md) for requirements and permissions.
+
 ## Slack
 
 [Connect one Slack app](docs/slack.md) to DM a Friend, mention the app in a channel bound to a group and continue the same session in a thread. Only the configured owner can start work. In the app DM, send `tasks`, then `link #12` to [continue existing work](docs/slack.md#continue-existing-work) in a thread. Use `resume #12 Check the fix` to send a follow-up immediately. Channels show status by default. Keep the local Friends daemon running in the project you want agents to work on.
@@ -166,7 +181,8 @@ bun run check           # every check CI runs
 | `packages/runtimes` | `@uragentfriends/runtimes` | `AgentRuntime` adapters: Paseo (public `@getpaseo/client` SDK) and a local scripted runtime for tests. |
 | `packages/storage`  | `@uragentfriends/storage`  | `FriendRegistry` (editable files) and `Ledger` (`bun:sqlite`) adapters.                    |
 | `packages/daemon` | `@uragentfriends/daemon` | Local monitoring, queue ownership, scheduling and restart recovery. |
-| `packages/channels` | `@uragentfriends/channels` | Slack Socket Mode, owner checks, thread routing and notifications.                                                      |
+| `apps/paseo` | `@uragentfriends/paseo` | Native workspace panel and daemon RPC. |
+| `packages/channels` | `@uragentfriends/channels` | Slack, Telegram and Discord connections, owner checks, thread routing and notifications.                                                      |
 
 | Doc                                          | Covers                                             |
 | -------------------------------------------- | -------------------------------------------------- |

@@ -6,7 +6,8 @@ import { type AdapterDescriptor, defineAdapterPackage } from "@uragentfriends/co
 export const descriptor: AdapterDescriptor = defineAdapterPackage({
   kind: "channel",
   package: "@uragentfriends/channels",
-  adapters: ["slack"],
+  adapters: ["slack", "telegram", "discord"],
 });
-export { configureSlack } from "./config.ts";
+export { startBot } from "./bots.ts";
+export { configureChannel } from "./config.ts";
 export { startSlack } from "./worker.ts";

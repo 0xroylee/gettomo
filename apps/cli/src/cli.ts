@@ -1,7 +1,13 @@
+import { panel } from "./panel.ts";
 import { coordinator, type Execute } from "@uragentfriends/daemon";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { configureSlack, startSlack, descriptor as channels } from "@uragentfriends/channels";
+import {
+  configureChannel,
+  startSlack,
+  startBot,
+  descriptor as channels,
+} from "@uragentfriends/channels";
 import {
   type AdapterDescriptor,
   AgentRuntime,
@@ -250,7 +256,16 @@ const daemonCommand = (first: "watch" | "daemon"): Command => ({
     return coordinator(
       {
         args,
-        startChannels: (home, next, blockers) => startSlack(home, execute, next, blockers),
+        startChannels: (home, next, blockers) => {
+          const stops = [
+            startSlack(home, execute, next, blockers),
+            startBot("telegram", home, execute, blockers),
+            startBot("discord", home, execute, blockers),
+          ];
+          return async () => {
+            await Promise.all(stops.map((stop) => stop()));
+          };
+        },
         entry: io.entry,
         url: parsed.values.get("paseo-url"),
         interval: parsed.values.get("interval"),
@@ -263,58 +278,87 @@ const daemonCommand = (first: "watch" | "daemon"): Command => ({
     ).pipe(Effect.map((data) => ({ data, text: formatCoordinator(data) })));
   },
 });
+const channelCommand = (network: "slack" | "telegram" | "discord"): Command => ({
+  flags: { values: ["owner", "dm"], booleans: ["share-results"] },
+  help: network,
+  run: (parsed, io, exec) =>
+    configureChannel(
+      {
+        network,
+        args: parsed.positionals,
+        owner: parsed.values.get("owner"),
+        dm: parsed.values.get("dm"),
+        share: parsed.booleans.has("share-results"),
+        env: io.env,
+      },
+      executor(exec),
+    ).pipe(
+      Effect.map((data) => ({
+        data,
+        text: !data.configured
+          ? network + " is disconnected.\n"
+          : [
+              (network === "slack" ? "Slack " + data.team : network) +
+                " • bot " +
+                data.bot +
+                " • owner " +
+                data.owner +
+                (data.active
+                  ? " • worker active"
+                  : " • worker inactive (see friends daemon status)"),
+              "DM default: " +
+                (data.dm ?? "use name: prompt") +
+                " • notifications: " +
+                (data.notify ?? "off") +
+                " • private approvals: " +
+                (data.approvals ? "on" : "off") +
+                " • suggestions: " +
+                (data.suggestions ? "on" : "off") +
+                " • daily briefing: " +
+                (data.briefing ?? "off"),
+              ...(data.bindings ?? []).map(
+                (b) =>
+                  (network === "slack" ? b.channel : b.channel.slice(1)) +
+                  " → " +
+                  b.target +
+                  (b.share ? " (share results)" : " (status only)"),
+              ),
+              ...(data.damaged ? ["Blocked records needing repair: " + data.damaged] : []),
+              data.problem ?? "",
+            ]
+              .join("\n")
+              .trim() + "\n",
+      })),
+    ),
+});
 const commandTable: Record<string, Command> = {
-  slack: {
-    flags: { values: ["owner", "dm"], booleans: ["share-results"] },
-    help: "slack",
-    run: (parsed, io, exec) =>
-      configureSlack(
-        {
-          args: parsed.positionals,
-          owner: parsed.values.get("owner"),
-          dm: parsed.values.get("dm"),
-          share: parsed.booleans.has("share-results"),
-          env: io.env,
-        },
-        executor(exec),
-      ).pipe(
-        Effect.map((data) => ({
-          data,
-          text: !data.configured
-            ? "Slack is disconnected.\n"
-            : [
-                "Slack " +
-                  data.team +
-                  " • bot " +
-                  data.bot +
-                  " • owner " +
-                  data.owner +
-                  " • " +
-                  (data.active ? "worker active" : "worker inactive (see friends daemon status)"),
-                "DM default: " +
-                  (data.dm ?? "use name: prompt") +
-                  " • notifications: " +
-                  (data.notify ?? "off") +
-                  " • private approvals: " +
-                  (data.approvals ? "on" : "off") +
-                  " • suggestions: " +
-                  (data.suggestions ? "on" : "off") +
-                  " • daily briefing: " +
-                  (data.briefing ?? "off"),
-                ...(data.bindings ?? []).map(
-                  (b) =>
-                    b.channel +
-                    " → " +
-                    b.target +
-                    (b.share ? " (share results)" : " (status only)"),
-                ),
-                ...(data.damaged ? ["Blocked Slack records needing repair: " + data.damaged] : []),
-                data.problem ?? "",
-              ]
-                .join("\n")
-                .trim() + "\n",
-        })),
-      ),
+  slack: channelCommand("slack"),
+  telegram: channelCommand("telegram"),
+  discord: channelCommand("discord"),
+  panel: {
+    flags: { values: ["host-id", "request-id", "collect"] },
+    help: "panel",
+    run: (parsed, _io, exec) => {
+      const host = parsed.values.get("host-id"),
+        requestId = parsed.values.get("request-id"),
+        id = parsed.values.get("collect");
+      if (
+        !host ||
+        !parsed.booleans.has("json") ||
+        (id !== undefined && requestId !== undefined) ||
+        (requestId !== undefined && !requestId) ||
+        parsed.positionals.length !== (requestId ? 2 : 0)
+      )
+        throw new UsageError("Use friends panel --host-id <id> --json");
+      return exec(
+        panel(
+          host,
+          requestId,
+          id === undefined ? null : positiveId(id, "task"),
+          parsed.positionals,
+        ),
+      ).pipe(Effect.map((data) => ({ data, text: "" })));
+    },
   },
   daemon: daemonCommand("daemon"),
   watch: daemonCommand("watch"),

@@ -12,3 +12,6 @@ coverage/
 # Local Slack pairing and SQLite sidecars
 slack.db
 slack.db-*
+
+telegram.db*
+discord.db*
