@@ -209,6 +209,8 @@ export class AgentRuntime extends Context.Service<
       decision: ToolDecision,
     ) => Effect.Effect<boolean, FriendsError>;
     readonly providers: () => Effect.Effect<ReadonlyArray<ProviderInfo>, FriendsError>;
+    /** Check adapter-owned session state before adding a new delivery receipt. */
+    readonly validateSession?: (agentId: string) => Effect.Effect<void, FriendsError>;
     readonly start: (request: StartSession) => Effect.Effect<void, FriendsError>;
     readonly send: (request: SendMessage) => Effect.Effect<void, FriendsError>;
     readonly awaitTurn: (

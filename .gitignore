@@ -15,3 +15,8 @@ slack.db-*
 
 telegram.db*
 discord.db*
+
+# Local terminal handoffs and provider session references
+orca.db*
+herdr.db*
+rex.db*

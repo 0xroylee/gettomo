@@ -3,6 +3,7 @@ export const NAME = "friends";
 const GLOBAL = [
   "Global options:",
   "  --home <dir>        Data directory (default: $FRIENDS_HOME or ~/.agent-friends)",
+  "  --runtime <name>    paseo (default), orca, herdr or rex. Overrides FRIENDS_RUNTIME.",
   "  --paseo-url <url>   Paseo daemon (default: $FRIENDS_PASEO_URL or ws://127.0.0.1:6767/ws)",
   "  --json              Print machine-readable JSON on stdout",
   "  -h, --help          Show help",
@@ -79,7 +80,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
   models: [
     `Usage: ${NAME} models [--provider <id>] [--all]`,
     "",
-    "Lists models from the Paseo daemon as provider/model. Defaults are marked with *.",
+    "Lists provider/model choices for the selected runtime. Defaults are marked with *.",
     "  --provider <id>   Only this provider",
     "  --all             Include providers that are not ready",
   ],

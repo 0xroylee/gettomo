@@ -409,6 +409,13 @@ const dispatch = (
       input.session.mode === "existing"
         ? yield* requireHost(input.session.host, `session ${input.session.agentId}`)
         : yield* runtime.host();
+    if (
+      input.session.mode === "existing" &&
+      runtime.validateSession &&
+      (!prior || prior.status === "failed")
+    ) {
+      yield* runtime.validateSession(input.session.agentId);
+    }
     const claim = yield* ledger.claim({
       scope: input.scope,
       requestId: input.requestId,

@@ -14,6 +14,10 @@ All tests use `bun test`. Every suite runs without network access to external se
 
 Unit tests import a workspace through its public entry point (`src/index.ts`). Core tests provide fake implementations of the ports as Effect layers.
 
+## Terminal hosts
+
+`tests/integration/terminal-runtimes.test.ts` runs the built executable and the real background worker with disposable terminal and provider CLIs. It checks native launch arguments, quoting, worker claims, cross-process continuity, host mismatches, provider identity drift and damaged data. For live checks, use a private test home, dedicated local host resources and a short prompt that asks for no tools. Confirm a new process can recall the first turn's test value. Keep credentials and raw provider output outside the repository.
+
 ## Architecture tests
 
 `bun scripts/architecture.ts` checks this repository and exits 1 on any violation. `tests/architecture/boundaries.test.ts` writes small fixture repositories to a temporary directory and asserts that the checker rejects each deliberate violation:
