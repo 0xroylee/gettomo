@@ -1,4 +1,4 @@
-import { Effect } from "effect";
+import { Effect, Semaphore } from "effect";
 import { planRoute, routingMembers } from "./directory.ts";
 import { FriendsError, failWith } from "./errors.ts";
 import {
@@ -20,6 +20,9 @@ import {
 import { AgentRuntime, FriendRegistry, HostEnv, Ledger } from "./ports.ts";
 import { isPresetId, presets } from "./presets.ts";
 import {
+  type Assignment,
+  type WorkerResult,
+  synthesisPrompt,
   coordinatorPrompt,
   delegatedPrompt,
   directPrompt,
@@ -304,16 +307,16 @@ export interface DispatchResult {
   readonly error: FriendsError | null;
 }
 
-export interface AssignmentReport {
+export interface AssignmentReport extends Assignment {
   readonly ordinal: number;
-  readonly member: string;
-  readonly instructions: string;
-  readonly outcome: "assigned" | "rejected";
+  readonly outcome: "assigned" | "rejected" | "waiting" | "blocked";
   readonly reason: string | null;
   readonly child: DispatchResult | null;
 }
 
 export interface TurnReport extends DispatchResult {
+  readonly synthesis?: DispatchResult;
+  readonly synthesisRequested?: boolean;
   readonly assignments: ReadonlyArray<AssignmentReport>;
   readonly assignmentProblem: string | null;
 }
@@ -623,7 +626,7 @@ const awaitTask = (task: Task, timeoutMs: number) =>
   });
 
 const isCoordinatorTurn = (task: Task): boolean =>
-  isGroupTarget(task.target) && task.kind !== "delegated";
+  isGroupTarget(task.target) && task.kind !== "delegated" && task.kind !== "synthesis";
 
 const awaitable = (task: Task): boolean =>
   task.status === "running" || task.status === "needs-attention";
@@ -653,13 +656,151 @@ const collectDispatch = (dispatched: DispatchResult, options: WaitOptions) =>
     return task;
   });
 
+type AssignmentEffect = Effect.Effect<
+  AssignmentReport,
+  FriendsError,
+  FriendRegistry | AgentRuntime | HostEnv | Ledger
+>;
+const succeeded = (a: AssignmentReport) =>
+  a.child?.error === null && a.child.task.status === "completed";
+// Manual links allow local inspection of a snapshot, never forwarding that
+// snapshot as evidence of an assignment to another agent.
+const verifiedResults = (reports: readonly AssignmentReport[], group: GroupConfig) =>
+  Effect.gen(function* () {
+    const ledger = yield* Ledger;
+    const results: WorkerResult[] = [];
+    for (const report of reports) {
+      if (!group.members.includes(report.member))
+        return yield* failWith(
+          "conflict",
+          report.member + " is no longer in the group. Results were not shared.",
+        );
+      const task = report.child?.task;
+      if (
+        !task ||
+        task.kind !== "delegated" ||
+        task.friend !== report.member ||
+        task.status !== "completed" ||
+        task.result === null
+      )
+        return yield* failWith("blocked", "Missing worker result for " + report.member);
+      const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
+      if (
+        receipt?.status !== "delivered" ||
+        receipt.taskId !== task.id ||
+        receipt.agentId !== task.agentId ||
+        !receipt.messageId
+      )
+        return yield* failWith(
+          "blocked",
+          "Cannot verify the original delivery of worker task #" +
+            task.id +
+            ". Results were not shared.",
+        );
+      results.push({ member: report.member, taskId: task.id, result: task.result });
+    }
+    return results;
+  });
+
+// Cache each node per settlement. Dependents wait outside the semaphore, so a
+// plan listing its last step first cannot starve the workers it depends on.
+const executePlan = (
+  items: readonly Assignment[],
+  run: (item: Assignment, index: number, deps: readonly AssignmentReport[]) => AssignmentEffect,
+  options: WaitOptions,
+) =>
+  Effect.gen(function* () {
+    const permits = yield* Semaphore.make(4);
+    const jobs: AssignmentEffect[] = [];
+    const byName = new Map(items.map((item, i) => [item.member, i]));
+    for (const [index, item] of items.entries()) {
+      const job: AssignmentEffect = Effect.gen(function* () {
+        const deps = yield* Effect.forEach(
+          item.dependsOn ?? [],
+          (name) => jobs[byName.get(name)!]!,
+        );
+        const pending = deps.filter((a) => !succeeded(a));
+        if (pending.length) {
+          const blocked = pending.some(
+            (a) =>
+              a.outcome === "blocked" ||
+              a.outcome === "rejected" ||
+              a.child?.error ||
+              a.child?.task.status === "failed" ||
+              a.child?.task.status === "uncertain",
+          );
+          return {
+            ordinal: index + 1,
+            ...item,
+            outcome: blocked ? ("blocked" as const) : ("waiting" as const),
+            reason: "Prerequisites: " + pending.map((d) => d.member).join(", "),
+            child: null,
+          };
+        }
+        return yield* permits.withPermits(1)(
+          Effect.gen(function* () {
+            const report = yield* run(item, index, deps);
+            if (!options.wait || !report.child || report.child.error) return report;
+            const task = yield* collectDispatch(report.child, options);
+            return { ...report, child: { ...report.child, task } };
+          }),
+        );
+      });
+      jobs.push(yield* Effect.cached(job));
+    }
+    // A failing sibling must not interrupt another worker after its claim.
+    const results = yield* Effect.forEach(jobs, (job) => Effect.result(job), {
+      concurrency: "unbounded",
+    });
+    const reports: AssignmentReport[] = [];
+    for (const result of results) {
+      if (result._tag === "Failure") return yield* Effect.fail(result.failure);
+      reports.push(result.success);
+    }
+    return reports;
+  });
+
+const finalizeGroup = (turn: Task, reports: readonly AssignmentReport[], options: WaitOptions) =>
+  Effect.gen(function* () {
+    const ledger = yield* Ledger;
+    const registry = yield* FriendRegistry;
+    const group = yield* registry.readGroup(turn.target.slice(1));
+    if (group.lead !== turn.friend || reports.some((a) => !group.members.includes(a.member)))
+      return yield* failWith("conflict", "Group membership changed before the final report.");
+    const lead = yield* registry.readFriend(turn.friend);
+    const receipt = yield* ledger.receipt(turn.requestScope, turn.requestId);
+    if (
+      receipt?.status !== "delivered" ||
+      receipt.taskId !== turn.id ||
+      receipt.agentId !== turn.agentId
+    )
+      return yield* failWith("blocked", "Cannot verify the lead's original turn.");
+    const final = yield* dispatch({
+      scope: "synthesis:" + turn.id,
+      requestId: "final",
+      kind: "synthesis",
+      target: turn.target,
+      friend: lead,
+      parentId: turn.id,
+      prompt: "Summarize the worker results for task #" + turn.id,
+      wire: synthesisPrompt(turn.prompt, yield* verifiedResults(reports, group)),
+      session: {
+        mode: "existing",
+        host: turn.host,
+        agentId: turn.agentId,
+        expectedMessageId: receipt.messageId,
+      },
+    });
+    if (final.error) return final;
+    return { ...final, task: yield* collectDispatch(final, options) };
+  });
+
 /** Validates a coordinator's assignments and dispatches each valid one exactly once. */
 const settleAssignments = (turn: Task, options: WaitOptions) =>
   Effect.gen(function* () {
     const registry = yield* FriendRegistry;
     const ledger = yield* Ledger;
     const host = yield* HostEnv;
-    const group = yield* registry.readGroup(turn.target.slice(1));
     const parsed = parseAssignments(turn.result ?? "");
     if (parsed._tag === "None") return { assignments: [], problem: null };
     if (parsed._tag === "Malformed") return { assignments: [], problem: parsed.reason };
@@ -674,131 +815,126 @@ const settleAssignments = (turn: Task, options: WaitOptions) =>
     // settled at the same time (or again) cannot dispatch the same assignment twice.
     const scope = `delegate:${root.id}`;
 
-    const reports: Array<AssignmentReport> = [];
-    const seen = new Set<string>();
-    for (const [index, item] of parsed.assignments.entries()) {
-      const ordinal = index + 1;
-      const record = (
-        decision: Omit<
-          Decision,
-          "taskId" | "ordinal" | "coordinator" | "member" | "instructions" | "createdAt"
-        >,
-      ) =>
-        ledger.recordDecision({
-          taskId: turn.id,
-          ordinal,
-          coordinator: turn.friend,
-          member: item.member,
-          instructions: item.instructions,
-          createdAt: host.now(),
-          ...decision,
+    const run = (
+      item: Assignment,
+      index: number,
+      deps: readonly AssignmentReport[],
+    ): AssignmentEffect =>
+      Effect.gen(function* () {
+        const ordinal = index + 1;
+        const group = yield* registry.readGroup(turn.target.slice(1));
+        if (group.lead !== turn.friend)
+          return yield* failWith("conflict", "The group lead changed. Start a new group request.");
+        const record = (
+          decision: Omit<
+            Decision,
+            "taskId" | "ordinal" | "coordinator" | "member" | "instructions" | "createdAt"
+          >,
+        ) =>
+          ledger.recordDecision({
+            taskId: turn.id,
+            ordinal,
+            coordinator: turn.friend,
+            member: item.member,
+            instructions: item.instructions,
+            createdAt: host.now(),
+            ...decision,
+          });
+        const reason = item.member.startsWith("@")
+          ? "groups cannot be assigned; delegation is one level deep"
+          : item.member === turn.friend
+            ? "the coordinator cannot assign work to itself"
+            : !group.members.includes(item.member)
+              ? `${item.member} is not a member of @${group.name}`
+              : parsed.assignments.findIndex((a) => a.member === item.member) !== index
+                ? `duplicate assignment for ${item.member} in this turn`
+                : null;
+        const prior = stored.get(ordinal);
+        const decided =
+          prior !== undefined &&
+          prior.member === item.member &&
+          prior.instructions === item.instructions
+            ? prior
+            : null;
+        if (decided?.outcome === "rejected") {
+          return {
+            ordinal,
+            ...item,
+            outcome: "rejected" as const,
+            reason: decided.reason ?? "rejected",
+            child: null,
+          };
+        }
+        const reject = (why: string) =>
+          Effect.gen(function* () {
+            yield* record({ outcome: "rejected", reason: why, childTaskId: null });
+            return { ordinal, ...item, outcome: "rejected" as const, reason: why, child: null };
+          });
+        if (reason !== null && decided === null) {
+          return yield* reject(reason);
+        }
+        if (reason !== null && decided !== null && decided.childTaskId !== null) {
+          // The recorded decision stands, but it never authorizes a new send: report the
+          // existing child as it is, without retrying it.
+          // Its delivery state comes from the receipt, exactly as for a repeated request.
+          const existing = yield* ledger.getTask(decided.childTaskId);
+          const receipt = yield* ledger.receipt(existing.requestScope, existing.requestId);
+          const child: DispatchResult =
+            receipt !== null && receipt.status !== "failed"
+              ? existingOutcome(existing, receipt)
+              : {
+                  task: existing,
+                  delivery: "failed",
+                  error: new FriendsError({
+                    code: "rejected",
+                    message: `task #${existing.id} was not retried: ${reason}`,
+                  }),
+                };
+          return { ordinal, ...item, outcome: "assigned" as const, reason: null, child };
+        }
+        const worker = yield* Effect.result(registry.readFriend(item.member));
+        if (worker._tag === "Failure") {
+          // An unreadable worker file blocks the turn (AF-02) instead of becoming a decision.
+          if (worker.failure.code === "blocked") return yield* Effect.fail(worker.failure);
+          return yield* reject(worker.failure.message);
+        }
+        const profile = worker.success;
+        const inputs = yield* verifiedResults(deps, group);
+        const child = yield* dispatch({
+          scope,
+          requestId: `${item.member}:${textHash(inputs.length ? JSON.stringify([item.instructions, inputs.map((i) => i.taskId)]) : item.instructions)}`,
+          kind: "delegated",
+          target: item.member,
+          friend: profile,
+          parentId: turn.id,
+          prompt: item.instructions,
+          wire: delegatedPrompt(profile, turn.friend, group.name, item.instructions, inputs),
+          session: { mode: "new" },
         });
-      const reason = item.member.startsWith("@")
-        ? "groups cannot be assigned; delegation is one level deep"
-        : item.member === turn.friend
-          ? "the coordinator cannot assign work to itself"
-          : !group.members.includes(item.member)
-            ? `${item.member} is not a member of @${group.name}`
-            : seen.has(item.member)
-              ? `duplicate assignment for ${item.member} in this turn`
-              : null;
-      seen.add(item.member);
-      const prior = stored.get(ordinal);
-      const decided =
-        prior !== undefined &&
-        prior.member === item.member &&
-        prior.instructions === item.instructions
-          ? prior
-          : null;
-      if (decided?.outcome === "rejected") {
-        reports.push({
-          ordinal,
-          ...item,
-          outcome: "rejected",
-          reason: decided.reason ?? "rejected",
-          child: null,
-        });
-        continue;
-      }
-      const reject = (why: string) =>
-        Effect.gen(function* () {
-          yield* record({ outcome: "rejected", reason: why, childTaskId: null });
-          reports.push({ ordinal, ...item, outcome: "rejected", reason: why, child: null });
-        });
-      if (reason !== null && decided === null) {
-        yield* reject(reason);
-        continue;
-      }
-      if (reason !== null && decided !== null && decided.childTaskId !== null) {
-        // The recorded decision stands, but it never authorizes a new send: report the
-        // existing child as it is, without retrying it.
-        // Its delivery state comes from the receipt, exactly as for a repeated request.
-        const existing = yield* ledger.getTask(decided.childTaskId);
-        const receipt = yield* ledger.receipt(existing.requestScope, existing.requestId);
-        const child: DispatchResult =
-          receipt !== null && receipt.status !== "failed"
-            ? existingOutcome(existing, receipt)
-            : {
-                task: existing,
-                delivery: "failed",
-                error: new FriendsError({
-                  code: "rejected",
-                  message: `task #${existing.id} was not retried: ${reason}`,
-                }),
-              };
-        reports.push({ ordinal, ...item, outcome: "assigned", reason: null, child });
-        continue;
-      }
-      const worker = yield* Effect.result(registry.readFriend(item.member));
-      if (worker._tag === "Failure") {
-        // An unreadable worker file blocks the turn (AF-02) instead of becoming a decision.
-        if (worker.failure.code === "blocked") return yield* Effect.fail(worker.failure);
-        yield* reject(worker.failure.message);
-        continue;
-      }
-      const profile = worker.success;
-      const child = yield* dispatch({
-        scope,
-        requestId: `${item.member}:${textHash(item.instructions)}`,
-        kind: "delegated",
-        target: item.member,
-        friend: profile,
-        parentId: turn.id,
-        prompt: item.instructions,
-        wire: delegatedPrompt(profile, turn.friend, group.name, item.instructions),
-        session: { mode: "new" },
+        // Owned by an earlier turn and not attempted by this call: a repeat, not new work.
+        const attempted = child.delivery === "sent" || child.delivery === "failed";
+        if (decided === null && child.task.parentId !== turn.id && !attempted) {
+          return yield* reject(
+            child.delivery === "already-sent"
+              ? `${item.member} already received this assignment as task #${child.task.id} in an earlier turn`
+              : child.delivery === "in-progress"
+                ? `this assignment is already being sent to ${item.member} as task #${child.task.id} by an earlier turn`
+                : `delivery of this assignment to ${item.member} as task #${child.task.id} in an earlier turn is unconfirmed; run 'friends resume ${child.task.id}'`,
+          );
+        }
+        yield* record({ outcome: "assigned", reason: null, childTaskId: child.task.id });
+        return { ordinal, ...item, outcome: "assigned" as const, reason: null, child };
       });
-      // Owned by an earlier turn and not attempted by this call: a repeat, not new work.
-      const attempted = child.delivery === "sent" || child.delivery === "failed";
-      if (decided === null && child.task.parentId !== turn.id && !attempted) {
-        yield* reject(
-          child.delivery === "already-sent"
-            ? `${item.member} already received this assignment as task #${child.task.id} in an earlier turn`
-            : child.delivery === "in-progress"
-              ? `this assignment is already being sent to ${item.member} as task #${child.task.id} by an earlier turn`
-              : `delivery of this assignment to ${item.member} as task #${child.task.id} in an earlier turn is unconfirmed; run 'friends resume ${child.task.id}'`,
-        );
-        continue;
-      }
-      yield* record({ outcome: "assigned", reason: null, childTaskId: child.task.id });
-      reports.push({ ordinal, ...item, outcome: "assigned", reason: null, child });
-    }
 
-    if (!options.wait) return { assignments: reports, problem: null };
-    const settled = yield* Effect.forEach(
-      reports,
-      (report) =>
-        report.child !== null && report.child.error === null
-          ? collectDispatch(report.child, options).pipe(
-              Effect.map((task) => ({
-                ...report,
-                child: { ...(report.child as DispatchResult), task },
-              })),
-            )
-          : Effect.succeed(report),
-      { concurrency: "unbounded" },
-    );
-    return { assignments: settled, problem: null };
+    const reports = yield* executePlan(parsed.assignments, run, options);
+    if (!parsed.synthesize || !reports.length || !reports.every(succeeded))
+      return {
+        assignments: reports,
+        problem: null,
+        synthesisRequested: !!parsed.synthesize && reports.length > 0,
+      };
+    const synthesis = yield* finalizeGroup(turn, reports, options);
+    return { assignments: reports, problem: null, synthesis, synthesisRequested: true };
   });
 
 const finishTurn = (dispatched: DispatchResult, options: WaitOptions) =>
@@ -812,6 +948,10 @@ const finishTurn = (dispatched: DispatchResult, options: WaitOptions) =>
       return {
         ...dispatched,
         task,
+        ...("synthesis" in settled ? { synthesis: settled.synthesis } : {}),
+        ...("synthesisRequested" in settled
+          ? { synthesisRequested: settled.synthesisRequested }
+          : {}),
         assignments: settled.assignments,
         assignmentProblem: settled.problem,
       } satisfies TurnReport;
@@ -948,7 +1088,10 @@ const reconcile = (task: Task) =>
     const host = yield* HostEnv;
     if (task.sessionMode === "existing") {
       const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
-      if (task.kind === "followup" && receipt?.status === "delivered") {
+      if (
+        (task.kind === "followup" || task.kind === "synthesis") &&
+        receipt?.status === "delivered"
+      ) {
         const session = yield* ledger.session(task.agentId);
         if (
           receipt.taskId !== task.id ||

@@ -43,7 +43,14 @@ export interface GroupConfig {
 
 export type GroupEntry = { readonly _tag: "Readable"; readonly group: GroupConfig } | Unreadable;
 
-export const taskKinds = ["direct", "group", "delegated", "followup", "attached"] as const;
+export const taskKinds = [
+  "direct",
+  "group",
+  "delegated",
+  "followup",
+  "attached",
+  "synthesis",
+] as const;
 export type TaskKind = (typeof taskKinds)[number];
 
 export const taskStatuses = [

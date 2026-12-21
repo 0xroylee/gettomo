@@ -42,6 +42,8 @@ The valid fixture must pass, so each negative case shows one rule failing.
 - the demo commands with two friends on different models, delegation, `resume` and follow-ups on task #1
 - memory isolation: the lead's memory is left out of its group prompt and never reaches the worker; a direct ask still includes the friend's own memory
 - assignment validation: self, non-member, group and duplicate assignments are rejected, and worker replies are never parsed
+- independent worker starts overlap under deterministic gates. A dependent receives only the specified results, and an unrelated slow worker cannot hold it back. Invalid graphs never start workers
+- a paused or failed prerequisite cannot release dependent work. A worker's manually linked snapshot cannot flow into a dependent or a final report. Concurrent resumes and interrupted receipts produce one synthesis, and a final answer cannot delegate again
 - eight concurrent processes with one request ID start one session, and lock contention is never reported as unreadable data
 - unconfirmed delivery: a lost acknowledgement is confirmed by the stored agent ID; an unconfirmed send is never resent and `resume` settles it; a lost request stays blocked until `link`
 - definite failures retried under the same request ID, an unreachable runtime (exit 6) and a busy session
@@ -58,7 +60,7 @@ The valid fixture must pass, so each negative case shows one rule failing.
 FRIENDS_LIVE_PASEO_URL=ws://127.0.0.1:6767/ws bun run test:live
 ```
 
-It uses temporary data and working directories, starts only new sessions, and sends short prompts that ask for no tools or files. An independent CLI home advances a disposable session before the original client collects its reply. Collection must leave the earlier task unconfirmed, without storing the later output. `FRIENDS_LIVE_LEAD_MODEL` and `FRIENDS_LIVE_WORKER_MODEL` override the default models (`claude/claude-opus-5-5`, `codex/gpt-6.2-sol`).
+It uses temporary data and working directories, starts only new sessions, and sends short prompts that ask for no tools or files. A second group assigns two independent words to separate workers, checks that a dependent gets both results, and verifies a single lead synthesis across resume. An independent CLI home advances a disposable session before the original client collects its reply. Collection must leave the earlier task unconfirmed, without storing the later output. `FRIENDS_LIVE_LEAD_MODEL` and `FRIENDS_LIVE_WORKER_MODEL` override the default models (`claude/claude-opus-5-5`, `codex/gpt-6.2-sol`).
 
 ## Session management
 

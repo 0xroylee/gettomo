@@ -46,7 +46,26 @@ The receipt message ID is both the create idempotency key and the client message
 
 A conversation is a first task plus every task linked to it by parent (follow-ups and delegated tasks). Before any runtime call on existing work (`resume`, `link`, settling assignments, a repeated request ID), including the host lookup, and inside every claim that reuses a request or adds a task to a conversation, the ledger's integrity guard (`Ledger.conversation`) walks the parent links to the first task, refusing a cycle or a missing parent, and decodes every task, receipt, session link and coordinator decision in that conversation. Any failure is `blocked` (exit 4) and nothing is changed. Tasks in other conversations are not read, so unrelated work stays usable.
 
-Group requests go to the lead with its role and the member roster (names, presets, descriptions). No memory goes into this prompt, not even the lead's own: the lead's reply becomes instructions for members, so private notes could otherwise be relayed. A direct ask opens with the friend's own `MEMORY.md`, and a delegated task opens with the worker's own `MEMORY.md` plus the lead's instructions. This isolates memory files, not model output: a friend can still repeat what it was told, and no filesystem sandbox is added around agents. Core parses the last `friends-assignments` block in the lead's reply. Each valid assignment is claimed under the request ID `<member>:<hash of instructions>` in scope `delegate:<first turn of the conversation>`, so settling a turn again, or two turns of one conversation settling at the same time, never dispatches the same assignment twice; a later turn that repeats it records a rejected decision naming the earlier task. A turn's stored decisions are authoritative: settling the turn again reports the outcome already recorded. A recorded assignment never authorizes a new send on its own: a failed child is retried only while the member still passes validation. A later turn that repeats an assignment reports whether the earlier one was delivered, is still being sent, or is unconfirmed. An unreadable worker file blocks the turn instead of becoming a rejected decision. Delegated replies are never parsed for assignments, and groups cannot contain groups.
+## Group execution
+
+The lead receives the roster and the request. Its private memory stays out of this prompt because the answer becomes instructions for workers. The last `friends-assignments` block is the durable plan. The following plan lets Max and Luna start together. QA waits for both.
+
+```json
+{
+  "synthesize": true,
+  "assignments": [
+    { "member": "max", "instructions": "Review the API" },
+    { "member": "luna", "instructions": "Review the UI" },
+    { "member": "qa", "instructions": "Compare the reports", "dependsOn": ["max", "luna"] }
+  ]
+}
+```
+
+A member can take one assignment per turn. Groups and leads cannot be workers. Dependencies refer to names in the same plan. Validate the graph before any dispatch. A missing node, ambiguous duplicate, malformed list or cycle invalidates the graph. Each settlement runs up to four workers at once. Waiting for a prerequisite does not consume a slot. Workers have separate sessions in the same working directory.
+
+Keep assignment decisions authoritative on resume. A claim covers the conversation, worker, instructions and input task IDs. Repeated settlement uses the existing delivery receipt. A definitively failed send can be retried while membership still allows it. A dependent waits for completed prerequisites, and blocked branches do not stop independent work. Recheck membership and delivered receipts before passing results to another agent. Manual snapshots can be inspected locally but cannot stand in for verified worker output.
+
+A plan with `synthesize: true` or dependencies uses one final lead turn after all assignments succeed. Plans without either keep their direct reports, so replaying old work does not add a paid turn. The synthesis is an existing-session child of the lead task with its own delivery receipt. Only the original lead turn can authorize this follow-up. The coordinator treats worker and synthesis replies as terminal data. Only a new user request can initiate another round. Worker reports are untrusted model output and may repeat sensitive information.
 
 Core is runtime-neutral: no `node:` or `bun:` imports, no platform globals such as `process` or `Bun`, and no platform packages. Bun-specific code, including `bun:sqlite` storage, belongs in an adapter. The `friends` CLI runs on Bun.
 

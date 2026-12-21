@@ -71,7 +71,7 @@ describe.skipIf(url === undefined)("friends against a live Paseo daemon", () => 
     const group = ok([
       "ask",
       "@engineering",
-      `${NO_TOOLS} Assign max exactly one task: reply with the single word PONG. Then reply OK yourself.`,
+      `${NO_TOOLS} Delegate exactly one task to max: reply with the single word PONG. Use synthesize true. After receiving the result include PONG in your final answer.`,
       "--timeout",
       "600",
     ]);
@@ -80,6 +80,12 @@ describe.skipIf(url === undefined)("friends against a live Paseo daemon", () => 
     expect(assigned).toHaveLength(1);
     expect(assigned[0].child.task).toMatchObject({ friend: "max", status: "completed" });
     expect(assigned[0].child.task.result).toContain("PONG");
+    expect(group.synthesis.task).toMatchObject({
+      kind: "synthesis",
+      status: "completed",
+      agentId: group.task.agentId,
+    });
+    expect(group.synthesis.task.result).toContain("PONG");
 
     const sessions = ok(["sessions"]) as Array<{
       friend: string;
@@ -101,12 +107,13 @@ describe.skipIf(url === undefined)("friends against a live Paseo daemon", () => 
     const preview = ok(["route", "@engineering", "PONG"]);
     expect(preview.decision).toBe("reuse");
     expect(preview.match.agentId).toBe(sessions[1]?.agentId);
-    expect(ok(["tasks"])).toHaveLength(2);
+    expect(ok(["tasks"])).toHaveLength(3);
 
     // A later process resumes the same task without dispatching again.
     const resumed = ok(["resume", "1"]);
     expect(resumed.delivery).toBe("already-sent");
-    expect(ok(["tasks"])).toHaveLength(2);
+    expect(resumed.synthesis.task.id).toBe(group.synthesis.task.id);
+    expect(ok(["tasks"])).toHaveLength(3);
 
     const followUp = ok([
       "resume",
@@ -186,6 +193,26 @@ describe.skipIf(url === undefined)("friends against a live Paseo daemon", () => 
     expect(collected.status).toBe(5);
     expect(ok(["task", String(earlier.task.id)]).task.result).toBeNull();
 
+    for (const name of ["luna", "qa"])
+      ok(["create", name, "--preset", "engineer", "--model", worker]);
+    ok(["group", "create", "pipeline", "--lead", "alex", "--members", "alex,max,luna,qa"]);
+    const pipeline = ok([
+      "ask",
+      "@pipeline",
+      NO_TOOLS +
+        ' Delegate exactly three tasks. Max and Luna are independent. Ask Max to reply only RED, Luna only BLUE. Ask qa to repeat both words from its prerequisite reports, with dependsOn ["max","luna"]. Use synthesize true and include both words in the final answer. All members must avoid tools and file access.',
+    ]);
+    expect(pipeline.assignments).toHaveLength(3);
+    const qa = pipeline.assignments.find((a: { member: string }) => a.member === "qa");
+    expect(qa.dependsOn.toSorted()).toEqual(["luna", "max"]);
+    for (const word of ["RED", "BLUE"]) {
+      expect(qa.child.task.result).toContain(word);
+      expect(pipeline.synthesis.task.result).toContain(word);
+    }
+    expect(pipeline.synthesis.task.agentId).toBe(pipeline.task.agentId);
+    expect(ok(["resume", String(pipeline.task.id)]).synthesis.task.id).toBe(
+      pipeline.synthesis.task.id,
+    );
     // The manager's memory reached only the manager.
     expect(ok(["memory", "max"]).entries).toEqual([]);
   }, 1_800_000);

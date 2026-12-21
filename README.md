@@ -24,6 +24,23 @@ friends resume 1
 
 `friends --help` lists every command, and `friends <command> --help` explains one. Each command accepts `--json` for scripts.
 
+## Coordinate a group
+
+A group can run independent assignments at the same time. Ask the lead to name the prerequisites for each dependent step and summarize the results. For example, after the quick start, add two workers and create a separate group.
+
+```sh
+friends create luna --preset engineer --model codex/gpt-6.2-sol
+friends create qa --preset engineer --model codex/gpt-6.2-sol
+friends group create delivery --lead alex --members alex,max,luna,qa
+friends ask @delivery "Have max review the API and luna review the UI independently. Have qa compare both reports after they finish. Summarize the risks. Read only."
+```
+
+The lead decides how to divide the work. Each worker gets its own session, instructions and private memory. A dependent receives the results of its named prerequisites. The lead receives all verified results for the final report. Model output may contain sensitive material. Only put people or agents in a group if they can share these results.
+
+Use `friends resume <lead-task>` after a timeout, restart or permission pause. Approve requests in Paseo. A failed prerequisite blocks its dependents and the final report. Use `friends task <worker-task>` for the original result and `--json` to inspect the plan, assignments and synthesis. A final report uses an additional model turn. Saved plans without dependencies or a synthesis request keep their original behavior.
+
+Workers share the project directory. Give them separate files to edit or order overlapping changes with dependencies. Friends does not create isolated worktrees.
+
 ## Find and continue a session
 
 Run from the same directory where the agent started. `friends sessions` still lists local links offline. For a live view, run:

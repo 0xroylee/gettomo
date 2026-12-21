@@ -43,6 +43,8 @@ Use a quoted channel name or its ID. Connect checks the bot identity and app tok
 | Bound channel | Mention the Slack app first, then type the request | Starts work with the bound Friend or group |
 | Reply in the same thread | `Now check the regression tests` | Waits for the prior turn and continues its session |
 
+For a group plan with synthesis, the thread shows task status and the lead's final answer. Individual worker results remain available with `friends task <id>`. The lead can quote those results in its answer. A permission pause requires action in Paseo. The Slack worker continues the plan when you approve.
+
 Each top-level request starts fresh. Replies follow the original Friend or group lead across restarts. The worker processes distinct replies in arrival order. Changing a binding invalidates old threads. Start a new thread after a change. A blocked turn needs local inspection. Answer permission requests in Paseo. Use `friends task <id>` for details and `friends resume <id>` for uncertain deliveries.
 
 The manifest requests channel and private-group read access for resolving names and checking membership. Message history scopes deliver unmentioned thread replies and DMs. Slack can send other channel messages to the app. The worker filters them before storage. It ignores other authors, bot messages, edits, external shared channels and unrelated threads. Only invite the app to channels where this access is appropriate.
