@@ -6,6 +6,7 @@ import {
   runtimeLabel,
   type DeliveryReceipt,
   type LiveSession,
+  type SessionLink,
   type Task,
 } from "./model.ts";
 import { AgentRuntime, FriendRegistry, HostEnv, Ledger } from "./ports.ts";
@@ -285,8 +286,34 @@ export const delivered = (task: Task, receipt: DeliveryReceipt | null) =>
   receipt.agentId === task.agentId &&
   !!receipt.messageId;
 
+export const sessionOrigin = (source: Task, session: SessionLink | null) =>
+  Ledger.use((ledger) =>
+    Effect.gen(function* () {
+      if (
+        !session ||
+        session.agentId !== source.agentId ||
+        session.friend !== source.friend ||
+        session.host !== source.host ||
+        session.taskId === null ||
+        !Number.isSafeInteger(session.taskId) ||
+        session.taskId < 1
+      )
+        return null;
+      const origin = yield* ledger.getTask(session.taskId);
+      return origin.id === session.taskId &&
+        origin.agentId === source.agentId &&
+        origin.host === source.host &&
+        origin.friend === source.friend
+        ? origin
+        : null;
+    }),
+  );
+
+export const linkedSessionReplacement = (source: Task, session: SessionLink | null, origin: Task) =>
+  session?.origin === "linked" && origin.id === source.id && !isGroupTarget(source.target);
+
 // Suggestions and explicit thread links must agree on the origin and current membership.
-export const canContinue = (source: Task) =>
+export const canContinue = (source: Task, allowLinkedReplacement = false) =>
   Effect.gen(function* () {
     const ledger = yield* Ledger;
     if (
@@ -296,20 +323,17 @@ export const canContinue = (source: Task) =>
       return false;
     const session = yield* ledger.session(source.agentId);
     const receipt = yield* ledger.receipt(source.requestScope, source.requestId);
+    if (!allowLinkedReplacement && !delivered(source, receipt)) return false;
+    const origin = yield* sessionOrigin(source, session);
     if (
-      !session ||
-      session.friend !== source.friend ||
-      session.host !== source.host ||
-      !session.taskId ||
-      !delivered(source, receipt)
-    )
-      return false;
-    // A follow-up shares the session created or linked by an earlier task.
-    const origin = yield* ledger.getTask(session.taskId);
-    if (
-      origin.agentId !== source.agentId ||
-      origin.host !== source.host ||
-      origin.friend !== source.friend
+      !origin ||
+      (!delivered(source, receipt) &&
+        !(
+          receipt?.status === "delivered" &&
+          receipt.taskId === source.id &&
+          !!receipt.messageId &&
+          linkedSessionReplacement(source, session, origin)
+        ))
     )
       return false;
     const profiles = yield* FriendRegistry;

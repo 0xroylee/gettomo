@@ -1,13 +1,25 @@
-import type { Network } from "./state.ts";
+import { discordId, type Network } from "./state.ts";
 type Bot = Exclude<Network, "slack">;
 export type Data = Record<string, unknown>;
 export const record = (value: unknown): Data =>
   value && typeof value === "object" ? (value as Data) : {};
 export const numeric = (value: unknown) =>
   typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? String(value) : "";
-export const snowflake = (value: unknown) =>
-  typeof value === "string" && /^[1-9]\d{0,19}$/.test(value) ? value : "";
+export const snowflake = (value: unknown) => (discordId(value) ? value : "");
 
+export class BotRequestError extends Error {
+  readonly status: number;
+  constructor(status: number) {
+    super("Bot request failed");
+    this.status = status;
+  }
+}
+export class DiscordDMUnavailable extends Error {
+  constructor() {
+    super("Discord DM unavailable");
+  }
+}
+export const discordDMRetryMs = 30000;
 export function api(network: Bot, token: string, signal?: AbortSignal) {
   const telegram = network === "telegram";
   const base = telegram
@@ -25,7 +37,7 @@ export function api(network: Bot, token: string, signal?: AbortSignal) {
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
-    if (!response.ok) throw new Error("Bot request failed");
+    if (!response.ok) throw new BotRequestError(response.status);
     const data = record(await response.json());
     if (telegram && data["ok"] !== true) throw new Error("Bot request refused");
     return telegram ? data["result"] : data;

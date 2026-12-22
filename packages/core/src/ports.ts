@@ -141,6 +141,14 @@ export class Ledger extends Context.Service<
       scope: string,
       requestId: string,
     ) => Effect.Effect<DeliveryReceipt | null, FriendsError>;
+    /** Locate both durable sides of a delivery without trusting its request scope. */
+    readonly requestEvidence: (requestId: string) => Effect.Effect<
+      {
+        readonly tasks: ReadonlyArray<number>;
+        readonly receipts: ReadonlyArray<number>;
+      },
+      FriendsError
+    >;
     readonly updateTask: (
       id: number,
       patch: TaskPatch,

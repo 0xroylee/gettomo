@@ -20,7 +20,11 @@ export function gateway(
     if (signal.aborted) return;
     const ws = (active = new WebSocket((session ? resumeAt : endpoint) + "/?v=10&encoding=json"));
     let interval = 0,
-      waiting = false;
+      waiting = false,
+      authenticated = false,
+      resuming = false;
+    let replaySeq: number | null = null;
+    const replay: Record<string, unknown>[] = [];
     const send = (op: number, d: unknown) => ws.send(JSON.stringify({ op, d }));
     function heartbeat() {
       if (waiting) return ws.close(4000);
@@ -39,8 +43,11 @@ export function gateway(
           clearTimeout(timer);
           interval = d.heartbeat_interval;
           timer = setTimeout(heartbeat, Math.random() * interval);
-          if (session && seq !== null) send(6, { token: p.botToken, session_id: session, seq });
-          else
+          if (session && seq !== null) {
+            resuming = true;
+            replaySeq = seq;
+            send(6, { token: p.botToken, session_id: session, seq });
+          } else
             send(2, {
               token: p.botToken,
               intents: 512 | 4096,
@@ -54,9 +61,10 @@ export function gateway(
             seq = null;
           }
           ws.close(4000);
-        } else if (op === 0) {
+        } else if (op === 0 && interval) {
           if (t === "READY") {
-            if (d.user.id !== p.bot || !d.session_id) throw new Error();
+            if (d.user.id !== p.bot || typeof d.session_id !== "string" || !d.session_id)
+              throw new Error();
             if (typeof d.resume_gateway_url === "string") {
               const url = new URL(d.resume_gateway_url);
               if (
@@ -68,10 +76,31 @@ export function gateway(
               resumeAt = url.origin;
             }
             session = d.session_id;
+            // READY starts a new session. Unconfirmed replay belongs to the old one.
+            replay.length = 0;
+            resuming = false;
+            seq = null;
+            authenticated = true;
             ready(true);
-          } else if (t === "RESUMED") ready(true);
-          else if (t === "MESSAGE_CREATE" && session) receive(d);
-          if (Number.isSafeInteger(s)) seq = s;
+          } else if (t === "RESUMED" && resuming && session) {
+            if (!Number.isSafeInteger(s) || (replaySeq !== null && s < replaySeq)) {
+              ws.close(4000);
+              return;
+            }
+            for (const message of replay) receive(message);
+            replay.length = 0;
+            resuming = false;
+            authenticated = true;
+            ready(true);
+          } else if (resuming) {
+            if (Number.isSafeInteger(s) && (replaySeq === null || s > replaySeq)) {
+              if (t === "MESSAGE_CREATE") replay.push(d);
+              replaySeq = s;
+            }
+          } else if (t === "MESSAGE_CREATE" && authenticated) receive(d);
+          // A closed or rejected resume discards its socket-local buffer and
+          // leaves the last authenticated cursor available for the next retry.
+          if (authenticated && Number.isSafeInteger(s) && (seq === null || s > seq)) seq = s;
         }
       } catch {
         failed();

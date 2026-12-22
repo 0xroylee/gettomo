@@ -1,7 +1,7 @@
 import { expect, test, beforeAll } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 const repo = join(import.meta.dir, "../..");
@@ -11,6 +11,15 @@ beforeAll(async () => {
   expect(await build.exited).toBe(0);
 });
 type Data = Record<string, any>;
+const plan = (label: string) =>
+  "PRIVATE-LEAD-PLAN\n```friends-assignments\n" +
+  JSON.stringify({
+    assignments: [
+      { member: "max", instructions: "first step " + label },
+      { member: "qa", instructions: "check prerequisite " + label, dependsOn: ["max"] },
+    ],
+  }) +
+  "\n```";
 for (const network of ["telegram", "discord"] as const) {
   test(network + " owner DMs, reply recovery, duplicate delivery and group privacy", async () => {
     const tg = network === "telegram";
@@ -35,8 +44,17 @@ for (const network of ["telegram", "discord"] as const) {
       TELEGRAM_BOT_TOKEN: "123456:fake-test-token",
       DISCORD_BOT_TOKEN: "fake.discord.token",
     };
+    const friendToken = "fake.friend.discord.token";
+    const botIds = new Map([
+      [env.DISCORD_BOT_TOKEN, "123456"],
+      [friendToken, "654321"],
+    ]);
     const posts: Data[] = [];
+    const sockets = new Map<string, (x: string) => void>();
+    const threads = new Map<string, Data>();
+    let beforeThread: ((id: string, create: () => Data) => Promise<Response>) | undefined;
     let beforeAck: ((content: string) => Promise<void>) | undefined;
+    let dmLookupStatus = 200;
     const updates: Data[] = [];
     let seq = 1;
     let send: ((x: string) => void) | undefined;
@@ -44,15 +62,18 @@ for (const network of ["telegram", "discord"] as const) {
     let offset = 0;
     let webhook = true;
     let resumed = false;
-    const server = Bun.serve({
+    let resumeCheckpoint: number | undefined;
+    let replaySequence: number | undefined;
+    let replayReply: number;
+    const server = Bun.serve<{ bot?: string }>({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(req, listener) {
-        if (listener.upgrade(req)) return;
+        if (listener.upgrade(req, { data: {} })) return;
         const url = new URL(req.url);
         const method = url.pathname.split("/").at(-1);
-        if (!tg && req.headers.get("Authorization") !== "Bot " + env.DISCORD_BOT_TOKEN)
-          return new Response(null, { status: 401 });
+        const bot = botIds.get(req.headers.get("Authorization")?.slice(4) ?? "");
+        if (!tg && !bot) return new Response(null, { status: 401 });
         if (tg && !url.pathname.includes(env.TELEGRAM_BOT_TOKEN))
           return new Response(null, { status: 401 });
         const body = req.method === "GET" ? {} : ((await req.json()) as Data);
@@ -60,8 +81,29 @@ for (const network of ["telegram", "discord"] as const) {
         if (method === "getMe") return json({ id: 123456, username: "FriendsBot", is_bot: true });
         if (method === "getWebhookInfo")
           return json({ url: webhook ? "https://example.invalid/in-use" : "" });
-        if (method === "channels" && body["recipient_id"] === "777") return json({ id: "777" });
-        if (method === "@me") return json({ id: "123456", bot: true });
+        if (method === "channels" && body["recipient_id"] === "777")
+          return dmLookupStatus === 200
+            ? json({ id: "777" })
+            : new Response(null, { status: dmLookupStatus });
+        if (method === "@me") return json({ id: bot, bot: true });
+        if (!tg && method === "threads") {
+          const id = url.pathname.split("/").at(-2)!;
+          const create = () => {
+            expect(threads.has(id)).toBe(false);
+            const thread = {
+              id,
+              parent_id: url.pathname.split("/").at(-4),
+              guild_id: "555",
+              owner_id: bot,
+              type: 11,
+              thread_metadata: { archived: false, locked: false },
+            };
+            threads.set(id, thread);
+            return thread;
+          };
+          return beforeThread ? beforeThread(id, create) : json(create());
+        }
+        if (!tg && method && threads.has(method)) return json(threads.get(method));
         if (method === "getUpdates") {
           offset = body["offset"] ?? 0;
           connected = true;
@@ -72,6 +114,7 @@ for (const network of ["telegram", "discord"] as const) {
           const id = 500 + posts.length;
           posts.push({
             id,
+            bot,
             channel: String(body["chat_id"] ?? url.pathname.split("/").at(-2)),
             text: body["text"] ?? body["content"],
             mentions: body["allowed_mentions"],
@@ -83,30 +126,67 @@ for (const network of ["telegram", "discord"] as const) {
       },
       websocket: {
         open(ws) {
-          send = (x) => ws.send(x);
-          send(JSON.stringify({ op: 10, d: { heartbeat_interval: 1000 } }));
+          ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 1000 } }));
         },
-        message(ws, x) {
-          const pkt = JSON.parse(String(x));
+        message(ws, frame) {
+          const pkt = JSON.parse(String(frame));
           if (pkt.op === 1) ws.send(JSON.stringify({ op: 11 }));
           if (pkt.op === 6) {
-            resumed = pkt.d.session_id === "a" && pkt.d.seq === seq - 1;
-            ws.send(JSON.stringify({ op: 0, s: seq++, t: "RESUMED", d: {} }));
+            send = (x) => ws.send(x);
+            ws.data.bot = "123456";
+            sockets.set("123456", send);
+            const first = resumeCheckpoint === undefined;
+            if (first) {
+              expect(pkt.d.seq).toBe(seq - 1);
+              resumeCheckpoint = pkt.d.seq;
+              replaySequence = seq++;
+            } else {
+              expect(pkt.d.seq).toBe(resumeCheckpoint);
+            }
+            expect(pkt.d.session_id).toBe("a");
+            ws.send(
+              JSON.stringify({
+                op: 0,
+                s: replaySequence,
+                t: "MESSAGE_CREATE",
+                d: {
+                  id: "1002",
+                  channel_id: "777",
+                  type: 19,
+                  author: { id: "777" },
+                  content: "missed Gateway follow-up",
+                  message_reference: { channel_id: "777", message_id: String(replayReply) },
+                },
+              }),
+            );
+            if (first) ws.send(JSON.stringify({ op: 7, d: null }));
+            else {
+              ws.send(JSON.stringify({ op: 0, s: seq++, t: "RESUMED", d: {} }));
+              resumed = true;
+            }
           }
           if (pkt.op === 2) {
+            const bot = botIds.get(pkt.d.token);
+            if (!bot) return ws.close(4004);
+            ws.data.bot = bot;
+            sockets.set(bot, (x) => ws.send(x));
             ws.send(
               JSON.stringify({
                 op: 0,
                 s: seq++,
                 t: "READY",
-                d: { session_id: "a", user: { id: "123456" } },
+                d: { session_id: "a", user: { id: bot } },
               }),
             );
-            connected = true;
+            if (bot === "123456") {
+              send = (x) => ws.send(x);
+              connected = true;
+            }
           }
         },
-        close() {
-          send = undefined;
+        close(ws) {
+          if (ws.data.bot) sockets.delete(ws.data.bot);
+          if (ws.data.bot === "123456") send = undefined;
         },
       },
     });
@@ -119,22 +199,24 @@ for (const network of ["telegram", "discord"] as const) {
         .replaceAll("https://discord.com/api/v10", server.url.origin)
         .replaceAll("wss://gateway.discord.gg", "ws://127.0.0.1:" + server.port),
     );
-    const spawn = (args: string[]) =>
+    const spawn = (args: string[], token = env.DISCORD_BOT_TOKEN) =>
       Bun.spawn([process.execPath, local, ...args], {
         cwd: dir,
-        env,
+        env: { ...env, DISCORD_BOT_TOKEN: token },
         stdout: "pipe",
         stderr: "pipe",
       });
-    const run = async (...args: string[]) => {
-      const p = spawn([...args, "--json"]);
+    const runWith = async (token: string, ...args: string[]) => {
+      const p = spawn([...args, "--json"], token);
       const out = await new Response(p.stdout).text(),
         err = await new Response(p.stderr).text();
       expect(out + err).not.toContain("fake-test-token");
       expect(out + err).not.toContain("fake.discord.token");
+      expect(out + err).not.toContain(friendToken);
       expect(await p.exited, err + out).toBe(0);
       return JSON.parse(out);
     };
+    const run = (...args: string[]) => runWith(env.DISCORD_BOT_TOKEN, ...args);
     const until = async (fn: () => boolean) => {
       for (let i = 0; i < 200; i++) {
         if (fn()) return;
@@ -146,16 +228,16 @@ for (const network of ["telegram", "discord"] as const) {
             network,
             connected,
             offset,
-            posts,
+            posts: posts.slice(-12).map((post) => ({ ...post, text: post["text"].slice(0, 200) })),
             status: await run(network, "status"),
           }),
       );
     };
     let worker: ReturnType<typeof spawn> | undefined;
-    const start = async () => {
+    const start = async (bot?: string) => {
       connected = false;
       worker = spawn(["daemon", "run", "--interval", "1"]);
-      await until(() => connected);
+      await until(() => (bot ? sockets.has(bot) : connected));
     };
     const stop = async () => {
       if (worker) {
@@ -163,6 +245,12 @@ for (const network of ["telegram", "discord"] as const) {
         await worker.exited;
         worker = undefined;
       }
+    };
+    const crash = async () => {
+      if (!worker) throw new Error("Daemon is not running");
+      worker.kill("SIGKILL");
+      await worker.exited;
+      worker = undefined;
     };
     const emit = (
       id: number,
@@ -197,6 +285,7 @@ for (const network of ["telegram", "discord"] as const) {
               author: { id: String(owner) },
               type: reply ? 19 : 0,
               content: text,
+              mentions: Array.from(text.matchAll(/<@!?([0-9]+)>/g), (m) => ({ id: m[1] })),
               ...(group ? { guild_id: "555" } : {}),
               ...(reply
                 ? {
@@ -231,14 +320,53 @@ for (const network of ["telegram", "discord"] as const) {
       expect(posts).toHaveLength(1);
       expect((await run("tasks")).length).toBe(1);
       await stop();
+      if (!tg) {
+        // Recreate the previous schema with a live pairing and an existing
+        // reply link. Startup must migrate both without replaying the request.
+        const legacy = new Database(join(env.GETTOMO_HOME, "discord.db"), { readwrite: true });
+        try {
+          legacy.exec(`
+            DROP TABLE discord_intents;
+            DROP TABLE discord_identity_origins;
+            DROP INDEX discord_references;
+            DROP TABLE discord_reply_origins;
+            ALTER TABLE messages DROP COLUMN discord_dm_blocked;
+            ALTER TABLE messages DROP COLUMN discord_dm_delivery_failed;
+            ALTER TABLE messages DROP COLUMN discord_thread;
+            ALTER TABLE messages DROP COLUMN discord_via;
+            ALTER TABLE messages DROP COLUMN discord_ref;
+            ALTER TABLE messages DROP COLUMN discord_dm;
+            ALTER TABLE bindings DROP COLUMN activity;
+            DROP TABLE identities;
+            DROP TABLE discord_events;
+            DROP TABLE discord_threads;
+            DROP TABLE discord_updates;
+            DROP TABLE discord_reply_conflicts;
+            PRAGMA user_version=5;
+          `);
+        } finally {
+          legacy.close();
+        }
+      }
       await start();
+      if (!tg) emit(12, "link #1");
       emit(13, "continue", 500);
       emit(13, "continue", 500);
       await until(() => posts.some((p) => p["text"].includes("#2 completed")));
       expect((await run("task", "2")).task.agentId).toBe(task.agentId);
+      const replayed = tg ? 0 : 1;
       if (!tg) {
+        replayReply = posts.find((p) => p["text"].includes("#2 completed"))!["id"];
         send!(JSON.stringify({ op: 7, d: null }));
+        await until(() => resumeCheckpoint !== undefined);
+        expect(await run("tasks")).toHaveLength(2);
         await until(() => resumed);
+        await until(() => posts.some((p) => p["text"].includes("#3 completed")));
+        expect((await run("task", "3")).task).toMatchObject({
+          agentId: task.agentId,
+          prompt: "missed Gateway follow-up",
+        });
+        emit(1002, "missed Gateway follow-up", replayReply);
         send!(
           JSON.stringify({
             op: 0,
@@ -270,9 +398,9 @@ for (const network of ["telegram", "discord"] as const) {
       emit(15, "suggest login redirect");
       emit(16, "random", undefined, 777, true);
       emit(17, (tg ? "@FriendsBot" : "<@123456>") + " investigate", undefined, 777, true);
-      await until(() => posts.some((p) => p["text"].includes("#3 completed")));
+      await until(() => posts.some((p) => p["text"].includes("#" + (3 + replayed) + " completed")));
       expect(posts.some((p) => p["text"].includes("Completed"))).toBe(true);
-      expect(posts.some((p) => p["text"].includes("resume #2"))).toBe(true);
+      expect(posts.some((p) => p["text"].includes("resume #" + (2 + replayed)))).toBe(true);
       expect(
         posts
           .filter((p) => p["channel"].endsWith("222"))
@@ -281,7 +409,8 @@ for (const network of ["telegram", "discord"] as const) {
       expect(posts.some((p) => p["text"].includes("Private answer"))).toBe(true);
       if (!tg) expect(posts.every((p) => p["mentions"]?.parse?.length === 0)).toBe(true);
       else expect(offset).toBeGreaterThan(3);
-      expect(await run("tasks")).toHaveLength(3);
+      expect(await run("tasks")).toHaveLength(3 + replayed);
+      expect((await run("task", String(3 + replayed))).task.prompt).toBe("investigate");
       const briefings = () => posts.filter((p) => p["text"].includes("GetTomo daily briefing"));
       expect(briefings()).toHaveLength(1);
       await run(network, "briefing", "00:00");
@@ -289,9 +418,9 @@ for (const network of ["telegram", "discord"] as const) {
       expect(briefings()[1]?.["channel"]).toBe("777");
       // Group run controls are Slack-only: here "runs" is an ordinary prompt for the DM Friend.
       emit(18, "runs");
-      await until(() => posts.some((p) => p["text"].includes("#4 completed")));
+      await until(() => posts.some((p) => p["text"].includes("#" + (4 + replayed) + " completed")));
       expect(posts.some((p) => p["text"].startsWith("Runs ("))).toBe(false);
-      expect((await run("task", "4")).task.prompt).toBe("runs");
+      expect((await run("task", String(4 + replayed))).task.prompt).toBe("runs");
       if (tg) {
         const unsupported = spawn([network, "bind", "-222", "max", "--share-results"]);
         expect(await unsupported.exited).not.toBe(0);
@@ -328,7 +457,7 @@ for (const network of ["telegram", "discord"] as const) {
         expect(textIn("222")).toContain(longAnswer);
         const sharedReply = posts.filter((p) => p["channel"] === "222").at(-1)!["id"];
         emit(21, "<@123456> independent", undefined, 777, true, "333");
-        await until(() => textIn("333").includes("#6 completed"));
+        await until(() => textIn("333").includes("#" + (6 + replayed) + " completed"));
         expect(textIn("333")).not.toContain("Private answer");
         // Revoke before acknowledging the first fragment. Nothing more should be shared.
         let revoked = false;
@@ -345,8 +474,8 @@ for (const network of ["telegram", "discord"] as const) {
         const afterRevoke = textIn("222");
         emit(22, "<@123456> stale follow-up", sharedReply, 777, true);
         emit(23, "<@123456> new request", undefined, 777, true);
-        await until(() => textIn("222").includes("#8 completed"));
-        expect((await run("task", "8")).task.prompt).toBe("new request");
+        await until(() => textIn("222").includes("#" + (8 + replayed) + " completed"));
+        expect((await run("task", String(8 + replayed))).task.prompt).toBe("new request");
         expect(textIn("222").slice(afterRevoke.length)).not.toContain("work ");
         expect(textIn("222")).not.toContain("Private answer");
         expect(
@@ -354,12 +483,701 @@ for (const network of ["telegram", "discord"] as const) {
             (p) => p["mentions"]?.parse?.length === 0 && p["mentions"]?.replied_user === false,
           ),
         ).toBe(true);
+
+        for (const friend of ["alex", "qa"])
+          await run("create", friend, "--preset", "engineer", "--model", "codex/gpt-6.2-sol");
+        await run("group", "create", "team", "--lead", "alex", "--members", "alex,max,qa");
+        await run("remember", "max", "PRIVATE-FRIEND-MEMORY");
+        expect(await spawn(["discord", "connect", "--friend", "max"]).exited).not.toBe(0);
+        const paired = await runWith(friendToken, "discord", "connect", "--friend", "max");
+        expect(paired.friends).toMatchObject([{ bot: "654321", friend: "max" }]);
+        await run("discord", "bind", "444", "@team", "--share-results");
+        const summary = await run("discord", "bind", "445", "@team", "--activity", "summary");
+        expect(summary.bindings).toContainEqual({
+          channel: "C445",
+          target: "@team",
+          share: 0,
+          activity: "summary",
+        });
+        await run("discord", "bind", "446", "@team");
+        await until(() => sockets.has("654321"));
+
+        const event = (id: number, channel: string, content: string, overrides: Data = {}) => {
+          const mentions = Array.from(content.matchAll(/<@!?([0-9]+)>/g), (m) => ({ id: m[1] }));
+          for (const dispatch of sockets.values())
+            dispatch(
+              JSON.stringify({
+                op: 0,
+                s: seq++,
+                t: "MESSAGE_CREATE",
+                d: {
+                  id: String(id),
+                  channel_id: channel,
+                  guild_id: "555",
+                  author: { id: "777" },
+                  type: 0,
+                  content,
+                  mentions,
+                  ...overrides,
+                },
+              }),
+            );
+        };
+        const rules = [
+          { match: "## Final report", text: "FINAL-TEAM-ANSWER" },
+          { match: "## Assignment from alex", text: "PRIVATE-WORKER-ANSWER" },
+          { match: "normal team request", text: plan("normal") },
+          { match: "recovery team request", text: plan("recovery") },
+          { match: "blocked team request", text: plan("blocked") },
+          {
+            match: "invalid assignment request",
+            text:
+              "```friends-assignments\n" +
+              JSON.stringify({
+                assignments: [
+                  { member: "private-project-codename", instructions: "private" },
+                  {
+                    member: "qa",
+                    instructions: "private",
+                    dependsOn: ["private-project-codename"],
+                  },
+                ],
+              }) +
+              "\n```",
+          },
+          { match: "", text: "PRIVATE-DIRECT-ANSWER" },
+        ];
+        const setScenario = (options: Data = {}) =>
+          Bun.write(
+            scenario,
+            JSON.stringify({
+              replies: rules,
+              ...options,
+            }),
+          );
+        await setScenario();
+        const allTasks = () => run("tasks") as Promise<Data[]>;
+        const taskWith = (tasks: Data[], prompt: string) =>
+          tasks.find((t) => t["task"]?.prompt === prompt)?.["task"];
+        const dbPath = join(env.GETTOMO_HOME, "discord.db");
+        const stored = <T>(read: (database: Database) => T) => {
+          const db = new Database(dbPath, { readwrite: true });
+          try {
+            db.exec("PRAGMA busy_timeout=3000");
+            return read(db);
+          } finally {
+            db.close();
+          }
+        };
+        const stateOf = (id: number) =>
+          stored(
+            (db) =>
+              db
+                .query<{ state: string }, [string]>("SELECT state FROM messages WHERE stamp=?")
+                .get(String(id))?.state,
+          );
+
+        event(91, "444", "<@654321> unauthorized", { author: { id: "999" } });
+        event(92, "444", "<@654321> bot generated", { author: { id: "777", bot: true } });
+        event(93, "444", "<@654321> fake mention", { mentions: [] });
+        event(94, "444", "ordinary unrelated message");
+        event(95, "444", "<@654321> unrelated reply", {
+          type: 19,
+          message_reference: { message_id: "75", channel_id: "444" },
+        });
+        event(96, "447", "<@654321> unbound channel");
+        event(100, "444", "<@654321> direct from Max");
+        event(100, "444", "<@654321> direct from Max");
+        event(101, "444", "<@123456> normal team request");
+        const maxCompleted = () =>
+          posts.find(
+            (p) =>
+              p["channel"] === "444" && p["bot"] === "654321" && p["text"].includes("completed"),
+          );
+        await until(() => !!maxCompleted() && stateOf(100) === "done" && stateOf(101) === "done");
+        const direct = maxCompleted();
+        expect(direct?.["text"]).toMatch(/\[max\] #\d+ completed/);
+        expect(textIn("444")).not.toContain("PRIVATE-DIRECT-ANSWER");
+        expect(textIn("444")).not.toContain("FINAL-TEAM-ANSWER");
+        expect(textIn("101")).toContain("detailed activity");
+        expect(textIn("101")).toContain("Lead [alex]");
+        expect(textIn("101")).toMatch(/\[qa\].*after max/);
+        expect(textIn("101")).toContain("Final report [alex]");
+        expect(textIn("101")).toContain("FINAL-TEAM-ANSWER");
+        expect(textIn("101")).not.toContain("PRIVATE-");
+        expect(textIn("101")).not.toContain("friends-assignments");
+        expect(threads.size).toBe(1);
+        const tasks = await allTasks();
+        expect(tasks).toHaveLength(13 + replayed);
+        const max = taskWith(tasks, "direct from Max");
+        const lead = taskWith(tasks, "normal team request");
+        expect(max?.friend).toBe("max");
+        expect(lead?.friend).toBe("alex");
+        expect(tasks.find((t) => t["task"]?.kind === "synthesis")?.["task"].agentId).toBe(
+          lead.agentId,
+        );
+
+        const ref = { message_id: String(direct?.["id"]), channel_id: "444" };
+        event(97, "444", "<@123456> fake primary mention", { mentions: [] });
+        event(98, "101", "unrelated thread reply", {
+          type: 19,
+          message_reference: { message_id: "75", channel_id: "101" },
+        });
+        event(99, "101", "unaddressed thread message");
+        event(102, "444", "<@654321> continue Max", { type: 19, message_reference: ref });
+        event(110, "101", "continue team", {
+          type: 19,
+          message_reference: {
+            message_id: String(posts.find((p) => p["channel"] === "101")?.["id"]),
+            channel_id: "101",
+          },
+        });
+        await until(() => stateOf(102) === "done" && stateOf(110) === "done");
+        const followed = await allTasks();
+        expect(taskWith(followed, "continue Max")?.agentId).toBe(max.agentId);
+        expect(taskWith(followed, "continue team")?.agentId).toBe(lead.agentId);
+        expect(threads.size).toBe(1);
+        expect(followed).toHaveLength(15 + replayed);
+        for (const id of [97, 98, 99]) expect(stateOf(id)).toBeUndefined();
+
+        // Mix completed turns with two pending turns. Kill the daemon both before
+        // the thread effect and after Discord accepts it but before it replies.
+        let threadAttempts = 0;
+        let releaseThread: (() => void) | undefined;
+        beforeThread = async (id, create) => {
+          expect(id).toBe("103");
+          threadAttempts++;
+          if (threadAttempts === 2) create();
+          await new Promise<void>((resolve) => {
+            releaseThread = resolve;
+          });
+          return new Response(null, { status: 503 });
+        };
+        event(103, "444", "<@123456> recovery team request");
+        event(104, "445", "<@123456> blocked team request");
+        await until(() => !!releaseThread && stateOf(104) === "queued");
+        stored((db) => db.run("UPDATE messages SET due=? WHERE stamp='104'", [Date.now() + 60000]));
+        await crash();
+        releaseThread!();
+        releaseThread = undefined;
+        expect(threads.has("103")).toBe(false);
+        await start();
+        await until(() => !!releaseThread && threads.has("103"));
+        await crash();
+        releaseThread!();
+        beforeThread = undefined;
+        let teamRevoked = false;
+        beforeAck = async (content) => {
+          if (!content.includes("Team turn completed.")) return;
+          const result = await run("discord", "bind", "444", "@team");
+          teamRevoked = result.bindings.some(
+            (b: Data) => b["channel"] === "C444" && b["share"] === 0,
+          );
+          // Vary only the prerequisite's delivery for the other pending turn.
+          await setScenario({ rejectWorkers: ["max"] });
+          stored((db) => db.run("UPDATE messages SET due=0 WHERE stamp='104'"));
+          beforeAck = undefined;
+        };
+        await start();
+        await until(() => sockets.has("654321"));
+        event(100, "444", "<@654321> direct from Max");
+        event(101, "444", "<@123456> normal team request");
+        event(103, "444", "<@123456> recovery team request");
+        await until(() => teamRevoked && stateOf(103) === "done" && stateOf(104) === "blocked");
+        expect(threadAttempts).toBe(2);
+        expect(textIn("103")).toContain("Team turn completed.");
+        expect(textIn("103")).not.toContain("FINAL-TEAM-ANSWER");
+        expect(textIn("104")).toContain("summary activity");
+        expect(textIn("104")).toMatch(/\[qa\] blocked · after max/);
+        expect(textIn("104")).not.toContain("PRIVATE-");
+        const recovered = await allTasks();
+        expect(recovered.filter((t) => t["task"]?.prompt === "recovery team request")).toHaveLength(
+          1,
+        );
+        expect(recovered.filter((t) => t["task"]?.prompt === "direct from Max")).toHaveLength(1);
+        expect(recovered.filter((t) => t["task"]?.prompt === "normal team request")).toHaveLength(
+          1,
+        );
+        expect(recovered.some((t) => t["task"]?.prompt === "check prerequisite blocked")).toBe(
+          false,
+        );
+
+        beforeThread = async () => new Response(null, { status: 403 });
+        event(105, "446", "<@123456> no thread permission");
+        await until(() => stateOf(105) === "blocked");
+        beforeThread = undefined;
+        const blocked = await run("discord", "status");
+        expect(blocked.threads).toContain("105");
+        expect(taskWith(await allTasks(), "no thread permission")).toBeUndefined();
+        expect(textIn("446")).toBe("");
+
+        event(115, "446", "<@123456> invalid assignment request");
+        await until(() => stateOf(115) === "blocked");
+        expect(textIn("115")).toContain("unresolved Friend");
+        expect(textIn("115")).not.toContain("private-project-codename");
+        threads.get("115")!["thread_metadata"].archived = true;
+        const stoppedThreadPosts = textIn("115");
+        event(116, "115", "<@123456> follow a blocked turn");
+        await until(() => stateOf(116) === "blocked");
+        expect(textIn("115")).toBe(stoppedThreadPosts);
+
+        await setScenario();
+        await run("discord", "bind", "446", "@team", "--share-results");
+        beforeAck = async (content) => {
+          if (!content.includes("Team turn completed.")) return;
+          delete threads.get("117")!["thread_metadata"].locked;
+          beforeAck = undefined;
+        };
+        event(117, "446", "<@123456> normal team request");
+        await until(() => stateOf(117) === "done");
+        expect(textIn("117")).toContain("Team turn completed.");
+        expect(textIn("117")).not.toContain("FINAL-TEAM-ANSWER");
+        expect((await run("discord", "status")).threads).toContain("117");
+
+        const multipart = "FIRST-FINAL-FRAGMENT " + "work ".repeat(400) + "LAST-FINAL-FRAGMENT";
+        await setScenario({
+          replies: [{ match: "## Final report", text: multipart }, ...rules],
+        });
+        beforeAck = async (content) => {
+          if (!content.includes("FIRST-FINAL-FRAGMENT")) return;
+          threads.get("126")!["thread_metadata"].archived = true;
+          beforeAck = undefined;
+        };
+        event(126, "446", "<@123456> normal team request");
+        await until(() => stateOf(126) === "done");
+        expect(textIn("126")).toContain("FIRST-FINAL-FRAGMENT");
+        expect(textIn("126")).not.toContain("LAST-FINAL-FRAGMENT");
+
+        const gate = scenario + ".hold-start";
+        writeFileSync(gate, "");
+        await setScenario({ holdStart: true });
+        event(111, "444", "<@654321> interrupted before runtime delivery");
+        await until(() => existsSync(scenario + ".start-ready"));
+        await crash();
+        unlinkSync(gate);
+        await setScenario();
+        await start();
+        await until(() => sockets.has("654321") && stateOf(111) === "blocked");
+        event(111, "444", "<@654321> interrupted before runtime delivery");
+        const beforeDelivery = taskWith(await allTasks(), "interrupted before runtime delivery");
+        expect(beforeDelivery?.status).toBe("uncertain");
+
+        let releasePost: (() => void) | undefined;
+        const beforePost = posts.length;
+        beforeAck = async (content) => {
+          if (/^\[max\] #\d+ running$/.test(content))
+            await new Promise<void>((resolve) => {
+              releasePost = resolve;
+            });
+        };
+        event(112, "444", "<@654321> interrupted after runtime delivery");
+        await until(() => !!releasePost);
+        const running = posts.slice(beforePost).find((p) => p["bot"] === "654321")!;
+        const accepted = taskWith(await allTasks(), "interrupted after runtime delivery");
+        event(113, "444", "<@654321> saved pending Max request");
+        event(154, "444", "<@654321> healthy queued Friend request");
+        await until(() => stateOf(113) === "queued" && stateOf(154) === "queued");
+        await crash();
+        releasePost!();
+        beforeAck = undefined;
+        // Recreate the cut before the accepted task was recorded in the queue.
+        stored((db) =>
+          db.exec(`
+          UPDATE messages SET state='queued',task=NULL,due=0,
+            prompt='interrupted after runtime delivery' WHERE stamp='112';
+          UPDATE messages SET target='qa' WHERE stamp='113';
+          UPDATE pairing SET botToken=' ';
+        `),
+        );
+        const moveReceipt = (scope: string) => {
+          const ledger = new Database(join(env.GETTOMO_HOME, "friends.db"));
+          try {
+            ledger.exec("PRAGMA busy_timeout=3000");
+            expect(
+              ledger.run("UPDATE receipts SET request_scope=? WHERE task_id=?", [
+                scope,
+                accepted.id,
+              ]).changes,
+            ).toBe(1);
+          } finally {
+            ledger.close();
+          }
+        };
+        moveReceipt("damaged-scope");
+        expect((await run("discord", "status")).damagedItems).toContainEqual({
+          id: expect.any(Number),
+          stamp: "113",
+        });
+        await start("654321");
+        event(155, "444", "<@654321> healthy new Friend request");
+        await until(
+          () =>
+            [112, 113].every((id) => stateOf(id) === "damaged") &&
+            [154, 155].every((id) => stateOf(id) === "done"),
+        );
+        expect(sockets.has("123456")).toBe(false);
+        const damagedPrimary = await run("discord", "status");
+        expect(damagedPrimary.damagedPairing).toBe(true);
+        expect(damagedPrimary.friends).toContainEqual(
+          expect.objectContaining({
+            bot: "654321",
+            active: true,
+            problem: null,
+          }),
+        );
+        expect(
+          stored((db) => db.query("SELECT prompt FROM messages WHERE stamp='112'").get()),
+        ).toEqual({ prompt: "interrupted after runtime delivery" });
+        moveReceipt(accepted.requestScope);
+        stored((db) => {
+          db.run("UPDATE messages SET state='queued' WHERE stamp='112'");
+          db.run("UPDATE pairing SET botToken=?", [env.DISCORD_BOT_TOKEN]);
+        });
+        await until(() => sockets.has("123456") && stateOf(112) === "done");
+        const afterDelivery = taskWith(await allTasks(), "interrupted after runtime delivery");
+        expect(afterDelivery?.id).toBe(accepted.id);
+        expect(afterDelivery?.status).toBe("completed");
+        expect((await run("task", String(afterDelivery.id))).receipt.attempts).toBe(1);
+        expect(taskWith(await allTasks(), "saved pending Max request")).toBeUndefined();
+        expect((await run("discord", "status")).damagedItems).toContainEqual({
+          id: expect.any(Number),
+          stamp: "113",
+        });
+        expect(
+          stored((db) => db.query("SELECT target,prompt FROM messages WHERE stamp='113'").get()),
+        ).toEqual({ target: "qa", prompt: "saved pending Max request" });
+        event(114, "444", "<@654321> reply after lost acknowledgement", {
+          type: 19,
+          message_reference: { message_id: String(running["id"]), channel_id: "444" },
+          referenced_message: {
+            id: String(running["id"]),
+            channel_id: "444",
+            author: { id: "654321", bot: true },
+            message_reference: { message_id: "112", channel_id: "444" },
+          },
+        });
+        await until(() => stateOf(114) === "done");
+        expect(taskWith(await allTasks(), "reply after lost acknowledgement")?.agentId).toBe(
+          afterDelivery.agentId,
+        );
+        stored((db) => db.run("UPDATE messages SET target='max',state='queued' WHERE stamp='113'"));
+        await until(() => stateOf(113) === "done");
+        expect(taskWith(await allTasks(), "saved pending Max request")?.friend).toBe("max");
+
+        const deliveryReply = posts.find(
+          (post) => post["text"] === "[max] #" + afterDelivery.id + " completed",
+        );
+        const conflictRef = { message_id: String(deliveryReply?.["id"]), channel_id: "444" };
+        const embedded = {
+          type: 19,
+          message_reference: conflictRef,
+          referenced_message: {
+            id: conflictRef.message_id,
+            channel_id: "444",
+            author: { id: "654321", bot: true },
+            message_reference: { message_id: "112", channel_id: "444" },
+          },
+        };
+        let releaseRoute: (() => void) | undefined;
+        beforeAck = async (content) => {
+          if (/^\[max\] #\d+ running$/.test(content))
+            await new Promise<void>((resolve) => {
+              releaseRoute = resolve;
+            });
+        };
+        event(128, "444", "<@654321> hold the reply queue");
+        await until(() => !!releaseRoute);
+        event(129, "444", "<@654321> queued with conflicting reply", {
+          type: 19,
+          message_reference: conflictRef,
+        });
+        for (const id of [130, 131]) {
+          event(id, "444", "<@654321> queued descendant", {
+            type: 19,
+            message_reference: { message_id: String(id - 1), channel_id: "444" },
+          });
+          await until(() => stateOf(id) === "queued");
+        }
+        expect(
+          stored(
+            (db) =>
+              db.run("UPDATE replies SET root='113' WHERE stamp=? AND root='112'", [
+                conflictRef.message_id,
+              ]).changes,
+          ),
+        ).toBe(1);
+        event(141, "444", "<@654321> contradictory saved link without embedded data", {
+          type: 19,
+          message_reference: conflictRef,
+        });
+        event(118, "444", "<@654321> contradictory reply", embedded);
+        event(119, "444", "<@654321> healthy parallel request");
+        event(132, "444", "<@654321> guild omitted from bound channel", { guild_id: undefined });
+        event(133, "448", "<@654321> unknown channel claims to be a DM", { guild_id: undefined });
+        await until(() => stateOf(119) === "queued");
+        const queuedDamage = (await run("discord", "status")).damagedItems;
+        for (const id of [129, 130, 131])
+          expect(queuedDamage).toContainEqual({ id: expect.any(Number), stamp: String(id) });
+        await crash();
+        beforeAck = undefined;
+        releaseRoute!();
+        await start();
+        await until(() => sockets.has("654321"));
+        await until(() => stateOf(119) === "done");
+        await until(() => [129, 130, 131].every((id) => stateOf(id) === "damaged"));
+        expect(stateOf(132)).toBeUndefined();
+        expect(stateOf(133)).toBeUndefined();
+        expect(stateOf(141)).toBeUndefined();
+        const routeTasks = await allTasks();
+        expect(taskWith(routeTasks, "queued with conflicting reply")).toBeUndefined();
+        expect(taskWith(routeTasks, "queued descendant")).toBeUndefined();
+        expect(stateOf(118)).toBeUndefined();
+        expect((await run("discord", "status")).damagedReplies).toContainEqual({
+          channel: "C444",
+          stamp: conflictRef.message_id,
+        });
+        event(120, "444", "<@654321> reply without embedded data", {
+          type: 19,
+          message_reference: conflictRef,
+        });
+        stored((db) => db.run("UPDATE pairing SET briefing='99:99'"));
+        event(121, "444", "<@654321> healthy with damaged preferences");
+        await until(() => stateOf(121) === "done");
+        expect(stateOf(120)).toBeUndefined();
+        expect((await run("discord", "status")).damagedPreferences).toEqual(["briefing"]);
+        expect(stored((db) => db.query("SELECT briefing FROM pairing").get())).toEqual({
+          briefing: "99:99",
+        });
+        stored((db) =>
+          db.run("UPDATE replies SET root='112' WHERE stamp=?", [conflictRef.message_id]),
+        );
+        stored((db) =>
+          db.run("UPDATE messages SET state='queued',due=0 WHERE stamp IN ('129','130','131')"),
+        );
+        event(122, "444", "<@654321> repaired reply route", embedded);
+        await until(() => stateOf(122) === "done");
+        const repairedTasks = await allTasks();
+        expect(taskWith(repairedTasks, "repaired reply route")?.agentId).toBe(
+          afterDelivery.agentId,
+        );
+        expect(taskWith(repairedTasks, "queued with conflicting reply")?.agentId).toBe(
+          afterDelivery.agentId,
+        );
+
+        stored((db) =>
+          db.exec("PRAGMA ignore_check_constraints=ON; UPDATE pairing SET suggestions=2"),
+        );
+        emit(137, "ambiguous owner DM");
+        emit(138, "max: explicit owner DM");
+        await until(() => stateOf(138) === "done");
+        expect(stateOf(137)).toBeUndefined();
+        expect((await run("discord", "status")).damagedPreferences).toContain("suggestions");
+        expect(stored((db) => db.query("SELECT suggestions FROM pairing").get())).toEqual({
+          suggestions: 2,
+        });
+        await run("discord", "suggestions", "off");
+
+        await setScenario({
+          replies: [
+            ...rules.slice(0, 2),
+            {
+              match: "private team continuation",
+              text:
+                "```friends-assignments\n" +
+                JSON.stringify({
+                  assignments: [{ member: "max", instructions: "private handoff" }],
+                }) +
+                "\n```",
+            },
+            ...rules.slice(2),
+          ],
+        });
+        emit(139, "link #" + lead.id);
+        const linked = () =>
+          posts.find(
+            (post) =>
+              post["channel"] === "777" && post["text"].startsWith("Linked #" + lead.id + " "),
+          );
+        await until(() => {
+          const post = linked();
+          return (
+            !!post &&
+            stored(
+              (db) =>
+                !!db
+                  .query("SELECT 1 FROM replies WHERE channel='D777' AND stamp=? AND root='139'")
+                  .get(String(post["id"])),
+            )
+          );
+        });
+        const dmStart = posts.length;
+        emit(127, "private team continuation", linked()!["id"]);
+        await until(() => stateOf(127) !== undefined);
+        await until(
+          () =>
+            stateOf(127) === "done" &&
+            posts.slice(dmStart).some((post) => post["text"].includes("FINAL-TEAM-ANSWER")),
+        );
+        const privateTeamPosts = posts.slice(dmStart);
+        expect(privateTeamPosts.every((post) => post["channel"] === "777")).toBe(true);
+        expect(privateTeamPosts.map((post) => post["text"]).join("\n")).toContain("Lead [alex]");
+        expect(privateTeamPosts.map((post) => post["text"]).join("\n")).not.toContain(
+          "PRIVATE-WORKER-ANSWER",
+        );
+        expect(taskWith(await allTasks(), "private team continuation")?.agentId).toBe(lead.agentId);
+
+        let releaseBinding: (() => void) | undefined;
+        let corruptTask = 0;
+        beforeAck = async (content) => {
+          const match = /^\[max\] #(\d+) running$/.exec(content);
+          if (!match) return;
+          corruptTask = Number(match[1]);
+          await new Promise<void>((resolve) => {
+            releaseBinding = resolve;
+          });
+        };
+        event(134, "333", "<@123456> damage the status task");
+        await until(() => !!releaseBinding);
+        event(135, "222", "<@123456> preserve this queued request");
+        event(136, "333", "<@123456> unaffected channel request");
+        emit(140, "max: preserve the redirected DM");
+        await until(() => [135, 136, 140].every((id) => stateOf(id) === "queued"));
+        stored((db) =>
+          db.exec(`
+          UPDATE bindings SET share=2 WHERE channel='C222';
+          UPDATE messages SET channel='D448' WHERE stamp='140';
+        `),
+        );
+        const ledger = new Database(join(env.GETTOMO_HOME, "friends.db"));
+        try {
+          ledger.exec("PRAGMA busy_timeout=3000");
+          ledger.run("UPDATE tasks SET friend=? WHERE id=?", ["max\nPRIVATE DATA", corruptTask]);
+        } finally {
+          ledger.close();
+        }
+        const badBinding = await run("discord", "status");
+        expect(badBinding.damagedBindings).toContain("C222");
+        expect(badBinding.damagedItems).toContainEqual({ id: expect.any(Number), stamp: "135" });
+        expect(badBinding.damagedItems).toContainEqual({ id: expect.any(Number), stamp: "140" });
+        beforeAck = undefined;
+        releaseBinding!();
+        await until(
+          () => [134, 135, 140].every((id) => stateOf(id) === "damaged") && stateOf(136) === "done",
+        );
+        expect(textIn("333")).not.toContain("PRIVATE DATA");
+        expect(taskWith(await allTasks(), "preserve this queued request")).toBeUndefined();
+        expect(taskWith(await allTasks(), "preserve the redirected DM")).toBeUndefined();
+
+        // Damage one identity while the daemon is down. Its row is preserved,
+        // the main bot keeps processing DMs, and repair can reactivate Max.
+        await stop();
+        stored((db) => db.run("UPDATE identities SET botToken=' ' WHERE bot='654321'"));
+        const damaged = await run("discord", "status");
+        expect(damaged.friends[0]).toMatchObject({
+          bot: "654321",
+          friend: "max",
+          active: false,
+          problem: expect.stringContaining("Unreadable"),
+        });
+        await start();
+        expect(sockets.has("654321")).toBe(false);
+        emit(106, "healthy owner DM");
+        await until(() => stateOf(106) === "done");
+        expect(stored((db) => db.query("SELECT botToken FROM identities").get())).toEqual({
+          botToken: " ",
+        });
+        stored((db) =>
+          db.run("UPDATE identities SET botToken=? WHERE bot='654321'", [friendToken]),
+        );
+        await until(() => sockets.has("654321"));
+        event(107, "444", "<@654321> repaired Max");
+        await until(() => stateOf(107) === "done");
+        expect(taskWith(await allTasks(), "repaired Max")?.friend).toBe("max");
+
+        // A new Gateway connection has no cached DM. Keep both owner events
+        // across a failed REST lookup and restart while guild work completes.
+        await crash();
+        dmLookupStatus = 503;
+        await start();
+        emit(142, "max: DM deferred before verification");
+        emit(143, "max: Another deferred DM");
+        emit(142, "max: DM deferred before verification");
+        event(144, "333", "<@123456> guild control during DM outage");
+        await until(
+          () =>
+            stateOf(144) === "done" &&
+            stored(
+              (db) =>
+                db
+                  .query(
+                    "SELECT stamp FROM messages WHERE stamp IN ('142','143') AND discord_dm_blocked=1",
+                  )
+                  .all().length === 2,
+            ),
+        );
+        expect((await run("discord", "status")).blockedDMs).toEqual(["142", "143"]);
+        expect(taskWith(await allTasks(), "DM deferred before verification")).toBeUndefined();
+        expect(taskWith(await allTasks(), "Another deferred DM")).toBeUndefined();
+        await crash();
+        stored((db) => db.run("UPDATE messages SET due=0 WHERE stamp IN ('142','143')"));
+        dmLookupStatus = 200;
+        await start();
+        emit(143, "max: Another deferred DM");
+        emit(145, "max: Fresh DM after recovery");
+        await until(() => [142, 143, 145].every((id) => stateOf(id) === "done"));
+        const afterDMRecovery = await allTasks();
+        for (const prompt of [
+          "DM deferred before verification",
+          "Another deferred DM",
+          "Fresh DM after recovery",
+        ])
+          expect(afterDMRecovery.filter((t) => t["task"]?.prompt === prompt)).toHaveLength(1);
+        expect((await run("discord", "status")).blockedDMs).toEqual([]);
+
+        // Keep queued work out of the drain so disconnect has to validate it.
+        beforeAck = async (content) => {
+          if (/^\[max\] #\d+ running$/.test(content))
+            await new Promise<void>((resolve) => {
+              releasePost = resolve;
+            });
+        };
+        releasePost = undefined;
+        event(123, "444", "<@654321> hold the Max worker");
+        await until(() => !!releasePost);
+        event(124, "444", "<@654321> damaged queued row");
+        event(125, "444", "<@654321> healthy queued row");
+        await until(() => stateOf(124) === "queued" && stateOf(125) === "queued");
+        await crash();
+        releasePost!();
+        beforeAck = undefined;
+        stored((db) => db.run("UPDATE messages SET target='qa' WHERE stamp='124'"));
+        const disconnected = await run("discord", "disconnect", "--friend", "max");
+        expect(disconnected.damagedItems).toContainEqual({ id: expect.any(Number), stamp: "124" });
+        expect(stateOf(124)).toBe("queued");
+        expect(
+          stored((db) => db.query("SELECT target,prompt FROM messages WHERE stamp='124'").get()),
+        ).toEqual({ target: "qa", prompt: "damaged queued row" });
+        expect(stateOf(125)).toBeUndefined();
+        expect((await run("discord", "status")).friends).toEqual([]);
       }
       await run(network, "disconnect");
-      expect((await run(network, "status")).configured).toBe(false);
+      const disconnected = await run(network, "status");
+      expect(disconnected.configured).toBe(false);
+      if (!tg) {
+        expect(disconnected.damagedBindings).toContain("C222");
+        const db = new Database(join(env.GETTOMO_HOME, "discord.db"), { readonly: true });
+        try {
+          db.exec("PRAGMA busy_timeout=3000");
+          expect(db.query("SELECT prompt FROM messages WHERE stamp='135'").get()).toEqual({
+            prompt: "preserve this queued request",
+          });
+        } finally {
+          db.close();
+        }
+      }
     } finally {
       await stop();
       server.stop(true);
     }
-  }, 60000);
+  }, 90000);
 }

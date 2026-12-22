@@ -759,6 +759,7 @@ describe("gettomo e2e (scripted runtime)", () => {
       await until(() => cards().length === 1);
       const db = new Database(join(s.home, "slack.db"));
       try {
+        db.exec("PRAGMA busy_timeout=3000");
         db.run("UPDATE cards SET expires=0");
         click(cards()[0]!, "allow");
         await until(() => acked() && edits.some((e) => e["text"]?.includes("Expired")));

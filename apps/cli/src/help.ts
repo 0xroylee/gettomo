@@ -341,13 +341,17 @@ for (const network of ["telegram", "discord"])
     "       gettomo " +
       network +
       " bind <channel-id> <friend|@group>" +
-      (network === "discord" ? " [--share-results]" : ""),
+      (network === "discord" ? " [--share-results] [--activity summary|detailed]" : ""),
     "       gettomo " + network + " unbind <channel-id>",
     "Set " + network.toUpperCase() + "_BOT_TOKEN and use numeric IDs. Run gettomo daemon start.",
     "Only the owner can send work. DM max: <prompt>, tasks, sessions, briefing, link #12 or resume #12 <prompt>.",
     "Reply to a bot message to continue. Mention the bot to start work in a bound channel.",
     ...(network === "discord"
       ? [
+          "       gettomo discord connect --friend <friend> | disconnect --friend <friend>",
+          "Connect the primary bot first. Set DISCORD_BOT_TOKEN to the Friend bot's token for --friend.",
+          "Mention a Friend's bot to talk directly in a bound channel. The primary bot handles team requests.",
+          "Team requests use message threads. Detailed activity is the default. Use --activity summary on a group binding for fewer updates.",
           "Channels show status by default. --share-results publishes answers to everyone in that channel.",
           "Only use it in trusted channels. Bind again without the flag to stop sharing answers.",
         ]

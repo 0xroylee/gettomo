@@ -17,6 +17,7 @@ import {
 import { Effect } from "effect";
 import type { Execute } from "./config.ts";
 import type { Message, Pairing, Store } from "./state.ts";
+import { discordTaskEvidence } from "./discord-evidence.ts";
 
 const usage =
   "Usage: suggest [@group] <prompt>, briefing, tasks, sessions, status #12, link #12, resume #12 <prompt>, runs, run #3, cancel run #3 [member] or retry run #3 <member> [to <friend>]. Start a new DM for each command.";
@@ -60,6 +61,13 @@ const validName = (task: Task) =>
   !nameProblem("friend", task.friend) &&
   (task.target === task.friend ||
     (isGroupTarget(task.target) && !nameProblem("group", task.target.slice(1))));
+
+export function taskLinkReference(command: string | null) {
+  const match = /^(link|resume) #([1-9]\d*)$/.exec(command ?? "");
+  const id = Number(match?.[2]);
+  if (!match || !Number.isSafeInteger(id)) return null;
+  return { id, kind: match[1] === "link" ? "link" : "resume" };
+}
 const describe = (task: Task) => {
   if (!validName(task)) return "#" + task.id + " unreadable";
   return (
@@ -227,7 +235,13 @@ const matches = (source: Task, task: Task) =>
   source.friend === task.friend &&
   source.target === task.target;
 
-const checkBinding = (m: Message, previous: Message | null, id: number, requestId: string) =>
+const checkBinding = (
+  m: Message,
+  previous: Message | null,
+  id: number,
+  requestId: string,
+  discord: boolean,
+) =>
   Effect.gen(function* () {
     const ledger = yield* Ledger;
     const { tasks } = yield* ledger.conversation(id);
@@ -240,10 +254,16 @@ const checkBinding = (m: Message, previous: Message | null, id: number, requestI
       (!m.anchor && (previous || m.task))
     )
       return null;
-    if (!(yield* canContinue(source))) return null;
+    if (!(yield* canContinue(source, discord))) return null;
     const parent = previous?.task ?? source.id;
     const base = tasks.find((t) => t.id === parent);
     if (!base || !matches(source, base) || base.status !== "completed") return null;
+    if (
+      discord &&
+      (!(yield* discordTaskEvidence(ledger, source)) ||
+        (base !== source && !(yield* discordTaskEvidence(ledger, base))))
+    )
+      return null;
     if (
       base !== source &&
       !delivered(base, yield* ledger.receipt(base.requestScope, base.requestId))
@@ -259,12 +279,13 @@ const checkBinding = (m: Message, previous: Message | null, id: number, requestI
         ? turn.parentId !== parent ||
           turn.kind !== "followup" ||
           !matches(source, turn) ||
-          !delivered(turn, prior) ||
+          (discord ? !prior : !delivered(turn, prior)) ||
           (!m.task && turn.prompt !== m.prompt)
         : prior !== null
     )
       return null;
     if (m.task && m.task !== turn?.id) return null;
+    if (discord && turn && !(yield* discordTaskEvidence(ledger, turn))) return null;
     const runtime = yield* AgentRuntime;
     if ((yield* runtime.host()) !== source.host) return null;
     if (!turn) {
@@ -295,10 +316,10 @@ export async function continueCommand(
   }
   const info = await inspectCommand(command, m.prompt, execute);
   if (info !== null) return { text: previous ? usage : info };
-  const match = /^(link|resume) #([1-9]\d*)$/.exec(command);
-  if (!match || !Number.isSafeInteger(Number(match[2]))) return { text: commandFailure };
-  const id = Number(match[2]);
-  const binding = await execute(checkBinding(m, previous, id, requestId));
+  const reference = taskLinkReference(command);
+  if (!reference) return { text: commandFailure };
+  const { id, kind } = reference;
+  const binding = await execute(checkBinding(m, previous, id, requestId, s.network === "discord"));
   if (!binding || !active()) return { text: commandFailure };
   const { source, parent, turn } = binding;
   if (!m.anchor) {
@@ -308,18 +329,24 @@ export async function continueCommand(
       [stamp(source), source.target, p.id, m.channel, m.root, command],
     );
   }
-  if (!previous && match[1] === "link")
+  if (!previous && kind === "link")
     return {
       text: "Linked #" + id + " [" + source.friend + "]. Reply here to continue the same session.",
       linked: true,
     };
-  if (turn)
-    return {
-      report: await execute(Friends.resume({ taskId: turn.id, wait: true, timeoutMs: 250 })),
-    };
+  const synthesize = s.network === "discord" && isGroupTarget(source.target) ? true : undefined;
   return {
     report: await execute(
-      Friends.resume({ taskId: parent, prompt: m.prompt, requestId, wait: false, timeoutMs: 1000 }),
+      turn
+        ? Friends.resume({ taskId: turn.id, wait: true, timeoutMs: 250, synthesize })
+        : Friends.resume({
+            taskId: parent,
+            prompt: m.prompt,
+            requestId,
+            wait: false,
+            timeoutMs: 1000,
+            synthesize,
+          }),
     ),
   };
 }

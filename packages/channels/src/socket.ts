@@ -7,6 +7,10 @@ export interface Tokens {
   botToken: string;
   appToken: string;
 }
+export interface DiscordDelivery {
+  threadRoot?: string;
+  verify: () => Promise<boolean>;
+}
 export interface Transport {
   identity(): Promise<{ team: string; bot: string }>;
   verifyApp(token: string): Promise<void>;
@@ -22,7 +26,13 @@ export interface Transport {
   ): Promise<{ channel: string; stamp: string; app: string }>;
   resolveCard(channel: string, stamp: string, text: string): Promise<void>;
   direct(owner: string, text: string): Promise<void>;
-  post(channel: string, text: string, authorized: () => boolean, thread?: string): Promise<void>;
+  post(
+    channel: string,
+    text: string,
+    authorized: () => boolean,
+    thread?: string,
+    discordDelivery?: DiscordDelivery,
+  ): Promise<void>;
   disconnect(): Promise<void>;
 }
 
