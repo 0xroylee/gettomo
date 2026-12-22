@@ -119,7 +119,7 @@ export class SlackSocket extends SlackAdapter implements Transport {
               confirm: {
                 title: label("Allow this tool once?"),
                 text: label(
-                  "Check the exact request in Paseo first. This can run a tool on your computer.",
+                  "Check the exact request locally first. This can run a tool on your computer.",
                 ),
                 confirm: label("Approve once"),
                 deny: label("Cancel"),

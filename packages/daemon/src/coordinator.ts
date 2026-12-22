@@ -13,6 +13,7 @@ import {
   type SessionSummary,
   type Blocker,
   isGroupTarget,
+  runtimeLabel,
 } from "@gettomo/core";
 import { acquire, type Job, type State } from "./state.ts";
 
@@ -124,6 +125,7 @@ async function readiness(
   job: Job,
   rows: ReadonlyArray<SessionSummary>,
   execute: Execute,
+  label: string,
 ) {
   const id = job.source ?? job.lastTask;
   if (id === null) return null;
@@ -139,7 +141,7 @@ async function readiness(
     throw new FriendsError({ code: "blocked", message: "Task binding changed" });
   const session = rows.find((s) => matches(s, task.agentId, task.friend));
   if (!session) return "Session is unavailable";
-  if (session.status === "permission") return "Waiting for approval in Paseo";
+  if (session.status === "permission") return "Waiting for approval in " + label;
   if (session.status !== "idle" && session.status !== "closed")
     return "Session is " + session.status;
   const outstanding = await execute(Ledger.use((ledger) => ledger.unsettledOn(task.agentId, id)));
@@ -172,15 +174,16 @@ async function submit(
   job: Job,
   rows: ReadonlyArray<SessionSummary>,
   host: string,
+  label: string,
   execute: Execute,
   stopping: () => boolean,
 ) {
   const { db } = state;
   let reason: string | null;
   try {
-    if (job.host !== host) reason = "Waiting for the original Paseo host";
+    if (job.host !== host) reason = "Waiting for the original " + label + " host";
     else if (!existsSync(job.cwd)) reason = "Working directory is unavailable";
-    else reason = await readiness(state, job, rows, execute);
+    else reason = await readiness(state, job, rows, execute, label);
   } catch {
     reason = "Check the task, session and local data before continuing";
   }
@@ -347,6 +350,7 @@ export async function runCoordinator(
     let retries = 0;
     let nextJob = 0;
     let nextRuns = 0;
+    const label = runtimeLabel((await execute(AgentRuntime.use(Effect.succeed))).name);
     while (!stopping()) {
       const control = state.control();
       const now = Date.now();
@@ -379,6 +383,7 @@ export async function runCoordinator(
             members ? rows.filter((row) => row.friend && members.has(row.friend)) : rows,
             group,
             stallMs,
+            label,
           );
           if (retries) state.event("reconnected", "Monitoring resumed");
           retries = 0;
@@ -399,14 +404,14 @@ export async function runCoordinator(
                 attempted.add(job.agent);
               }
               if (stopping()) break;
-              await submit(state, job, rows, host, execute, stopping);
+              await submit(state, job, rows, host, label, execute, stopping);
             }
           }
         } catch (error) {
           const problem =
             error instanceof FriendsError && error.code === "blocked"
               ? "Local data needs repair"
-              : "Cannot refresh sessions. Check Paseo and the watched group.";
+              : "Cannot refresh sessions. Check " + label + " and the watched group.";
           if (!retries) state.event("disconnected", problem);
           db.run("UPDATE control SET problem=?", [problem]);
           nextScan = Date.now() + Math.min(30000, 1000 * 2 ** Math.min(retries++, 5));

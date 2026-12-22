@@ -7,10 +7,11 @@ Bun monorepo for the `gettomo` CLI. Seven private workspaces: `apps/{cli,paseo}`
 ```sh
 bun install --frozen-lockfile   # setup; commit bun.lock with dependency changes
 bun run dev --help              # CLI from source
-bun run check                   # required before push; CI's `check` status runs the same
+bun run check                   # fast static, unit, architecture, build, smoke and isolation checks
+bun run check:release           # adds full `test:integration` subprocess e2e suite before release
 ```
 
-Focused checks: `bun run test`, `bun run test:architecture`, `bun run test:integration`, `bun run test:isolation`, `bun run typecheck`, `bun run lint`, `bun run format`.
+Focused checks: `bun run test`, `bun run test:architecture`, `bun run test:smoke`, `bun run test:integration`, `bun run test:isolation`, `bun run typecheck`, `bun run lint`, `bun run format`.
 
 ## Boundaries
 

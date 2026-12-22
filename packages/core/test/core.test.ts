@@ -15,6 +15,7 @@ import {
   parseAssignments,
   parseModelRef,
   presets,
+  runtimeLabel,
 } from "../src/index.ts";
 
 const friend = (name: string, memory: string): FriendProfile => ({
@@ -64,6 +65,16 @@ describe("domain rules", () => {
     adapters.push("b");
     expect(descriptor.adapters).toEqual(["a"]);
     expect(Object.isFrozen(descriptor)).toBe(true);
+  });
+
+  test("runtimeLabel formats known and custom runtimes", () => {
+    expect(runtimeLabel("paseo")).toBe("Paseo");
+    expect(runtimeLabel("scripted")).toBe("Paseo");
+    expect(runtimeLabel("orca")).toBe("Orca");
+    expect(runtimeLabel("herdr")).toBe("Herdr");
+    expect(runtimeLabel("rex")).toBe("Rex");
+    expect(runtimeLabel("custom")).toBe("Custom");
+    expect(runtimeLabel("")).toBe("the runtime");
   });
 });
 

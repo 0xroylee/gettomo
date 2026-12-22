@@ -8,6 +8,7 @@ import {
   Ledger,
   isGroupTarget,
   nameProblem,
+  runtimeLabel,
 } from "@gettomo/core";
 import { runCoordinator, type Execute, type StartChannels } from "./coordinator.ts";
 import { openState } from "./state.ts";
@@ -112,8 +113,10 @@ async function command(options: CommandOptions, execute: Execute) {
             lastTask,
             note,
           }));
-      case "cancel":
-        return state.cancel(idOf(target));
+      case "cancel": {
+        const label = runtimeLabel((await execute(AgentRuntime.use(Effect.succeed))).name);
+        return state.cancel(idOf(target), label);
+      }
       case "watch": {
         if (target === "--all") return state.watch(null);
         if (!target?.startsWith("@"))

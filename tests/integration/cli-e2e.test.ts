@@ -1246,6 +1246,341 @@ describe("gettomo e2e (scripted runtime)", () => {
     expect(JSON.stringify(finish)).not.toContain("private-prompt");
     expect(s.state().messages).toHaveLength(1);
   }, 15000);
+  test("panel works without --host-id, rejects mismatched --host-id, and manages profiles on uninitialized home without leaks", () => {
+    const s = sandbox();
+    const panel = (...args: string[]) => {
+      const result = s.run(["panel", "--json", ...args]);
+      expect(result.status, result.stderr).toBe(0);
+      return JSON.parse(result.stdout);
+    };
+    // Fresh uninitialized GETTOMO_HOME: list and --agents succeed without running `init`.
+    expect(panel()).toEqual({ targets: [], sessions: [], receipt: null });
+
+    const mismatch = s.run(["panel", "--json", "--host-id", "other-host"]);
+    expect(mismatch.status).toBe(5);
+    expect(JSON.parse(mismatch.stdout).error).toEqual({
+      code: "conflict",
+      message: "Paseo host mismatch.",
+    });
+
+    const emptyAgents = panel("--agents");
+    expect(emptyAgents.agents.friends).toEqual([]);
+    expect(emptyAgents.agents.groups).toEqual([]);
+    expect(emptyAgents.agents.models.length).toBeGreaterThan(0);
+
+    // Create a friend with --preset, and a custom friend with flag-like positional values after `--`.
+    const createdLead = panel(
+      "--create-friend",
+      "alex",
+      "--model",
+      "claude/claude-opus-5-5",
+      "--preset",
+      "manager",
+      "--",
+      "Leads engineering",
+      "",
+    );
+    const createdWorker = panel(
+      "--create-friend",
+      "nova",
+      "--model",
+      "codex/gpt-6.2-sol",
+      "--",
+      "--home not-a-flag",
+      "--runtime not-a-flag",
+    );
+    expect(createdLead.agents.friends.find((f: any) => f.name === "alex")).toMatchObject({
+      name: "alex",
+      preset: "manager",
+      model: "claude/claude-opus-5-5",
+      description: "Leads engineering",
+      readable: true,
+    });
+    expect(createdWorker.agents.friends.find((f: any) => f.name === "nova")).toMatchObject({
+      name: "nova",
+      preset: "custom",
+      model: "codex/gpt-6.2-sol",
+      description: "--home not-a-flag",
+      role: "--runtime not-a-flag\n",
+      readable: true,
+    });
+
+    // --create-friend never overwrites an existing friend.
+    const duplicateCreate = s.run([
+      "panel",
+      "--json",
+      "--create-friend",
+      "nova",
+      "--model",
+      "claude/claude-sonnet-5-5",
+      "--",
+      "Overwrite attempt",
+      "Overwrite role",
+    ]);
+    expect(duplicateCreate.status).toBe(5);
+    expect(JSON.parse(duplicateCreate.stdout).error.code).toBe("conflict");
+    expect(duplicateCreate.stdout + duplicateCreate.stderr).not.toContain(s.home);
+
+    // --update-friend rejects unknown friends and rejects --preset.
+    const missingUpdate = s.run([
+      "panel",
+      "--json",
+      "--update-friend",
+      "ghost",
+      "--model",
+      "claude/claude-sonnet-5-5",
+      "--",
+      "desc",
+      "role",
+    ]);
+    expect(missingUpdate.status).toBe(3);
+    expect(JSON.parse(missingUpdate.stdout).error.code).toBe("not-found");
+    expect(
+      s.run([
+        "panel",
+        "--json",
+        "--update-friend",
+        "nova",
+        "--model",
+        "claude/claude-sonnet-5-5",
+        "--preset",
+        "engineer",
+        "--",
+        "desc",
+        "role",
+      ]).status,
+    ).toBe(2);
+
+    // Update existing friend model, description and role.
+    const updatedWorker = panel(
+      "--update-friend",
+      "nova",
+      "--model",
+      "claude/claude-sonnet-5-5",
+      "--",
+      "Updated description",
+      "Updated role instructions",
+    );
+    expect(updatedWorker.agents.friends.find((f: any) => f.name === "nova")).toMatchObject({
+      name: "nova",
+      model: "claude/claude-sonnet-5-5",
+      description: "Updated description",
+      role: "Updated role instructions\n",
+      readable: true,
+    });
+
+    // Create a group via panel.
+    const grouped = panel("--create-group", "core", "--lead", "alex", "--", "alex,nova");
+    expect(grouped.agents.groups).toEqual([
+      { name: "core", lead: "alex", members: ["alex", "nova"], readable: true },
+    ]);
+    expect(grouped.targets.map((t: any) => t.name)).toContain("@core");
+
+    // Memory entries and filesystem paths never leak through panel responses or errors.
+    expect(s.run(["remember", "nova", "PANEL-MEMORY-SECRET"]).status).toBe(0);
+    const afterMemory = panel("--agents");
+    const rawAgents = JSON.stringify(afterMemory);
+    expect(rawAgents).not.toContain("PANEL-MEMORY-SECRET");
+    expect(rawAgents).not.toContain(s.home);
+    expect(rawAgents).not.toContain("MEMORY.md");
+    expect(rawAgents).not.toContain("friend.yaml");
+
+    writeFileSync(join(s.home, "friends", "nova", "friend.yaml"), ":\n  bad: [\n");
+    const unreadable = s.json(["panel", "--agents"]);
+    expect(unreadable.agents.friends.find((f: any) => f.name === "nova")).toEqual({
+      name: "nova",
+      preset: "custom",
+      model: "",
+      description: "",
+      role: "",
+      readable: false,
+    });
+    const failedUpdate = s.run([
+      "panel",
+      "--json",
+      "--update-friend",
+      "nova",
+      "--model",
+      "codex/gpt-6.2-sol",
+      "--",
+      "desc",
+      "role",
+    ]);
+    expect(failedUpdate.status).toBe(4);
+    expect(failedUpdate.stdout + failedUpdate.stderr).not.toContain(s.home);
+
+    // Damaged projects.db inside a Git checkout fails with exit 4 (blocked) and leaks no database path.
+    expect(spawnSync("git", ["init", "-q"], { cwd: s.dir }).status).toBe(0);
+    writeFileSync(join(s.home, "projects.db"), "corrupt notes db", { mode: 0o600 });
+    const damagedNotes = s.run([
+      "panel",
+      "--json",
+      "--request-id",
+      "notes-check",
+      "--",
+      "alex",
+      "hello",
+    ]);
+    expect(damagedNotes.status).toBe(4);
+    expect(JSON.parse(damagedNotes.stdout).error.code).toBe("blocked");
+    expect(damagedNotes.stdout + damagedNotes.stderr).not.toContain(s.home);
+  }, 15000);
+  test("panel --thread reads group turns, workers and synthesis without sending messages or leaking secrets", () => {
+    const replies = [
+      {
+        match: "## Group @team",
+        text: [
+          "Delegating to max and luna.",
+          "```friends-assignments",
+          JSON.stringify({
+            synthesize: true,
+            assignments: [
+              { member: "max", instructions: "Inspect backend API" },
+              { member: "luna", instructions: "Inspect frontend UI" },
+            ],
+          }),
+          "```",
+          "Waiting on results.",
+        ].join("\n"),
+      },
+      { match: "Inspect backend API", text: "MAX-THREAD-REPLY" },
+      { match: "Inspect frontend UI", text: "LUNA-THREAD-REPLY" },
+      { match: "## Final report", text: "SYNTHESIS-THREAD-REPLY" },
+      { match: "Secret unrelated", text: "UNRELATED-CONVO-SECRET" },
+    ];
+    const s = sandbox({ replies });
+    s.run(["init"]);
+    s.run(["create", "alex", "--preset", "manager", "--model", "claude/claude-opus-5-5"]);
+    s.run(["create", "max", "--preset", "engineer", "--model", "codex/gpt-6.2-sol"]);
+    s.run(["create", "luna", "--preset", "engineer", "--model", "claude/claude-sonnet-5-5"]);
+    s.run(["group", "create", "team", "--lead", "alex", "--members", "alex,max,luna"]);
+    expect(s.run(["remember", "max", "THREAD-MEMORY-SECRET"]).status).toBe(0);
+
+    const askReport = s.json(["ask", "@team", "Audit auth flow"]);
+    expect(askReport.synthesis.task.status).toBe("completed");
+    const unrelated = s.json(["ask", "max", "Secret unrelated"]);
+    expect(unrelated.task.status).toBe("completed");
+    const sentBeforeThread = s.state().messages.length;
+    expect(sentBeforeThread).toBe(5);
+
+    // Default panel list snapshot omits prompt and reply text.
+    const snapshot = s.json(["panel"]);
+    const rawSnapshot = JSON.stringify(snapshot);
+    expect(rawSnapshot).not.toContain("Audit auth flow");
+    expect(rawSnapshot).not.toContain("MAX-THREAD-REPLY");
+    expect(rawSnapshot).not.toContain("SYNTHESIS-THREAD-REPLY");
+    expect(rawSnapshot).not.toContain("THREAD-MEMORY-SECRET");
+
+    // --thread returns lead prompt, prose before/after fence, worker instructions + replies, and synthesis without sending messages.
+    const view = s.json(["panel", "--thread", "1"]);
+    expect(s.state().messages).toHaveLength(sentBeforeThread);
+    expect(view.thread.rootId).toBe(1);
+    expect(view.thread.target).toBe("@team");
+    expect(view.thread.turns).toHaveLength(1);
+    const turn = view.thread.turns[0];
+    expect(turn.prompt).toBe("Audit auth flow");
+    expect(turn.reply).toBe("Delegating to max and luna.\n\nWaiting on results.");
+    expect(turn.workers).toHaveLength(2);
+    expect(turn.workers[0]).toMatchObject({
+      ordinal: 1,
+      member: "max",
+      instructions: "Inspect backend API",
+      status: "completed",
+      reply: "MAX-THREAD-REPLY",
+    });
+    expect(turn.workers[1]).toMatchObject({
+      ordinal: 2,
+      member: "luna",
+      instructions: "Inspect frontend UI",
+      status: "completed",
+      reply: "LUNA-THREAD-REPLY",
+    });
+    expect(turn.synthesis).toMatchObject({
+      friend: "alex",
+      status: "completed",
+      reply: "SYNTHESIS-THREAD-REPLY",
+    });
+    const rawThread = JSON.stringify(view);
+    expect(rawThread).not.toContain("THREAD-MEMORY-SECRET");
+    expect(rawThread).not.toContain("UNRELATED-CONVO-SECRET");
+    expect(rawThread).not.toContain(s.home);
+
+    // Stricter workspace visibility: if ANY live session of the conversation lives in another cwd, refuse --thread.
+    const leadId = turn.agentId;
+    const worker1Id = turn.workers[0].agentId;
+    const worker2Id = turn.workers[1].agentId;
+    s.setScenario({
+      replies,
+      sessions: [
+        { id: leadId, cwd: "/elsewhere" },
+        { id: worker1Id, cwd: s.dir },
+        { id: worker2Id, cwd: s.dir },
+      ],
+    });
+    const partialElsewhere = s.run(["panel", "--json", "--thread", "1"]);
+    expect(partialElsewhere.status).toBe(5);
+    expect(JSON.parse(partialElsewhere.stdout).error.code).toBe("conflict");
+
+    s.setScenario({
+      replies,
+      sessions: [
+        { id: leadId, cwd: "/elsewhere" },
+        { id: worker1Id, cwd: "/elsewhere" },
+        { id: worker2Id, cwd: "/elsewhere" },
+      ],
+    });
+    const wrongCwd = s.run(["panel", "--json", "--thread", "1"]);
+    expect(wrongCwd.status).toBe(5);
+    expect(JSON.parse(wrongCwd.stdout).error.code).toBe("conflict");
+
+    // Refused when the active runtime host differs from the conversation host.
+    s.setScenario({ replies, host: "other-host" });
+    const wrongHost = s.run(["panel", "--json", "--thread", "1"]);
+    expect(wrongHost.status).toBe(5);
+    expect(JSON.parse(wrongHost.stdout).error.code).toBe("conflict");
+    expect(s.state().messages).toHaveLength(sentBeforeThread);
+
+    // Tampered cross-conversation decision.child_task_id fails with exit status 4 (blocked) and leaks nothing.
+    s.setScenario({ replies });
+    const db = new Database(join(s.home, "friends.db"));
+    try {
+      db.run("UPDATE decisions SET child_task_id=? WHERE task_id=1 AND ordinal=1", [
+        unrelated.task.id,
+      ]);
+    } finally {
+      db.close();
+    }
+    const crossConvo = s.run(["panel", "--json", "--thread", "1"]);
+    expect(crossConvo.status).toBe(4);
+    expect(JSON.parse(crossConvo.stdout).error.code).toBe("blocked");
+    expect(crossConvo.stdout + crossConvo.stderr).not.toContain("UNRELATED-CONVO-SECRET");
+
+    // Invalid decision ordinal and damaged ledger rows fail with exit status 4 (blocked) without hanging.
+    const db2 = new Database(join(s.home, "friends.db"));
+    try {
+      db2.run(
+        "UPDATE decisions SET child_task_id=?, ordinal=999999999 WHERE task_id=1 AND ordinal=1",
+        [turn.workers[0].taskId],
+      );
+    } finally {
+      db2.close();
+    }
+    const hugeOrdinal = s.run(["panel", "--json", "--thread", "1"]);
+    expect(hugeOrdinal.status).toBe(4);
+    expect(JSON.parse(hugeOrdinal.stdout).error.code).toBe("blocked");
+
+    const db3 = new Database(join(s.home, "friends.db"));
+    try {
+      db3.run("UPDATE decisions SET ordinal=1 WHERE task_id=1 AND ordinal=999999999");
+      db3.run("UPDATE tasks SET status='corrupt' WHERE id=2");
+    } finally {
+      db3.close();
+    }
+    const damaged = s.run(["panel", "--json", "--thread", "1"]);
+    expect(damaged.status).toBe(4);
+    expect(JSON.parse(damaged.stdout).error.code).toBe("blocked");
+    expect(damaged.stdout + damaged.stderr).not.toContain(s.home);
+  }, 15000);
   slackTest(
     "status-only groups never publish model-generated dependency names or reasons",
     async ({ s, command, start, posts, emit, until }) => {

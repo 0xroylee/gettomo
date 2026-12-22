@@ -87,7 +87,7 @@ Jobs use the original host, directory and target. The job token and occurrence d
 
 ## Native Paseo panel
 
-The plugin uses the local CLI as a process boundary. The server resolves the workspace directory from the host SDK and passes the host identity with each call. The client cannot supply a filesystem path or CLI flags. A request ID pins a new task until the response. Reading the panel never collects replies, since collection can dispatch group work. Keep transcripts and raw command errors off the plugin RPC.
+The plugin uses `gettomo panel --json` as a runtime-agnostic process boundary. The server resolves the workspace directory from the host SDK and passes `--host-id` when bound to a host, while local callers can omit `--host-id` to inspect the active runtime. The client cannot supply a filesystem path or CLI flags. A request ID pins a new task until the response. Default snapshots omit prompts and replies and never collect replies, since collection can dispatch group work. Core `readThread` is ledger-only, while `panel --thread` checks host and workspace visibility across the conversation's live sessions on demand without collecting replies or calling send/await. `--agents`, `--create-friend`, `--update-friend` and `--create-group` manage friend and group profiles without exposing local paths, `MEMORY.md` contents or raw command errors.
 
 ## Channels
 
@@ -129,6 +129,7 @@ A routed request ID belongs to its original target and captured session. Retryin
 | Core declares only `effect` and imports no platform modules                                         | `scripts/architecture.ts` (`core-dependency`, `platform-import`)         |
 | Core source uses no platform globals                                                                | `packages/core/tsconfig.json` sets `"types": []`                         |
 | `import()` and `require()` take one string literal, so no load hides from the checker               | `scripts/architecture.ts` (`non-literal-import`)                         |
+| `@gettomo/paseo` client, server and shared files keep runtime, JSX, DOM and cross-side imports isolated | `scripts/architecture.ts` (`paseo-boundary`)                      |
 | Core builds and tests with nothing but its own dependencies, and its bundle loads only `effect`     | `scripts/check-core-isolation.ts`                                        |
 
 `bunfig.toml` selects Bun's isolated linker, so a workspace can resolve only the packages it declares. The checker adds the rules a linker cannot see, such as layer direction and type-only imports. It parses every `.ts`, `.tsx`, `.mts`, `.cts`, `.d.ts` and JavaScript source file in a workspace with [oxc-parser](https://www.npmjs.com/package/oxc-parser): static imports and re-exports come from oxc's module record, and `import()`, `require()`, `module.require()`, `import.meta.require()`, `require.resolve()`, `import x = require()`, `import("x")` types, `declare module "x"` and triple-slash `path`, `types` and `lib` references come from the syntax tree and comments. Any other use of `require` or `createRequire` counts as a `non-literal-import`. Core may reference only `es*` libs. Comments and strings never count as imports, and a file that fails to parse is a `parse-error` violation.

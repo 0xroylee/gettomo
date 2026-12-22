@@ -2,11 +2,14 @@
 
 ## Build
 
-With dependencies already installed, run this command from the repository root.
+With dependencies already installed, run the full release check before packaging from the repository root.
 
 ```sh
+bun run check:release
 bun run package:cli
 ```
+
+`.github/workflows/release-e2e.yml` runs the same sequence on `v*` tag pushes and `workflow_dispatch`.
 
 The command bundles the CLI with Bun in a new temporary directory, packs it there with an empty npm configuration and prints the tarball path on its last line. It writes only `dist/release/gettomo-<v>.tgz` and `dist/release/gettomo-<v>.json`. Other files in `dist` stay as they are. The JSON file records the package name, version, filename, byte size, SHA-256 digest and archive entries.
 

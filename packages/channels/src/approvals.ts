@@ -1,4 +1,5 @@
-import { decideTool, pendingTool, type Blocker } from "@gettomo/core";
+import { AgentRuntime, decideTool, pendingTool, runtimeLabel, type Blocker } from "@gettomo/core";
+import { Effect } from "effect";
 import type { Execute } from "./config.ts";
 import type { Transport } from "./socket.ts";
 import type { Pairing, Store } from "./state.ts";
@@ -91,7 +92,10 @@ async function apply(
     !!watch()?.some((a) => same(a, card)) &&
     !!s.db.query("SELECT 1 FROM cards WHERE token=? AND state='acting'").get(card.token);
   const alert = watch()?.find((a) => same(a, card));
-  let status = "Request expired or changed. Check Paseo.";
+  const label = runtimeLabel(
+    (await execute(AgentRuntime.use(Effect.succeed)).catch(() => ({ name: "" }))).name,
+  );
+  let status = "Request expired or changed. Check " + label + ".";
   try {
     if (
       alert &&
@@ -101,9 +105,12 @@ async function apply(
       ))
     )
       status =
-        (card.state === "allow" ? "Approval" : "Denial") + " sent. Confirm the outcome in Paseo.";
+        (card.state === "allow" ? "Approval" : "Denial") +
+        " sent. Confirm the outcome in " +
+        label +
+        ".";
   } catch {
-    status = "Decision unconfirmed. Check Paseo before trying again.";
+    status = "Decision unconfirmed. Check " + label + " before trying again.";
   }
   // An interrupted RPC is ambiguous. Never repeat it after a crash.
   s.db.run("UPDATE cards SET state='closed' WHERE token=? AND state='acting'", [card.token]);
@@ -124,6 +131,9 @@ export function approvalLoop(watch: Watch) {
     if (clicked) return apply(s, p, client, execute, watch, clicked);
     if (Date.now() < nextScan) return;
     nextScan = Date.now() + 2000;
+    const label = runtimeLabel(
+      (await execute(AgentRuntime.use(Effect.succeed)).catch(() => ({ name: "" }))).name,
+    );
     const expired = s.db
       .query<Card, [string, number]>(
         "UPDATE cards SET state='expired' WHERE token=(SELECT token FROM cards WHERE pairing=? AND state='pending' AND expires<=? LIMIT 1) RETURNING *",
@@ -133,7 +143,7 @@ export function approvalLoop(watch: Watch) {
       await client.resolveCard(
         expired.channel,
         expired.stamp,
-        "Task #" + expired.task + " · Expired. Answer in Paseo.",
+        "Task #" + expired.task + " · Expired. Answer in " + label + ".",
       );
     for (const alert of watch() ?? []) {
       if (alert.kind !== "permission") continue;
@@ -161,7 +171,9 @@ export function approvalLoop(watch: Watch) {
         alert.task +
         " requests " +
         tool.name +
-        ". Review the exact operation in Paseo. Buttons expire in 10 minutes.";
+        ". Review the exact operation in " +
+        label +
+        ". Buttons expire in 10 minutes.";
       const sent = await client.card(p.owner, token, text);
       s.db.run(
         "UPDATE cards SET channel=?,stamp=?,app=?,state='pending' WHERE token=? AND state='issuing'",

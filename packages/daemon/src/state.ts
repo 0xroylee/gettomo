@@ -139,7 +139,12 @@ export const openState = (home: string) => {
       .get()!.pending;
     return { ...counts, pending };
   };
-  const refresh = (rows: ReadonlyArray<SessionSummary>, group: string | null, stallMs = 900000) =>
+  const refresh = (
+    rows: ReadonlyArray<SessionSummary>,
+    group: string | null,
+    stallMs = 900000,
+    label = "the runtime",
+  ) =>
     db
       .transaction(() => {
         if (control().groupName !== group) return;
@@ -181,7 +186,7 @@ export const openState = (home: string) => {
             (row.taskStatus === "uncertain" || row.taskStatus === "failed");
           const kind = stalled ? "stalled" : blocked ? "blocked" : row.status;
           const action = stalled
-            ? "No reported progress. Inspect the running session in Paseo."
+            ? "No reported progress. Inspect the running session in " + label + "."
             : row.action;
           old.delete(row.agentId);
           if (
@@ -287,7 +292,7 @@ export const openState = (home: string) => {
       state: "queued",
     };
   };
-  const cancel = (id: number) => {
+  const cancel = (id: number, label = "the runtime") => {
     const result = db
       .query(
         "UPDATE jobs SET state='cancelled', note=NULL WHERE id=? AND state IN ('queued','waiting')",
@@ -296,7 +301,7 @@ export const openState = (home: string) => {
     if (!result.changes)
       throw new FriendsError({
         code: "conflict",
-        message: "No pending job with that ID. A submitted turn must be managed in Paseo.",
+        message: "No pending job with that ID. A submitted turn must be managed in " + label + ".",
       });
     return { id, state: "cancelled" };
   };

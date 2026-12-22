@@ -1,5 +1,21 @@
 /** Domain records shared by core, adapters and the CLI. All plain data. */
 
+export const runtimeLabel = (name: string): string => {
+  switch (name) {
+    case "paseo":
+    case "scripted":
+      return "Paseo";
+    case "orca":
+      return "Orca";
+    case "herdr":
+      return "Herdr";
+    case "rex":
+      return "Rex";
+    default:
+      return name ? name[0]!.toUpperCase() + name.slice(1) : "the runtime";
+  }
+};
+
 export const presetIds = ["manager", "engineer"] as const;
 export type PresetId = (typeof presetIds)[number];
 export type FriendPreset = PresetId | "custom";
