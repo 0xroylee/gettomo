@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ClaimInput, FriendsError } from "@uragentfriends/core";
+import type { ClaimInput, FriendsError } from "@gettomo/core";
 import { Effect } from "effect";
 import {
   descriptor,
@@ -38,7 +38,7 @@ const claimInput = (requestId: string, prompt = "hi"): ClaimInput => ({
 
 test("exports a storage adapter descriptor through the public entry point", () => {
   expect(descriptor.kind).toBe("storage");
-  expect(descriptor.package).toBe("@uragentfriends/storage");
+  expect(descriptor.package).toBe("@gettomo/storage");
   expect(descriptor.adapters).toEqual([
     "file-registry",
     "sqlite-ledger",

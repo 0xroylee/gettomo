@@ -27,27 +27,27 @@ const manifest = (name: string, dependencies: Record<string, string> = {}, extra
 /** A minimal valid repository shaped like this one. Each test overrides a few files. */
 const validRepo = (): Files => ({
   "package.json": JSON.stringify({ private: true, workspaces: ["apps/*", "packages/*"] }),
-  "packages/core/package.json": manifest("@uragentfriends/core", { effect: "4.2.1" }),
+  "packages/core/package.json": manifest("@gettomo/core", { effect: "4.2.1" }),
   "packages/core/src/index.ts":
     'import { Effect } from "effect";\nexport const ok = Effect.void;\n',
   "packages/core/src/internal.ts": "export const internal = 1;\n",
   "packages/core/test/core.test.ts": 'import { test } from "bun:test";\ntest("x", () => {});\n',
-  "packages/runtimes/package.json": manifest("@uragentfriends/runtimes", {
-    "@uragentfriends/core": "workspace:*",
+  "packages/runtimes/package.json": manifest("@gettomo/runtimes", {
+    "@gettomo/core": "workspace:*",
   }),
-  "packages/runtimes/src/index.ts": 'export { ok } from "@uragentfriends/core";\n',
-  "packages/storage/package.json": manifest("@uragentfriends/storage", {
-    "@uragentfriends/core": "workspace:*",
+  "packages/runtimes/src/index.ts": 'export { ok } from "@gettomo/core";\n',
+  "packages/storage/package.json": manifest("@gettomo/storage", {
+    "@gettomo/core": "workspace:*",
   }),
   "packages/storage/src/index.ts":
     'import { readFileSync } from "node:fs";\nexport { readFileSync };\n',
-  "apps/cli/package.json": manifest("@uragentfriends/cli", {
-    "@uragentfriends/core": "workspace:*",
-    "@uragentfriends/runtimes": "workspace:*",
-    "@uragentfriends/storage": "workspace:*",
+  "apps/cli/package.json": manifest("@gettomo/cli", {
+    "@gettomo/core": "workspace:*",
+    "@gettomo/runtimes": "workspace:*",
+    "@gettomo/storage": "workspace:*",
   }),
   "apps/cli/src/main.ts":
-    '#!/usr/bin/env bun\nimport "@uragentfriends/runtimes";\nimport "@uragentfriends/storage";\n',
+    '#!/usr/bin/env bun\nimport "@gettomo/runtimes";\nimport "@gettomo/storage";\n',
 });
 
 const check = (overrides: Files, remove: string[] = []) => {
@@ -76,21 +76,21 @@ describe("architecture boundaries", () => {
 
   test("rejects an adapter that declares and imports another adapter", () => {
     const violations = check({
-      "packages/runtimes/package.json": manifest("@uragentfriends/runtimes", {
-        "@uragentfriends/core": "workspace:*",
-        "@uragentfriends/storage": "workspace:*",
+      "packages/runtimes/package.json": manifest("@gettomo/runtimes", {
+        "@gettomo/core": "workspace:*",
+        "@gettomo/storage": "workspace:*",
       }),
-      "packages/runtimes/src/index.ts": 'export * from "@uragentfriends/storage";\n',
+      "packages/runtimes/src/index.ts": 'export * from "@gettomo/storage";\n',
     });
     expect(rules(violations)).toEqual(["forbidden-dependency"]);
-    expect(violations[0]?.message).toContain("must not depend on adapter @uragentfriends/storage");
+    expect(violations[0]?.message).toContain("must not depend on adapter @gettomo/storage");
   });
 
   test("rejects core depending on an adapter or app", () => {
     const violations = check({
-      "packages/core/package.json": manifest("@uragentfriends/core", {
+      "packages/core/package.json": manifest("@gettomo/core", {
         effect: "4.2.1",
-        "@uragentfriends/runtimes": "workspace:*",
+        "@gettomo/runtimes": "workspace:*",
       }),
     });
     expect(rules(violations)).toContain("forbidden-dependency");
@@ -107,7 +107,7 @@ describe("architecture boundaries", () => {
   test("rejects an undeclared workspace import even when the layer would allow it", () => {
     const violations = check({
       "apps/cli/src/main.ts":
-        'import "@uragentfriends/runtimes";\nimport "@uragentfriends/storage";\nimport "@uragentfriends/channels";\n',
+        'import "@gettomo/runtimes";\nimport "@gettomo/storage";\nimport "@gettomo/channels";\n',
     });
     expect(rules(violations)).toEqual(["undeclared-dependency"]);
   });
@@ -126,7 +126,7 @@ describe("architecture boundaries", () => {
   test("rejects deep imports into another workspace", () => {
     const violations = check({
       "packages/runtimes/src/index.ts":
-        'export { internal } from "@uragentfriends/core/src/internal.ts";\n',
+        'export { internal } from "@gettomo/core/src/internal.ts";\n',
     });
     expect(rules(violations)).toEqual(["deep-import"]);
   });
@@ -148,7 +148,7 @@ describe("architecture boundaries", () => {
 
   test("rejects platform dependencies declared by core", () => {
     const violations = check({
-      "packages/core/package.json": manifest("@uragentfriends/core", {
+      "packages/core/package.json": manifest("@gettomo/core", {
         effect: "4.2.1",
         "@types/node": "26.0.0",
       }),
@@ -158,22 +158,22 @@ describe("architecture boundaries", () => {
 
   test("rejects dependency cycles", () => {
     const violations = check({
-      "packages/core/package.json": manifest("@uragentfriends/core", {
+      "packages/core/package.json": manifest("@gettomo/core", {
         effect: "4.2.1",
-        "@uragentfriends/runtimes": "workspace:*",
+        "@gettomo/runtimes": "workspace:*",
       }),
     });
     const cycle = violations.find((violation) => violation.rule === "cycle");
     expect(cycle?.message).toBe(
-      "dependency cycle: @uragentfriends/core -> @uragentfriends/runtimes -> @uragentfriends/core",
+      "dependency cycle: @gettomo/core -> @gettomo/runtimes -> @gettomo/core",
     );
   });
 
   test("rejects workspaces without a public export or private flag", () => {
     const violations = check({
       "packages/storage/package.json": JSON.stringify({
-        name: "@uragentfriends/storage",
-        dependencies: { "@uragentfriends/core": "workspace:*" },
+        name: "@gettomo/storage",
+        dependencies: { "@gettomo/core": "workspace:*" },
       }),
     });
     expect(rules(violations)).toEqual(["workspace-manifest", "workspace-manifest"]);
@@ -182,9 +182,9 @@ describe("architecture boundaries", () => {
   test("rejects inline type re-exports and type imports in declaration files", () => {
     const violations = check({
       "packages/runtimes/src/index.ts":
-        'export { ok } from "@uragentfriends/core";\nexport { type descriptor } from "@uragentfriends/storage";\n',
+        'export { ok } from "@gettomo/core";\nexport { type descriptor } from "@gettomo/storage";\n',
       "packages/runtimes/src/types.d.ts":
-        'import type { descriptor } from "@uragentfriends/channels";\nexport type D = typeof descriptor;\n',
+        'import type { descriptor } from "@gettomo/channels";\nexport type D = typeof descriptor;\n',
     });
     expect(violations.map((violation) => [violation.rule, violation.file])).toEqual([
       ["undeclared-dependency", "packages/runtimes/src/index.ts"],
@@ -195,18 +195,18 @@ describe("architecture boundaries", () => {
   test("rejects triple-slash type references and module augmentation of undeclared packages", () => {
     const violations = check({
       "packages/runtimes/src/ambient.d.ts":
-        '/// <reference types="@uragentfriends/storage" />\ndeclare module "@uragentfriends/channels" {\n  export const extra: number;\n}\ndeclare module "*.svg";\n',
+        '/// <reference types="@gettomo/storage" />\ndeclare module "@gettomo/channels" {\n  export const extra: number;\n}\ndeclare module "*.svg";\n',
     });
     expect(violations.map((violation) => violation.message)).toEqual([
-      "@uragentfriends/channels is not declared in package.json",
-      "@uragentfriends/storage is not declared in package.json",
+      "@gettomo/channels is not declared in package.json",
+      "@gettomo/storage is not declared in package.json",
     ]);
   });
 
   test("rejects multi-line type imports of an undeclared adapter", () => {
     const violations = check({
       "packages/runtimes/src/index.ts":
-        'import {\n  type descriptor,\n} from "@uragentfriends/storage";\nexport type D = typeof descriptor;\n',
+        'import {\n  type descriptor,\n} from "@gettomo/storage";\nexport type D = typeof descriptor;\n',
     });
     expect(rules(violations)).toEqual(["undeclared-dependency"]);
   });
@@ -214,12 +214,11 @@ describe("architecture boundaries", () => {
   test("rejects named export subpaths and imports through them", () => {
     const violations = check({
       "packages/core/package.json": manifest(
-        "@uragentfriends/core",
+        "@gettomo/core",
         { effect: "4.2.1" },
         { exports: { ".": "./src/index.ts", "./internal": "./src/internal.ts" } },
       ),
-      "packages/runtimes/src/index.ts":
-        'export { internal } from "@uragentfriends/core/internal";\n',
+      "packages/runtimes/src/index.ts": 'export { internal } from "@gettomo/core/internal";\n',
     });
     expect(rules(violations)).toEqual(["workspace-manifest", "deep-import"]);
   });
@@ -242,13 +241,13 @@ describe("architecture boundaries", () => {
   test("comments cannot hide an import from the checker", () => {
     const violations = check({
       "packages/runtimes/src/types.d.ts":
-        'import type { descriptor } from /* adapter contract */ "@uragentfriends/storage";\nexport type D = typeof descriptor;\n',
+        'import type { descriptor } from /* adapter contract */ "@gettomo/storage";\nexport type D = typeof descriptor;\n',
       "packages/runtimes/src/index.ts":
-        'export { ok } from "@uragentfriends/core";\nexport const load = () => import /* lazy */ (\n  // the module\n  "zod"\n);\n',
+        'export { ok } from "@gettomo/core";\nexport const load = () => import /* lazy */ (\n  // the module\n  "zod"\n);\n',
     });
     expect(violations.map((violation) => violation.message)).toEqual([
       "zod is not declared in package.json",
-      "@uragentfriends/storage is not declared in package.json",
+      "@gettomo/storage is not declared in package.json",
     ]);
   });
 
@@ -263,7 +262,7 @@ describe("architecture boundaries", () => {
   test("imports mentioned only in comments or strings are not imports", () => {
     const violations = check({
       "packages/runtimes/src/index.ts": [
-        'export { ok } from "@uragentfriends/core";',
+        'export { ok } from "@gettomo/core";',
         '// import { z } from "zod";',
         '/* const x = require(name); import("express") */',
         'export const message = "The examples show import(driver) and require(\\"zod\\") for comparison.";',
@@ -276,7 +275,7 @@ describe("architecture boundaries", () => {
 
   test("a file that does not parse is reported instead of skipped", () => {
     const violations = check({
-      "packages/runtimes/src/broken.ts": 'import { from "@uragentfriends/storage";\n',
+      "packages/runtimes/src/broken.ts": 'import { from "@gettomo/storage";\n',
     });
     expect(rules(violations)).toContain("parse-error");
   });
@@ -295,12 +294,12 @@ describe("architecture boundaries", () => {
   test("module.require, import.meta.require and require.resolve are loads", () => {
     const violations = check({
       "packages/runtimes/src/load.cts":
-        'module.exports = () => module.require("@uragentfriends/storage");\n',
+        'module.exports = () => module.require("@gettomo/storage");\n',
       "packages/runtimes/src/meta.ts":
         'export const a = import.meta.require("zod");\nexport const b = require.resolve("hono");\n',
     });
     expect(violations.map((violation) => violation.message).toSorted()).toEqual([
-      "@uragentfriends/storage is not declared in package.json",
+      "@gettomo/storage is not declared in package.json",
       "hono is not declared in package.json",
       "zod is not declared in package.json",
     ]);
@@ -329,8 +328,7 @@ describe("architecture boundaries", () => {
 
   test("accepts literal dynamic imports of declared packages", () => {
     const violations = check({
-      "packages/runtimes/src/index.ts":
-        'export const load = () => import("@uragentfriends/core");\n',
+      "packages/runtimes/src/index.ts": 'export const load = () => import("@gettomo/core");\n',
     });
     expect(violations).toEqual([]);
   });

@@ -14,11 +14,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /**
- * Drives the built `friends` executable against the scripted runtime: no daemon, no credentials.
+ * Drives the built `gettomo` executable against the scripted runtime: no daemon, no credentials.
  * Each test gets its own data directory, working directory and runtime state.
  */
 const repo = join(import.meta.dir, "..", "..");
-const bin = join(repo, "apps", "cli", "dist", "friends.js");
+const bin = join(repo, "apps", "cli", "dist", "gettomo.js");
 
 beforeAll(() => {
   const build = spawnSync("bun", ["run", "build"], {
@@ -54,9 +54,9 @@ const sandbox = (scenario: Record<string, unknown> = {}) => {
   const env = (extra: Record<string, string>) => ({
     PATH: process.env["PATH"] ?? "",
     HOME: dir,
-    FRIENDS_HOME: home,
-    FRIENDS_RUNTIME: "scripted",
-    FRIENDS_SCRIPTED_SCENARIO: scenarioPath,
+    GETTOMO_HOME: home,
+    GETTOMO_RUNTIME: "scripted",
+    GETTOMO_SCRIPTED_SCENARIO: scenarioPath,
     ...extra,
   });
   const run = (args: ReadonlyArray<string>, extra: Record<string, string> = {}): Run => {
@@ -87,7 +87,7 @@ const sandbox = (scenario: Record<string, unknown> = {}) => {
     const result = run([...args, "--json"]);
     if (result.status !== expected) {
       throw new Error(
-        `friends ${args.join(" ")} exited ${result.status}:\n${result.stdout}${result.stderr}`,
+        `gettomo ${args.join(" ")} exited ${result.status}:\n${result.stdout}${result.stderr}`,
       );
     }
     return JSON.parse(result.stdout) as T;
@@ -220,7 +220,7 @@ const slackSandbox = () => {
   });
   // Redirect only a disposable copy of the production bundle. The installed
   // CLI never takes an API URL from the environment or command line.
-  const executable = join(s.dir, "friends.js");
+  const executable = join(s.dir, "gettomo.js");
   const bundle = readFileSync(bin, "utf8");
   expect(bundle).toContain("https://slack.com/api/");
   writeFileSync(executable, bundle.replaceAll("https://slack.com/api/", server.url.href + "api/"));
@@ -609,7 +609,7 @@ describe("coordinated group work", () => {
   }, 15000);
 });
 
-describe("friends e2e (scripted runtime)", () => {
+describe("gettomo e2e (scripted runtime)", () => {
   slackTest(
     "Slack DM returns only the manager's answer after workers finish",
     async ({ start, emit, posts, s, until }) => {
@@ -802,7 +802,7 @@ describe("friends e2e (scripted runtime)", () => {
       try {
         await until(() => !!db.query("SELECT 1 FROM pairing WHERE cursor>=?").get(event.id));
         expect(notices()).toHaveLength(1);
-        expect(notices()[0]?.["text"]).toContain("needs attention in Friends");
+        expect(notices()[0]?.["text"]).toContain("needs attention in GetTomo");
       } finally {
         db.close();
       }
@@ -1536,7 +1536,7 @@ describe("friends e2e (scripted runtime)", () => {
       expect(replies.every((p) => p["channel"] === "D11" && p["text"]!.length <= 3500)).toBe(true);
       s.setScenario({ replies: [{ match: "", text: "y".repeat(12000) }] });
       emit({ channel: "D11", text: "long", ts: "101.001" });
-      await until(() => posts.some((p) => p["text"]?.includes("friends task 2")));
+      await until(() => posts.some((p) => p["text"]?.includes("gettomo task 2")));
       expect(posts.filter((p) => p["thread_ts"] === "101.001")).toHaveLength(4);
       expect(s.state().messages).toHaveLength(2);
     },
@@ -2218,7 +2218,7 @@ describe("friends e2e (scripted runtime)", () => {
     // Task #1 has no recorded reply yet, so a follow-up would make its reply ambiguous.
     const early = s.run(["resume", "1", "second group prompt"]);
     expect(early.status).toBe(5);
-    expect(early.stderr).toContain("friends resume 1");
+    expect(early.stderr).toContain("gettomo resume 1");
     expect(s.state().messages).toHaveLength(1);
 
     const first = s.json(["resume", "1"]);
@@ -2582,7 +2582,7 @@ describe("friends e2e (scripted runtime)", () => {
     const later = s.json(["resume", "1", "second group turn"]).assignments[0];
     expect(later.outcome).toBe("rejected");
     expect(later.reason).toContain("unconfirmed");
-    expect(later.reason).toContain("friends resume 2");
+    expect(later.reason).toContain("gettomo resume 2");
     expect(s.state().messages.filter((m) => m.prompt.includes("Check the auth logs"))).toEqual([]);
     expect(s.json(["task", "2"]).receipt.status).toBe("uncertain");
   });
@@ -2624,7 +2624,7 @@ describe("friends e2e (scripted runtime)", () => {
       expect(help.stdout).toContain(`  ${command}`);
       const own = s.run([command, "--help"]);
       expect(own.status).toBe(0);
-      expect(own.stdout).toContain("Usage: friends");
+      expect(own.stdout).toContain("Usage: gettomo");
     }
     const missing = s.run(["show", "nobody", "--json"]);
     expect(missing.status).toBe(3);
@@ -3394,7 +3394,7 @@ describe("group run limits and races", () => {
     let view = s.json(["run", "show", "1"]);
     expect(inFlight(view)).toBe(1);
     expect(view.plan.slots[1]).toMatchObject({ member: "luna", attempts: [] });
-    // `friends resume` on the run's lead keeps the run's cap.
+    // `gettomo resume` on the run's lead keeps the run's cap.
     s.run(["resume", String(view.run.leadTask), "--timeout", "1"]);
     view = s.json(["run", "show", "1"]);
     expect(inFlight(view)).toBeLessThanOrEqual(1);

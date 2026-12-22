@@ -1,4 +1,4 @@
-import { type AdapterDescriptor, defineAdapterPackage } from "@uragentfriends/core";
+import { type AdapterDescriptor, defineAdapterPackage } from "@gettomo/core";
 
 export {
   type DeliveryPreview,
@@ -19,11 +19,11 @@ export {
 } from "./scripted-runtime.ts";
 
 /**
- * Agent runtime adapters implementing the AgentRuntime port from @uragentfriends/core.
+ * Agent runtime adapters implementing the AgentRuntime port from @gettomo/core.
  * Paseo uses its SDK. Terminal hosts share a worker. Scripted runs are for tests.
  */
 export const descriptor: AdapterDescriptor = defineAdapterPackage({
   kind: "runtime",
-  package: "@uragentfriends/runtimes",
+  package: "@gettomo/runtimes",
   adapters: ["paseo", "orca", "herdr", "rex", "scripted"],
 });

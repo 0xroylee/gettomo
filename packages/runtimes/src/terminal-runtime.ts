@@ -9,8 +9,9 @@ import {
   type StartSession,
   type SendMessage,
   type TurnOutcome,
-} from "@uragentfriends/core";
+} from "@gettomo/core";
 import {
+  herdrSession,
   launch,
   provider,
   providers,
@@ -49,7 +50,7 @@ const mismatch = (recorded: SessionAccess) =>
     "conflict",
     recorded === "edit"
       ? "This session can edit files in its worktree. Continue it from the CLI with --edit. Nothing was sent."
-      : "This session is read-only. Start a new one with friends ask <friend> --edit. Nothing was sent.",
+      : "This session is read-only. Start a new one with gettomo ask <friend> --edit. Nothing was sent.",
   );
 
 export function makeTerminalRuntime({
@@ -61,7 +62,7 @@ export function makeTerminalRuntime({
   const path = join(home, kind + ".db");
   const profile =
     kind === "herdr"
-      ? env["FRIENDS_HERDR_SESSION"]
+      ? herdrSession(env)
       : kind === "orca"
         ? env["ORCA_USER_DATA_PATH"]
         : env["REX_SERVER"];
@@ -136,7 +137,7 @@ export function makeTerminalRuntime({
         if ((s.worktree(input.agentId)?.path ?? null) !== (tree?.path ?? null))
           throw invalidStore();
         if (!first) {
-          if (!prior) throw problem("rejected", "Unknown Friends terminal session.");
+          if (!prior) throw problem("rejected", "Unknown GetTomo terminal session.");
           if (prior.access !== input.access) throw mismatch(prior.access);
           if (input.lastMessageId !== prior.message)
             throw problem("conflict", "The recorded session advanced before dispatch.");
@@ -210,7 +211,7 @@ export function makeTerminalRuntime({
       env,
       turn.cwd,
       worker,
-      "friends-" + turn.ticket.slice(0, 8),
+      "gettomo-" + turn.ticket.slice(0, 8),
     ).catch((e: unknown) => (e instanceof FriendsError ? e : null));
     // A terminal receipt is not a worker acknowledgement. A transfer can
     // succeed even if its launching CLI exits nonzero.

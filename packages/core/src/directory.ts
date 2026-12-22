@@ -24,12 +24,12 @@ const actionFor = (session: LiveSession, task?: Task): string | null => {
   if (session.status === "permission") return "Answer in Paseo";
   if (session.status === "unavailable") return "Check provider in Paseo";
   if (task?.status === "uncertain" || task?.status === "dispatching")
-    return `Check delivery: friends resume ${task.id}`;
+    return `Check delivery: gettomo resume ${task.id}`;
   if (session.status === "running") return null;
   if (session.status === "error" || task?.status === "failed")
-    return task ? `Inspect: friends task ${task.id}` : "Inspect error in Paseo";
+    return task ? `Inspect: gettomo task ${task.id}` : "Inspect error in Paseo";
   if (task?.status === "needs-attention" || task?.status === "running")
-    return `Collect reply: friends resume ${task.id}`;
+    return `Collect reply: gettomo resume ${task.id}`;
   return session.attention ? "Review in Paseo" : null;
 };
 
@@ -139,7 +139,7 @@ export const discoverSessions = (options: DirectoryOptions) =>
 const ignored = new Set(
   (
     "a an and are as at be by do did for from had has if in is it me my no of on or our that the this to up we was will with would your " +
-    "can you should help how what about new existing first second one suggest give follow run agent session sessions paseo file files only changes current project using task read report please now fix check friends issue continue investigate debug debugging work again review update implement test tests"
+    "can you should help how what about new existing first second one suggest give follow run agent session sessions paseo file files only changes current project using task read report please now fix check friends gettomo issue continue investigate debug debugging work again review update implement test tests"
   ).split(" "),
 );
 const tokens = (text: string) =>
@@ -242,7 +242,7 @@ const select = (candidates: RoutePlan["candidates"], minimum: number, allowClose
     if (!best)
       return result(
         "none",
-        "No matching linked session here. Use friends sessions --live, link a session, or start work with friends ask.",
+        "No matching linked session here. Use gettomo sessions --live, link a session, or start work with gettomo ask.",
       );
     if (
       best.matched.length === candidates[1]?.matched.length &&
@@ -250,10 +250,10 @@ const select = (candidates: RoutePlan["candidates"], minimum: number, allowClose
     )
       return result(
         "ambiguous",
-        "Several sessions match equally. Choose one with friends resume <task>.",
+        "Several sessions match equally. Choose one with gettomo resume <task>.",
       );
     if (best.matched.length < minimum)
-      return result("ambiguous", "The match is weak. Choose a task with friends resume <task>.");
+      return result("ambiguous", "The match is weak. Choose a task with gettomo resume <task>.");
     const s = best.session;
     if (s.taskId === null) return result("blocked", "No task belongs to this session.", s);
     yield* ledger.conversation(s.taskId);
@@ -261,7 +261,7 @@ const select = (candidates: RoutePlan["candidates"], minimum: number, allowClose
     if (pending)
       return result(
         "blocked",
-        `Task #${pending.id} has unsettled work. Run friends resume ${pending.id} first.`,
+        `Task #${pending.id} has unsettled work. Run gettomo resume ${pending.id} first.`,
         s,
       );
     if (s.status !== "idle" && (!allowClosed || s.status !== "closed"))

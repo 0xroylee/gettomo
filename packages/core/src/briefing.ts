@@ -56,7 +56,7 @@ const section = (title: string, entries: Entry[]) => {
 
 export function briefingText(data: Briefing) {
   return [
-    "Friends daily briefing · recorded turns",
+    "GetTomo daily briefing · recorded turns",
     section("Open", data.open),
     "Last 24 hours",
     section("Completed", data.completed),

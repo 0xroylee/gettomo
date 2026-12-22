@@ -1,5 +1,5 @@
 {
-  "name": "@uragentfriends/channels",
+  "name": "@gettomo/channels",
   "version": "0.0.0",
   "private": true,
   "description": "Channel adapters that connect agents to chat surfaces. Channels depend on core only.",
@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@chat-adapter/slack": "4.49.0",
-    "@uragentfriends/core": "workspace:*",
+    "@gettomo/core": "workspace:*",
     "chat": "4.49.0",
     "effect": "4.2.1"
   }

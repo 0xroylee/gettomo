@@ -1,11 +1,11 @@
 {
-  "name": "@uragentfriends/cli",
-  "version": "0.1.0",
+  "name": "@gettomo/cli",
+  "version": "0.2.0",
   "private": true,
-  "description": "The friends command-line interface: coordinate local coding agents through Paseo. Runs on Bun.",
+  "description": "Manage local coding sessions and coordinate AI agents through Paseo and Slack.",
   "type": "module",
   "bin": {
-    "friends": "./dist/friends.js"
+    "gettomo": "./dist/gettomo.js"
   },
   "exports": {
     ".": "./src/index.ts"
@@ -13,16 +13,16 @@
   "scripts": {
     "dev": "bun ./src/main.ts",
     "dev:watch": "bun --watch ./src/main.ts",
-    "build": "bun build ./src/main.ts --outfile dist/friends.js --target=bun",
+    "build": "bun build ./src/main.ts --outfile dist/gettomo.js --target=bun",
     "typecheck": "tsc -p tsconfig.json",
     "test": "bun test ./test"
   },
   "dependencies": {
-    "@uragentfriends/channels": "workspace:*",
-    "@uragentfriends/core": "workspace:*",
-    "@uragentfriends/runtimes": "workspace:*",
-    "@uragentfriends/storage": "workspace:*",
+    "@gettomo/channels": "workspace:*",
+    "@gettomo/core": "workspace:*",
+    "@gettomo/runtimes": "workspace:*",
+    "@gettomo/storage": "workspace:*",
     "effect": "4.2.1",
-    "@uragentfriends/daemon": "workspace:*"
+    "@gettomo/daemon": "workspace:*"
   }
 }

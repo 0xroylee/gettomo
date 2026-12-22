@@ -13,7 +13,7 @@ import {
   type TaskPatch,
   taskKinds,
   taskStatuses,
-} from "@uragentfriends/core";
+} from "@gettomo/core";
 import { Effect } from "effect";
 
 type LedgerShape = (typeof Ledger)["Service"];
@@ -207,7 +207,7 @@ const readTask = (handle: Database, id: number): Task => {
   if (row === null) {
     throw new FriendsError({
       code: "not-found",
-      message: `no task #${id}. Run 'friends tasks' to list tasks.`,
+      message: `no task #${id}. Run 'gettomo tasks' to list tasks.`,
     });
   }
   try {

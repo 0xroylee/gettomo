@@ -8,9 +8,9 @@ const repo = join(import.meta.dir, "..", "..");
 const cliDir = join(repo, "apps", "cli");
 const manifest = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as {
   version: string;
-  bin: { friends?: string };
+  bin: { gettomo?: string };
 };
-const binPath = join(cliDir, manifest.bin.friends ?? "missing-bin");
+const binPath = join(cliDir, manifest.bin.gettomo ?? "missing-bin");
 
 /** Every call is bounded so a hung process fails the test instead of stalling CI. */
 const exec = (cmd: string, args: string[], cwd = repo) => {
@@ -28,9 +28,9 @@ beforeAll(() => {
   if (build.status !== 0) throw new Error(`CLI build failed:\n${build.stdout}${build.stderr}`);
 });
 
-describe("friends CLI smoke", () => {
-  test("the package exposes a friends bin with a Bun shebang", () => {
-    expect(Object.keys(manifest.bin)).toEqual(["friends"]);
+describe("gettomo CLI smoke", () => {
+  test("the package exposes a gettomo bin with a Bun shebang", () => {
+    expect(Object.keys(manifest.bin)).toEqual(["gettomo"]);
     expect(readFileSync(binPath, "utf8").split("\n")[0]).toBe("#!/usr/bin/env bun");
     accessSync(binPath, constants.X_OK);
   });
@@ -39,7 +39,7 @@ describe("friends CLI smoke", () => {
     const result = exec(binPath, ["--help"]);
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("Usage: friends <command>");
+    expect(result.stdout).toContain("Usage: gettomo <command>");
   });
 
   test("the built executable prints the version", () => {
@@ -51,22 +51,22 @@ describe("friends CLI smoke", () => {
   test("the built executable rejects unknown options with exit code 2", () => {
     const result = exec(binPath, ["--definitely-not-a-flag"]);
     expect(result.status).toBe(2);
-    expect(result.stderr).toContain("friends: unknown option: --definitely-not-a-flag");
+    expect(result.stderr).toContain("gettomo: unknown option: --definitely-not-a-flag");
   });
 
   test("bun run dev --help exits on its own with help output", () => {
     const result = exec("bun", ["run", "dev", "--help"]);
     expect(result.error).toBeUndefined();
     expect(result.status).toBe(0);
-    expect(result.stdout).toContain("Usage: friends <command>");
+    expect(result.stdout).toContain("Usage: gettomo <command>");
   });
 });
 
 test("release verification installs its audited copy even if another build replaces the archive", () => {
   const version = manifest.version + "-test." + crypto.randomUUID();
-  const stem = join(repo, "dist", "release", "friends-" + version);
+  const stem = join(repo, "dist", "release", "gettomo-" + version);
   const archive = stem + ".tgz";
-  const shim = mkdtempSync(join(tmpdir(), "friends-install-"));
+  const shim = mkdtempSync(join(tmpdir(), "gettomo-install-"));
   const npm = Bun.which("npm");
   if (!npm) throw new Error("Release verification requires npm");
   try {
@@ -100,3 +100,38 @@ process.exit(result.exitCode ?? 1);
     rmSync(stem + ".json", { force: true });
   }
 }, 90000);
+
+test("new homes use .gettomo and upgrades keep the existing registry", () => {
+  const home = mkdtempSync(join(tmpdir(), "gettomo-home-"));
+  const scenario = join(home, "scenario.json");
+  writeFileSync(scenario, JSON.stringify({ replies: [] }));
+  const run = (args: string[], extra = {}) => {
+    const result = spawnSync(binPath, args, {
+      env: {
+        HOME: home,
+        GETTOMO_RUNTIME: "scripted",
+        GETTOMO_SCRIPTED_SCENARIO: scenario,
+        PATH: process.env["PATH"],
+        ...extra,
+      },
+      encoding: "utf8",
+      timeout: 20000,
+    });
+    expect(result.status, result.stderr).toBe(0);
+    return result.stdout;
+  };
+  try {
+    const current = join(home, ".gettomo");
+    const old = join(home, ".agent-friends");
+    run(["init"]);
+    accessSync(join(current, "friends.db"));
+    const legacy = { FRIENDS_HOME: old };
+    run(["init"], legacy);
+    run(["create", "legacy", "--preset", "engineer", "--model", "codex/gpt-6.2-sol"], legacy);
+    expect(run(["list"])).toContain("legacy");
+    expect(run(["list"], { ...legacy, GETTOMO_HOME: current })).not.toContain("legacy");
+    expect(run(["list", "--home", old], { GETTOMO_HOME: current })).toContain("legacy");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

@@ -11,7 +11,10 @@ export async function runPanel(cwd: string, hostId: string, action: Action) {
     args.push("--request-id", action.requestId, "--", action.target, action.prompt);
   if (action.kind === "collect") args.push("--collect", String(action.taskId));
   const home = homedir();
-  const executable = process.env["FRIENDS_BIN"] || join(home, ".local", "bin", "friends");
+  const executable =
+    process.env["GETTOMO_BIN"] ||
+    process.env["FRIENDS_BIN"] ||
+    join(home, ".local", "bin", "gettomo");
   if (!isAbsolute(executable)) throw new Error("Expected absolute CLI path");
   const { stdout } = await promisify(execFile)(executable, args, {
     cwd,

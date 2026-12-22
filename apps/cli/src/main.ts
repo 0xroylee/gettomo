@@ -1,15 +1,15 @@
 #!/usr/bin/env bun
-import { runTerminalWorker } from "@uragentfriends/runtimes";
+import { runTerminalWorker } from "@gettomo/runtimes";
 import { spawn } from "node:child_process";
 import { run } from "./cli.ts";
 
 /** Runs the editor through the shell so values such as "code --wait" work. */
 const openEditor = (editor: string, path: string): Promise<number> =>
   new Promise((resolve, reject) => {
-    const child = spawn(`${editor} "$FRIENDS_EDIT_PATH"`, {
+    const child = spawn(`${editor} "$GETTOMO_EDIT_PATH"`, {
       shell: true,
       stdio: "inherit",
-      env: { ...process.env, FRIENDS_EDIT_PATH: path },
+      env: { ...process.env, GETTOMO_EDIT_PATH: path },
     });
     child.on("error", reject);
     child.on("exit", (code) => resolve(code ?? 1));

@@ -7,7 +7,7 @@ import {
   type LiveSession,
   type TurnOutcome,
   type TurnRef,
-} from "@uragentfriends/core";
+} from "@gettomo/core";
 import { Effect } from "effect";
 import { type ToolRequest, toolPermission } from "./tool-permission.ts";
 

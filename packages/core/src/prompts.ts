@@ -12,7 +12,7 @@ export const briefing = (friend: FriendProfile): string =>
 
 /** Identity and role only. Used where the reply turns into work for other friends. */
 const roleBriefing = (friend: FriendProfile): string =>
-  [`You are ${friend.name}, a friend in the agent-friends CLI.`, "", friend.role.trim()].join("\n");
+  [`You are ${friend.name}, a friend in the GetTomo CLI.`, "", friend.role.trim()].join("\n");
 
 /**
  * Owner-curated project notes, shared by every Friend in the project. They are context only:
@@ -71,8 +71,8 @@ export const coordinatorPrompt = (
     "```",
     "",
     "Assign only listed members, at most once each. Leave the block out to answer yourself.",
-    'To delegate by capability, write "capability":"<word>" instead of "member". Friends picks a free member whose preset or description names that word. dependsOn may name that capability.',
-    "The friends CLI delivers assignments; do not contact members any other way.",
+    'To delegate by capability, write "capability":"<word>" instead of "member". GetTomo picks a free member whose preset or description names that word. dependsOn may name that capability.',
+    "The gettomo CLI delivers assignments; do not contact members any other way.",
     "Keep synthesize true. After all assignments succeed you will receive the results for a final answer.",
     `Up to ${limit} independent assignments run at the same time. Give them separate responsibilities and avoid overlapping writes.`,
     "For dependent work, list prerequisite member names in dependsOn. Only use members assigned in this block.",

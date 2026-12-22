@@ -3,7 +3,7 @@ import { type Blocker, isGroupTarget } from "./model.ts";
 import { AgentRuntime, FriendRegistry, Ledger, type ToolDecision } from "./ports.ts";
 
 // A visible permission may belong to another client on the same session.
-// Only a delivered, still open Friends turn may be answered remotely.
+// Only a delivered, still open GetTomo turn may be answered remotely.
 const permissionTurn = (alert: Blocker) =>
   Effect.gen(function* () {
     if (alert.kind !== "permission") return null;

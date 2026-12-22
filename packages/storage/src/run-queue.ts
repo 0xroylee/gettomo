@@ -8,7 +8,7 @@ import {
   type RunQueue,
   type RunState,
   runStates,
-} from "@uragentfriends/core";
+} from "@gettomo/core";
 import { Effect } from "effect";
 
 type RunQueueShape = (typeof RunQueue)["Service"];
@@ -82,7 +82,7 @@ const readRun = (handle: Database, id: number) => {
   if (row === null)
     throw new FriendsError({
       code: "not-found",
-      message: `no run #${id}. Run 'friends run list' to list runs.`,
+      message: `no run #${id}. Run 'gettomo run list' to list runs.`,
     });
   try {
     return toRun(row);
@@ -140,7 +140,7 @@ export const makeRunQueue = (path: string): RunQueueShape & { readonly close: ()
           }
           if (version === 0 && tables.length === 0) handle.exec(SCHEMA);
           else if (version !== VERSION || tables.join() !== "runs")
-            throw new Unreadable("not a Friends run queue of a supported version");
+            throw new Unreadable("not a GetTomo run queue of a supported version");
         })
         .immediate();
     } catch (error) {

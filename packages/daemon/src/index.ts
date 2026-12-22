@@ -8,7 +8,7 @@ import {
   Ledger,
   isGroupTarget,
   nameProblem,
-} from "@uragentfriends/core";
+} from "@gettomo/core";
 import { runCoordinator, type Execute, type StartChannels } from "./coordinator.ts";
 import { openState } from "./state.ts";
 
@@ -65,7 +65,7 @@ async function command(options: CommandOptions, execute: Execute) {
       "schedule",
     ].includes(op)
   )
-    return invalid("Run friends daemon --help for available actions");
+    return invalid("Run gettomo daemon --help for available actions");
   const submit = op === "schedule" || op === "follow";
   if (!submit && (words.length || (target !== undefined && op !== "watch" && op !== "cancel")))
     invalid("Unexpected arguments for " + op);
@@ -117,7 +117,7 @@ async function command(options: CommandOptions, execute: Execute) {
       case "watch": {
         if (target === "--all") return state.watch(null);
         if (!target?.startsWith("@"))
-          return invalid("Use friends watch @group or friends watch --all");
+          return invalid("Use gettomo watch @group or gettomo watch --all");
         const name = target.slice(1);
         const problem = nameProblem("group", name);
         if (problem) return invalid(problem);
@@ -139,7 +139,7 @@ async function command(options: CommandOptions, execute: Execute) {
       case "start": {
         const current = state.status();
         if (current.running) return current;
-        if (!options.entry) return invalid("Start the daemon through the friends executable.");
+        if (!options.entry) return invalid("Start the daemon through the gettomo executable.");
         const child = spawn(
           process.execPath,
           [
@@ -156,9 +156,9 @@ async function command(options: CommandOptions, execute: Execute) {
             stdio: "ignore",
             env: {
               ...process.env,
-              FRIENDS_HOME: home,
-              ...(options.runtime ? { FRIENDS_RUNTIME: options.runtime } : {}),
-              ...(options.url ? { FRIENDS_PASEO_URL: options.url } : {}),
+              GETTOMO_HOME: home,
+              ...(options.runtime ? { GETTOMO_RUNTIME: options.runtime } : {}),
+              ...(options.url ? { GETTOMO_PASEO_URL: options.url } : {}),
             },
           },
         );
@@ -174,7 +174,7 @@ async function command(options: CommandOptions, execute: Execute) {
           if (failed || child.exitCode !== null) break;
         }
         return conflict(
-          "Daemon did not start. Run friends daemon run in the foreground to diagnose.",
+          "Daemon did not start. Run gettomo daemon run in the foreground to diagnose.",
         );
       }
       case "stop": {

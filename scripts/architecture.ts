@@ -11,7 +11,7 @@ import { builtinModules } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { parseSync } from "oxc-parser";
 
-export const SCOPE = "@uragentfriends/";
+export const SCOPE = "@gettomo/";
 
 export type Layer = "core" | "adapter" | "app";
 

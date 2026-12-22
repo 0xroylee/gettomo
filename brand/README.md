@@ -20,7 +20,7 @@
 
 ## Creative brief
 
-Design for a developer coordinating local coding agents through Paseo. In a terminal or a Slack thread, the reader needs to know who received the task, what changed and whether they have a decision to make. Give the group one double-chevron patch. Give each Friend one recognizable tool, accent and gesture. Use direct language, especially when progress is uncertain. Use GetTomo as the brand name. The kit previews the proposed `gettomo` command. For the current executable and setup, see the quick start in the project README.
+Design for a developer coordinating local coding agents through Paseo. In a terminal or a Slack thread, the reader needs to know who received the task, what changed and whether they have a decision to make. Give the group one double-chevron patch. Give each Friend one recognizable tool, accent and gesture. Use direct language, especially when progress is uncertain. Use GetTomo as the brand name. Use `gettomo` for the command. For the current executable and setup, see the quick start in the project README.
 
 Draw future characters against the [model sheet](characters/lineup.png). Keep the shared patch, crisp contours and flat shadows. Vary build, posture and gear. For a testing specialist, try a long inspection lamp and a low stance. Check the face at 48 px in square and circular crops. Keep the lead visible when cropping the [crew artwork](illustration/crew.png). Its side and lower edges are designed to meet the frame.
 

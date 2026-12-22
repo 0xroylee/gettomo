@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Workspace } from "@uragentfriends/core";
+import type { Workspace } from "@gettomo/core";
 import { type Environment, problem } from "./terminal-host.ts";
 import { withoutGitLocation } from "./worktree.ts";
 
@@ -140,7 +140,8 @@ const git = (
 
 /** Secret-like, private or local-state files are kept out of every delivery. */
 export const exclusionReason = (path: string): string | null => {
-  if (path.split("/").includes(".agent-friends")) return "local Friends state";
+  if (path.split("/").some((part) => part === ".agent-friends" || part === ".gettomo"))
+    return "local GetTomo state";
   const name = path.split("/").at(-1) ?? path;
   if (/^\.env(?:\..+)?$/.test(name) && !/\.(?:example|sample|template)$/.test(name))
     return "environment file";
@@ -220,7 +221,7 @@ const remoteHead = (env: Environment, cwd: string, remote: string, branch: strin
 };
 
 const ghBin = (env: Environment) => {
-  const configured = env["FRIENDS_GH_BIN"];
+  const configured = env["GETTOMO_GH_BIN"] ?? env["FRIENDS_GH_BIN"];
   const bin = configured?.startsWith("/")
     ? configured
     : Bun.which("gh", { PATH: env["PATH"] ?? "" });
@@ -326,13 +327,13 @@ export function previewDelivery(request: DeliveryRequest): DeliveryPreview {
   const branch = refName(
     env,
     source,
-    request.branch ?? `friends/task-${request.task.id}`,
+    request.branch ?? `gettomo/task-${request.task.id}`,
     "Branch",
   );
-  if (!branch.startsWith("friends/"))
+  if (!branch.startsWith("gettomo/"))
     throw problem(
       "invalid",
-      `Delivery branches live under friends/, for example friends/task-${request.task.id}. Existing branches are never overwritten.`,
+      `Delivery branches live under gettomo/, for example gettomo/task-${request.task.id}. Existing branches are never overwritten.`,
     );
   const baseHead = remoteHead(env, source, remote, base);
   if (!baseHead)
@@ -362,7 +363,7 @@ export function previewDelivery(request: DeliveryRequest): DeliveryPreview {
 
   // Stage the worktree's files into a private index. The worktree, its index and every
   // untracked file stay exactly as they are.
-  const scratch = mkdtempSync(join(tmpdir(), "friends-deliver-"));
+  const scratch = mkdtempSync(join(tmpdir(), "gettomo-deliver-"));
   try {
     const index = { GIT_INDEX_FILE: join(scratch, "index") };
     const path = workspace.path;
@@ -418,7 +419,7 @@ export function previewDelivery(request: DeliveryRequest): DeliveryPreview {
     // The task prompt stays private unless the owner chooses a title.
     const title =
       (request.title ?? "").replace(/\s+/g, " ").trim().slice(0, 100) ||
-      `Deliver friends task #${request.task.id}`;
+      `Deliver gettomo task #${request.task.id}`;
     const checks = [...request.checks];
     const fields = {
       task: request.task.id,
@@ -469,17 +470,17 @@ const commitMessage = (preview: DeliveryPreview) =>
   [
     preview.title,
     "",
-    `Delivered from friends task #${preview.task} by ${preview.friend}.`,
+    `Delivered from gettomo task #${preview.task} by ${preview.friend}.`,
     "",
-    `Friends-Task: ${preview.task}`,
-    `Friends-Base: ${preview.base} ${preview.baseHead}`,
-    `Friends-Checks: ${preview.checks.length} sha256:${checksDigest(preview.checks)}`,
+    `GetTomo-Task: ${preview.task}`,
+    `GetTomo-Base: ${preview.base} ${preview.baseHead}`,
+    `GetTomo-Checks: ${preview.checks.length} sha256:${checksDigest(preview.checks)}`,
     "",
   ].join("\n");
 
 const prBody = (preview: DeliveryPreview, checks: readonly CheckResult[]) =>
   [
-    `Delivered from friends task #${preview.task} by ${preview.friend}.`,
+    `Delivered from gettomo task #${preview.task} by ${preview.friend}.`,
     "",
     `Starts from \`${preview.from}\`. Checked against \`${preview.base}\` at \`${preview.baseHead}\`.`,
     "",
@@ -491,7 +492,7 @@ const prBody = (preview: DeliveryPreview, checks: readonly CheckResult[]) =>
     "",
     ...preview.files.map((file) => `- ${file.status} \`${file.path}\``),
     "",
-    "Opened with `friends deliver publish` after local approval. friends never merges.",
+    "Opened with `gettomo deliver publish` after local approval. gettomo never merges.",
     "",
   ].join("\n");
 
@@ -507,7 +508,7 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
   if (approval !== preview.approval)
     throw problem(
       "conflict",
-      `The change, its destination or its checks differ from the approved preview (approved ${approval}, now ${preview.approval}). Run 'friends deliver preview ${preview.task}' again. Nothing was published.`,
+      `The change, its destination or its checks differ from the approved preview (approved ${approval}, now ${preview.approval}). Run 'gettomo deliver preview ${preview.task}' again. Nothing was published.`,
     );
   const { env } = request;
   const { source, remote, repo, branch, base } = preview;
@@ -585,7 +586,7 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
     if (head !== preview.baseHead)
       throw problem(
         "conflict",
-        `${remote}/${base} moved from ${preview.baseHead.slice(0, 12)} to ${head?.slice(0, 12) ?? "nothing"} after approval. Run 'friends deliver preview ${preview.task}' again. Nothing more was published.`,
+        `${remote}/${base} moved from ${preview.baseHead.slice(0, 12)} to ${head?.slice(0, 12) ?? "nothing"} after approval. Run 'gettomo deliver preview ${preview.task}' again. Nothing more was published.`,
       );
   };
   baseMoved();
@@ -614,7 +615,7 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
   if (now.pr) return { preview, commit, checks, push, pr: { ...now.pr, action: "existing" } };
   baseMoved();
 
-  const scratch = mkdtempSync(join(tmpdir(), "friends-pr-"));
+  const scratch = mkdtempSync(join(tmpdir(), "gettomo-pr-"));
   try {
     const file = join(scratch, "body.md");
     writeFileSync(file, prBody(preview, checks));
@@ -698,7 +699,7 @@ const writeEvidence = (dir: string | undefined, evidence: Evidence) => {
 
 /** Runs each check in a disposable worktree of the exact commit, then removes it. */
 function runChecks(env: Environment, source: string, commit: string, checks: readonly string[]) {
-  const scratch = mkdtempSync(join(tmpdir(), "friends-checks-"));
+  const scratch = mkdtempSync(join(tmpdir(), "gettomo-checks-"));
   const tree = join(scratch, "tree");
   const results: CheckResult[] = [];
   try {

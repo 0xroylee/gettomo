@@ -14,7 +14,6 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-const expectedFiles = ["package/README.md", "package/friends.js", "package/package.json"];
 // Real credential values and build-machine paths, not the public prefixes the CLI checks for.
 const secrets: ReadonlyArray<[string, RegExp]> = [
   ["a Slack token", /\bxox[abposr]-\d+-[A-Za-z0-9-]{8,}/],
@@ -24,7 +23,8 @@ const secrets: ReadonlyArray<[string, RegExp]> = [
   ["a private key", /-----BEGIN [A-Z ]*PRIVATE KEY-----/],
   ["a home directory path", /\/(?:Users|home)\/[A-Za-z0-9._-]+\/(?!\.\.\.)/],
 ];
-const absoluteFriendPath = /(?:^|[\s"'`=(:])\/(?:[^\s"'`/]+\/)*\.agent-friends\/friends\//;
+const absoluteFriendPath =
+  /(?:^|[\s"'`=(:])\/(?:[^\s"'`/]+\/)*\.(?:agent-friends|gettomo)\/friends\//;
 
 type Run = (command: string, args: string[]) => string;
 type Manifest = { name: string; version: string };
@@ -33,6 +33,9 @@ type TaskEntry = { task: Task };
 
 function audit(run: Run, tarball: string, candidate = true): Manifest {
   const entries = run("tar", ["-tzf", tarball]).replace(/\n$/, "").split("\n").toSorted();
+  const command = !candidate && entries.includes("package/friends.js") ? "friends" : "gettomo";
+  const bundle = "package/" + command + ".js";
+  const expectedFiles = ["package/README.md", bundle, "package/package.json"];
   if (JSON.stringify(entries) !== JSON.stringify(expectedFiles)) {
     throw new Error(
       `${tarball} must contain exactly ${expectedFiles.join(", ")}. Found ${entries.join(", ")}`,
@@ -45,13 +48,13 @@ function audit(run: Run, tarball: string, candidate = true): Manifest {
   const read = (path: string) => run("tar", ["-xOzf", tarball, path]);
   const pkg = JSON.parse(read("package/package.json")) as Record<string, unknown> | null;
   if (
-    pkg?.["name"] !== "friends" ||
+    pkg?.["name"] !== command ||
     typeof pkg["version"] !== "string" ||
     !pkg["version"] ||
-    JSON.stringify(pkg["bin"]) !== '{"friends":"friends.js"}'
+    JSON.stringify(pkg["bin"]) !== JSON.stringify({ [command]: command + ".js" })
   ) {
     throw new Error(
-      `${tarball} needs a friends manifest with a version and bin.friends set to friends.js`,
+      `${tarball} needs a ${command} manifest with a version and matching executable`,
     );
   }
   for (const key of [
@@ -69,9 +72,9 @@ function audit(run: Run, tarball: string, candidate = true): Manifest {
     throw new Error(`${tarball} has a workspace:, file:, or link: reference in package.json`);
   }
   // Older bundles embedded the workspace manifest; only the candidate must be free of it.
-  if (candidate && /"(?:workspace|link):/.test(read("package/friends.js")))
-    throw new Error(`${tarball}: friends.js embeds a workspace or link dependency reference`);
-  for (const path of ["package/friends.js", "package/README.md"]) {
+  if (candidate && /"(?:workspace|link):/.test(read(bundle)))
+    throw new Error(`${tarball}: gettomo.js embeds a workspace or link dependency reference`);
+  for (const path of [bundle, "package/README.md"]) {
     const contents = read(path);
     const found = secrets.find(([, pattern]) => pattern.test(contents));
     if (found || absoluteFriendPath.test(contents)) {
@@ -80,7 +83,7 @@ function audit(run: Run, tarball: string, candidate = true): Manifest {
       );
     }
   }
-  return { name: pkg["name"], version: pkg["version"] };
+  return { name: command, version: pkg["version"] };
 }
 
 /**
@@ -154,7 +157,7 @@ function snapshot(source: string, dir: string) {
 }
 
 function verify(candidate: string, priorPath: string | undefined, keep: boolean) {
-  const temp = mkdtempSync(join(tmpdir(), "friends-verify-"));
+  const temp = mkdtempSync(join(tmpdir(), "gettomo-verify-"));
   try {
     const cwd = realpathSync(temp);
     for (let parent = cwd; ; parent = dirname(parent)) {
@@ -207,7 +210,9 @@ function verify(candidate: string, priorPath: string | undefined, keep: boolean)
       };
     });
 
+    let executable = manifest.name;
     const install = (archive: string, prefix: string) => {
+      executable = archive === previous && older ? older.name : manifest.name;
       run("npm", [
         "install",
         "--global",
@@ -229,8 +234,11 @@ function verify(candidate: string, priorPath: string | undefined, keep: boolean)
       const scenario = state + "-scenario.json";
       writeFileSync(scenario, JSON.stringify({ replies: [{ match: "", text: "pong" }] }));
       return (...args: string[]) =>
-        runIn(dir, join(prefix, "bin", "friends"), args, {
+        runIn(dir, join(prefix, "bin", executable), args, {
           ...env,
+          GETTOMO_HOME: state,
+          GETTOMO_RUNTIME: "scripted",
+          GETTOMO_SCRIPTED_SCENARIO: scenario,
           FRIENDS_HOME: state,
           FRIENDS_RUNTIME: "scripted",
           FRIENDS_SCRIPTED_SCENARIO: scenario,
@@ -244,7 +252,7 @@ function verify(candidate: string, priorPath: string | undefined, keep: boolean)
     const ask = (runCli: ReturnType<typeof cli>): Task => {
       const { task } = JSON.parse(runCli("ask", "max", "ping", "--json")) as TaskEntry;
       if (task?.status !== "completed" || task.result !== "pong" || !Number.isInteger(task.id)) {
-        throw new Error("friends ask max ping must complete with result pong and a task ID");
+        throw new Error("gettomo ask max ping must complete with result pong and a task ID");
       }
       return task;
     };
@@ -255,12 +263,12 @@ function verify(candidate: string, priorPath: string | undefined, keep: boolean)
     };
     const tasks = (runCli: ReturnType<typeof cli>): TaskEntry[] => {
       const entries: unknown = JSON.parse(runCli("tasks", "--json"));
-      if (!Array.isArray(entries)) throw new Error("friends tasks --json must return an array");
+      if (!Array.isArray(entries)) throw new Error("gettomo tasks --json must return an array");
       return entries;
     };
     const checkSavedTask = (entries: TaskEntry[], saved: Task) => {
       if (!entries.some(({ task }) => task?.id === saved.id && task.result === saved.result)) {
-        throw new Error(`friends tasks --json is missing saved task ${saved.id} with result pong`);
+        throw new Error(`gettomo tasks --json is missing saved task ${saved.id} with result pong`);
       }
     };
 

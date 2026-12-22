@@ -1,6 +1,6 @@
 # Presets
 
-`friends create --preset <id>` starts a friend from a preset role. The presets are defined in `packages/core/src/presets.ts`, so core and every adapter share them:
+`gettomo create --preset <id>` starts a friend from a preset role. The presets are defined in `packages/core/src/presets.ts`, so core and every adapter share them:
 
 | Preset     | Role                                                        |
 | ---------- | ----------------------------------------------------------- |

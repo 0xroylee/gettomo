@@ -6,7 +6,7 @@ describe("cli", () => {
   test.each([[[]], [["--help"]], [["-h"]], [["help"]]])("%p prints help", async (argv) => {
     const result = await run(argv);
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("Usage: friends <command>");
+    expect(result.stdout).toContain("Usage: gettomo <command>");
     expect(result.stdout).toContain("--version");
     expect(result.stdout).toContain("Exit status:");
     expect(result.stderr).toBe("");
@@ -44,15 +44,15 @@ describe("cli", () => {
   test("commands that need data report a missing data directory as a usage error", async () => {
     const result = await run(["list"], { env: {}, cwd: "/" });
     expect(result.exitCode).toBe(2);
-    expect(result.stderr).toContain("FRIENDS_HOME");
+    expect(result.stderr).toContain("GETTOMO_HOME");
   });
 
   test("an unknown runtime selection is a usage error", async () => {
     const result = await run(["list"], {
-      env: { FRIENDS_HOME: "/tmp/x", FRIENDS_RUNTIME: "slack" },
+      env: { GETTOMO_HOME: "/tmp/x", GETTOMO_RUNTIME: "slack" },
       cwd: "/",
     });
     expect(result.exitCode).toBe(2);
-    expect(result.stderr).toContain("FRIENDS_RUNTIME");
+    expect(result.stderr).toContain("GETTOMO_RUNTIME");
   });
 });

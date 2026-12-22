@@ -21,7 +21,7 @@ import {
   memoryHeader,
   nameProblem,
   parseModelRef,
-} from "@uragentfriends/core";
+} from "@gettomo/core";
 import { Effect } from "effect";
 
 type RegistryShape = (typeof FriendRegistry)["Service"];
@@ -199,7 +199,7 @@ export const makeFileRegistry = (home: string): RegistryShape => {
           return Effect.fail(
             new FriendsError({
               code: "not-found",
-              message: `no friend named "${name}". Run 'friends list' to see friends.`,
+              message: `no friend named "${name}". Run 'gettomo list' to see friends.`,
             }),
           );
         }
@@ -228,7 +228,7 @@ export const makeFileRegistry = (home: string): RegistryShape => {
           return Effect.fail(
             new FriendsError({
               code: "not-found",
-              message: `no group named "${name}". Run 'friends group list' to see groups.`,
+              message: `no group named "${name}". Run 'gettomo group list' to see groups.`,
             }),
           );
         }

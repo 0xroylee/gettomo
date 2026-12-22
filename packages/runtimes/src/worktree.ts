@@ -9,7 +9,7 @@ export interface WorktreeRecord {
   path: string;
   /** Real path of the shared Git directory of the source repository. */
   repo: string;
-  /** Real path of the caller's checkout. Friends never changes it. */
+  /** Real path of the caller's checkout. GetTomo never changes it. */
   source: string;
   base: string;
   /** Device and inode of the directory Git created, so a replacement is detected. */
@@ -103,7 +103,7 @@ export function createWorktree(
   if (within(from.source, parent) || within(from.repo, parent) || within(parent, from.source))
     throw problem(
       "rejected",
-      "Set FRIENDS_HOME outside the repository to use editable sessions. Nothing was sent.",
+      "Set GETTOMO_HOME outside the repository to use editable sessions. Nothing was sent.",
     );
   let usable = false;
   try {

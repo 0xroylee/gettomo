@@ -19,7 +19,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "../..");
-const cli = join(root, "apps/cli/dist/friends.js");
+const cli = join(root, "apps/cli/dist/gettomo.js");
 beforeAll(() => {
   expect(Bun.spawnSync(["bun", "run", "build"], { cwd: join(root, "apps/cli") }).exitCode).toBe(0);
 });
@@ -34,9 +34,9 @@ function setup(runtime: string) {
   const env = {
     PATH: dir + ":" + process.env["PATH"],
     HOME: dir,
-    FRIENDS_HOME: home,
-    FRIENDS_RUNTIME: runtime,
-    FRIENDS_HERDR_SESSION: "test",
+    GETTOMO_HOME: home,
+    GETTOMO_RUNTIME: runtime,
+    GETTOMO_HERDR_SESSION: "test",
     LOG: log,
     TURNS: turns,
   };
@@ -132,7 +132,7 @@ for (const runtime of ["orca", "herdr", "rex"]) {
     ).not.toBe(0);
     if (runtime === "herdr") {
       expect(
-        s.run(["resume", "1", "wrong session"], { FRIENDS_HERDR_SESSION: "other" }).exitCode,
+        s.run(["resume", "1", "wrong session"], { GETTOMO_HERDR_SESSION: "other" }).exitCode,
       ).toBe(5);
       expect(s.calls()).toHaveLength(1);
     }
@@ -415,12 +415,12 @@ test("editing is refused unsent outside a checkout, for groups and on Paseo", ()
   expect(p.run(["route", "max", "WRITE x", "--send", "--edit"]).exitCode).toBe(2);
   const paseo = ["--runtime", "paseo", "--paseo-url", "ws://127.0.0.1:9/ws"];
   expect(p.run(["ask", "max", "WRITE x", "--edit", ...paseo]).exitCode).toBe(6);
-  const nested = { FRIENDS_HOME: join(p.repo, ".friends") };
+  const nested = { GETTOMO_HOME: join(p.repo, ".friends") };
   p.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"], nested);
   expect(p.run(["ask", "max", "WRITE x", "--edit"], nested).exitCode).toBe(1);
   expect(existsSync(join(p.repo, ".friends", "worktrees"))).toBe(false);
   // A name that only starts with two dots is still inside the checkout.
-  const dotted = { FRIENDS_HOME: join(p.repo, "..friends") };
+  const dotted = { GETTOMO_HOME: join(p.repo, "..friends") };
   p.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"], dotted);
   expect(p.run(["ask", "max", "WRITE x", "--edit"], dotted).exitCode).toBe(1);
   expect(existsSync(join(p.repo, "..friends", "worktrees"))).toBe(false);
@@ -644,6 +644,7 @@ test("deliver previews exactly, publishes once after checks and never changes lo
     ["MEMORY.md", "private memory\n"],
     [".agent-friends/groups/team.yaml", "private fixture"],
     [".agent-friends/coordinator.lock", "private lock"],
+    [".gettomo/groups/team.yaml", "private group"],
     ["build.log", "noise\n"],
   ] as const) {
     mkdirSync(join(tree, file, ".."), { recursive: true });
@@ -662,8 +663,8 @@ test("deliver previews exactly, publishes once after checks and never changes lo
     remote: "origin",
     base: "main",
     from: first.workspace.base,
-    branch: "friends/task-1",
-    title: "Deliver friends task #1",
+    branch: "gettomo/task-1",
+    title: "Deliver gettomo task #1",
     remoteBranch: null,
     pullRequests: [],
   });
@@ -677,6 +678,7 @@ test("deliver previews exactly, publishes once after checks and never changes lo
     ".agent-friends/coordinator.lock",
     ".agent-friends/groups/team.yaml",
     ".env",
+    ".gettomo/groups/team.yaml",
     "MEMORY.md",
     "key.pem",
   ]);
@@ -728,7 +730,7 @@ test("deliver previews exactly, publishes once after checks and never changes lo
     pr: { number: 1, action: "existing" },
   });
   expect(f.prs()).toHaveLength(1);
-  expect(f.branches()).toContain(`friends/task-1 ${done.commit}`);
+  expect(f.branches()).toContain(`gettomo/task-1 ${done.commit}`);
   expect(git(f.bare, "log", "-1", "--format=%P", done.commit)).toBe(first.workspace.base);
   expect(git(f.bare, "ls-tree", "-r", "--name-only", done.commit).split("\n").toSorted()).toEqual([
     ".gitignore",
@@ -740,11 +742,11 @@ test("deliver previews exactly, publishes once after checks and never changes lo
   expect(git(f.bare, "show", done.commit + ":MEMORY.md")).toBe("tracked original");
   // Checks are bound by digest; their text, which may name local paths, is never published.
   const message = git(f.bare, "log", "-1", "--format=%B", done.commit);
-  expect(message).toContain("Friends-Checks: 1 sha256:");
+  expect(message).toContain("GetTomo-Checks: 1 sha256:");
   expect(message).not.toContain("pem");
   // The pull request carries neither the private prompt nor excluded paths.
   const pr = f.prs()[0];
-  expect(pr.title).toBe("Deliver friends task #1");
+  expect(pr.title).toBe("Deliver gettomo task #1");
   for (const secret of ["private-prompt-text", ".env", "key.pem", "MEMORY.md", "hunter2", "pem"])
     expect(pr.title + pr.body).not.toContain(secret);
   // A new check list is a new commit: refused before it could be claimed as passed.
@@ -794,7 +796,7 @@ test("deliver refuses moved bases, closed pull requests, unreadable gh data and 
         url: "https://github.com/acme/app/pull/7",
         state: "CLOSED",
         headRefOid: "a".repeat(40),
-        head: "friends/task-1",
+        head: "gettomo/task-1",
         base: "earlier-base",
       },
     ]),
@@ -854,7 +856,7 @@ test("deliver never re-pushes a deleted branch and re-checks the base before eve
   const publish = ["deliver", "publish", "1", ...check, "--approve", preview.approval];
   expect(f.run(publish, { GH_FAIL_CREATE: "1" }).exitCode).toBe(1);
   expect(f.branches()).toHaveLength(2);
-  git(f.bare, "branch", "-D", "friends/task-1");
+  git(f.bare, "branch", "-D", "gettomo/task-1");
   const again = f.run(publish);
   expect(again.exitCode).toBe(5);
   expect(again.stderr.toString()).toContain("not recreated");
@@ -866,13 +868,13 @@ test("deliver never re-pushes a deleted branch and re-checks the base before eve
   expect(f.branches()).toHaveLength(1);
   expect(f.prs()).toEqual([]);
   // The remote accepts a push, then both the push response and head lookup fail.
-  const pending = ["--branch", "friends/unconfirmed", "--check", "true"];
+  const pending = ["--branch", "gettomo/unconfirmed", "--check", "true"];
   const code = f.ok(["deliver", "preview", "1", ...pending]).approval;
   const againAfterLoss = ["deliver", "publish", "1", ...pending, "--approve", code];
   const marker = join(f.dir, "lost-push");
   expect(f.run(againAfterLoss, { TEST_LOST_PUSH: marker }).exitCode).not.toBe(0);
   expect(existsSync(marker)).toBe(true);
-  git(f.bare, "branch", "-D", "friends/unconfirmed");
+  git(f.bare, "branch", "-D", "gettomo/unconfirmed");
   expect(f.run(againAfterLoss).exitCode).toBe(5);
   expect(f.branches()).toHaveLength(1);
   expect(f.prs()).toEqual([]);
@@ -881,12 +883,12 @@ test("deliver never re-pushes a deleted branch and re-checks the base before eve
   git(f.dir, "clone", "-q", f.bare, moved);
   // The temporary directory name contains a quote; escape it for the shell.
   const mover = `cd '${moved.replaceAll("'", `'\\''`)}' && git -c user.name=t -c user.email=t@example.com commit -q --allow-empty -m move && git push -q origin main`;
-  const branch = ["--branch", "friends/moving-base", "--check", mover];
+  const branch = ["--branch", "gettomo/moving-base", "--check", mover];
   const racing = f.ok(["deliver", "preview", "1", ...branch]);
   const raced = f.run(["deliver", "publish", "1", ...branch, "--approve", racing.approval]);
   expect(raced.exitCode).toBe(5);
   expect(raced.stderr.toString()).toContain("moved");
-  expect(f.branches().filter((b) => b.startsWith("friends/"))).toEqual([]);
+  expect(f.branches().filter((b) => b.startsWith("gettomo/"))).toEqual([]);
   expect(f.prs()).toEqual([]);
   expect(readFileSync(join(first.workspace.path, "a.txt"), "utf8")).toBe("WRITE change");
   f.untouched();

@@ -34,7 +34,7 @@ function Workspace({ workspaceId, theme, layout, navigation }: PluginWorkspacePa
     } catch {
       setProblem(
         action.kind === "list"
-          ? "Cannot reach Friends. Check the host CLI and reload."
+          ? "Cannot reach GetTomo. Check the host CLI and reload."
           : "Outcome unconfirmed. Refresh and inspect the session before sending again.",
       );
     } finally {
@@ -80,7 +80,7 @@ function Workspace({ workspaceId, theme, layout, navigation }: PluginWorkspacePa
     >
       <View style={row}>
         <View style={{ flex: 1, gap: 4 }}>
-          <Text style={{ ...heading, fontSize: 22 }}>Agent Friends</Text>
+          <Text style={{ ...heading, fontSize: 22 }}>GetTomo</Text>
           <Text style={muted}>{busy ? "Checking local work…" : "This workspace"}</Text>
         </View>
         {button("Refresh", () => void load({ kind: "list" }))}
