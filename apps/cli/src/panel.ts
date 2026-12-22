@@ -128,9 +128,7 @@ const loadAgents = Effect.gen(function* () {
   return { models, friends, groups } satisfies PanelAgents;
 });
 
-const ABS_PATH = /(?:^|[\s("'])(?:\/[A-Za-z0-9._-]+){2,}/u;
-
-const sanitizePanelError = (error: FriendsError): FriendsError => {
+export const sanitizePanelError = (error: FriendsError): FriendsError => {
   switch (error.code) {
     case "storage":
       return new FriendsError({ code: "storage", message: "Local storage error." });
@@ -176,28 +174,83 @@ const sanitizePanelError = (error: FriendsError): FriendsError => {
       });
     }
     case "conflict": {
-      const exists = error.message.match(/^(friend "[^"]+" already exists) \(.+\)$/u);
-      const message = exists ? `${exists[1]}.` : error.message;
-      return ABS_PATH.test(message)
-        ? new FriendsError({ code: "conflict", message: "Request conflicts with current state." })
-        : new FriendsError({ code: "conflict", message });
+      if (
+        error.message === "Session no longer visible in this workspace." ||
+        /^[A-Za-z0-9 ]+ host mismatch\.$/u.test(error.message)
+      ) {
+        return error;
+      }
+      const exists = error.message.match(/^((?:friend|group) "[a-z0-9-]+" already exists)/u);
+      if (exists) {
+        return new FriendsError({ code: "conflict", message: `${exists[1]}.` });
+      }
+      return new FriendsError({
+        code: "conflict",
+        message: "Request conflicts with current state.",
+      });
     }
-    case "not-found":
-      return ABS_PATH.test(error.message)
-        ? new FriendsError({ code: "not-found", message: "Requested item was not found." })
-        : error;
-    case "invalid":
-      return ABS_PATH.test(error.message)
-        ? new FriendsError({ code: "invalid", message: "Invalid request." })
-        : error;
-    case "usage":
-      return ABS_PATH.test(error.message)
-        ? new FriendsError({ code: "usage", message: "Invalid usage." })
-        : error;
+    case "not-found": {
+      const missing = error.message.match(/^no (?:friend|group) named "[a-z0-9-]+"/u);
+      if (missing) {
+        return new FriendsError({ code: "not-found", message: `${missing[0]}.` });
+      }
+      return new FriendsError({ code: "not-found", message: "Requested item was not found." });
+    }
+    case "invalid": {
+      if (error.message.startsWith("unknown preset ")) {
+        return new FriendsError({ code: "invalid", message: "Unknown preset." });
+      }
+      if (error.message.startsWith("unknown provider ")) {
+        return new FriendsError({ code: "invalid", message: "Unknown model provider." });
+      }
+      if (error.message.startsWith("provider ")) {
+        return new FriendsError({ code: "invalid", message: "Selected model is not available." });
+      }
+      if (error.message.startsWith("model ")) {
+        return new FriendsError({
+          code: "invalid",
+          message: "Model must use provider/model format.",
+        });
+      }
+      if (error.message === "role text is empty") {
+        return new FriendsError({ code: "invalid", message: "Role text is empty." });
+      }
+      if (/^"[^"]+" is a group/u.test(error.message)) {
+        return new FriendsError({
+          code: "invalid",
+          message: "Group members must be individual Friends.",
+        });
+      }
+      if (/^(?:friend|group) name /u.test(error.message)) {
+        return new FriendsError({ code: "invalid", message: "Invalid profile name." });
+      }
+      return new FriendsError({ code: "invalid", message: "Invalid request." });
+    }
+    case "usage": {
+      if (error.message === "Use gettomo panel [--host-id <id>] --json") {
+        return error;
+      }
+      if (
+        error.message.startsWith("choose a role:") ||
+        error.message.startsWith("use either --preset or --role")
+      ) {
+        return new FriendsError({
+          code: "usage",
+          message: "Choose a preset or supply role text.",
+        });
+      }
+      if (error.message.startsWith("unknown GETTOMO_RUNTIME")) {
+        return new FriendsError({ code: "usage", message: "Unknown runtime selection." });
+      }
+      if (error.message.startsWith("cannot find a data directory")) {
+        return new FriendsError({ code: "usage", message: "Data directory is not configured." });
+      }
+      return new FriendsError({ code: "usage", message: "Invalid panel arguments." });
+    }
   }
 };
 
-// This narrow projection crosses the plugin RPC boundary. Default snapshots
+// This narrow projection crosses the headless client boundary. Default snapshots
 // omit prompts and replies; local paths, memory and provider errors never cross.
 export function panel(host: string | undefined, action: PanelAction) {
   return Effect.gen(function* () {

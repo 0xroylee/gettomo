@@ -64,7 +64,7 @@ describe("classifyPaths", () => {
   });
 
   test("non-core workspace code runs code checks without core isolation", () => {
-    expect(classifyPaths(["apps/paseo/client/panel.tsx"])).toEqual({ code: true, core: false });
+    expect(classifyPaths(["apps/cli/src/format.ts"])).toEqual({ code: true, core: false });
     expect(classifyPaths(["packages/storage/src/index.ts", "README.md"])).toEqual({
       code: true,
       core: false,
@@ -106,17 +106,17 @@ describe("diffChangedPaths", () => {
     expect(classifyPaths(diff.paths ?? [])).toEqual({ code: true, core: true });
   });
 
-  test("cross-category rename from client TSX to docs MD keeps code=true and core=false", () => {
+  test("cross-category rename from CLI TS to docs MD keeps code=true and core=false", () => {
     const { repo, baseSha } = initRepo({
-      "apps/paseo/client/panel.tsx": "export const Panel = () => null;\n",
+      "apps/cli/src/format.ts": "export const format = () => '';\n",
     });
-    git(repo, ["checkout", "-b", "pr-client-rename"]);
+    git(repo, ["checkout", "-b", "pr-cli-rename"]);
     mkdirSync(join(repo, "docs"), { recursive: true });
-    git(repo, ["mv", "apps/paseo/client/panel.tsx", "docs/notes.md"]);
-    commitAll(repo, "rename panel to docs");
+    git(repo, ["mv", "apps/cli/src/format.ts", "docs/notes.md"]);
+    commitAll(repo, "rename format to docs");
 
     const diff = diffChangedPaths(repo, { eventName: "pull_request", baseSha });
-    expect(diff.paths).toEqual(["apps/paseo/client/panel.tsx", "docs/notes.md"]);
+    expect(diff.paths).toEqual(["apps/cli/src/format.ts", "docs/notes.md"]);
     expect(classifyPaths(diff.paths ?? [])).toEqual({ code: true, core: false });
   });
 
@@ -135,16 +135,16 @@ describe("diffChangedPaths", () => {
     expect(classifyPaths(diff.paths ?? [])).toEqual({ code: true, core: true });
   });
 
-  test("client-only code change yields code=true, core=false", () => {
+  test("CLI-only code change yields code=true, core=false", () => {
     const { repo, baseSha } = initRepo({
-      "apps/paseo/client/panel.tsx": "export const Panel = 1;\n",
+      "apps/cli/src/format.ts": "export const format = 1;\n",
     });
-    git(repo, ["checkout", "-b", "pr-client"]);
-    writeRepoFile(repo, "apps/paseo/client/panel.tsx", "export const Panel = 2;\n");
-    commitAll(repo, "edit panel");
+    git(repo, ["checkout", "-b", "pr-cli"]);
+    writeRepoFile(repo, "apps/cli/src/format.ts", "export const format = 2;\n");
+    commitAll(repo, "edit format");
 
     const diff = diffChangedPaths(repo, { eventName: "pull_request", baseSha });
-    expect(diff.paths).toEqual(["apps/paseo/client/panel.tsx"]);
+    expect(diff.paths).toEqual(["apps/cli/src/format.ts"]);
     expect(classifyPaths(diff.paths ?? [])).toEqual({ code: true, core: false });
   });
 

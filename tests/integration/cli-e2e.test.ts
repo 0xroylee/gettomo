@@ -470,7 +470,7 @@ describe("coordinated group work", () => {
     expect(report.synthesis).toBeUndefined();
     expect(s.state().messages).toHaveLength(2);
   });
-  test("Paseo panel keeps collection available when group workers outlive the lead", () => {
+  test("headless panel keeps collection available when group workers outlive the lead", () => {
     const s = setup();
     s.json(["ask", "@team", "review", "--no-wait"]);
     const db = new Database(join(s.home, "friends.db"));
@@ -1216,7 +1216,7 @@ describe("gettomo e2e (scripted runtime)", () => {
       }
     },
   );
-  test("Paseo panel scopes work by host and workspace, deduplicates requests and redacts output", () => {
+  test("headless panel scopes work by host and workspace, deduplicates requests and redacts output", () => {
     const s = sandbox();
     s.setup();
     const panel = (...args: string[]) => {
@@ -1540,8 +1540,56 @@ describe("gettomo e2e (scripted runtime)", () => {
     expect(JSON.parse(wrongHost.stdout).error.code).toBe("conflict");
     expect(s.state().messages).toHaveLength(sentBeforeThread);
 
-    // Tampered cross-conversation decision.child_task_id fails with exit status 4 (blocked) and leaks nothing.
+    // Arbitrary runtime/option inputs are sanitized by allowlist and never echoed back.
+    const badRuntime = s.run(["panel", "--json"], { GETTOMO_RUNTIME: "secret-bad-runtime" });
+    expect(badRuntime.status).toBe(2);
+    expect(JSON.parse(badRuntime.stdout).error.message).toBe("Unknown runtime selection.");
+    expect(badRuntime.stdout + badRuntime.stderr).not.toContain("secret-bad-runtime");
+    const badFlag = s.run(["panel", "--json", "--unknown-secret-flag"]);
+    expect(badFlag.status).toBe(2);
+    expect(JSON.parse(badFlag.stdout).error.message).toBe("Invalid panel arguments.");
+    expect(badFlag.stdout + badFlag.stderr).not.toContain("unknown-secret-flag");
+
+    // Cross-turn reclaimed delegated child in the same conversation stays readable, and >64 planned ordinals fail with blocked.
     s.setScenario({ replies });
+    const followup = s.json(["resume", "1", "follow up on the review"]);
+    const dbReclaim = new Database(join(s.home, "friends.db"));
+    try {
+      dbReclaim.run(
+        "INSERT INTO decisions(task_id,ordinal,coordinator,member,instructions,outcome,reason,child_task_id,created_at) VALUES(?,1,'alex','max','reclaimed task','assigned',NULL,?,?)",
+        [followup.task.id, turn.workers[0].taskId, "2026-01-01T00:00:00.000Z"],
+      );
+    } finally {
+      dbReclaim.close();
+    }
+    const reclaimedView = s.json(["panel", "--thread", "1"]);
+    expect(reclaimedView.thread.turns).toHaveLength(2);
+    expect(reclaimedView.thread.turns[1].workers[0].taskId).toBe(turn.workers[0].taskId);
+
+    const overPlanned = assignmentPlan(
+      Array.from({ length: 65 }, (_, i) => ({ member: "max", instructions: `step-${i}` })),
+    );
+    const dbPlanned = new Database(join(s.home, "friends.db"));
+    const savedFollowupResult = followup.task.result;
+    try {
+      dbPlanned.run("UPDATE tasks SET result=? WHERE id=?", [overPlanned, followup.task.id]);
+    } finally {
+      dbPlanned.close();
+    }
+    const tooManyPlanned = s.run(["panel", "--json", "--thread", "1"]);
+    expect(tooManyPlanned.status).toBe(4);
+    expect(JSON.parse(tooManyPlanned.stdout).error.code).toBe("blocked");
+    const dbRestore = new Database(join(s.home, "friends.db"));
+    try {
+      dbRestore.run("UPDATE tasks SET result=? WHERE id=?", [
+        savedFollowupResult,
+        followup.task.id,
+      ]);
+    } finally {
+      dbRestore.close();
+    }
+
+    // Tampered cross-conversation decision.child_task_id fails with exit status 4 (blocked) and leaks nothing.
     const db = new Database(join(s.home, "friends.db"));
     try {
       db.run("UPDATE decisions SET child_task_id=? WHERE task_id=1 AND ordinal=1", [

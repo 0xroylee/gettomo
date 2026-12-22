@@ -25,8 +25,7 @@ export type ViolationRule =
   | "relative-escape"
   | "non-literal-import"
   | "parse-error"
-  | "platform-import"
-  | "paseo-boundary";
+  | "platform-import";
 
 export interface Violation {
   readonly rule: ViolationRule;
@@ -142,10 +141,6 @@ export interface ModuleScan {
   readonly nonLiteralLoads: number;
   /** `/// <reference lib="..." />` directives, which add ambient globals. */
   readonly libReferences: string[];
-  /** Lowercase JSX opening element tag names (HTML tags such as `div`, `span`, `svg`). */
-  readonly htmlJsxElements: string[];
-  /** Unqualified references to browser DOM globals (`window`, `document`, `localStorage`, `navigator`). */
-  readonly domGlobals: string[];
   /** Parser diagnostics. A file that does not parse cannot be checked. */
   readonly errors: string[];
 }
@@ -182,42 +177,6 @@ const KEY_PARENTS = new Set([
   "TSPropertySignature",
   "TSMethodSignature",
 ]);
-const DOM_GLOBALS = new Set(["window", "document", "localStorage", "navigator"]);
-const DECL_ID_PARENTS = new Set([
-  "VariableDeclarator",
-  "FunctionDeclaration",
-  "FunctionExpression",
-  "ClassDeclaration",
-  "ClassExpression",
-  "TSInterfaceDeclaration",
-  "TSTypeAliasDeclaration",
-  "TSEnumDeclaration",
-  "TSEnumMember",
-  "TSModuleDeclaration",
-]);
-
-const isNonGlobalIdentifier = (parent: AstNode | undefined, key: string | undefined): boolean => {
-  if (!parent) return false;
-  if (parent.type === "MemberExpression" && key === "property" && !parent["computed"]) {
-    return true;
-  }
-  if (parent.type === "TSQualifiedName" && key === "right") return true;
-  if (
-    parent.type === "ImportSpecifier" ||
-    parent.type === "ImportDefaultSpecifier" ||
-    parent.type === "ImportNamespaceSpecifier"
-  ) {
-    return true;
-  }
-  if (parent.type === "ExportSpecifier" && key === "exported") return true;
-  if (key === "id" && DECL_ID_PARENTS.has(parent.type)) return true;
-  if (parent.type === "TSTypeParameter" && key === "name") return true;
-  return (
-    parent.type === "LabeledStatement" ||
-    parent.type === "BreakStatement" ||
-    parent.type === "ContinueStatement"
-  );
-};
 
 /** `require(x)`, `module.require(x)`, `import.meta.require(x)` or `require.resolve(x)`. */
 const isLoaderCall = (callee: unknown): boolean => {
@@ -259,8 +218,6 @@ export const scanModule = (filename: string, source: string): ModuleScan => {
     }
   }
   const libReferences = new Set<string>();
-  const htmlJsxElements = new Set<string>();
-  const domGlobals = new Set<string>();
   for (const comment of result.comments) {
     if (comment.type !== "Line" || !TRIPLE_SLASH.test(comment.value)) continue;
     for (const [, name, value] of comment.value.matchAll(ATTRIBUTE)) {
@@ -286,9 +243,9 @@ export const scanModule = (filename: string, source: string): ModuleScan => {
       if (isNode(property)) handled.add(property);
     }
   };
-  const visit = (value: unknown, parent?: AstNode, key?: string, inPattern = false): void => {
+  const visit = (value: unknown, parent?: AstNode, key?: string): void => {
     if (Array.isArray(value)) {
-      for (const item of value) visit(item, parent, key, inPattern);
+      for (const item of value) visit(item, parent, key);
       return;
     }
     if (!isNode(value)) return;
@@ -315,26 +272,6 @@ export const scanModule = (filename: string, source: string): ModuleScan => {
         if (LOADER_NAMES.has(idName) && !handled.has(value) && !isKey) {
           nonLiteralLoads += 1;
         }
-        if (
-          DOM_GLOBALS.has(idName) &&
-          !isKey &&
-          !inPattern &&
-          !isNonGlobalIdentifier(parent, key)
-        ) {
-          domGlobals.add(idName);
-        }
-        break;
-      }
-      case "JSXOpeningElement": {
-        const tagName = value["name"];
-        if (
-          isNode(tagName) &&
-          tagName.type === "JSXIdentifier" &&
-          typeof tagName["name"] === "string" &&
-          /^[a-z]/.test(tagName["name"])
-        ) {
-          htmlJsxElements.add(tagName["name"]);
-        }
         break;
       }
       case "TSImportType":
@@ -351,27 +288,7 @@ export const scanModule = (filename: string, source: string): ModuleScan => {
     }
     for (const [childKey, child] of Object.entries(value)) {
       if (typeof child !== "object" || child === null) continue;
-      let childInPattern = inPattern;
-      if (
-        (value.type === "VariableDeclarator" && childKey === "id") ||
-        ((value.type === "FunctionDeclaration" ||
-          value.type === "FunctionExpression" ||
-          value.type === "ArrowFunctionExpression") &&
-          childKey === "params") ||
-        (value.type === "CatchClause" && childKey === "param") ||
-        (value.type === "ExportNamedDeclaration" &&
-          value["source"] !== null &&
-          childKey === "specifiers")
-      ) {
-        childInPattern = true;
-      } else if (
-        (value.type === "Property" && childKey === "key" && Boolean(value["computed"])) ||
-        (value.type === "AssignmentPattern" && childKey === "right") ||
-        childKey === "typeAnnotation"
-      ) {
-        childInPattern = false;
-      }
-      visit(child, value, childKey, childInPattern);
+      visit(child, value, childKey);
     }
   };
   visit(result.program);
@@ -380,8 +297,6 @@ export const scanModule = (filename: string, source: string): ModuleScan => {
     specifiers: [...specifiers].toSorted(),
     nonLiteralLoads,
     libReferences: [...libReferences].toSorted(),
-    htmlJsxElements: [...htmlJsxElements].toSorted(),
-    domGlobals: [...domGlobals].toSorted(),
     errors: result.errors.map((error) => error.message),
   };
 };
@@ -400,31 +315,6 @@ const isPlatformSpecifier = (specifier: string): boolean =>
   specifier.startsWith("bun:") ||
   BUILTINS.has(specifier) ||
   BUILTINS.has(packageNameOf(specifier).name);
-
-type PaseoRole = "client" | "server" | "shared";
-
-const PASEO_WORKSPACE = `${SCOPE}paseo`;
-
-const paseoFileRole = (workspace: Workspace, file: string): PaseoRole | null => {
-  if (workspace.name !== PASEO_WORKSPACE) return null;
-  const relParts = relative(workspace.dir, file).split(sep);
-  if (relParts.join("/") === "client/web.ts") return null;
-  const top = relParts[0] ?? "";
-  if (top === "client" || /^index\.client\.[cm]?[jt]sx?$/.test(top)) return "client";
-  if (top === "server" || /^index\.server\.[cm]?[jt]sx?$/.test(top)) return "server";
-  if (top === "shared") return "shared";
-  return null;
-};
-
-const isPaseoClientTarget = (parts: string[]): boolean => {
-  const top = parts[0] ?? "";
-  return top === "client" || /^index\.client(?:\.[cm]?[jt]sx?)?$/.test(top);
-};
-
-const isPaseoServerTarget = (parts: string[]): boolean => {
-  const top = parts[0] ?? "";
-  return top === "server" || /^index\.server(?:\.[cm]?[jt]sx?)?$/.test(top);
-};
 
 const isTestFile = (workspace: Workspace, file: string): boolean => {
   const rel = relative(workspace.dir, file).split(sep);
@@ -517,7 +407,6 @@ export const checkArchitecture = (rootDir: string): Violation[] => {
 
     for (const file of listSourceFiles(workspace.dir)) {
       const testFile = isTestFile(workspace, file);
-      const paseoRole = testFile ? null : paseoFileRole(workspace, file);
       const scan = scanModule(file, readFileSync(file, "utf8"));
       if (scan.errors.length > 0) {
         report("parse-error", `cannot parse: ${scan.errors[0]}`, file);
@@ -540,27 +429,6 @@ export const checkArchitecture = (rootDir: string): Violation[] => {
           }
         }
       }
-      if (paseoRole === "client") {
-        for (const lib of scan.libReferences) {
-          if (/^dom(\.|$)/i.test(lib)) {
-            report("paseo-boundary", `paseo client must not reference DOM lib ${lib}`, file);
-          }
-        }
-        for (const tag of scan.htmlJsxElements) {
-          report(
-            "paseo-boundary",
-            `paseo client must use React Native primitives, not HTML JSX <${tag}>`,
-            file,
-          );
-        }
-        for (const globalName of scan.domGlobals) {
-          report(
-            "paseo-boundary",
-            `paseo client must not reference DOM global ${globalName}`,
-            file,
-          );
-        }
-      }
       for (const specifier of scan.specifiers) {
         if (specifier.startsWith(".") || specifier.startsWith("/")) {
           const target = resolve(dirname(file), specifier);
@@ -573,35 +441,12 @@ export const checkArchitecture = (rootDir: string): Violation[] => {
             );
             continue;
           }
-          if (paseoRole !== null) {
-            const targetParts = rel.split(sep);
-            if (paseoRole === "client" && isPaseoServerTarget(targetParts)) {
-              report("paseo-boundary", `paseo client must not import server ${specifier}`, file);
-            } else if (paseoRole === "server" && isPaseoClientTarget(targetParts)) {
-              report("paseo-boundary", `paseo server must not import client ${specifier}`, file);
-            } else if (
-              paseoRole === "shared" &&
-              (isPaseoClientTarget(targetParts) || isPaseoServerTarget(targetParts))
-            ) {
-              report(
-                "paseo-boundary",
-                `paseo shared must not import client or server ${specifier}`,
-                file,
-              );
-            }
-          }
           continue;
         }
         if (isPlatformSpecifier(specifier)) {
           const testRunner = testFile && (specifier === "bun:test" || specifier === "bun");
           if (workspace.layer === "core" && !testRunner) {
             report("platform-import", `core must stay runtime-neutral; found ${specifier}`, file);
-          } else if (paseoRole === "client" || paseoRole === "shared") {
-            report(
-              "paseo-boundary",
-              `paseo ${paseoRole} must not import platform module ${specifier}`,
-              file,
-            );
           }
           continue;
         }
@@ -610,36 +455,6 @@ export const checkArchitecture = (rootDir: string): Violation[] => {
         if (target === workspace) {
           report("relative-escape", `import own source by relative path, not ${specifier}`, file);
           continue;
-        }
-        if (paseoRole !== null) {
-          if (
-            paseoRole === "client" &&
-            (specifier.startsWith("@getpaseo/plugin/server") ||
-              specifier.startsWith("@getpaseo/plugin/client/host"))
-          ) {
-            report(
-              "paseo-boundary",
-              `paseo client must not import server or internal host runtime ${specifier}`,
-              file,
-            );
-          } else if (
-            (paseoRole === "server" || paseoRole === "shared") &&
-            (dep === "react" ||
-              dep === "react-native" ||
-              specifier.startsWith("@getpaseo/plugin/client"))
-          ) {
-            report(
-              "paseo-boundary",
-              `paseo ${paseoRole} must not import client runtime ${specifier}`,
-              file,
-            );
-          } else if (paseoRole === "shared" && specifier.startsWith("@getpaseo/plugin/server")) {
-            report(
-              "paseo-boundary",
-              `paseo shared must not import server runtime ${specifier}`,
-              file,
-            );
-          }
         }
         if (!declared.has(dep)) {
           report("undeclared-dependency", `${specifier} is not declared in package.json`, file);

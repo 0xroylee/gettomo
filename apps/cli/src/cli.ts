@@ -1,4 +1,4 @@
-import { panel, type PanelAction } from "./panel.ts";
+import { panel, sanitizePanelError, type PanelAction } from "./panel.ts";
 import { coordinator, type Execute } from "@gettomo/daemon";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -1233,7 +1233,13 @@ export const run = async (
   try {
     parsed = parseArgs(rest, command.flags);
   } catch (error) {
-    if (error instanceof UsageError) return usageError(error.message, rest.includes("--json"));
+    if (error instanceof UsageError) {
+      const message =
+        first === "panel"
+          ? sanitizePanelError(new FriendsError({ code: "usage", message: error.message })).message
+          : error.message;
+      return usageError(message, rest.includes("--json"));
+    }
     throw error;
   }
   const json = parsed.booleans.has("json");
@@ -1244,7 +1250,13 @@ export const run = async (
   try {
     context = makeContext(parsed, io);
   } catch (error) {
-    if (error instanceof UsageError) return usageError(error.message, json);
+    if (error instanceof UsageError) {
+      const message =
+        first === "panel"
+          ? sanitizePanelError(new FriendsError({ code: "usage", message: error.message })).message
+          : error.message;
+      return usageError(message, json);
+    }
     throw error;
   }
   try {

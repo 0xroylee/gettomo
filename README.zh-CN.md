@@ -33,7 +33,6 @@
 - **安排队列** — 限制并发数，取消尚未发出的任务，或把确定失败的任务交给另一位成员重试。[队列管理 →](docs/groups.md#queue-a-group-run)
 - **发现卡住的任务** — 关掉终端后，本地协调进程会继续监控进度和待处理的权限请求。[后台运行 →](docs/coordinator.md)
 - **定义每个智能体的角色** — 分别选择模型、编辑记忆，再用项目笔记共享背景信息。角色配置和任务记录保存在本机。[本地数据 →](docs/configuration.md)
-- **在 Paseo 中操作** — 在工作区里发起任务、获取回复或打开对应的智能体。[Paseo 面板 →](docs/README.md#native-paseo-panel)
 - **先检查改动，再提交 PR** — 通过 Orca、Herdr 或 Rex 让一个智能体在独立的 Git 工作树里修改代码。预览文件并确认后，GetTomo 执行检查并创建 PR。[终端运行环境 →](docs/terminal-runtimes.md)
 
 ---
@@ -76,7 +75,7 @@ bun install --frozen-lockfile
 bun run build
 
 bun run test     # 单元测试
-bun run check    # 全部本地检查
+bun run check    # 快速本地检查（完整 e2e 使用 check:release）
 ```
 
 [开发指南](docs/development.md) · [架构](docs/architecture.md) · [测试](docs/testing.md) · [品牌素材](brand/README.md)

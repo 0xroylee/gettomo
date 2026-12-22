@@ -240,7 +240,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "       gettomo panel [--host-id <id>] --json --create-friend <name> --model <provider/model> [--preset <manager|engineer>] -- <description> <role>",
     "       gettomo panel [--host-id <id>] --json --update-friend <name> --model <provider/model> -- <description> <role>",
     "       gettomo panel [--host-id <id>] --json --create-group <name> --lead <friend> -- <member1,member2,...>",
-    "Workspace data and actions for UI plugins.",
+    "Headless workspace projection and profile actions for external integrations.",
   ],
   slack: [
     "Usage: gettomo slack connect --owner U... [--dm <friend|@group>]",

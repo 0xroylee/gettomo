@@ -1,6 +1,6 @@
 # Run GetTomo in Orca, Herdr or Rex
 
-Choose a local terminal manager to run a Friend through Codex or Claude Code. You need Bun, the manager's CLI and a signed-in model CLI. This path works without a Paseo daemon. Paseo remains the default and its native panel only shows Paseo work.
+Choose a local terminal manager to run a Friend through Codex or Claude Code. You need Bun, the manager's CLI and a signed-in model CLI. This path works without a Paseo daemon. Paseo remains the default runtime.
 
 ## Choose a host
 

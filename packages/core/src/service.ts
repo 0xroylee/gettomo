@@ -1952,6 +1952,7 @@ export const readThread = (taskId: number) =>
     const trunk = tasks
       .filter((t) => t.id === root.id || t.kind === "followup")
       .toSorted((a, b) => a.id - b.id);
+    const trunkIds = new Set(trunk.map((t) => t.id));
     const turns: ThreadTurn[] = [];
     for (const turn of trunk) {
       const groupTurn = isCoordinatorTurn(turn);
@@ -1972,6 +1973,12 @@ export const readThread = (taskId: number) =>
         }
         const byOrdinal = new Map(decisions.map((d) => [d.ordinal, d]));
         const planned = parsed._tag === "Found" ? parsed.assignments : [];
+        if (planned.length > 64) {
+          return yield* failWith(
+            "blocked",
+            `task #${turn.id} exceeds the maximum assignment ordinal`,
+          );
+        }
         const ordinals = [
           ...new Set([...planned.map((_, i) => i + 1), ...decisions.map((d) => d.ordinal)]),
         ].toSorted((a, b) => a - b);
@@ -1996,25 +2003,27 @@ export const readThread = (taskId: number) =>
             const first = byId.get(decision.childTaskId);
             if (
               !first ||
-              first.parentId !== turn.id ||
+              first.parentId === null ||
+              !trunkIds.has(first.parentId) ||
               first.kind !== "delegated" ||
               first.host !== root.host
             ) {
               return yield* failWith(
                 "blocked",
-                `task #${turn.id} decision #${ordinal} references a task outside this turn`,
+                `task #${turn.id} decision #${ordinal} references a task outside this conversation`,
               );
             }
             const latest = yield* latestAttempt(first);
             if (
               !byId.has(latest.id) ||
-              latest.parentId !== turn.id ||
+              latest.parentId === null ||
+              !trunkIds.has(latest.parentId) ||
               latest.kind !== "delegated" ||
               latest.host !== root.host
             ) {
               return yield* failWith(
                 "blocked",
-                `task #${turn.id} decision #${ordinal} references a task outside this turn`,
+                `task #${turn.id} decision #${ordinal} references a task outside this conversation`,
               );
             }
             const workerReply = latest.result ? latest.result.trim() : "";

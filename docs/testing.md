@@ -30,9 +30,8 @@ Unit tests import a workspace through its public entry point (`src/index.ts`). C
 - a non-literal `import(driver)` or template-literal `require()` in core, and a literal `require("node:fs")`
 - `node:` and `bun:` imports in core, and a platform package declared by core
 - a workspace without `"private": true` or a public export
-- `@gettomo/paseo` client, server and shared boundary violations (`node:`/`bun:` in client or shared, cross-side relative imports, HTML JSX or DOM globals in client, and React or client/server SDK imports across sides)
 
-Further cases confirm that a comment between `from` and the specifier, or inside `import ( ... )`, cannot hide a load; that triple-slash references are read in any attribute order; that `module.require`, `import.meta.require` and `require.resolve` are loads; that aliasing `require` or using `createRequire` is rejected; that core cannot reference `lib="dom"`; and that a file which does not parse is reported. Control cases confirm that a literal `import("@gettomo/core")` of a declared package passes, that `{ window: obj.window }` and destructured `localStorage` do not trigger DOM global false positives, and that imports mentioned only in comments or strings are ignored.
+Further cases confirm that a comment between `from` and the specifier, or inside `import ( ... )`, cannot hide a load; that triple-slash references are read in any attribute order; that `module.require`, `import.meta.require` and `require.resolve` are loads; that aliasing `require` or using `createRequire` is rejected; that core cannot reference `lib="dom"`; and that a file which does not parse is reported. Control cases confirm that a literal `import("@gettomo/core")` of a declared package passes, and that imports mentioned only in comments or strings are ignored.
 
 `tests/architecture/ci-changes.test.ts` checks `scripts/classify-changes.ts` against unit cases and temporary Git repositories, covering cross-category renames (`--no-renames -z`), workspace `package.json` and `tsconfig*.json` changes, quoted filenames, two-parent PR merge commits (`HEAD^1..HEAD`), and non-PR fallbacks.
 
@@ -98,7 +97,7 @@ For a live check, use a dedicated test group with a disposable session. Watch th
 `.github/workflows/ci.yml` runs on every pull request, on pushes to `develop`, and on `workflow_dispatch`:
 
 - `changes` runs `scripts/classify-changes.ts` with `git diff --no-renames -z` on pull requests, and enables both `code` and `core` on `develop` pushes, manual runs, or if the base diff cannot be resolved.
-- `docs` runs `bun install --frozen-lockfile`, `git diff --no-renames --check`, `bun run format:check`, and `bun test ./apps/paseo/test/plugin-hygiene.test.ts` when every changed file matches `*.md` or `brand/**`.
+- `docs` runs `bun install --frozen-lockfile`, `git diff --no-renames --check`, and `bun run format:check` when every changed file matches `*.md` or `brand/**`.
 - `verify` installs with the frozen lockfile and runs `bun run check:verify` when code or config files changed.
 - `core-isolation` calls the reusable `.github/workflows/core-isolation.yml` on a clean runner when `code` is true and changes touch `packages/core/**`, `scripts/**`, `tests/architecture/**`, root or workspace `package.json` or `tsconfig*.json`, `bun.lock`, `bunfig.toml`, or `.github/workflows/**`.
 - `check` is the single required status check. It fails unless `changes` succeeded and the expected downstream jobs succeeded while inactive branches stayed `skipped`.
