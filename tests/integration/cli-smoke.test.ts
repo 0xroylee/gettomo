@@ -8,6 +8,7 @@ const repo = join(import.meta.dir, "..", "..");
 const cliDir = join(repo, "apps", "cli");
 const manifest = JSON.parse(readFileSync(join(cliDir, "package.json"), "utf8")) as {
   version: string;
+  description: string;
   bin: { gettomo?: string };
 };
 const binPath = join(cliDir, manifest.bin.gettomo ?? "missing-bin");
@@ -43,6 +44,7 @@ describe("gettomo CLI smoke", () => {
   });
 
   test("the built executable prints the version", () => {
+    expect(Bun.semver.satisfies(manifest.version, ">=0.3.0")).toBe(true);
     const result = exec(binPath, ["--version"]);
     expect(result.status).toBe(0);
     expect(result.stdout).toBe(`${manifest.version}\n`);
@@ -72,6 +74,17 @@ test("release verification installs its audited copy even if another build repla
   try {
     const build = exec("bun", ["scripts/package-cli.ts", "--version", version]);
     expect(build.status, build.stderr).toBe(0);
+    const packedPkg = exec("tar", ["-xOzf", archive, "package/package.json"]);
+    expect(packedPkg.status, packedPkg.stderr).toBe(0);
+    expect(JSON.parse(packedPkg.stdout)).toMatchObject({
+      name: "gettomo",
+      version,
+      description: manifest.description,
+    });
+    const packedReadme = exec("tar", ["-xOzf", archive, "package/README.md"]);
+    expect(packedReadme.status, packedReadme.stderr).toBe(0);
+    expect(packedReadme.stdout).toContain("Telegram and Discord");
+    expect(packedReadme.stdout).toContain("docs/bots.md");
     const verify = () =>
       spawnSync(process.execPath, ["scripts/verify-release.ts", archive], {
         cwd: repo,

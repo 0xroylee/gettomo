@@ -56,6 +56,7 @@ export const mainHelp = (version: string): string =>
     "  link <friend> --agent <id>             Track an existing session as a new task",
     "  link <task-id> --agent <id>            Attach a session to a task whose delivery failed",
     "  deliver preview|publish <task> --check <cmd> Open a GitHub pull request for --edit work",
+    "  panel --json                           Headless workspace, thread and agent projection",
     "",
     ...GLOBAL,
     "  -v, --version       Print the version",
