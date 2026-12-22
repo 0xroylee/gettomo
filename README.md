@@ -2,11 +2,11 @@
 
 **Find the coding session you need and pick up where you left off.** GetTomo links your local agents to [Slack](docs/slack.md), [Telegram](docs/bots.md#telegram) and [Discord](docs/bots.md#discord). Give a task to one agent or ask a lead to split it across a team and report back. GetTomo stores task history, session links and each agent’s memory on your machine.
 
-[Watch the 44-second demo](https://raw.githubusercontent.com/0xroylee/gettomo/develop/brand/demo/GetTomo.mp4) · [Quick start](#quick-start) · [Find a session](#find-and-continue-a-session) · [Brand kit](brand/README.md)
+[44-second launch demo](brand/demo/README.md) · [Quick start](#quick-start) · [Find a session](#find-and-continue-a-session) · [Brand kit](brand/README.md)
 
 ## Quick start
 
-Install [Bun](https://bun.sh) 1.4.4 or newer, start [Paseo](https://paseo.sh) and sign in to Codex on the machine running Paseo. You can also [use a terminal runtime](docs/terminal-runtimes.md) without Paseo.
+Install [Bun](https://bun.sh) 1.4.4 or newer, start [Paseo](https://paseo.sh) and sign in to Codex on the machine running Paseo. You can also run GetTomo through [Orca, Herdr or Rex](docs/terminal-runtimes.md) without Paseo.
 
 ```sh
 npm install -g gettomo
@@ -89,7 +89,7 @@ The preview lists the exact files, the paths kept out (such as `.env` files, key
 
 ## Find and continue a session
 
-In a connected bot DM, send `suggest login redirect` to find the session that investigated the bug. If GetTomo suggests Max’s task #12, send `resume #12 Which test failed?` as a new DM. GetTomo sends the question to that session. Reply in the thread to continue. Use the task number from your own suggestion.
+In a connected bot DM, send `suggest login redirect` to find the session that investigated the bug. If GetTomo suggests Max’s task #12, send `resume #12 Which test failed?` as a new DM. Substitute the task number you received. Max answers in the original session, and you can keep going in the chat thread.
 
 Run from the same directory where the agent started. `gettomo sessions` still lists local links offline. For a live view, run:
 
