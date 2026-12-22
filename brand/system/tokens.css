@@ -1,16 +1,37 @@
-@font-face{font-family:Anton;src:url(../fonts/anton.woff2) format('woff2');font-weight:400}
-@font-face{font-family:"DM Sans";src:url(../fonts/dm-sans.woff2) format('woff2');font-weight:100 1000}
-@font-face{font-family:"IBM Plex Mono";src:url(../fonts/ibm-plex-mono.woff2) format('woff2');font-weight:500}
-:root{
-  --af-ink: #151421;
-  --af-paper: #FFFAF0;
-  --af-signal: #FFCA29;
-  --af-forge: #FF603B;
-  --af-iris: #B997FF;
-  --af-lens: #76EAC9;
-  --af-display: Anton, Impact, sans-serif;
-  --af-body: "DM Sans", Arial, sans-serif;
+@font-face {
+  font-family: Fredoka;
+  src: url(../fonts/fredoka.woff2) format("woff2");
+  font-weight: 300 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: Nunito;
+  src: url(../fonts/nunito.woff2) format("woff2");
+  font-weight: 200 1000;
+  font-display: swap;
+}
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url(../fonts/ibm-plex-mono.woff2) format("woff2");
+  font-weight: 500;
+  font-display: swap;
+}
+:root {
+  --af-ink: #211a2b;
+  --af-paper: #fffaef;
+  --af-signal: #ffcc37;
+  --af-forge: #ff6a44;
+  --af-iris: #b798ff;
+  --af-lens: #75e2c1;
+  --af-display: Fredoka, "Arial Rounded MT Bold", sans-serif;
+  --af-body: Nunito, "Trebuchet MS", sans-serif;
   --af-code: "IBM Plex Mono", monospace;
-  --af-lean: -11.31deg;
+  --af-lean: 0deg;
   --af-unit: 4px;
 }
+.tomo-title {
+  font: 600 clamp(36px,6vw,86px)/1.03 var(--af-display);
+  letter-spacing: -.025em;
+}
+.tomo-body { font: 600 18px/1.45 var(--af-body); }
+.tomo-command { font: 500 16px/1.5 var(--af-code); }

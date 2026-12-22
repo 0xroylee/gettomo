@@ -1,33 +1,34 @@
-# GetTomo · Visual identity 01
+# GetTomo • Dango
 
-[Open the guide](GetTomo.pdf) or [make a graphic](templates/studio.html). The editor runs locally. Pick a layout, change the copy and download a PNG. Switching layouts resets the copy. Save any text you want to reuse before switching.
+[![GetTomo with Max, Alex and Luna](applications/gettomo-readme.png)](logo/horizontal-primary.svg)
 
-![Max, Alex and Luna](applications/gettomo-avatars.png)
+Three faces share a skewer, just as several agents can share a thread. From top to bottom, lilac is Luna, gold is Alex and coral is Max. Alex’s expression doubles as a terminal prompt, `>_`. The double chevrons stay on the uniforms as a costume detail.
+
+[Visual guide](GetTomo.pdf) · [Interactive specimen](guide.html) · [Card studio](templates/studio.html) · [Demo](demo/README.md)
+
+Download the HTML files and open them in a browser. They work offline. In the specimen, switch backgrounds, drag the size control and download an SVG. In the studio, choose a format, edit the text and export a PNG. Switching formats resets the text.
 
 ## Choose a file
 
-| Surface | File | Use |
+| Use | Assets | Guidance |
 | --- | --- | --- |
-| App profile | [App icon](logo/app-icon.png) | Square 1024 px. Allow the platform to round the corners. |
-| Website | [Primary](logo/horizontal-primary.svg) · [Reverse](logo/horizontal-reverse.svg) | Leave half a patch width around the logo. At widths under 200 px, use the stacked mark or patch. |
-| Friend profile | [Alex](characters/alex-512.png) · [Max](characters/max-512.png) · [Luna](characters/luna-512.png) | Use the chibi reactions for everyday identities and these portraits for profiles. Use the team icon for the shared Slack bot. |
-| Reactions | [Received](reactions/alex-128.png) · [Fixed](reactions/max-128.png) · [Reviewing](reactions/luna-128.png) | Transparent 128 px PNGs. Include a text update for decisions and status changes. |
-| Project page | [Avatar banner](applications/gettomo-avatars.png) · [Wordmark banner](applications/gettomo-readme.png) | Use the text-free trio above the quick start. Keep all three faces in the frame. |
-| Link preview | [Social preview](applications/gettomo-social.png) | Use the landscape card when the image needs a title. |
-| Launch | [Poster](applications/gettomo-portrait.png) · [Header](applications/gettomo-header.png) | Use the portrait layout for narrow placements. |
-| Team introductions | [Alex](applications/gettomo-alex.png) · [Max](applications/gettomo-max.png) · [Luna](applications/gettomo-luna.png) | 1080 px square role cards. |
-| Implementation | [CSS](system/tokens.css) · [JSON](system/tokens.json) · [Icons](icons/) | Keep fonts next to the system folder. Use the SVG files as editable masters. |
+| Logo | [Primary](logo/horizontal-primary.svg) · [Reverse](logo/horizontal-reverse.svg) · [Stacked](logo/stacked-primary.svg) | Use the horizontal version at 150 px or wider. Use the stack at 140 px or wider. Leave one dumpling’s height clear on each side. |
+| One color | [Ink](logo/horizontal-ink.svg) · [White](logo/horizontal-white.svg) | Use these single-color outlines when you cannot reproduce the three fills. |
+| App and bot | [Light](app/light.png) · [Dark](app/dark.png) · [Favicon](app/favicon.svg) | Use a square master and let the service apply the mask. The [small PNGs](app/) use heavier lines at 24–32 px and omit the faces at 16–20 px. |
+| Character | [Alex](characters/alex-512.png) · [Max](characters/max-512.png) · [Luna](characters/luna-512.png) | Use an individual face when naming a specific Friend. Use the Dango mark when the bot speaks for everyone. |
+| Reactions | [Received](reactions/alex-128.png) · [Fixed](reactions/max-128.png) · [Reviewing](reactions/luna-128.png) | Pair a gesture with a short text update. Keep decisions and approval requests in plain language. |
+| Project page | [README](applications/gettomo-readme.png) · [Avatars only](applications/gettomo-avatars.png) · [Social preview](applications/gettomo-social.png) | Keep the three faces visible at thumbnail size. |
+| Launch | [Poster](applications/gettomo-portrait.png) · [Header](applications/gettomo-header.png) · [Team cards](applications/) | Use the portrait for narrow placements. |
+| Implementation | [CSS](system/tokens.css) · [JSON](system/tokens.json) · [Icons](icons/) | Keep the fonts and system folders next to each other. |
 
-## Creative brief
+## Type and illustration
 
-Design for a developer coordinating local coding agents through Paseo. In a terminal or a Slack thread, the reader needs to know who received the task, what changed and whether they have a decision to make. Give the group one double-chevron patch. Give each Friend one recognizable tool, accent and gesture. Use direct language, especially when progress is uncertain. Use GetTomo as the brand name. Use `gettomo` for the command. For the current executable and setup, see the quick start in the project README.
+Use the [custom SVG lettering](logo/wordmark-ink.svg) for the name. Set short headlines in Fredoka 600, body text in Nunito 600 and labels in Nunito 800. Use IBM Plex Mono 500 for commands, paths and IDs. See the [type specimen](studies/type.png) and [size tests](studies/usage.png). The supplied webfonts cover Latin text. Keep the licenses with the fonts.
 
-Draw future characters against the [model sheet](characters/lineup.png). Keep the shared patch, crisp contours and flat shadows. Vary build, posture and gear. For a testing specialist, try a long inspection lamp and a low stance. Check the face at 48 px in square and circular crops. Keep the lead visible when cropping the [crew artwork](illustration/crew.png). Its side and lower edges are designed to meet the frame.
+Use the [character sheet](characters/lineup.png) to draw new poses. Give each Friend one tool, a distinct silhouette and a characteristic gesture. Keep the three-piece team mark fixed when the roster grows. The [character](characters/prompts.md) and [illustration](illustration/prompts.md) prompts document the original artwork.
 
-## Sources
+## Design references
 
-- The approved character lineup and portraits are the reference set. Built-in ImageGen produced the character artwork. Keep the [character prompts](characters/prompts.md) and [crew and reaction prompts](illustration/prompts.md) with their respective PNGs. These files are flattened raster art.
-- The wordmark and patch are custom SVG outlines. The shirt patch inspired the two downward chevrons. Use the supplied paths instead of typesetting the name.
-- The fonts folder contains Latin webfonts and their SIL Open Font License files. Keep each license with the font. Anton, DM Sans and IBM Plex Mono came from the Fontsource packages.
-- Edit the guide in [guide.html](guide.html). Print in Chrome at 100% using the specified page size with backgrounds on and headers off. The [studio](templates/studio.html) is a standalone HTML file with embedded fonts and art. It does not upload files or save changes to the bot.
-- These are digital RGB assets. The message examples illustrate proposed usage. Installing the identity, changing Slack profiles and publishing graphics are separate steps.
+The arrangement draws on [hanami dango](https://www.japan.travel/en/us/blog/japans-seasonal-eats/). The colors come from the GetTomo cast. [Monotype’s Duolingo case study](https://www.monotype.com/resources/duolingo-custom-font-inspired-their-owl-mascot-duo) informed the lettering process. The skewer’s round ends and the pill-shaped eyes recur in the letter strokes and the centers of the two o’s.
+
+[Discord’s identity refresh](https://support.discord.com/hc/en-us/articles/1500009438682-A-Fresh-New-Look-to-Celebrate-Our-6th-Birthday) informed the small-size tests. Compare [three logo directions](studies/compare.png) and [eight type families](studies/shortlist.png).

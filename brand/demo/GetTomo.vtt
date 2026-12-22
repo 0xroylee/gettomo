@@ -1,0 +1,53 @@
+WEBVTT
+
+00:00.280 --> 00:02.344
+I had twelve coding sessions open.
+
+00:02.450 --> 00:05.906
+Somewhere in there, Max had figured out
+why login was broken.
+
+00:05.980 --> 00:07.329
+Which session was it?
+
+00:07.550 --> 00:09.450
+I got tired of digging through tabs.
+
+00:09.490 --> 00:10.919
+So I built GetTomo.
+
+00:11.310 --> 00:13.200
+It’s a layer between my chat apps
+
+00:13.240 --> 00:15.724
+and the coding sessions running on my machine.
+
+00:15.880 --> 00:18.470
+I can use Slack, Telegram, or Discord
+
+00:18.510 --> 00:20.529
+to talk to my agents in Paseo.
+
+00:20.670 --> 00:23.547
+Lark, Orca, Herdr, and Rex are coming next.
+
+00:24.000 --> 00:25.490
+Here’s how I find Max.
+
+00:25.530 --> 00:28.421
+In Slack, I type “suggest login redirect”.
+
+00:28.680 --> 00:30.441
+There it is. Task twelve.
+
+00:30.840 --> 00:33.163
+I resume it and ask, “Which test failed?”
+
+00:33.550 --> 00:35.705
+Max already knows what I’m talking about.
+
+00:36.150 --> 00:38.479
+I can keep working, right here in the thread.
+
+00:39.150 --> 00:41.501
+GetTomo. Install it with npm.

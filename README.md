@@ -1,12 +1,12 @@
-# GetTomo
+# [![GetTomo — Your coding agents in one thread](brand/applications/gettomo-readme.png)](brand/README.md)
 
-[![Max grinning, Alex winking and Luna looking through her viewfinder](brand/applications/gettomo-avatars.png)](brand/README.md)
+**Find the coding session you need and pick up where you left off.** GetTomo links your local agents to [Slack](docs/slack.md), [Telegram](docs/bots.md#telegram) and [Discord](docs/bots.md#discord). Give a task to one agent or ask a lead to split it across a team and report back. GetTomo stores task history, session links and each agent’s memory on your machine.
 
-Give GetTomo a task in your checkout. A lead agent can split the work among teammates and return a report in your terminal or Slack. Each agent has an editable role, a model and private memory. GetTomo saves tasks and session links locally so you can pick up where you left off.
+[44-second launch demo](brand/demo/README.md) · [Quick start](#quick-start) · [Find a session](#find-and-continue-a-session) · [Brand kit](brand/README.md)
 
 ## Quick start
 
-Install [Bun](https://bun.sh) 1.4.4 or newer, start [Paseo](https://paseo.sh) and sign in to Codex on the machine running Paseo. You can also [use a terminal runtime](docs/terminal-runtimes.md) without Paseo.
+Install [Bun](https://bun.sh) 1.4.4 or newer, start [Paseo](https://paseo.sh) and sign in to Codex on the machine running Paseo. You can also run GetTomo through [Orca, Herdr or Rex](docs/terminal-runtimes.md) without Paseo.
 
 ```sh
 npm install -g gettomo
@@ -88,6 +88,8 @@ gettomo deliver publish 12 --check "bun run check" --approve <code>
 The preview lists the exact files, the paths kept out (such as `.env` files, keys and `MEMORY.md` files) and ignored files left in place. Publishing runs the checks on the exact commit, pushes one new `gettomo/` branch and opens one pull request. It never merges. See [deliver edits](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request).
 
 ## Find and continue a session
+
+In a connected bot DM, send `suggest login redirect` to find the session that investigated the bug. If GetTomo suggests Max’s task #12, send `resume #12 Which test failed?` as a new DM. Substitute the task number you received. Max answers in the original session, and you can keep going in the chat thread.
 
 Run from the same directory where the agent started. `gettomo sessions` still lists local links offline. For a live view, run:
 
