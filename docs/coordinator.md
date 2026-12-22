@@ -1,6 +1,6 @@
 # Keep watch after closing the terminal
 
-After `gettomo init`, run these commands from your project directory.
+Run `gettomo init` and [create the engineering group](quick-start.md#create-a-team) first. Then run these commands from your project directory. Skip the `watch` line to keep your current filter.
 
 ```sh
 gettomo daemon start
@@ -19,16 +19,15 @@ A running session with an unchanged Paseo update timestamp for 15 minutes gets o
 
 ## Queue work explicitly
 
-Monitoring alone sends no prompts. The following commands authorize real work with your configured providers. They can consume quota and use your agents' tools. Choose an individual task for a follow-up and a Friend for a routine.
+Monitoring alone sends no prompts. The following commands authorize real work with your configured providers. They can consume quota and use your agents' tools. Replace `2` with a task ID from `gettomo tasks` and `max` with a name from `gettomo list`.
 
 ```sh
 gettomo daemon follow 2 "Review the remaining failures" --after 10m
 gettomo daemon schedule max "Summarize open issues" --every 1d
 gettomo daemon jobs
-gettomo daemon cancel 2
 ```
 
-Use the job ID printed by the command when cancelling. A follow-up waits for the original session to be ready. A routine opens a new session in the directory where you scheduled it. The first run defaults to one interval from now. Set `--after 0s` to start immediately. Durations are whole seconds, minutes, hours or days. The minimum repeat interval is one minute. After downtime, the daemon runs a missed routine at most once, then returns to its original cadence. Jobs never approve permissions automatically. Use `gettomo tasks` and inspect the original session before rescheduling an uncertain send.
+To cancel a job, run `gettomo daemon cancel <job-id>` with its ID from the jobs list. A follow-up waits for the original session to be ready. A routine opens a new session in the directory where you scheduled it. The first run defaults to one interval from now. Set `--after 0s` to start immediately. Durations are whole seconds, minutes, hours or days. The minimum repeat interval is one minute. After downtime, the daemon runs a missed routine at most once, then returns to its original cadence. Jobs never approve permissions automatically. Use `gettomo tasks` and inspect the original session before rescheduling an uncertain send.
 
 `gettomo daemon stop` stops only the local coordinator. It leaves Paseo, its agents and pending jobs intact. Run `gettomo daemon start` again after a reboot or to pick up a new build. To supervise the process yourself, use `gettomo daemon run` in the foreground. Both modes accept `--interval 15` to set the fallback scan interval in seconds. Only one coordinator can own a GetTomo home at a time.
 

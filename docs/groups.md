@@ -34,5 +34,5 @@ Use the run ID from the list. For run 1, inspect progress with `gettomo run show
 - **Concurrency** — `--limit` accepts 1 to 8 assignments and defaults to 4. Sends in progress and unconfirmed deliveries occupy slots, including when Slack, the daemon or `gettomo resume` advances the run.
 - **Assignment** — the lead can name a capability instead of a member. The first unused member whose preset or description contains that word gets the work.
 - **Dependencies** — a failed prerequisite blocks its dependents. Once all assignments succeed, the lead writes one final report.
-- **Recovery** — a queued run stays on its original runtime, host and lead. Starting the daemon elsewhere leaves the run queued. Restarting or advancing the run twice does not resend work.
+- **Recovery** — a queued run stays on its original runtime, host and lead. A daemon on a different runtime or host leaves the run queued. On the original host it opens the project directory saved with the run. Restarting or advancing the run twice does not resend work.
 - **Retries** — repeating a retry with the same `--request-id` returns the original attempt, even if it failed. Only definite failures can be retried. Check the original session before acting on an unconfirmed delivery.
