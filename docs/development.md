@@ -26,10 +26,12 @@ Run these from the repository root.
 | `bun run format:check`                           | Biome reports unformatted files and fails.                                                        |
 | `bun run test`                                   | Unit tests in every workspace.                                                                    |
 | `bun run test:architecture`                      | Boundary checker on this repo, then its negative tests.                                           |
+| `bun run test:smoke`                             | Builds the CLI and runs the fast CLI smoke and release verification tests.                        |
 | `bun run test:integration`                       | Builds the CLI, then runs smoke and end-to-end tests against the executable (scripted runtime).   |
 | `bun run test:isolation`                         | Builds and tests core in a copy that contains only core.                                          |
 | `bun run test:live`                              | Live smoke against a Paseo daemon; skipped unless `GETTOMO_LIVE_PASEO_URL` is set. Not in `check`. |
-| `bun run check`                                  | All of the above in CI order.                                                                     |
+| `bun run check`                                  | Fast check: format, lint, typecheck, unit tests, architecture, build, `test:smoke` and `test:isolation`. |
+| `bun run check:release`                          | Runs `check` plus the full `test:integration` subprocess end-to-end suite before release.         |
 
 ## npm distribution
 

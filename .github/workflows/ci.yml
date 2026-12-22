@@ -14,10 +14,60 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+      core: ${{ steps.classify.outputs.core }}
+      range: ${{ steps.classify.outputs.range }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - id: classify
+        name: Classify changed files
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: bun scripts/classify-changes.ts
+
+  docs:
+    name: docs
+    needs: [changes]
+    if: needs.changes.outputs.code == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Install with the frozen lockfile
+        run: bun install --frozen-lockfile
+      - name: Check formatting and Markdown hygiene
+        env:
+          RANGE: ${{ needs.changes.outputs.range }}
+        run: |
+          if [ -n "$RANGE" ]; then
+            git diff --no-renames --check "$RANGE"
+          fi
+          bun run format:check && bun test ./apps/paseo/test/plugin-hygiene.test.ts
+
   verify:
     name: verify
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,27 +77,47 @@ jobs:
           bun-version-file: package.json
       - name: Install with the frozen lockfile
         run: bun install --frozen-lockfile
-      - name: Format, lint, typecheck, tests, architecture, build, CLI smoke and core isolation
-        run: bun run check
+      - name: Format, lint, typecheck, tests, architecture, build and CLI smoke
+        run: bun run check:verify
 
   core-isolation:
     name: core-isolation
+    needs: [changes]
+    if: needs.changes.outputs.core == 'true'
     uses: ./.github/workflows/core-isolation.yml
 
-  # The single required status check. It fails unless every job above succeeded,
-  # so a skipped or cancelled job can never count as a pass.
+  # The single required status check. It fails unless changes succeeded and
+  # every active branch succeeded while inactive branches remained skipped.
   check:
     name: check
-    needs: [verify, core-isolation]
+    needs: [changes, docs, verify, core-isolation]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Require every job
+      - name: Require expected jobs
         env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          CORE: ${{ needs.changes.outputs.core }}
+          DOCS: ${{ needs.docs.result }}
           VERIFY: ${{ needs.verify.result }}
           ISOLATION: ${{ needs.core-isolation.result }}
         run: |
-          echo "verify=$VERIFY core-isolation=$ISOLATION"
-          test "$VERIFY" = success
-          test "$ISOLATION" = success
+          echo "changes=$CHANGES code=$CODE core=$CORE docs=$DOCS verify=$VERIFY core-isolation=$ISOLATION"
+          test "$CHANGES" = success
+          if [ "$CODE" = false ]; then
+            test "$DOCS" = success
+            test "$VERIFY" = skipped
+            test "$ISOLATION" = skipped
+          elif [ "$CODE" = true ] && [ "$CORE" = false ]; then
+            test "$DOCS" = skipped
+            test "$VERIFY" = success
+            test "$ISOLATION" = skipped
+          elif [ "$CODE" = true ] && [ "$CORE" = true ]; then
+            test "$DOCS" = skipped
+            test "$VERIFY" = success
+            test "$ISOLATION" = success
+          else
+            exit 1
+          fi

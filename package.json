@@ -19,10 +19,13 @@
     "format:check": "biome format",
     "test": "bun run --filter '*' test",
     "test:architecture": "bun scripts/architecture.ts && bun test ./tests/architecture",
+    "test:smoke": "bun test --timeout 30000 ./tests/integration/cli-smoke.test.ts",
     "test:integration": "bun test --timeout 30000 ./tests/integration",
     "test:live": "bun test ./tests/live",
     "test:isolation": "bun scripts/check-core-isolation.ts",
-    "check": "bun run format:check && bun run lint && bun run typecheck && bun run test && bun run test:architecture && bun run build && bun run test:integration && bun run test:isolation",
+    "check:verify": "bun run format:check && bun run lint && bun run typecheck && bun run test && bun run test:architecture && bun run build && bun run test:smoke",
+    "check": "bun run check:verify && bun run test:isolation",
+    "check:release": "bun run check && bun run test:integration",
     "package:cli": "bun run --filter @gettomo/cli build && bun scripts/package-cli.ts"
   },
   "devDependencies": {
