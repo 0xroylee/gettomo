@@ -33,6 +33,7 @@ import {
 import { isPresetId, presets } from "./presets.ts";
 import {
   type Assignment,
+  ASSIGNMENT_FENCE,
   assignmentKey,
   DEFAULT_LIMIT,
   MAX_LIMIT,
@@ -214,6 +215,36 @@ export const replaceRole = (name: string, role: string) =>
     if (role.trim() === "") return yield* failWith("invalid", "role text is empty");
     yield* registry.writeRole(name, role.endsWith("\n") ? role : `${role}\n`);
     return registry.paths(name);
+  });
+
+export interface UpdateFriendInput {
+  readonly name: string;
+  readonly model: string;
+  readonly description: string;
+  readonly role?: string | undefined;
+}
+
+export const updateFriend = (input: UpdateFriendInput) =>
+  Effect.gen(function* () {
+    const registry = yield* FriendRegistry;
+    yield* checkName("friend", input.name);
+    const profile = yield* registry.readFriend(input.name);
+    if (input.role !== undefined && input.role.trim() === "") {
+      return yield* failWith("invalid", "role text is empty");
+    }
+    const model = yield* validateModel(input.model);
+    yield* registry.writeConfig({
+      ...configOf(profile),
+      model,
+      description: input.description,
+    });
+    if (input.role !== undefined) {
+      yield* registry.writeRole(
+        input.name,
+        input.role.endsWith("\n") ? input.role : `${input.role}\n`,
+      );
+    }
+    return { paths: registry.paths(input.name) };
   });
 
 /**
@@ -1864,6 +1895,191 @@ export const taskDetail = (id: number) =>
     const decisions = yield* ledger.decisions(id);
     const children = yield* ledger.children(id);
     return { task, receipt, decisions, children };
+  });
+
+export interface ThreadWorker {
+  readonly ordinal: number;
+  readonly member: string;
+  readonly instructions: string;
+  readonly dependsOn: ReadonlyArray<string>;
+  readonly status: Task["status"] | "planned" | "rejected" | "cancelled";
+  readonly taskId: number | null;
+  readonly agentId: string | null;
+  readonly reply: string | null;
+}
+
+export interface ThreadSynthesis {
+  readonly taskId: number;
+  readonly friend: string;
+  readonly agentId: string;
+  readonly status: Task["status"];
+  readonly reply: string | null;
+}
+
+export interface ThreadTurn {
+  readonly taskId: number;
+  readonly kind: "direct" | "group" | "followup" | "attached";
+  readonly friend: string;
+  readonly agentId: string;
+  readonly status: Task["status"];
+  readonly prompt: string;
+  readonly reply: string | null;
+  readonly workers: ReadonlyArray<ThreadWorker>;
+  readonly synthesis: ThreadSynthesis | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ThreadView {
+  readonly rootId: number;
+  readonly target: string;
+  readonly host: string;
+  readonly agentIds: ReadonlyArray<string>;
+  readonly turns: ReadonlyArray<ThreadTurn>;
+}
+
+const ASSIGNMENT_BLOCK = new RegExp("```" + ASSIGNMENT_FENCE + "[^\\n]*\\n[\\s\\S]*?```", "gu");
+
+/** Reads a conversation's recorded turns and group work from the ledger only. No runtime call, no send. */
+export const readThread = (taskId: number) =>
+  Effect.gen(function* () {
+    const ledger = yield* Ledger;
+    const { root, tasks } = yield* ledger.conversation(taskId);
+    if (tasks.some((t) => t.host !== root.host)) {
+      return yield* failWith("blocked", `conversation #${root.id} spans multiple hosts`);
+    }
+    const byId = new Map(tasks.map((t) => [t.id, t]));
+    const trunk = tasks
+      .filter((t) => t.id === root.id || t.kind === "followup")
+      .toSorted((a, b) => a.id - b.id);
+    const turns: ThreadTurn[] = [];
+    for (const turn of trunk) {
+      const groupTurn = isCoordinatorTurn(turn);
+      const parsed = groupTurn ? parseAssignments(turn.result ?? "") : ({ _tag: "None" } as const);
+      const rawReply =
+        turn.result === null
+          ? ""
+          : groupTurn && parsed._tag === "Found"
+            ? turn.result.replace(ASSIGNMENT_BLOCK, "").trim()
+            : turn.result.trim();
+      const workers: ThreadWorker[] = [];
+      if (groupTurn) {
+        const decisions = yield* ledger.decisions(turn.id);
+        for (const d of decisions) {
+          if (!Number.isInteger(d.ordinal) || d.ordinal < 1 || d.ordinal > 64) {
+            return yield* failWith("blocked", `task #${turn.id} has an invalid decision ordinal`);
+          }
+        }
+        const byOrdinal = new Map(decisions.map((d) => [d.ordinal, d]));
+        const planned = parsed._tag === "Found" ? parsed.assignments : [];
+        const ordinals = [
+          ...new Set([...planned.map((_, i) => i + 1), ...decisions.map((d) => d.ordinal)]),
+        ].toSorted((a, b) => a - b);
+        for (const ordinal of ordinals) {
+          const planItem = planned[ordinal - 1];
+          const decision = byOrdinal.get(ordinal);
+          if (!planItem && !decision) continue;
+          const instructions = decision?.instructions ?? planItem?.instructions ?? "";
+          const dependsOn = planItem?.dependsOn ?? [];
+          if (decision?.outcome === "rejected") {
+            workers.push({
+              ordinal,
+              member: decision.member,
+              instructions,
+              dependsOn,
+              status: decision.reason === CANCELLED ? "cancelled" : "rejected",
+              taskId: null,
+              agentId: null,
+              reply: null,
+            });
+          } else if (decision !== undefined && decision.childTaskId !== null) {
+            const first = byId.get(decision.childTaskId);
+            if (
+              !first ||
+              first.parentId !== turn.id ||
+              first.kind !== "delegated" ||
+              first.host !== root.host
+            ) {
+              return yield* failWith(
+                "blocked",
+                `task #${turn.id} decision #${ordinal} references a task outside this turn`,
+              );
+            }
+            const latest = yield* latestAttempt(first);
+            if (
+              !byId.has(latest.id) ||
+              latest.parentId !== turn.id ||
+              latest.kind !== "delegated" ||
+              latest.host !== root.host
+            ) {
+              return yield* failWith(
+                "blocked",
+                `task #${turn.id} decision #${ordinal} references a task outside this turn`,
+              );
+            }
+            const workerReply = latest.result ? latest.result.trim() : "";
+            workers.push({
+              ordinal,
+              member: latest.friend,
+              instructions,
+              dependsOn,
+              status: latest.status,
+              taskId: latest.id,
+              agentId: latest.agentId,
+              reply: workerReply || null,
+            });
+          } else if (planItem !== undefined) {
+            workers.push({
+              ordinal,
+              member:
+                planItem.member ||
+                (planItem.capability ? `capability:${planItem.capability}` : "unassigned"),
+              instructions,
+              dependsOn,
+              status: "planned",
+              taskId: null,
+              agentId: null,
+              reply: null,
+            });
+          }
+        }
+      }
+      const syn = tasks.find((t) => t.parentId === turn.id && t.kind === "synthesis");
+      const synReply = syn?.result ? syn.result.trim() : "";
+      const synthesis: ThreadSynthesis | null = syn
+        ? {
+            taskId: syn.id,
+            friend: syn.friend,
+            agentId: syn.agentId,
+            status: syn.status,
+            reply: synReply || null,
+          }
+        : null;
+      const kind: ThreadTurn["kind"] =
+        turn.kind === "group" || turn.kind === "followup" || turn.kind === "attached"
+          ? turn.kind
+          : "direct";
+      turns.push({
+        taskId: turn.id,
+        kind,
+        friend: turn.friend,
+        agentId: turn.agentId,
+        status: turn.status,
+        prompt: turn.prompt,
+        reply: rawReply || null,
+        workers,
+        synthesis,
+        createdAt: turn.createdAt,
+        updatedAt: turn.updatedAt,
+      });
+    }
+    return {
+      rootId: root.id,
+      target: root.target,
+      host: root.host,
+      agentIds: [...new Set(tasks.map((t) => t.agentId))],
+      turns,
+    } satisfies ThreadView;
   });
 
 export const listSessions = Effect.gen(function* () {

@@ -1,4 +1,4 @@
-import { panel } from "./panel.ts";
+import { panel, type PanelAction } from "./panel.ts";
 import { coordinator, type Execute } from "@gettomo/daemon";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -278,8 +278,16 @@ const directoryCommand = (inbox: boolean): Command => ({
         Effect.map((sessions) => ({ data: sessions, text: formatSessions(sessions) })),
       );
     }
-    return exec(discoverSessions({ all, search, inbox })).pipe(
-      Effect.map((rows) => ({ data: rows, text: formatDirectory(rows, inbox) })),
+    return exec(
+      Effect.all({
+        rows: discoverSessions({ all, search, inbox }),
+        runtime: AgentRuntime,
+      }),
+    ).pipe(
+      Effect.map(({ rows, runtime }) => ({
+        data: rows,
+        text: formatDirectory(rows, inbox, runtime.name),
+      })),
     );
   },
 });
@@ -387,33 +395,145 @@ const channelCommand = (network: "slack" | "telegram" | "discord"): Command => (
       })),
     ),
 });
+const panelUsage = () => new UsageError("Use gettomo panel [--host-id <id>] --json");
+
 const commandTable: Record<string, Command> = {
   slack: channelCommand("slack"),
   telegram: channelCommand("telegram"),
   discord: channelCommand("discord"),
   panel: {
-    flags: { values: ["host-id", "request-id", "collect"] },
+    flags: {
+      values: [
+        "host-id",
+        "request-id",
+        "collect",
+        "thread",
+        "create-friend",
+        "update-friend",
+        "model",
+        "preset",
+        "create-group",
+        "lead",
+      ],
+      booleans: ["agents"],
+    },
     help: "panel",
     run: (parsed, _io, exec) => {
       const host = parsed.values.get("host-id"),
         requestId = parsed.values.get("request-id"),
-        id = parsed.values.get("collect");
-      if (
-        !host ||
-        !parsed.booleans.has("json") ||
-        (id !== undefined && requestId !== undefined) ||
-        (requestId !== undefined && !requestId) ||
-        parsed.positionals.length !== (requestId ? 2 : 0)
-      )
-        throw new UsageError("Use gettomo panel --host-id <id> --json");
-      return exec(
-        panel(
-          host,
+        collect = parsed.values.get("collect"),
+        thread = parsed.values.get("thread"),
+        createFriend = parsed.values.get("create-friend"),
+        updateFriend = parsed.values.get("update-friend"),
+        createGroup = parsed.values.get("create-group"),
+        agents = parsed.booleans.has("agents"),
+        model = parsed.values.get("model"),
+        preset = parsed.values.get("preset"),
+        lead = parsed.values.get("lead");
+      if (!parsed.booleans.has("json") || (host !== undefined && !host)) throw panelUsage();
+      const chosen = [
+        requestId !== undefined,
+        collect !== undefined,
+        thread !== undefined,
+        agents,
+        createFriend !== undefined,
+        updateFriend !== undefined,
+        createGroup !== undefined,
+      ].filter(Boolean).length;
+      if (chosen > 1) throw panelUsage();
+      let action: PanelAction;
+      if (requestId !== undefined) {
+        if (!requestId || model !== undefined || preset !== undefined || lead !== undefined)
+          throw panelUsage();
+        if (parsed.positionals.length !== 2) throw panelUsage();
+        action = {
+          kind: "ask",
           requestId,
-          id === undefined ? null : positiveId(id, "task"),
-          parsed.positionals,
-        ),
-      ).pipe(Effect.map((data) => ({ data, text: "" })));
+          target: parsed.positionals[0]!,
+          prompt: parsed.positionals[1]!,
+        };
+      } else if (collect !== undefined) {
+        if (
+          parsed.positionals.length !== 0 ||
+          model !== undefined ||
+          preset !== undefined ||
+          lead !== undefined
+        )
+          throw panelUsage();
+        action = { kind: "collect", taskId: positiveId(collect, "task") };
+      } else if (thread !== undefined) {
+        if (
+          parsed.positionals.length !== 0 ||
+          model !== undefined ||
+          preset !== undefined ||
+          lead !== undefined
+        )
+          throw panelUsage();
+        action = { kind: "thread", taskId: positiveId(thread, "task") };
+      } else if (agents) {
+        if (
+          parsed.positionals.length !== 0 ||
+          model !== undefined ||
+          preset !== undefined ||
+          lead !== undefined
+        )
+          throw panelUsage();
+        action = { kind: "agents" };
+      } else if (createFriend !== undefined) {
+        if (!createFriend || !model || lead !== undefined || parsed.positionals.length !== 2)
+          throw panelUsage();
+        action = {
+          kind: "create-friend",
+          name: createFriend,
+          model,
+          preset,
+          description: parsed.positionals[0]!,
+          role: parsed.positionals[1]!,
+        };
+      } else if (updateFriend !== undefined) {
+        if (
+          !updateFriend ||
+          !model ||
+          preset !== undefined ||
+          lead !== undefined ||
+          parsed.positionals.length !== 2
+        )
+          throw panelUsage();
+        action = {
+          kind: "update-friend",
+          name: updateFriend,
+          model,
+          description: parsed.positionals[0]!,
+          role: parsed.positionals[1]!,
+        };
+      } else if (createGroup !== undefined) {
+        if (
+          !createGroup ||
+          !lead ||
+          model !== undefined ||
+          preset !== undefined ||
+          parsed.positionals.length !== 1
+        )
+          throw panelUsage();
+        action = {
+          kind: "create-group",
+          name: createGroup,
+          lead,
+          members: parsed.positionals[0]!.split(",")
+            .map((m) => m.trim())
+            .filter(Boolean),
+        };
+      } else {
+        if (
+          parsed.positionals.length !== 0 ||
+          model !== undefined ||
+          preset !== undefined ||
+          lead !== undefined
+        )
+          throw panelUsage();
+        action = { kind: "list" };
+      }
+      return exec(panel(host, action)).pipe(Effect.map((data) => ({ data, text: "" })));
     },
   },
   daemon: daemonCommand("daemon"),

@@ -1,11 +1,14 @@
 import {
+  AgentRuntime,
   ASSIGNMENT_FENCE,
   Friends,
   Ledger,
   nameProblem,
+  runtimeLabel,
   type TurnReport,
   type Blocker,
 } from "@gettomo/core";
+import { Effect } from "effect";
 import {
   parseCommand,
   continueCommand,
@@ -71,13 +74,16 @@ export async function announceStall(
     alert.at,
     m.channel,
   ]);
+  const label = runtimeLabel((await execute(AgentRuntime.use(Effect.succeed))).name);
   await client.post(
     m.channel,
     "[" +
       alert.friend +
       "] #" +
       alert.task +
-      " has no reported progress. Inspect the session in Paseo.",
+      " has no reported progress. Inspect the session in " +
+      label +
+      ".",
     () => active(s, p, m),
     m.root,
   );
@@ -207,7 +213,7 @@ export function enqueue(
   );
 }
 
-function summarize(report: TurnReport, share: boolean) {
+function summarize(report: TurnReport, share: boolean, label = "the runtime") {
   const tasks = [
     report.task,
     ...report.assignments.flatMap((a) => (a.child ? [a.child.task] : [])),
@@ -242,7 +248,7 @@ function summarize(report: TurnReport, share: boolean) {
     if (a.outcome === "waiting" || a.outcome === "blocked")
       lines.push(share ? `[${a.member}] ${a.outcome} (${a.reason})` : `Assignment ${a.outcome}`);
   }
-  if (state === "attention") lines.push("Answer in Paseo to continue.");
+  if (state === "attention") lines.push("Answer in " + label + " to continue.");
   if (blocked) lines.push("Check this task locally with gettomo task " + report.task.id + ".");
   return { state, text: lines.join("\n"), tasks };
 }
@@ -417,6 +423,9 @@ export async function drain(
     const task = conversation?.tasks.find((t) => t.id === id);
     if (!task || task.requestId !== key(s, p, base) || task.target !== m.target) return damaged();
   }
+  const label = runtimeLabel(
+    (await execute(AgentRuntime.use(Effect.succeed)).catch(() => ({ name: "" }))).name,
+  );
   let report: TurnReport;
   try {
     if (!active(s, p, m)) return finish("blocked", "");
@@ -449,12 +458,13 @@ export async function drain(
   } catch {
     return finish(
       "blocked",
-      "Could not confirm this turn. Check gettomo tasks and Paseo before retrying.",
+      "Could not confirm this turn. Check gettomo tasks and " + label + " before retrying.",
     );
   }
   const { state, text, tasks } = summarize(
     report,
     m.channel.startsWith("D") || s.binding(m.channel)?.share === 1,
+    label,
   );
   await finish(
     state,
@@ -474,7 +484,7 @@ export async function drain(
       state === "done"
         ? "completed"
         : state === "attention"
-          ? "needs permission in Paseo"
+          ? "needs permission in " + label
           : "needs attention in GetTomo";
     await client.post(
       destination,

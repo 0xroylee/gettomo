@@ -1,4 +1,11 @@
-import { type Blocker, dailyBriefing, briefingText } from "@gettomo/core";
+import {
+  AgentRuntime,
+  type Blocker,
+  dailyBriefing,
+  briefingText,
+  runtimeLabel,
+} from "@gettomo/core";
+import { Effect } from "effect";
 import { acceptAction, approvalLoop } from "./approvals.ts";
 import { existsSync } from "node:fs";
 import { drain, receive, announceStall } from "./bridge.ts";
@@ -11,7 +18,7 @@ type NextEvent = (
   since: number,
 ) => { id: number; friend: string; task: number; kind: string } | null;
 
-async function notify(s: Store, p: Pairing, client: Transport, next: NextEvent) {
+async function notify(s: Store, p: Pairing, client: Transport, next: NextEvent, label: string) {
   if (!p.notify) return;
   const event = next(p.cursor, p.since);
   if (!event) return;
@@ -36,12 +43,12 @@ async function notify(s: Store, p: Pairing, client: Transport, next: NextEvent) 
     return;
   const detail =
     event.kind === "stalled"
-      ? "has no reported progress. Inspect the session in Paseo"
+      ? "has no reported progress. Inspect the session in " + label
       : event.kind === "permission"
-        ? "needs permission in Paseo"
+        ? "needs permission in " + label
         : event.kind === "idle"
           ? "is idle. Check the reply locally"
-          : "needs attention in Paseo";
+          : "needs attention in " + label;
   await client.post(p.notify, "[" + event.friend + "] #" + event.task + " " + detail + ".", () => {
     const now = s.current();
     return now?.id === p.id && now.notify === p.notify && now.since === p.since;
@@ -124,6 +131,7 @@ export function startSlack(
       if (stopped || s.current()?.id !== p.id) return;
       if (Date.now() - p.heartbeat > 5000)
         s.db.run("UPDATE pairing SET heartbeat=? WHERE id=?", [Date.now(), p.id]);
+      const label = runtimeLabel((await execute(AgentRuntime.use(Effect.succeed))).name);
       await approvals(s, p, client, execute);
       if (stopped || s.current()?.id !== p.id) return;
       await drain(s, p, client, execute);
@@ -132,7 +140,7 @@ export function startSlack(
           if (alert.kind === "stalled") await announceStall(s, p, client, execute, alert);
         }
       }
-      if (!stopped) await notify(s, p, client, next);
+      if (!stopped) await notify(s, p, client, next, label);
       if (!stopped) await sendBriefing(s, p, client, execute, () => stopped);
     } catch {
       retry = Date.now() + 10000;

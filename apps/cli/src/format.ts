@@ -1,19 +1,20 @@
-import type {
-  AssignmentReport,
-  Decision,
-  DeliveryReceipt,
-  FriendEntry,
-  GroupEntry,
-  ProviderInfo,
-  SessionLink,
-  SessionSummary,
-  RoutePlan,
-  RunEntry,
-  RunView,
-  Task,
-  TaskEntry,
-  Workspace,
-  TurnReport,
+import {
+  runtimeLabel,
+  type AssignmentReport,
+  type Decision,
+  type DeliveryReceipt,
+  type FriendEntry,
+  type GroupEntry,
+  type ProviderInfo,
+  type SessionLink,
+  type SessionSummary,
+  type RoutePlan,
+  type RunEntry,
+  type RunView,
+  type Task,
+  type TaskEntry,
+  type Workspace,
+  type TurnReport,
 } from "@gettomo/core";
 
 export const table = (
@@ -241,9 +242,12 @@ export const formatTaskDetail = (detail: {
 export const formatDirectory = (
   sessions: ReadonlyArray<SessionSummary>,
   inbox: boolean,
+  runtimeName = "paseo",
 ): string => {
   if (!sessions.length)
-    return inbox ? "Nothing needs attention.\n" : "No matching Paseo sessions.\n";
+    return inbox
+      ? "Nothing needs attention.\n"
+      : `No matching ${runtimeLabel(runtimeName)} sessions.\n`;
   const attention = sessions.filter((s) => s.action).length;
   const running = sessions.filter((s) => s.status === "running").length;
   const directories = new Set(sessions.map((s) => s.cwd)).size;

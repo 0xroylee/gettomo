@@ -87,7 +87,7 @@ Jobs use the original host, directory and target. The job token and occurrence d
 
 ## Native Paseo panel
 
-The plugin uses the local CLI as a process boundary. The server resolves the workspace directory from the host SDK and passes the host identity with each call. The client cannot supply a filesystem path or CLI flags. A request ID pins a new task until the response. Reading the panel never collects replies, since collection can dispatch group work. Keep transcripts and raw command errors off the plugin RPC.
+The plugin uses `gettomo panel --json` as a runtime-agnostic process boundary. The server resolves the workspace directory from the host SDK and passes `--host-id` when bound to a host, while local callers can omit `--host-id` to inspect the active runtime. The client cannot supply a filesystem path or CLI flags. A request ID pins a new task until the response. Default snapshots omit prompts and replies and never collect replies, since collection can dispatch group work. Core `readThread` is ledger-only, while `panel --thread` checks host and workspace visibility across the conversation's live sessions on demand without collecting replies or calling send/await. `--agents`, `--create-friend`, `--update-friend` and `--create-group` manage friend and group profiles without exposing local paths, `MEMORY.md` contents or raw command errors.
 
 ## Channels
 

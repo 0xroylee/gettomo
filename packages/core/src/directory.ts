@@ -3,6 +3,7 @@ import { failWith } from "./errors.ts";
 import {
   isGroupTarget,
   nameProblem,
+  runtimeLabel,
   type DeliveryReceipt,
   type LiveSession,
   type Task,
@@ -20,17 +21,17 @@ export interface SessionSummary extends LiveSession {
 
 const compact = (text: string) => text.replace(/\s+/gu, " ").trim().slice(0, 160);
 
-const actionFor = (session: LiveSession, task?: Task): string | null => {
-  if (session.status === "permission") return "Answer in Paseo";
-  if (session.status === "unavailable") return "Check provider in Paseo";
+const actionFor = (session: LiveSession, label: string, task?: Task): string | null => {
+  if (session.status === "permission") return `Answer in ${label}`;
+  if (session.status === "unavailable") return `Check provider in ${label}`;
   if (task?.status === "uncertain" || task?.status === "dispatching")
     return `Check delivery: gettomo resume ${task.id}`;
   if (session.status === "running") return null;
   if (session.status === "error" || task?.status === "failed")
-    return task ? `Inspect: gettomo task ${task.id}` : "Inspect error in Paseo";
+    return task ? `Inspect: gettomo task ${task.id}` : `Inspect error in ${label}`;
   if (task?.status === "needs-attention" || task?.status === "running")
     return `Collect reply: gettomo resume ${task.id}`;
-  return session.attention ? "Review in Paseo" : null;
+  return session.attention ? `Review in ${label}` : null;
 };
 
 export interface DirectoryOptions {
@@ -51,6 +52,7 @@ interface Candidate {
 const directory = (all: boolean, routing = false) =>
   Effect.gen(function* () {
     const runtime = yield* AgentRuntime;
+    const label = runtimeLabel(runtime.name);
     const ledger = yield* Ledger;
     const { cwd } = yield* HostEnv;
     const links = yield* ledger.listSessions();
@@ -93,7 +95,7 @@ const directory = (all: boolean, routing = false) =>
         taskId: task?.id ?? null,
         taskStatus: task?.status ?? null,
         summary: compact(prompts[0] || live.title) || "Untitled session",
-        action: actionFor(live, task),
+        action: actionFor(live, label, task),
       };
       const root = recent.at(-1);
       const localAsk =
@@ -232,6 +234,8 @@ export const planRoute = (target: string, prompt: string, ask?: { name: string; 
 
 const select = (candidates: RoutePlan["candidates"], minimum: number, allowClosed: boolean) =>
   Effect.gen(function* () {
+    const runtime = yield* AgentRuntime;
+    const label = runtimeLabel(runtime.name);
     const ledger = yield* Ledger;
     const best = candidates[0];
     const result = (
@@ -265,7 +269,7 @@ const select = (candidates: RoutePlan["candidates"], minimum: number, allowClose
         s,
       );
     if (s.status !== "idle" && (!allowClosed || s.status !== "closed"))
-      return result("blocked", `Session is ${s.status}. Check it in Paseo.`, s);
+      return result("blocked", `Session is ${s.status}. Check it in ${label}.`, s);
     if (s.taskStatus !== "completed")
       return result("blocked", `Inspect task #${s.taskId} before continuing.`, s);
     return result(
