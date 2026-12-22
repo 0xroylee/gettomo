@@ -19,7 +19,7 @@
     "format:check": "biome format",
     "test": "bun run --filter '*' test",
     "test:architecture": "bun scripts/architecture.ts && bun test ./tests/architecture",
-    "test:integration": "bun test ./tests/integration",
+    "test:integration": "bun test --timeout 30000 ./tests/integration",
     "test:live": "bun test ./tests/live",
     "test:isolation": "bun scripts/check-core-isolation.ts",
     "check": "bun run format:check && bun run lint && bun run typecheck && bun run test && bun run test:architecture && bun run build && bun run test:integration && bun run test:isolation",

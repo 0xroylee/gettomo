@@ -40,6 +40,8 @@ The valid fixture must pass, so each negative case shows one rule failing.
 
 ## CLI end-to-end tests
 
+Use `bun run test:integration` for a 30-second default per test. One queue scenario starts many CLI processes and can exceed Bun’s five-second default on a shared runner. Explicit per-test limits still apply.
+
 `tests/integration/cli-e2e.test.ts` builds the CLI and drives `apps/cli/dist/gettomo.js` in fresh temporary data and working directories. Setting `GETTOMO_RUNTIME=scripted` explicitly selects the local scripted runtime from `packages/runtimes`, which exists for tests and never contacts an agent. It reads a scenario file that sets the provider catalog, replies, existing sessions, host ID and faults, and it records every session and message in SQLite so tests can check what each agent received. The suite covers:
 
 - Telegram long polling and Discord Gateway events using disposable bundles with loopback endpoints. Exercise owner checks, duplicate delivery, native reply IDs, restart, cross-channel links and group privacy. The panel CLI test checks host and directory isolation, request identity and the safe response shape.
