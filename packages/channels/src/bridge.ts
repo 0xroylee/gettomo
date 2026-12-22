@@ -301,7 +301,11 @@ export async function drain(
       p.id,
     ]);
     if (!text) return;
-    for (const [i, part] of replyParts(text, m.channel.startsWith("D"), commands).entries()) {
+    // Discord splits full channel answers at the transport limit and rechecks the binding per post.
+    const fullDiscord =
+      s.network === "discord" && m.channel.startsWith("C") && s.binding(m.channel)?.share === 1;
+    const parts = fullDiscord ? [text] : replyParts(text, m.channel.startsWith("D"), commands);
+    for (const [i, part] of parts.entries()) {
       if (i) await Bun.sleep(1000);
       if (!active(s, p, m)) return;
       await client.post(m.channel, part, () => active(s, p, m), m.root);

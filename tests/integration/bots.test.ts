@@ -1,4 +1,5 @@
 import { expect, test, beforeAll } from "bun:test";
+import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,9 +16,15 @@ for (const network of ["telegram", "discord"] as const) {
     const tg = network === "telegram";
     const dir = mkdtempSync(join(tmpdir(), "friends-bot-"));
     const scenario = join(dir, "scenario.json");
+    const longAnswer = "Agent result @everyone " + "work ".repeat(800) + "🚀 end";
     await Bun.write(
       scenario,
-      JSON.stringify({ replies: [{ match: "", text: "Private answer @everyone" }] }),
+      JSON.stringify({
+        replies: [
+          { match: "long response test", text: longAnswer },
+          { match: "", text: "Private answer @everyone" },
+        ],
+      }),
     );
     const env = {
       PATH: process.env["PATH"],
@@ -29,6 +36,7 @@ for (const network of ["telegram", "discord"] as const) {
       DISCORD_BOT_TOKEN: "fake.discord.token",
     };
     const posts: Data[] = [];
+    let beforeAck: ((content: string) => Promise<void>) | undefined;
     const updates: Data[] = [];
     let seq = 1;
     let send: ((x: string) => void) | undefined;
@@ -68,6 +76,7 @@ for (const network of ["telegram", "discord"] as const) {
             text: body["text"] ?? body["content"],
             mentions: body["allowed_mentions"],
           });
+          if (beforeAck) await beforeAck(body["content"]);
           return json(tg ? { message_id: id } : { id: String(id) });
         }
         return new Response(null, { status: 404 });
@@ -155,7 +164,14 @@ for (const network of ["telegram", "discord"] as const) {
         worker = undefined;
       }
     };
-    const emit = (id: number, text: string, reply?: number, owner = 777, group = false) => {
+    const emit = (
+      id: number,
+      text: string,
+      reply?: number,
+      owner = 777,
+      group = false,
+      groupId = "222",
+    ) => {
       const n = seq++;
       if (tg)
         updates.push({
@@ -177,13 +193,18 @@ for (const network of ["telegram", "discord"] as const) {
             t: "MESSAGE_CREATE",
             d: {
               id: String(id),
-              channel_id: group ? "222" : "777",
+              channel_id: group ? groupId : "777",
               author: { id: String(owner) },
               type: reply ? 19 : 0,
               content: text,
               ...(group ? { guild_id: "555" } : {}),
               ...(reply
-                ? { message_reference: { message_id: String(reply), channel_id: "777" } }
+                ? {
+                    message_reference: {
+                      message_id: String(reply),
+                      channel_id: group ? groupId : "777",
+                    },
+                  }
                 : {}),
             },
           }),
@@ -271,11 +292,74 @@ for (const network of ["telegram", "discord"] as const) {
       await until(() => posts.some((p) => p["text"].includes("#4 completed")));
       expect(posts.some((p) => p["text"].startsWith("Runs ("))).toBe(false);
       expect((await run("task", "4")).task.prompt).toBe("runs");
+      if (tg) {
+        const unsupported = spawn([network, "bind", "-222", "max", "--share-results"]);
+        expect(await unsupported.exited).not.toBe(0);
+        expect((await run(network, "status")).bindings[0].share).toBe(0);
+      } else {
+        const textIn = (channel: string) =>
+          posts
+            .filter((p) => p["channel"] === channel)
+            .map((p) => p["text"])
+            .join("");
+        await run(network, "bind", "333", "max");
+        const status = await run(network, "bind", "222", "max", "--share-results");
+        expect(status.bindings).toContainEqual({ channel: "C222", target: "max", share: 1 });
+        expect(status.bindings).toContainEqual({ channel: "C333", target: "max", share: 0 });
+        // Simulate a slow API response while the worker is still draining a long answer.
+        let healthyDuringSend = false;
+        beforeAck = async (content) => {
+          if (content.includes("Agent result")) {
+            const db = new Database(join(env.GETTOMO_HOME, "discord.db"), { readwrite: true });
+            try {
+              db.run("UPDATE pairing SET heartbeat=0");
+            } finally {
+              db.close();
+            }
+          } else if (content.includes("🚀 end")) {
+            healthyDuringSend = (await run(network, "status")).active;
+            beforeAck = undefined;
+          }
+        };
+        emit(19, "<@123456> ignore non-owner", undefined, 999, true);
+        emit(20, "<@123456> long response test", undefined, 777, true);
+        await until(() => !beforeAck && textIn("222").includes("🚀 end"));
+        expect(healthyDuringSend).toBe(true);
+        expect(textIn("222")).toContain(longAnswer);
+        const sharedReply = posts.filter((p) => p["channel"] === "222").at(-1)!["id"];
+        emit(21, "<@123456> independent", undefined, 777, true, "333");
+        await until(() => textIn("333").includes("#6 completed"));
+        expect(textIn("333")).not.toContain("Private answer");
+        // Revoke before acknowledging the first fragment. Nothing more should be shared.
+        let revoked = false;
+        beforeAck = async (content) => {
+          if (!content.includes("Agent result")) return;
+          const restored = await run(network, "bind", "222", "max");
+          revoked = restored.bindings.some(
+            (b: Data) => b["channel"] === "C222" && b["share"] === 0,
+          );
+          beforeAck = undefined;
+        };
+        emit(24, "<@123456> long response test", undefined, 777, true);
+        await until(() => revoked);
+        const afterRevoke = textIn("222");
+        emit(22, "<@123456> stale follow-up", sharedReply, 777, true);
+        emit(23, "<@123456> new request", undefined, 777, true);
+        await until(() => textIn("222").includes("#8 completed"));
+        expect((await run("task", "8")).task.prompt).toBe("new request");
+        expect(textIn("222").slice(afterRevoke.length)).not.toContain("work ");
+        expect(textIn("222")).not.toContain("Private answer");
+        expect(
+          posts.every(
+            (p) => p["mentions"]?.parse?.length === 0 && p["mentions"]?.replied_user === false,
+          ),
+        ).toBe(true);
+      }
       await run(network, "disconnect");
       expect((await run(network, "status")).configured).toBe(false);
     } finally {
       await stop();
       server.stop(true);
     }
-  }, 45000);
+  }, 60000);
 }

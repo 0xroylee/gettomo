@@ -104,14 +104,21 @@ async function poll(
   }
 }
 
+function markActive(s: Store, p: Pairing) {
+  s.db.run("UPDATE pairing SET heartbeat=?,problem=NULL WHERE id=?", [Date.now(), p.id]);
+}
+
 function output(s: Store, p: Pairing, call: ReturnType<typeof api>) {
   const tg = s.network === "telegram";
   async function post(channel: string, text: string, authorized: () => boolean, root?: string) {
     const chat = channel.slice(1);
     const chunks = Array.from(text);
-    while (chunks.length && authorized()) {
+    const size = tg ? 2000 : 1000;
+    for (let i = 0; i < chunks.length; i += size) {
+      if (i && !tg && channel.startsWith("C")) await Bun.sleep(1100);
+      if (!authorized()) return;
       // Discord counts UTF-16 code units. Do not split a surrogate pair.
-      const part = chunks.splice(0, tg ? 2000 : 1000).join("");
+      const part = chunks.slice(i, i + size).join("");
       const response = record(
         tg
           ? await call("sendMessage", {
@@ -129,6 +136,8 @@ function output(s: Store, p: Pairing, call: ReturnType<typeof api>) {
       );
       const stamp = tg ? numeric(response["message_id"]) : snowflake(response["id"]);
       if (!stamp) throw new Error("Missing outbound message ID");
+      // A multipart answer can occupy the worker longer than the normal heartbeat interval.
+      if (chunks.length > size) markActive(s, p);
       if (root && s.current()?.id === p.id)
         s.db.run("INSERT OR IGNORE INTO replies VALUES(?,?,?,?)", [p.id, channel, stamp, root]);
     }
@@ -210,8 +219,7 @@ export function startBot(
       }
       if (connection.failed) throw new Error("Connection ended");
       if (!connection.ready) return;
-      if (Date.now() - p.heartbeat > 5000)
-        s.db.run("UPDATE pairing SET heartbeat=?,problem=NULL WHERE id=?", [Date.now(), p.id]);
+      if (Date.now() - p.heartbeat > 5000) markActive(s, p);
       const client = output(s, p, connection.call);
       await drain(s, p, client, execute);
       if (stopped || s.current()?.id !== p.id) return;

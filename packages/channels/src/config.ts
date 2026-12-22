@@ -61,7 +61,8 @@ async function configure(options: Options, execute: Execute) {
   const [action, channel, target] = args;
   if (
     !action ||
-    (network !== "slack" && (share || action === "notify" || action === "approvals")) ||
+    (network !== "slack" && (action === "notify" || action === "approvals")) ||
+    (network === "telegram" && share) ||
     ![
       "connect",
       "disconnect",
