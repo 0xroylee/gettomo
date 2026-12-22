@@ -48,29 +48,6 @@ const validRepo = (): Files => ({
   }),
   "apps/cli/src/main.ts":
     '#!/usr/bin/env bun\nimport "@gettomo/runtimes";\nimport "@gettomo/storage";\n',
-  "apps/paseo/package.json": manifest(
-    "@gettomo/paseo",
-    {},
-    {
-      exports: { ".": "./shared/contracts.ts" },
-      devDependencies: {
-        "@getpaseo/plugin": "0.21.5",
-        react: "19.1.0",
-        "react-native": "0.81.5",
-        zod: "4.4.3",
-      },
-    },
-  ),
-  "apps/paseo/shared/contracts.ts":
-    'import { defineRpc } from "@getpaseo/plugin";\nimport { z } from "zod";\nexport const schema = z.object({ ok: z.boolean() });\nexport { defineRpc };\n',
-  "apps/paseo/client/panel.tsx":
-    'import { useRpc } from "@getpaseo/plugin/client";\nimport { useState } from "react";\nimport { Text, View } from "react-native";\nimport { schema } from "../shared/contracts.ts";\nexport function Panel() { const [n] = useState(0); return <View><Text>{String(n)}{String(Boolean(useRpc && schema))}</Text></View>; }\n',
-  "apps/paseo/index.client.tsx":
-    'import type { PluginClientContext } from "@getpaseo/plugin/client";\nimport { Panel } from "./client/panel.tsx";\nexport default function contribute(_c: PluginClientContext) { return Panel; }\n',
-  "apps/paseo/server/runner.ts":
-    'import { randomUUID } from "node:crypto";\nimport { schema } from "../shared/contracts.ts";\nexport const run = () => ({ id: randomUUID(), schema });\n',
-  "apps/paseo/index.server.ts":
-    'import type { PluginServerContext } from "@getpaseo/plugin/server";\nimport { run } from "./server/runner.ts";\nexport default function contribute(_s: PluginServerContext) { return run; }\n',
 });
 
 const check = (overrides: Files, remove: string[] = []) => {
@@ -354,83 +331,5 @@ describe("architecture boundaries", () => {
       "packages/runtimes/src/index.ts": 'export const load = () => import("@gettomo/core");\n',
     });
     expect(violations).toEqual([]);
-  });
-
-  test("paseo client rejects side-effect node:fs import", () => {
-    const violations = check({
-      "apps/paseo/client/panel.tsx": 'import "node:fs";\nexport const Panel = () => null;\n',
-    });
-    expect(rules(violations)).toEqual(["paseo-boundary"]);
-  });
-
-  test("paseo index.client rejects dynamic import of node:path", () => {
-    const violations = check({
-      "apps/paseo/index.client.tsx": 'export const load = () => import("node:path");\n',
-    });
-    expect(rules(violations)).toEqual(["paseo-boundary"]);
-  });
-
-  test("paseo nested client file rejects importing server module", () => {
-    const violations = check({
-      "apps/paseo/client/sub/view.tsx":
-        'import { run } from "../../server/runner.ts";\nexport const ViewItem = () => run;\n',
-    });
-    expect(rules(violations)).toEqual(["paseo-boundary"]);
-  });
-
-  test("paseo client rejects HTML JSX elements", () => {
-    const violations = check({
-      "apps/paseo/client/panel.tsx": "export const Panel = () => <div>hello</div>;\n",
-    });
-    expect(rules(violations)).toEqual(["paseo-boundary"]);
-  });
-
-  test("paseo client rejects DOM globals without false positives on property keys", () => {
-    const violations = check({
-      "apps/paseo/client/panel.tsx": "export const href = () => window.location.href;\n",
-      "apps/paseo/client/safe.ts":
-        "export const safe = (obj: { window: number }) => ({ window: obj.window });\nexport const destructure = (state: { localStorage: string }, navigator: string) => { const { localStorage: store } = state; return store; };\nexport type NavigatorProp = { navigator: string };\n",
-      "apps/paseo/client/web.ts": "export const webHref = () => window.location.href;\n",
-    });
-    expect(violations.map((violation) => [violation.rule, violation.file])).toEqual([
-      ["paseo-boundary", "apps/paseo/client/panel.tsx"],
-    ]);
-  });
-
-  test("paseo server rejects client relative imports", () => {
-    const violations = check({
-      "apps/paseo/server/runner.ts":
-        'import { Panel } from "../client/panel.tsx";\nexport const run = () => Panel;\n',
-    });
-    expect(rules(violations)).toEqual(["paseo-boundary"]);
-  });
-
-  test("paseo server rejects react-native and client SDK imports", () => {
-    const violations = check({
-      "apps/paseo/server/runner.ts":
-        'import { View } from "react-native";\nexport const run = () => View;\n',
-    });
-    expect(rules(violations)).toEqual(["paseo-boundary"]);
-  });
-
-  test("paseo client rejects @getpaseo/plugin/server and internal host imports", () => {
-    const violations = check({
-      "apps/paseo/client/panel.tsx":
-        'import type { PluginServerContext } from "@getpaseo/plugin/server";\nexport type Ctx = PluginServerContext;\n',
-      "apps/paseo/index.client.tsx":
-        'import "@getpaseo/plugin/client/host";\nexport default () => () => {};\n',
-    });
-    expect(violations.map((violation) => [violation.rule, violation.file])).toEqual([
-      ["paseo-boundary", "apps/paseo/client/panel.tsx"],
-      ["paseo-boundary", "apps/paseo/index.client.tsx"],
-    ]);
-  });
-
-  test("paseo shared rejects platform imports", () => {
-    const violations = check({
-      "apps/paseo/shared/contracts.ts":
-        'import { randomUUID } from "node:crypto";\nexport const id = randomUUID;\n',
-    });
-    expect(rules(violations)).toEqual(["paseo-boundary"]);
   });
 });

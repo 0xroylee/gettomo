@@ -1,6 +1,6 @@
 # gettomo agent guide
 
-Bun monorepo for the `gettomo` CLI. Seven private workspaces: `apps/{cli,paseo}` and `packages/{core,runtimes,storage,channels,daemon}`, all `@gettomo/*`. Bun 1.4.4, TypeScript 7 strict, Effect 4, Oxlint, Biome.
+Bun monorepo for the `gettomo` CLI. Six private workspaces: `apps/cli` and `packages/{core,runtimes,storage,channels,daemon}`, all `@gettomo/*`. Bun 1.4.4, TypeScript 7 strict, Effect 4, Oxlint, Biome.
 
 ## Commands
 

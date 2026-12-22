@@ -60,7 +60,7 @@ jobs:
           if [ -n "$RANGE" ]; then
             git diff --no-renames --check "$RANGE"
           fi
-          bun run format:check && bun test ./apps/paseo/test/plugin-hygiene.test.ts
+          bun run format:check
 
   verify:
     name: verify
@@ -107,6 +107,7 @@ jobs:
           echo "changes=$CHANGES code=$CODE core=$CORE docs=$DOCS verify=$VERIFY core-isolation=$ISOLATION"
           test "$CHANGES" = success
           if [ "$CODE" = false ]; then
+            test "$CORE" = false
             test "$DOCS" = success
             test "$VERIFY" = skipped
             test "$ISOLATION" = skipped

@@ -35,7 +35,7 @@ Run these from the repository root.
 
 ## npm distribution
 
-Follow [the release guide](release.md) to build and verify `dist/release/gettomo-<v>.tgz`. Publish only the verified archive. The seven private workspaces use dependency links that resolve inside the repository.
+Follow [the release guide](release.md) to build and verify `dist/release/gettomo-<v>.tgz`. Publish only the verified archive. The six private workspaces use dependency links that resolve inside the repository.
 
 ## Add a workspace
 
@@ -44,8 +44,6 @@ Follow [the release guide](release.md) to build and verify `dist/release/gettomo
 3. Add `build`, `typecheck` and `test` scripts like the existing workspaces.
 4. Declare each dependency, using `"workspace:*"` for internal packages. A package in `packages/` other than core is an adapter: it may depend on core only.
 5. Run `bun install` and `bun run check`.
-
-Paseo loads `apps/paseo/index.client.tsx` and `index.server.ts` directly. Its loader requires shared code under `shared/`, so the workspace exports `shared/contracts.ts` instead of adding a `src/index.ts` wrapper. Check both runtime bundles, the runner tests and the workspace typecheck before loading the plugin.
 
 ## Editor
 

@@ -33,7 +33,6 @@
 - <a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>**queue work** — limit how many assignments run at once, cancel unsent work or retry a failed assignment with another teammate. [run controls →](docs/groups.md#queue-a-group-run)
 - <a name="keep-watch-after-closing-the-terminal"></a>**catch a stalled task** — close the terminal and let the local coordinator watch for stuck sessions and permission requests. [coordinator →](docs/coordinator.md)
 - <a name="share-project-notes"></a><a name="how-it-works"></a>**give each agent a role** — choose a model, edit its memory and share project notes with the team. profiles and task records live on your machine. [local data →](docs/configuration.md)
-- <a name="native-paseo-panel"></a>**work inside Paseo** — start a task, collect a reply or open the linked agent from your workspace. [Paseo panel →](docs/README.md#native-paseo-panel)
 - <a name="other-execution-hosts"></a>**review edits before publishing** — run a single agent in an isolated Git worktree with Orca, Herdr or Rex. preview the files and approve the delivery before opening a PR. [terminal runtimes →](docs/terminal-runtimes.md)
 
 ---
@@ -76,7 +75,7 @@ bun install --frozen-lockfile
 bun run build
 
 bun run test     # unit tests
-bun run check    # all local checks
+bun run check    # fast local checks (check:release runs full e2e)
 ```
 
 [development](docs/development.md) · [architecture](docs/architecture.md) · [testing](docs/testing.md) · [brand kit](brand/README.md)
