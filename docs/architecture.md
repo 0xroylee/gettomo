@@ -91,7 +91,7 @@ The plugin uses the local CLI as a process boundary. The server resolves the wor
 
 ## Channels
 
-The coordinator owns one worker per paired service. [Telegram and Discord](bots.md) authenticate native events before the shared queue. Namespace receipts by service and bot, and resolve reply IDs only inside the same pairing and chat. Message IDs from different chats can collide. The provider databases own reply mappings, while task IDs and session history remain shared. A direct chat is private to the owner. Bound group posts never include agent output on these two services.
+The coordinator owns one worker per paired service. [Telegram and Discord](bots.md) authenticate native events before the shared queue. Namespace receipts by service and bot, and resolve reply IDs only inside the same pairing and chat. Message IDs from different chats can collide. The provider databases own reply mappings, while task IDs and session history remain shared. A direct chat is private to the owner. Telegram groups and Discord channels show status by default. A Discord owner can [enable answers for a specific channel](bots.md#show-answers-in-a-trusted-discord-channel). Every post, including each part of a long answer, checks the pairing and binding revision. Changing that revision retires earlier reply chains.
 
 ### Slack
 
