@@ -4,7 +4,7 @@ Use one Slack app for one workspace and one owner. The local GetTomo daemon conn
 
 ## Connect
 
-1. Create your Friends and group using the [quick start](../README.md#quick-start). Choose a project directory you trust. Slack requests run with the same project access and provider costs as local asks.
+1. Create your Friends and group using the [quick start](quick-start.md). Choose a project directory you trust. Slack requests run with the same project access and provider costs as local asks.
 2. In [Your Apps](https://api.slack.com/apps), choose **Create New App** → **From a manifest**. Select your workspace, paste [slack-manifest.yaml](slack-manifest.yaml), review the scopes and install the app. Use a dedicated app. Another Socket Mode consumer could receive events meant for this machine.
 3. Under **Basic Information** create an app-level token with `connections:write`. Under **OAuth & Permissions** find the bot user OAuth token. In Slack, copy your own member ID from your profile. The ID you configure can run local agents. Check it carefully.
 4. Put the two tokens in your environment for the connect command only. For example, in Bash or Zsh, use a subshell so they expire from the shell environment after pairing. Replace `U0123456789` with your member ID.
@@ -49,7 +49,7 @@ Each ordinary top-level prompt starts fresh. Replies follow the original Friend 
 
 ## Suggestions and daily briefings
 
-DM `suggest investigate login redirect` for a session or Friend recommendation. Use `suggest @engineering investigate login redirect` to restrict the search to a group's workers. Suggestions use the [local ranking rules](../README.md#find-the-right-friend) in the directory where the daemon started. Start a new DM with the suggested `resume #12 <prompt>` or `max: <prompt>` to send work.
+DM `suggest investigate login redirect` for a session or Friend recommendation. Use `suggest @engineering investigate login redirect` to restrict the search to a group's workers. Suggestions use the [local ranking rules](sessions.md#find-the-right-friend) in the directory where the daemon started. Start a new DM with the suggested `resume #12 <prompt>` or `max: <prompt>` to send work.
 
 DM `briefing` for open turns and outcomes from the past 24 hours. This covers the entire GetTomo home, including tasks outside the current watch filter. It lists at most six entries per section with IDs, status and Friend names. Prompts, agent replies, paths and session IDs stay out of these summaries.
 
@@ -85,7 +85,7 @@ The commands apply only to top-level owner DMs. In a linked thread, a reply such
 
 ## Group runs
 
-Owner DMs can follow and control [queued group runs](../README.md#queue-a-group-run).
+Owner DMs can follow and control [queued group runs](groups.md#queue-a-group-run).
 
 | DM | Effect |
 | --- | --- |
@@ -102,7 +102,7 @@ Replies show states, members and task numbers only, never prompts, notes or resu
 
 ## Stalls and permissions
 
-A watched task with no reported progress for the [stall interval](../README.md#keep-watch-after-closing-the-terminal) gets a notice in its original Slack thread. Use `gettomo slack notify '#ops'` for status alerts about other watched work, including tasks started locally.
+A watched task with no reported progress for the [stall interval](coordinator.md) gets a notice in its original Slack thread. Use `gettomo slack notify '#ops'` for status alerts about other watched work, including tasks started locally.
 
 Answer permissions in Paseo by default. To receive buttons for eligible tool requests, check **Interactivity & Shortcuts → Interactivity** in your [Slack app settings](https://docs.slack.dev/interactivity/handling-user-interaction/), then run `gettomo slack approvals on`. Use `gettomo slack status` to verify. This applies to all watched GetTomo turns, including those started outside Slack. A linked session alone does not authorize a decision.
 
