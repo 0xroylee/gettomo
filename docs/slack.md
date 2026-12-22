@@ -1,6 +1,6 @@
 # Slack
 
-Use one Slack app for one workspace and one owner. The local Friends daemon connects to Slack over [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/). It needs outbound internet access and a running Paseo host. No public callback URL is required.
+Use one Slack app for one workspace and one owner. The local GetTomo daemon connects to Slack over [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/). It needs outbound internet access and a running Paseo host. No public callback URL is required.
 
 ## Connect
 
@@ -17,18 +17,18 @@ Use one Slack app for one workspace and one owner. The local Friends daemon conn
   read -rs SLACK_BOT_TOKEN
   printf '\n'
   export SLACK_APP_TOKEN SLACK_BOT_TOKEN
-  friends slack connect --owner U0123456789 --dm alex
+  gettomo slack connect --owner U0123456789 --dm alex
 )
 ```
 
-Invite the app to each channel you want to use. From the project directory, start the Friends daemon if needed. Restart an older Friends build with `friends daemon stop` followed by `friends daemon start`. The current build detects changes to the pairing automatically.
+Invite the app to each channel you want to use. From the project directory, start the GetTomo daemon if needed. Restart an older GetTomo build with `gettomo daemon stop` followed by `gettomo daemon start`. The current build detects changes to the pairing automatically.
 
 ```sh
-friends daemon start
-friends slack bind '#engineering' @engineering
-friends slack bind '#design' max
-friends slack notify '#agent-notifications'
-friends slack status
+gettomo daemon start
+gettomo slack bind '#engineering' @engineering
+gettomo slack bind '#design' max
+gettomo slack notify '#agent-notifications'
+gettomo slack status
 ```
 
 Use a quoted channel name or its ID. Connect checks the bot identity and app token. Status shows the workspace, bot, owner, routes and worker heartbeat. A recent heartbeat means the local worker initialized, without guaranteeing current network connectivity.
@@ -43,31 +43,31 @@ Use a quoted channel name or its ID. Connect checks the bot identity and app tok
 | Bound channel | Mention the Slack app first, then type the request | Starts work with the bound Friend or group |
 | Reply in the same thread | `Now check the regression tests` | Waits for the prior turn and continues its session |
 
-For a group plan with synthesis, the thread shows task status and the lead's final answer. Individual worker results remain available with `friends task <id>`. The lead can quote those results in its answer. The Slack worker continues after a permission pause clears.
+For a group plan with synthesis, the thread shows task status and the lead's final answer. Individual worker results remain available with `gettomo task <id>`. The lead can quote those results in its answer. The Slack worker continues after a permission pause clears.
 
-Each ordinary top-level prompt starts fresh. Replies follow the original Friend or group lead across restarts. The worker processes distinct replies in arrival order. Changing a binding invalidates old threads. Start a new thread after a change. A blocked turn needs local inspection. Use `friends task <id>` for details and `friends resume <id>` for uncertain deliveries.
+Each ordinary top-level prompt starts fresh. Replies follow the original Friend or group lead across restarts. The worker processes distinct replies in arrival order. Changing a binding invalidates old threads. Start a new thread after a change. A blocked turn needs local inspection. Use `gettomo task <id>` for details and `gettomo resume <id>` for uncertain deliveries.
 
 ## Suggestions and daily briefings
 
 DM `suggest investigate login redirect` for a session or Friend recommendation. Use `suggest @engineering investigate login redirect` to restrict the search to a group's workers. Suggestions use the [local ranking rules](../README.md#find-the-right-friend) in the directory where the daemon started. Start a new DM with the suggested `resume #12 <prompt>` or `max: <prompt>` to send work.
 
-DM `briefing` for open turns and outcomes from the past 24 hours. This covers the entire Friends home, including tasks outside the current watch filter. It lists at most six entries per section with IDs, status and Friend names. Prompts, agent replies, paths and session IDs stay out of these summaries.
+DM `briefing` for open turns and outcomes from the past 24 hours. This covers the entire GetTomo home, including tasks outside the current watch filter. It lists at most six entries per section with IDs, status and Friend names. Prompts, agent replies, paths and session IDs stay out of these summaries.
 
 Both automatic options start off. Enable them independently on your computer.
 
 ```sh
-friends slack suggestions on
-friends slack briefing 09:00
-friends slack status
+gettomo slack suggestions on
+gettomo slack briefing 09:00
+gettomo slack status
 ```
 
-Suggestions mode previews unaddressed top-level DMs instead of sending them to the default Friend. Explicit targets, thread replies and channel mentions keep their usual behavior. Run `friends slack suggestions off` to restore the default.
+Suggestions mode previews unaddressed top-level DMs instead of sending them to the default Friend. Explicit targets, thread replies and channel mentions keep their usual behavior. Run `gettomo slack suggestions off` to restore the default.
 
-The daily DM goes only to the paired owner. It uses 24-hour time on the daemon host. The first check at or after the selected time sends today's briefing, even if you enable it late. The daemon skips missed days and records an attempt before sending, so a connection failure can lose a briefing. Restarting or changing the time does not repeat today's attempt. Run `friends slack briefing off` to disable it.
+The daily DM goes only to the paired owner. It uses 24-hour time on the daemon host. The first check at or after the selected time sends today's briefing, even if you enable it late. The daemon skips missed days and records an attempt before sending, so a connection failure can lose a briefing. Restarting or changing the time does not repeat today's attempt. Run `gettomo slack briefing off` to disable it.
 
 ## Continue existing work
 
-Send a new message in the app DM as the paired owner. Use the Friends task number, including the `#`.
+Send a new message in the app DM as the paired owner. Use the GetTomo task number, including the `#`.
 
 | DM | Effect |
 | --- | --- |
@@ -79,7 +79,7 @@ Send a new message in the app DM as the paired owner. Use the Friends task numbe
 
 Lists and status replies omit prompts, results, session IDs and project paths. An agent's response to a follow-up can include private context. Only link sessions you trust this Slack workspace to receive. A task number selects the existing session at its current point. Later work from the CLI or Paseo remains part of its context.
 
-Use a completed task with a confirmed delivery on the connected host. For an untracked Paseo session, first run `friends link max --agent <id>` locally, then `friends resume <task-number>` to collect its current reply. If the session is busy or needs attention, resolve it first, then start a new DM command.
+Use a completed task with a confirmed delivery on the connected host. For an untracked Paseo session, first run `gettomo link max --agent <id>` locally, then `gettomo resume <task-number>` to collect its current reply. If the session is busy or needs attention, resolve it first, then start a new DM command.
 
 The commands apply only to top-level owner DMs. In a linked thread, a reply such as `status #12` is a prompt for the Friend. To send a command as a literal top-level prompt, use an explicit prefix such as `max: tasks`. A channel mention cannot link an existing task.
 
@@ -96,36 +96,36 @@ Owner DMs can follow and control [queued group runs](../README.md#queue-a-group-
 | `retry run #3 max` | Replace a definitely failed assignment. A repeat returns the same attempt. |
 | `retry run #3 max to luna` | Reassign it to another capable member. |
 
-Friends checks a followed run about every 2 seconds. It retries the final reply only if Slack definitely refused it, for example with a rate limit. When a post is cut off and the outcome is unknown, it is not sent again, so that reply can be missing but is never duplicated. A retry DM uses its Slack message as the request ID, so a redelivered DM returns the same attempt. Slack advances a run with the same `--limit` as the CLI.
+GetTomo checks a followed run about every 2 seconds. It retries the final reply only if Slack definitely refused it, for example with a rate limit. When a post is cut off and the outcome is unknown, it is not sent again, so that reply can be missing but is never duplicated. A retry DM uses its Slack message as the request ID, so a redelivered DM returns the same attempt. Slack advances a run with the same `--limit` as the CLI.
 
 Replies show states, members and task numbers only, never prompts, notes or results. Group work stays read-only, so no message can grant edits or publish anything. These commands act only as new top-level DMs; in a thread they do nothing. They are available in Slack only. Telegram and Discord treat the same text as a prompt.
 
 ## Stalls and permissions
 
-A watched task with no reported progress for the [stall interval](../README.md#keep-watch-after-closing-the-terminal) gets a notice in its original Slack thread. Use `friends slack notify '#ops'` for status alerts about other watched work, including tasks started locally.
+A watched task with no reported progress for the [stall interval](../README.md#keep-watch-after-closing-the-terminal) gets a notice in its original Slack thread. Use `gettomo slack notify '#ops'` for status alerts about other watched work, including tasks started locally.
 
-Answer permissions in Paseo by default. To receive buttons for eligible tool requests, check **Interactivity & Shortcuts → Interactivity** in your [Slack app settings](https://docs.slack.dev/interactivity/handling-user-interaction/), then run `friends slack approvals on`. Use `friends slack status` to verify. This applies to all watched Friends turns, including those started outside Slack. A linked session alone does not authorize a decision.
+Answer permissions in Paseo by default. To receive buttons for eligible tool requests, check **Interactivity & Shortcuts → Interactivity** in your [Slack app settings](https://docs.slack.dev/interactivity/handling-user-interaction/), then run `gettomo slack approvals on`. Use `gettomo slack status` to verify. This applies to all watched GetTomo turns, including those started outside Slack. A linked session alone does not authorize a decision.
 
 Only the paired owner's DM receives **Approve once** and **Deny**. The card names the Friend, task and tool. It omits arguments. Review the exact operation in Paseo before approving. A tool can run commands with your local privileges. Questions, plans, custom provider choices and multiple simultaneous requests stay in Paseo.
 
-The first valid click wins. Buttons expire after ten minutes. Run `friends slack approvals off` to revoke outstanding buttons. This cannot undo a decision already sent. Check Paseo for the result, especially if Slack still shows old buttons after a restart. Delivery is never retried after an uncertain send.
+The first valid click wins. Buttons expire after ten minutes. Run `gettomo slack approvals off` to revoke outstanding buttons. This cannot undo a decision already sent. Check Paseo for the result, especially if Slack still shows old buttons after a restart. Delivery is never retried after an uncertain send.
 
 ## Visibility and access
 
 The manifest requests channel and private-group read access for resolving names and checking membership. Message history scopes deliver unmentioned thread replies and DMs. Slack can send other channel messages to the app. The worker filters them before storage. It ignores other authors, bot messages, edits, external shared channels and unrelated threads. Only invite the app to channels where this access is appropriate.
 
-DMs include results. Bound channels get Friend names, task IDs and status by default. To publish replies to everyone in a trusted channel use `friends slack bind '#design' max --share-results`. Results can include code, private memory and secrets. Each update uses up to three posts in a DM or one post in a channel. Each post holds up to 3,500 characters before escaping. If the reply is longer, use the listed `friends task <id>` commands to read it locally. The optional notification channel gets status metadata for Slack turns and watched sessions, including work started locally. A session marked idle may still need collection.
+DMs include results. Bound channels get Friend names, task IDs and status by default. To publish replies to everyone in a trusted channel use `gettomo slack bind '#design' max --share-results`. Results can include code, private memory and secrets. Each update uses up to three posts in a DM or one post in a channel. Each post holds up to 3,500 characters before escaping. If the reply is longer, use the listed `gettomo task <id>` commands to read it locally. The optional notification channel gets status metadata for Slack turns and watched sessions, including work started locally. A session marked idle may still need collection.
 
 ## Recovery and removal
 
 ```sh
-friends slack notify off
-friends slack unbind '#design'
-friends slack disconnect
+gettomo slack notify off
+gettomo slack unbind '#design'
+gettomo slack disconnect
 ```
 
-Disconnect deletes the local credentials, queued prompts, bindings and thread mappings. The database retains workspace IDs, channel IDs and message timestamps to reject duplicate deliveries after reconnecting. Existing Friends tasks and Paseo sessions stay in place. Work already in progress can finish. Revoke tokens in Slack to invalidate other copies.
+Disconnect deletes the local credentials, queued prompts, bindings and thread mappings. The database retains workspace IDs, channel IDs and message timestamps to reject duplicate deliveries after reconnecting. Existing GetTomo tasks and Paseo sessions stay in place. Work already in progress can finish. Revoke tokens in Slack to invalidate other copies.
 
-Treat `$FRIENDS_HOME/slack.db` (default `~/.agent-friends/slack.db`) as a secret. It stores plaintext tokens in an owner-only SQLite file, plus routing, pending prompts and delivery state. Programs running as you can read it. Keep it out of source control and unprotected backups. A damaged or insecure file blocks Slack. If a thread link is damaged, the worker preserves the affected record, flags it in `friends slack status` and continues serving other threads. Stop the Friends daemon and preserve a copy for recovery before repair.
+Treat `$GETTOMO_HOME/slack.db` (`~/.gettomo/slack.db` on a new installation) as a secret. It stores plaintext tokens in an owner-only SQLite file, plus routing, pending prompts and delivery state. Programs running as you can read it. Keep it out of source control and unprotected backups. A damaged or insecure file blocks Slack. If a thread link is damaged, the worker preserves the affected record, flags it in `gettomo slack status` and continues serving other threads. Stop the GetTomo daemon and preserve a copy for recovery before repair.
 
-The worker stores accepted messages before acknowledgment. The task ledger deduplicates repeated requests. Outgoing Slack posts are best effort. A crash or network failure after a local state change can lose a notification. Check `friends tasks` before submitting work again. Messages sent while the daemon is offline can be missed.
+The worker stores accepted messages before acknowledgment. The task ledger deduplicates repeated requests. Outgoing Slack posts are best effort. A crash or network failure after a local state change can lose a notification. Check `gettomo tasks` before submitting work again. Messages sent while the daemon is offline can be missed.

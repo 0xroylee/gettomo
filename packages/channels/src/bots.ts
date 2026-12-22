@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import type { Blocker } from "@uragentfriends/core";
+import type { Blocker } from "@gettomo/core";
 import { announceStall, drain, enqueue } from "./bridge.ts";
 import type { Execute } from "./config.ts";
 import { openStore, pathFor, type Store, type Pairing, type Network } from "./state.ts";

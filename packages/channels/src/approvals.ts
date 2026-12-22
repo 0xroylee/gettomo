@@ -1,4 +1,4 @@
-import { decideTool, pendingTool, type Blocker } from "@uragentfriends/core";
+import { decideTool, pendingTool, type Blocker } from "@gettomo/core";
 import type { Execute } from "./config.ts";
 import type { Transport } from "./socket.ts";
 import type { Pairing, Store } from "./state.ts";

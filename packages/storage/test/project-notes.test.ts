@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FriendsError } from "@uragentfriends/core";
+import type { FriendsError } from "@gettomo/core";
 import { Effect } from "effect";
 import { makeProjectNotes } from "../src/project-notes.ts";
 

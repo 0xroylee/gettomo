@@ -1,6 +1,6 @@
 schemaVersion: "0.2.0"
-name: uragentfriends
-repositories: [{owner: 0xroylee, name: uragentfriends}]
+name: gettomo
+repositories: [{owner: 0xroylee, name: gettomo}]
 workerDefaults: {model: auto}
 x-caffeine:
   runtime: paseo

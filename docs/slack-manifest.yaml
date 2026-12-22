@@ -1,12 +1,12 @@
 display_information:
-  name: Agent Friends
+  name: GetTomo
 features:
   app_home:
     home_tab_enabled: false
     messages_tab_enabled: true
     messages_tab_read_only_enabled: false
   bot_user:
-    display_name: Agent Friends
+    display_name: GetTomo
     always_online: false
 oauth_config:
   scopes:

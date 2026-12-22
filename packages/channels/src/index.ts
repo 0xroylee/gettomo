@@ -1,11 +1,11 @@
-import { type AdapterDescriptor, defineAdapterPackage } from "@uragentfriends/core";
+import { type AdapterDescriptor, defineAdapterPackage } from "@gettomo/core";
 
 /**
  * Channel adapters that connect agents to chat surfaces. Channels depend on core only.
  */
 export const descriptor: AdapterDescriptor = defineAdapterPackage({
   kind: "channel",
-  package: "@uragentfriends/channels",
+  package: "@gettomo/channels",
   adapters: ["slack", "telegram", "discord"],
 });
 export { startBot } from "./bots.ts";

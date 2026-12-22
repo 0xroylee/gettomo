@@ -1,8 +1,8 @@
 {
-  "name": "@uragentfriends/storage",
+  "name": "@gettomo/storage",
   "version": "0.0.0",
   "private": true,
-  "description": "Storage adapters: friend and group files plus the bun:sqlite task ledger. Implements FriendRegistry and Ledger from @uragentfriends/core.",
+  "description": "Storage adapters: friend and group files plus the bun:sqlite task ledger. Implements FriendRegistry and Ledger from @gettomo/core.",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
@@ -13,7 +13,7 @@
     "test": "bun test ./test"
   },
   "dependencies": {
-    "@uragentfriends/core": "workspace:*",
+    "@gettomo/core": "workspace:*",
     "effect": "4.2.1"
   }
 }

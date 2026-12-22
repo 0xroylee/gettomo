@@ -7,7 +7,7 @@ import {
   parseAssignments,
   failWith,
   type TurnReport,
-} from "@uragentfriends/core";
+} from "@gettomo/core";
 
 // This narrow projection crosses the plugin RPC boundary. Do not return
 // local prompts, transcripts, paths, profile contents or provider errors.

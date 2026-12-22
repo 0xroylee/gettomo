@@ -13,7 +13,7 @@ import {
   type RunView,
   Runs,
   type Task,
-} from "@uragentfriends/core";
+} from "@gettomo/core";
 import { Effect } from "effect";
 import type { Execute } from "./config.ts";
 import type { Message, Pairing, Store } from "./state.ts";
@@ -23,7 +23,7 @@ const usage =
 const RUN_COMMAND =
   /^(?:(runs)|(run) #([1-9]\d*)|(cancel) run #([1-9]\d*)(?: ([a-z][a-z0-9-]*))?|(retry) run #([1-9]\d*) ([a-z][a-z0-9-]*)(?: to ([a-z][a-z0-9-]*))?)$/i;
 export const commandFailure =
-  "Cannot use this task. Check its status and session in Friends or Paseo before retrying.";
+  "Cannot use this task. Check its status and session in GetTomo or Paseo before retrying.";
 
 // Only unqualified top-level DMs use command syntax. An explicit Friend
 // prefix lets the owner send literal command text as a normal prompt.

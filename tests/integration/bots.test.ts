@@ -4,7 +4,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 const repo = join(import.meta.dir, "../..");
-const bin = join(repo, "apps/cli/dist/friends.js");
+const bin = join(repo, "apps/cli/dist/gettomo.js");
 beforeAll(async () => {
   const build = Bun.spawn(["bun", "run", "build"], { cwd: join(repo, "apps/cli") });
   expect(await build.exited).toBe(0);
@@ -22,9 +22,9 @@ for (const network of ["telegram", "discord"] as const) {
     const env = {
       PATH: process.env["PATH"],
       HOME: dir,
-      FRIENDS_HOME: join(dir, "home"),
-      FRIENDS_RUNTIME: "scripted",
-      FRIENDS_SCRIPTED_SCENARIO: scenario,
+      GETTOMO_HOME: join(dir, "home"),
+      GETTOMO_RUNTIME: "scripted",
+      GETTOMO_SCRIPTED_SCENARIO: scenario,
       TELEGRAM_BOT_TOKEN: "123456:fake-test-token",
       DISCORD_BOT_TOKEN: "fake.discord.token",
     };
@@ -261,7 +261,7 @@ for (const network of ["telegram", "discord"] as const) {
       if (!tg) expect(posts.every((p) => p["mentions"]?.parse?.length === 0)).toBe(true);
       else expect(offset).toBeGreaterThan(3);
       expect(await run("tasks")).toHaveLength(3);
-      const briefings = () => posts.filter((p) => p["text"].includes("Friends daily briefing"));
+      const briefings = () => posts.filter((p) => p["text"].includes("GetTomo daily briefing"));
       expect(briefings()).toHaveLength(1);
       await run(network, "briefing", "00:00");
       await until(() => briefings().length === 2);

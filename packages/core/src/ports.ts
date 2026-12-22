@@ -49,7 +49,7 @@ export class FriendRegistry extends Context.Service<
     readonly readGroup: (name: string) => Effect.Effect<GroupConfig, FriendsError>;
     readonly createGroup: (group: GroupConfig) => Effect.Effect<string, FriendsError>;
   }
->()("@uragentfriends/core/FriendRegistry") {}
+>()("@gettomo/core/FriendRegistry") {}
 
 export interface NewTask {
   readonly kind: TaskKind;
@@ -178,7 +178,7 @@ export class Ledger extends Context.Service<
      */
     readonly cancelAssignment: (decision: Decision) => Effect.Effect<CancelResult, FriendsError>;
   }
->()("@uragentfriends/core/Ledger") {}
+>()("@gettomo/core/Ledger") {}
 
 export interface StartSession {
   readonly agentId: string;
@@ -278,7 +278,7 @@ export class AgentRuntime extends Context.Service<
     readonly awaitTurn: (
       agentId: string,
       timeoutMs: number,
-      /** Null only for manually attached snapshots with no Friends dispatch. */
+      /** Null only for manually attached snapshots with no GetTomo dispatch. */
       messageId: string | null,
     ) => Effect.Effect<TurnOutcome, FriendsError>;
     /** Returns null when the runtime has no session with this ID. */
@@ -289,7 +289,7 @@ export class AgentRuntime extends Context.Service<
      */
     readonly verifyWorkspace?: (agentId: string) => Effect.Effect<Workspace, FriendsError>;
   }
->()("@uragentfriends/core/AgentRuntime") {}
+>()("@gettomo/core/AgentRuntime") {}
 
 /**
  * Owner-managed project notes, shared by every Friend working in the same project.
@@ -319,7 +319,7 @@ export class ProjectNotes extends Context.Service<
     /** Removes the row even when it is unreadable: an explicit owner repair. */
     readonly remove: (project: string, id: number) => Effect.Effect<void, FriendsError>;
   }
->()("@uragentfriends/core/ProjectNotes") {}
+>()("@gettomo/core/ProjectNotes") {}
 
 export type NewRun = Pick<
   GroupRun,
@@ -358,7 +358,7 @@ export class RunQueue extends Context.Service<
       expected: RunState,
     ) => Effect.Effect<GroupRun, FriendsError>;
   }
->()("@uragentfriends/core/RunQueue") {}
+>()("@gettomo/core/RunQueue") {}
 
 /** Process facts core cannot read itself without platform APIs. */
 export class HostEnv extends Context.Service<
@@ -368,4 +368,4 @@ export class HostEnv extends Context.Service<
     readonly now: () => string;
     readonly newId: () => string;
   }
->()("@uragentfriends/core/HostEnv") {}
+>()("@gettomo/core/HostEnv") {}

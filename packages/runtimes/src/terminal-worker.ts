@@ -197,7 +197,7 @@ export async function runTerminalWorker(args: string[]) {
     }
     const { row: turn, tree } = job;
     const workdir = tree?.path ?? null;
-    console.log("Friends · " + turn.title + " · " + turn.model);
+    console.log("GetTomo · " + turn.title + " · " + turn.model);
     if (tree) console.log("Edits stay in " + tree.path);
     let answer = await execute(turn, bin, env, workdir).catch(() => null);
     store.verify();
@@ -229,7 +229,7 @@ export async function runTerminalWorker(args: string[]) {
     }).immediate();
     console.log(
       answer
-        ? "Reply saved. Use friends resume to collect it."
+        ? "Reply saved. Use gettomo resume to collect it."
         : "No verified reply. Inspect this task locally.",
     );
     return answer ? 0 : 1;

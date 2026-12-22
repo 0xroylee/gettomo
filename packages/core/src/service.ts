@@ -99,7 +99,7 @@ export const validateModel = (value: string) =>
     if (provider === undefined) {
       return yield* failWith(
         "invalid",
-        `unknown provider "${ref.provider}". Run 'friends models' to list available models.`,
+        `unknown provider "${ref.provider}". Run 'gettomo models' to list available models.`,
       );
     }
     if (!isUsable(provider)) {
@@ -112,7 +112,7 @@ export const validateModel = (value: string) =>
     if (model === undefined) {
       return yield* failWith(
         "invalid",
-        `provider "${provider.id}" has no model "${ref.model}". Run 'friends models --provider ${provider.id}'.`,
+        `provider "${provider.id}" has no model "${ref.model}". Run 'gettomo models --provider ${provider.id}'.`,
       );
     }
     return formatModelRef({ provider: provider.id, model: model.id });
@@ -379,7 +379,7 @@ export const notesForWork = Effect.gen(function* () {
     if (entry._tag === "UnreadableNote")
       return yield* failWith(
         "blocked",
-        `project note #${entry.id} is unreadable (${entry.problem}). It was kept. Restore the database or remove that note with 'friends notes remove ${entry.id}'. Nothing was sent.`,
+        `project note #${entry.id} is unreadable (${entry.problem}). It was kept. Restore the database or remove that note with 'gettomo notes remove ${entry.id}'. Nothing was sent.`,
       );
     notes.push(entry.note);
   }
@@ -409,11 +409,11 @@ interface DispatchInput {
       };
 }
 
-const resumeHint = (id: number) => `Run 'friends resume ${id}' to check.`;
+const resumeHint = (id: number) => `Run 'gettomo resume ${id}' to check.`;
 
 /** One reply per turn: a session's next turn waits until the previous task's reply is recorded. */
 const unsettledMessage = (task: Task) =>
-  `task #${task.id} on session ${task.agentId} has no recorded reply yet (${task.status}); nothing was sent. Run 'friends resume ${task.id}' first so each reply stays with its own task.`;
+  `task #${task.id} on session ${task.agentId} has no recorded reply yet (${task.status}); nothing was sent. Run 'gettomo resume ${task.id}' first so each reply stays with its own task.`;
 
 /** Refuses to resolve a stored session ID on a different runtime host. */
 const requireHost = (expected: string, what: string) =>
@@ -576,7 +576,7 @@ const dispatch = (
             agentId: task.agentId,
             model: input.friend.model,
             cwd: host.cwd,
-            title: `${input.friend.name} · friends task #${task.id}`,
+            title: `${input.friend.name} · gettomo task #${task.id}`,
             prompt: input.wire,
             idempotencyKey: receipt.messageId,
             labels: { "agent-friends.friend": input.friend.name },
@@ -728,7 +728,7 @@ const awaitTask = (task: Task, timeoutMs: number) =>
         (error) =>
           new FriendsError({
             code: error.code,
-            message: `${error.message}. Task #${task.id} was delivered; run 'friends resume ${task.id}' later.`,
+            message: `${error.message}. Task #${task.id} was delivered; run 'gettomo resume ${task.id}' later.`,
           }),
       ),
     );
@@ -1270,7 +1270,7 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
               ? `${item.member} already received this assignment as task #${child.task.id} in an earlier turn`
               : child.delivery === "in-progress"
                 ? `this assignment is already being sent to ${item.member} as task #${child.task.id} by an earlier turn`
-                : `delivery of this assignment to ${item.member} as task #${child.task.id} in an earlier turn is unconfirmed; run 'friends resume ${child.task.id}'`,
+                : `delivery of this assignment to ${item.member} as task #${child.task.id} in an earlier turn is unconfirmed; run 'gettomo resume ${child.task.id}'`,
           );
         }
         yield* record({ outcome: "assigned", reason: null, childTaskId: child.task.id });
@@ -1395,7 +1395,7 @@ export const ask = (input: AskInput) =>
     if (input.edit && input.reuse)
       return yield* failWith(
         "usage",
-        "--edit starts a new session. Continue an editable one with 'friends resume <task-id> --edit'.",
+        "--edit starts a new session. Continue an editable one with 'gettomo resume <task-id> --edit'.",
       );
     yield* checkLimit(input.limit);
     const requestId = input.requestId ?? host.newId();
@@ -1502,7 +1502,7 @@ const reconcile = (task: Task) =>
       }
       return yield* failWith(
         "uncertain",
-        `follow-up task #${task.id} to session ${task.agentId} is unconfirmed and will not be resent. Check the session, then confirm it with 'friends link ${task.id} --agent ${task.agentId}'.`,
+        `follow-up task #${task.id} to session ${task.agentId} is unconfirmed and will not be resent. Check the session, then confirm it with 'gettomo link ${task.id} --agent ${task.agentId}'.`,
       );
     }
     yield* requireHost(task.host, `task #${task.id}`);
@@ -1518,7 +1518,7 @@ const reconcile = (task: Task) =>
       yield* ledger.updateTask(task.id, { status: "uncertain" }, host.now(), task);
       return yield* failWith(
         "uncertain",
-        `no session ${task.agentId} exists for task #${task.id}; the request may not have arrived and will not be resent. Ask again with a new request, or attach a session with 'friends link ${task.id} --agent <id>'.`,
+        `no session ${task.agentId} exists for task #${task.id}; the request may not have arrived and will not be resent. Ask again with a new request, or attach a session with 'gettomo link ${task.id} --agent <id>'.`,
       );
     }
     const model =
@@ -1582,14 +1582,14 @@ export const resume = (input: ResumeInput) =>
     if (base.status === "dispatching" || base.status === "uncertain") {
       return yield* failWith(
         "uncertain",
-        `task #${base.id} has unconfirmed delivery. Run 'friends resume ${base.id}' without a prompt first.`,
+        `task #${base.id} has unconfirmed delivery. Run 'gettomo resume ${base.id}' without a prompt first.`,
       );
     }
     const session = yield* ledger.session(base.agentId);
     if (session === null) {
       return yield* failWith(
         "not-found",
-        `task #${base.id} has no linked session. Ask again, or attach one with 'friends link ${base.id} --agent <id>'.`,
+        `task #${base.id} has no linked session. Ask again, or attach one with 'gettomo link ${base.id} --agent <id>'.`,
       );
     }
     const friend = yield* registry.readFriend(base.friend);
@@ -1696,7 +1696,7 @@ export const link = (taskId: number, agentId: string) =>
     if (!unsettled && task.agentId !== agentId) {
       return yield* failWith(
         "conflict",
-        `task #${task.id} is already linked to session ${task.agentId}; follow up there with 'friends resume ${task.id} <prompt>'`,
+        `task #${task.id} is already linked to session ${task.agentId}; follow up there with 'gettomo resume ${task.id} <prompt>'`,
       );
     }
     const existing = yield* ledger.session(agentId);
@@ -2004,7 +2004,7 @@ const findSlot = (view: PlanView, key: string) => {
     ? Effect.succeed(slot)
     : failWith(
         "not-found",
-        `task #${view.lead.id} has no planned assignment for "${key}". Run 'friends run show' to see the plan.`,
+        `task #${view.lead.id} has no planned assignment for "${key}". Run 'gettomo run show' to see the plan.`,
       );
 };
 
@@ -2139,7 +2139,7 @@ export const retryPlan = (leadId: number, key: string, to?: string, options: Ret
             receipt?.status === "sending"
             ? "uncertain"
             : "conflict",
-          `task #${latest.id} is ${latest.status} (delivery ${receipt?.status ?? "unknown"}); only a definite failure can be retried. An unconfirmed delivery is never replayed: run 'friends resume ${latest.id}' to check it.`,
+          `task #${latest.id} is ${latest.status} (delivery ${receipt?.status ?? "unknown"}); only a definite failure can be retried. An unconfirmed delivery is never replayed: run 'gettomo resume ${latest.id}' to check it.`,
         );
     }
     const group = yield* registry.readGroup(view.lead.target.slice(1));
@@ -2192,7 +2192,7 @@ export const retryPlan = (leadId: number, key: string, to?: string, options: Ret
         error.code === "conflict" && error.message.includes("different request")
           ? new FriendsError({
               code: "conflict",
-              message: `task #${latest.id} was already retried with different settings; nothing was sent. Run 'friends run show' to see the attempt.`,
+              message: `task #${latest.id} was already retried with different settings; nothing was sent. Run 'gettomo run show' to see the attempt.`,
             })
           : error,
       ),
@@ -2221,7 +2221,7 @@ export const deliverable = (taskId: number) =>
     if (task.status !== "completed")
       return yield* failWith(
         "conflict",
-        `task #${task.id} is ${task.status}. Collect it with 'friends resume ${task.id}' before delivering. Nothing was published.`,
+        `task #${task.id} is ${task.status}. Collect it with 'gettomo resume ${task.id}' before delivering. Nothing was published.`,
       );
     const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
     if (!receiptDelivered(task, receipt))

@@ -1,6 +1,6 @@
 name: Core isolation
 
-# Reusable: builds @uragentfriends/core in a copy of the repository that
+# Reusable: builds @gettomo/core in a copy of the repository that
 # contains only core and its declared dependencies. See docs/testing.md.
 on:
   workflow_call:

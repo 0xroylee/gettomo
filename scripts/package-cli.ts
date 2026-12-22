@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import cli from "../apps/cli/package.json" with { type: "json" };
 
-// Builds a local release archive of the friends CLI: one Bun bundle, a manifest without
+// Builds a local release archive of the gettomo CLI: one Bun bundle, a manifest without
 // workspace links and the README quick start. Nothing is published.
 const { values } = parseArgs({ options: { version: { type: "string" } } });
 const version = values.version ?? cli.version;
@@ -16,7 +16,7 @@ if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version))
 const root = join(import.meta.dir, "..");
 const manifestPath = join(root, "apps/cli/package.json");
 const release = join(root, "dist", "release");
-const stage = mkdtempSync(join(tmpdir(), "friends-release-"));
+const stage = mkdtempSync(join(tmpdir(), "gettomo-release-"));
 try {
   // The CLI reads only `version` from its workspace manifest. Supply just that field, so the
   // bundle never embeds the private workspace links, and a staged release can set its own.
@@ -24,7 +24,7 @@ try {
     entrypoints: [join(root, "apps/cli/src/main.ts")],
     target: "bun",
     outdir: stage,
-    naming: "friends.js",
+    naming: "gettomo.js",
     plugins: [
       {
         name: "release-version",
@@ -39,16 +39,16 @@ try {
     ],
   });
   if (!result.success) throw new AggregateError(result.logs, "Bundling the CLI failed");
-  chmodSync(join(stage, "friends.js"), 0o755);
+  chmodSync(join(stage, "gettomo.js"), 0o755);
 
-  const repository = "https://github.com/0xroylee/uragentfriends";
+  const repository = "https://github.com/0xroylee/gettomo";
   const manifest = {
-    name: "friends",
+    name: "gettomo",
     version,
     description: cli.description,
     type: "module",
-    bin: { friends: "friends.js" },
-    files: ["friends.js"],
+    bin: { gettomo: "gettomo.js" },
+    files: ["gettomo.js"],
     engines: { bun: ">=1.4.4" },
     repository: { type: "git", url: "git+" + repository + ".git" },
   };
@@ -57,35 +57,36 @@ try {
   await Bun.write(
     join(stage, "README.md"),
     [
-      "# friends",
+      "# GetTomo",
       "",
-      `Version ${version} of the \`friends\` command-line tool from [GetTomo](${docs("README.md")}). It coordinates local coding agents, called friends, through [Paseo](https://paseo.sh) or a [local terminal runtime](${docs("docs/terminal-runtimes.md")}).`,
+      `Version ${version} of the \`gettomo\` command-line tool from [GetTomo](${docs("README.md")}). It coordinates local coding agents through [Paseo](https://paseo.sh) or a [local terminal runtime](${docs("docs/terminal-runtimes.md")}).`,
       "",
       "## Install",
       "",
-      "You need [Bun](https://bun.sh) 1.4.4 or newer on your `PATH`. Install this archive into a prefix you own, then put its `bin` directory on your `PATH`.",
+      "You need [Bun](https://bun.sh) 1.4.4 or newer on your `PATH`.",
       "",
       "```sh",
-      `npm install -g --prefix ~/.local ./friends-${version}.tgz --offline --no-audit --no-fund`,
-      'export PATH="$HOME/.local/bin:$PATH"',
-      "friends --version",
+      "npm install -g gettomo",
+      "gettomo --version",
       "```",
       "",
       `Before upgrading, stop the daemon and back up your data directory. See [upgrade and roll back](${docs("docs/release.md")}).`,
       "",
       "## Quick start",
       "",
+      "Start Paseo and sign in to Codex. In a trusted project with a package.json, use a Codex model listed by `gettomo models`. Each agent turn uses your provider quota or incurs charges.",
+      "",
       "```sh",
-      "friends init",
-      "friends models",
-      "friends create alex --preset manager --model claude/claude-opus-5-5",
-      "friends create max --preset engineer --model codex/gpt-6.2-sol",
-      "friends group create engineering --lead alex --members alex,max",
-      'friends ask @engineering "Investigate the login issue"',
-      "friends tasks",
+      "gettomo init",
+      "gettomo models",
+      "gettomo create alex --preset manager --model codex/gpt-6.2-sol",
+      "gettomo create max --preset engineer --model codex/gpt-6.2-sol",
+      "gettomo group create engineering --lead alex --members alex,max",
+      'gettomo ask @engineering "Have max identify the test command in package.json. Summarize the result. Read only."',
+      "gettomo tasks",
       "```",
       "",
-      "`friends --help` lists every command, and `friends <command> --help` explains one.",
+      "`gettomo --help` lists every command, and `gettomo <command> --help` explains one.",
       "",
       `[Documentation](${docs("README.md")}) · [Slack](${docs("docs/slack.md")}) · [Terminal runtimes](${docs("docs/terminal-runtimes.md")}) · [Releases](${docs("docs/release.md")})`,
       "",
@@ -126,7 +127,7 @@ try {
 
   // Write only this version's two files. Other files in dist/release are left alone.
   mkdirSync(release, { recursive: true });
-  const stem = `friends-${version}`;
+  const stem = `gettomo-${version}`;
   const tarball = join(release, stem + ".tgz");
   copyFileSync(join(packed, archive), tarball);
   const files = execFileSync("tar", ["-tzf", tarball], { encoding: "utf8" })

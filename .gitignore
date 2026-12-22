@@ -20,3 +20,7 @@ discord.db*
 orca.db*
 herdr.db*
 rex.db*
+
+# Local GetTomo data and legacy installations
+.gettomo/
+.agent-friends/

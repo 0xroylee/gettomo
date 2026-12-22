@@ -26,7 +26,7 @@ export class FriendsError extends Schema.TaggedError<FriendsError>()("FriendsErr
 export const failWith = (code: ErrorCode, message: string): Effect.Effect<never, FriendsError> =>
   Effect.fail(new FriendsError({ code, message }));
 
-/** Exit statuses documented in `friends --help`. */
+/** Exit statuses documented in `gettomo --help`. */
 export const exitCodeFor = (code: ErrorCode): number => {
   switch (code) {
     case "usage":

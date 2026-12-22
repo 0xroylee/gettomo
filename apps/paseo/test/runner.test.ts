@@ -7,10 +7,10 @@ import { action } from "../shared/contracts";
 
 test("host runner separates flags from user text and projects only panel data", async () => {
   const dir = mkdtempSync(join(tmpdir(), "panel-"));
-  const original = process.env["FRIENDS_BIN"];
+  const original = process.env["GETTOMO_BIN"];
   try {
-    const binary = join(dir, "friends");
-    process.env["FRIENDS_BIN"] = binary;
+    const binary = join(dir, "gettomo");
+    process.env["GETTOMO_BIN"] = binary;
     await expect(runPanel(dir, "host", { kind: "list" })).rejects.toThrow();
     writeFileSync(
       binary,
@@ -33,8 +33,8 @@ console.log(JSON.stringify({targets:[{name:"max",detail:"worker",memory:"private
         .success,
     ).toBe(false);
   } finally {
-    if (original === undefined) delete process.env["FRIENDS_BIN"];
-    else process.env["FRIENDS_BIN"] = original;
+    if (original === undefined) delete process.env["GETTOMO_BIN"];
+    else process.env["GETTOMO_BIN"] = original;
     rmSync(dir, { recursive: true, force: true });
   }
 });

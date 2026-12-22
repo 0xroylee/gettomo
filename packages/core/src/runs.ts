@@ -173,7 +173,7 @@ const stateOf = (report: TurnReport): { state: RunState; note: string | null } =
   if (children.some((c) => c.error?.code === "uncertain" || c.task.status === "uncertain"))
     return {
       state: "uncertain",
-      note: "An assignment's delivery is unconfirmed. Check it with 'friends resume <task>', then run 'friends run step' again.",
+      note: "An assignment's delivery is unconfirmed. Check it with 'gettomo resume <task>', then run 'gettomo run step' again.",
     };
   if (report.assignments.some((a) => a.outcome === "waiting"))
     return { state: "active", note: null };
@@ -220,7 +220,7 @@ export const stepRun = (id: number, waitMs = 500) =>
       return run;
     }
     // An unconfirmed run resumes once every delivery in it is confirmed, for example after
-    // 'friends resume <task>'. Nothing unconfirmed is ever sent again.
+    // 'gettomo resume <task>'. Nothing unconfirmed is ever sent again.
     if (run.state === "uncertain" && run.leadTask !== null && (yield* confirmed(run.leadTask)))
       run = yield* queue.update(run.id, { state: "active", note: null }, env.now(), "uncertain");
     if (TERMINAL.includes(run.state)) return run;
@@ -286,7 +286,7 @@ export const stepRun = (id: number, waitMs = 500) =>
         return yield* queue.update(
           run.id,
           {
-            note: `Another step is still delivering the lead request as task #${sent.success.task.id}. If no step is running, check it with 'friends resume ${sent.success.task.id}'.`,
+            note: `Another step is still delivering the lead request as task #${sent.success.task.id}. If no step is running, check it with 'gettomo resume ${sent.success.task.id}'.`,
           },
           env.now(),
           "starting",

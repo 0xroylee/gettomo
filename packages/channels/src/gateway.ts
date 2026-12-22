@@ -44,7 +44,7 @@ export function gateway(
             send(2, {
               token: p.botToken,
               intents: 512 | 4096,
-              properties: { os: process.platform, browser: "friends", device: "friends" },
+              properties: { os: process.platform, browser: "gettomo", device: "gettomo" },
             });
         } else if (op === 11) waiting = false;
         else if (op === 1) send(1, seq);

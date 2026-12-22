@@ -5,17 +5,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /**
- * Live smoke against a real Paseo daemon. Skipped unless FRIENDS_LIVE_PASEO_URL is set, so CI
+ * Live smoke against a real Paseo daemon. Skipped unless GETTOMO_LIVE_PASEO_URL is set, so CI
  * never needs a daemon or credentials. It runs from a fresh temporary working directory and data
  * directory, starts only new sessions and sends short prompts that ask for no tools or file access.
  *
- *   FRIENDS_LIVE_PASEO_URL=ws://127.0.0.1:6767/ws bun run test:live
+ *   GETTOMO_LIVE_PASEO_URL=ws://127.0.0.1:6767/ws bun run test:live
  */
-const url = process.env["FRIENDS_LIVE_PASEO_URL"];
-const lead = process.env["FRIENDS_LIVE_LEAD_MODEL"] ?? "claude/claude-opus-5-5";
-const worker = process.env["FRIENDS_LIVE_WORKER_MODEL"] ?? "codex/gpt-6.2-sol";
+const url = process.env["GETTOMO_LIVE_PASEO_URL"];
+const lead = process.env["GETTOMO_LIVE_LEAD_MODEL"] ?? "claude/claude-opus-5-5";
+const worker = process.env["GETTOMO_LIVE_WORKER_MODEL"] ?? "codex/gpt-6.2-sol";
 const repo = join(import.meta.dir, "..", "..");
-const bin = join(repo, "apps", "cli", "dist", "friends.js");
+const bin = join(repo, "apps", "cli", "dist", "gettomo.js");
 const NO_TOOLS = "Do not use any tools, commands or files.";
 
 const dir = mkdtempSync(join(tmpdir(), "friends-live-"));
@@ -27,8 +27,8 @@ const friends = (args: ReadonlyArray<string>) => {
     env: {
       PATH: process.env["PATH"] ?? "",
       HOME: dir,
-      FRIENDS_HOME: join(dir, "home"),
-      FRIENDS_PASEO_URL: url ?? "",
+      GETTOMO_HOME: join(dir, "home"),
+      GETTOMO_PASEO_URL: url ?? "",
     },
   });
   if (result.error) throw result.error;
@@ -38,12 +38,12 @@ const friends = (args: ReadonlyArray<string>) => {
 const ok = (args: ReadonlyArray<string>) => {
   const result = friends(args);
   if (result.status !== 0) {
-    throw new Error(`friends ${args.join(" ")} exited ${result.status}: ${result.stderr}`);
+    throw new Error(`gettomo ${args.join(" ")} exited ${result.status}: ${result.stderr}`);
   }
   return result.json;
 };
 
-describe.skipIf(url === undefined)("friends against a live Paseo daemon", () => {
+describe.skipIf(url === undefined)("gettomo against a live Paseo daemon", () => {
   beforeAll(() => {
     const build = spawnSync("bun", ["run", "build"], {
       cwd: join(repo, "apps", "cli"),
@@ -143,8 +143,8 @@ describe.skipIf(url === undefined)("friends against a live Paseo daemon", () => 
         env: {
           PATH: process.env["PATH"] ?? "",
           HOME: dir,
-          FRIENDS_HOME: join(dir, "home"),
-          FRIENDS_PASEO_URL: url ?? "",
+          GETTOMO_HOME: join(dir, "home"),
+          GETTOMO_PASEO_URL: url ?? "",
         },
         stdout: "pipe",
         stderr: "pipe",

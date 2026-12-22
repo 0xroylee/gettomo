@@ -1,13 +1,8 @@
 import { panel } from "./panel.ts";
-import { coordinator, type Execute } from "@uragentfriends/daemon";
-import { readFileSync } from "node:fs";
+import { coordinator, type Execute } from "@gettomo/daemon";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import {
-  configureChannel,
-  startSlack,
-  startBot,
-  descriptor as channels,
-} from "@uragentfriends/channels";
+import { configureChannel, startSlack, startBot, descriptor as channels } from "@gettomo/channels";
 import {
   type AdapterDescriptor,
   AgentRuntime,
@@ -27,7 +22,7 @@ import {
   RunQueue,
   Runs,
   type TurnReport,
-} from "@uragentfriends/core";
+} from "@gettomo/core";
 import {
   DEFAULT_PASEO_URL,
   makePaseoRuntime,
@@ -38,14 +33,14 @@ import {
   previewDelivery,
   publishDelivery,
   descriptor as runtimes,
-} from "@uragentfriends/runtimes";
+} from "@gettomo/runtimes";
 import {
   makeFileRegistry,
   makeProjectNotes,
   makeRunQueue,
   makeSqliteLedger,
   descriptor as storage,
-} from "@uragentfriends/storage";
+} from "@gettomo/storage";
 import { Effect, Layer } from "effect";
 import packageJson from "../package.json" with { type: "json" };
 import { type FlagSpec, type Parsed, parseArgs, UsageError } from "./args.ts";
@@ -104,12 +99,19 @@ interface Output {
 const DEFAULT_TIMEOUT_S = 600;
 
 const dataHome = (parsed: Parsed, io: CliIo) => {
+  const defaultHome = io.env["HOME"];
   const configured =
     parsed.values.get("home") ??
+    io.env["GETTOMO_HOME"] ??
     io.env["FRIENDS_HOME"] ??
-    (io.env["HOME"] ? join(io.env["HOME"], ".agent-friends") : undefined);
+    (defaultHome
+      ? join(
+          defaultHome,
+          existsSync(join(defaultHome, ".agent-friends")) ? ".agent-friends" : ".gettomo",
+        )
+      : undefined);
   if (configured === undefined || configured === "") {
-    throw new UsageError("cannot find a data directory: set FRIENDS_HOME or pass --home");
+    throw new UsageError("cannot find a data directory: set GETTOMO_HOME or pass --home");
   }
   return resolve(io.cwd, configured);
 };
@@ -120,23 +122,31 @@ const makeContext = (parsed: Parsed, io: CliIo): Context => {
   const ledger = makeSqliteLedger(join(home, "friends.db"));
   const runs = makeRunQueue(join(home, "runs.db"));
   const notes = makeProjectNotes(join(home, "projects.db"), io.env);
-  const runtimeKind = parsed.values.get("runtime") ?? io.env["FRIENDS_RUNTIME"] ?? "paseo";
+  const runtimeKind =
+    parsed.values.get("runtime") ??
+    io.env["GETTOMO_RUNTIME"] ??
+    io.env["FRIENDS_RUNTIME"] ??
+    "paseo";
   let runtime: ReturnType<typeof makePaseoRuntime>;
   if (runtimeKind === "scripted") {
-    const scenario = io.env["FRIENDS_SCRIPTED_SCENARIO"];
-    if (!scenario) throw new UsageError("FRIENDS_RUNTIME=scripted needs FRIENDS_SCRIPTED_SCENARIO");
+    const scenario = io.env["GETTOMO_SCRIPTED_SCENARIO"] ?? io.env["FRIENDS_SCRIPTED_SCENARIO"];
+    if (!scenario) throw new UsageError("GETTOMO_RUNTIME=scripted needs GETTOMO_SCRIPTED_SCENARIO");
     runtime = makeScriptedRuntime(resolve(io.cwd, scenario));
   } else if (isTerminalHost(runtimeKind)) {
-    if (!io.entry) throw new UsageError("Terminal hosts require the Friends executable.");
+    if (!io.entry) throw new UsageError("Terminal hosts require the GetTomo executable.");
     if (parsed.values.has("paseo-url")) throw new UsageError("--paseo-url only applies to Paseo.");
     runtime = makeTerminalRuntime({ kind: runtimeKind, home, entry: io.entry, env: io.env });
   } else if (runtimeKind === "paseo") {
     runtime = makePaseoRuntime({
-      url: parsed.values.get("paseo-url") ?? io.env["FRIENDS_PASEO_URL"] ?? DEFAULT_PASEO_URL,
+      url:
+        parsed.values.get("paseo-url") ??
+        io.env["GETTOMO_PASEO_URL"] ??
+        io.env["FRIENDS_PASEO_URL"] ??
+        DEFAULT_PASEO_URL,
     });
   } else {
     throw new UsageError(
-      `unknown FRIENDS_RUNTIME "${runtimeKind}" (use paseo, orca, herdr, rex or scripted)`,
+      `unknown GETTOMO_RUNTIME "${runtimeKind}" (use paseo, orca, herdr, rex or scripted)`,
     );
   }
   const layer = Layer.mergeAll(
@@ -296,7 +306,7 @@ const daemonCommand = (first: "watch" | "daemon"): Command => ({
         ? ["watch", ...(parsed.booleans.has("all") ? ["--all"] : parsed.positionals)]
         : parsed.positionals;
     if (first === "daemon" && args[0] === "watch")
-      throw new UsageError("Use friends watch @group.");
+      throw new UsageError("Use gettomo watch @group.");
     const execute = executor(exec);
     return coordinator(
       {
@@ -351,7 +361,7 @@ const channelCommand = (network: "slack" | "telegram" | "discord"): Command => (
                 data.owner +
                 (data.active
                   ? " • worker active"
-                  : " • worker inactive (see friends daemon status)"),
+                  : " • worker inactive (see gettomo daemon status)"),
               "DM default: " +
                 (data.dm ?? "use name: prompt") +
                 " • notifications: " +
@@ -395,7 +405,7 @@ const commandTable: Record<string, Command> = {
         (requestId !== undefined && !requestId) ||
         parsed.positionals.length !== (requestId ? 2 : 0)
       )
-        throw new UsageError("Use friends panel --host-id <id> --json");
+        throw new UsageError("Use gettomo panel --host-id <id> --json");
       return exec(
         panel(
           host,
@@ -678,7 +688,7 @@ const commandTable: Record<string, Command> = {
               text:
                 `${where(data.project)}\n` +
                 (data.entries.length === 0
-                  ? "No notes. Add one with 'friends notes add \"<text>\"'.\n"
+                  ? "No notes. Add one with 'gettomo notes add \"<text>\"'.\n"
                   : data.entries
                       .map((e) =>
                         e._tag === "Note"
@@ -757,7 +767,7 @@ const commandTable: Record<string, Command> = {
                   `Checks passed on ${result.commit.slice(0, 12)}: ${result.checks.map((c) => c.command).join("; ")} (the pull request names only their digest)\n` +
                   `Branch ${result.preview.branch} on ${result.preview.repo}: ${result.push === "created" ? "pushed" : "already pushed"}.\n` +
                   `Pull request #${result.pr.number} ${result.pr.action === "created" ? "opened" : "already open"}: ${result.pr.url}\n` +
-                  "Review and merge it on GitHub; friends never merges.\n",
+                  "Review and merge it on GitHub; gettomo never merges.\n",
               };
             },
             catch: (error) =>
@@ -921,16 +931,16 @@ const commandTable: Record<string, Command> = {
               data.reason,
               ...(data.decision === "session"
                 ? [
-                    "Continue with friends resume " +
+                    "Continue with gettomo resume " +
                       data.taskId +
                       " <prompt> (" +
                       data.friend +
                       ")",
                   ]
                 : data.decision === "friend"
-                  ? ["Start with friends ask " + data.friend + " <prompt>"]
+                  ? ["Start with gettomo ask " + data.friend + " <prompt>"]
                   : data.taskId
-                    ? ["Inspect with friends task " + data.taskId]
+                    ? ["Inspect with gettomo task " + data.taskId]
                     : []),
             ].join("\n") + "\n",
         })),
@@ -953,7 +963,7 @@ const commandTable: Record<string, Command> = {
       const [target, ...words] = parsed.positionals;
       const prompt = words.join(" ");
       if (!target || !prompt.trim())
-        throw new UsageError("usage: friends route <friend|@group> <prompt> [--send]");
+        throw new UsageError("usage: gettomo route <friend|@group> <prompt> [--send]");
       if (parsed.booleans.has("send"))
         return exec(
           Friends.route({

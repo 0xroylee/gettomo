@@ -27,13 +27,13 @@ Core defines ports as Effect services and implements the orchestration (`Friends
 | `ProjectNotes`   | Project identity of a checkout and its owner notes (`projects.db`)                 | `makeProjectNotes` (`bun:sqlite`)              |
 | `HostEnv`        | Working directory, clock and ID generation, which core cannot read itself          | provided by the CLI                            |
 
-Paseo is the default. The CLI selects one runtime per process. `--runtime` overrides `FRIENDS_RUNTIME`. The scripted runtime is only for explicit tests and demos.
+Paseo is the default. The CLI selects one runtime per process. `--runtime` overrides `GETTOMO_RUNTIME`. The scripted runtime is only for explicit tests and demos.
 
 ## Terminal execution
 
 [Terminal runtimes](terminal-runtimes.md) separate the host that launches a process from the provider that owns the conversation. Never put prompts in shell commands or collect model output from a terminal screen. Pass a one-use ticket and validate the pending record before launching the provider. Require structured completion with the correct provider session ID before publishing a reply. A follow-up uses a fresh terminal, never a selected interactive pane. Session access is fixed at start and only the CLI's `--edit` flag can choose `edit`. Every turn carries the recorded access, and runtimes refuse a mismatch before sending. An editable session runs its provider in a dedicated Git worktree that the runtime records and verifies before each turn.
 
-The shared ledger owns logical delivery. A private per-host database binds the receipt message ID to an execution attempt. The worker and launcher compete for the same SQLite write lock. A revoked attempt cannot run later, and an already claimed attempt cannot be launched twice even if the manager loses its acknowledgement. Check the full set of delivered message IDs before claiming a follow-up. The runtime supplies the head in execution order and checks it again at send time. Retried tasks keep their original numbers, so sorting by task ID cannot establish the head. A provider session belongs to one Friends agent. Store checksums detect accidental changes. The local account is trusted.
+The shared ledger owns logical delivery. A private per-host database binds the receipt message ID to an execution attempt. The worker and launcher compete for the same SQLite write lock. A revoked attempt cannot run later, and an already claimed attempt cannot be launched twice even if the manager loses its acknowledgement. Check the full set of delivered message IDs before claiming a follow-up. The runtime supplies the head in execution order and checks it again at send time. Retried tasks keep their original numbers, so sorting by task ID cannot establish the head. A provider session belongs to one GetTomo agent. Store checksums detect accidental changes. The local account is trusted.
 
 Every failure is a `FriendsError` with a code (`invalid`, `not-found`, `blocked`, `conflict`, `uncertain`, `unavailable`, ...). The CLI maps each code to a documented exit status. An adapter package implements ports and exports an `AdapterDescriptor`. The app chooses implementations and provides them as layers.
 
@@ -48,7 +48,7 @@ A dispatch first claims `(scope, request ID)` in the ledger inside one `BEGIN IM
 | Anything else (timeout, dropped connection)                      | `uncertain` | Exits 5; nothing sent                    |
 | Another attempt holds the claim                                  | `sending`   | Exits 5; nothing sent                    |
 
-`friends resume` settles an unconfirmed new session by looking it up under its stored ID, and never resends. `friends link` attaches a session by hand. Each task and session records the runtime host ID, and core checks it before awaiting, continuing, reconciling or linking. A delivered receipt is never downgraded.
+`gettomo resume` settles an unconfirmed new session by looking it up under its stored ID, and never resends. `gettomo link` attaches a session by hand. Each task and session records the runtime host ID, and core checks it before awaiting, continuing, reconciling or linking. A delivered receipt is never downgraded.
 
 The receipt message ID is both the create idempotency key and the client message ID. A session becoming idle only signals when to read the authoritative timeline. For a dispatched turn, require the latest whole turn to contain the matching user message and a subsequent assistant reply with the same turn ID. An unmatched result cannot drive delegation. Keep the confirmed receipt and leave the task unsettled. A manual attachment is an explicit snapshot of an existing session, never a source of unverified group assignments.
 
@@ -75,7 +75,7 @@ Keep assignment decisions authoritative on resume. A claim covers the conversati
 
 A plan with `synthesize: true` or dependencies uses one final lead turn after all assignments succeed. Plans without either keep their direct reports, so replaying old work does not add a paid turn. The synthesis is an existing-session child of the lead task with its own delivery receipt. Only the original lead turn can authorize this follow-up. The coordinator treats worker and synthesis replies as terminal data. Only a new user request can initiate another round. Worker reports are untrusted model output and may repeat sensitive information.
 
-Core is runtime-neutral: no `node:` or `bun:` imports, no platform globals such as `process` or `Bun`, and no platform packages. Bun-specific code, including `bun:sqlite` storage, belongs in an adapter. The `friends` CLI runs on Bun.
+Core is runtime-neutral: no `node:` or `bun:` imports, no platform globals such as `process` or `Bun`, and no platform packages. Bun-specific code, including `bun:sqlite` storage, belongs in an adapter. The `gettomo` CLI runs on Bun.
 
 ## Local coordinator
 
@@ -83,7 +83,7 @@ The CLI composes the daemon with the same Effect services as interactive command
 
 Use a Paseo directory subscription as a wake-up signal and reconcile from a full snapshot after reconnect or on the fallback timer. A directory transition to idle can mean a reply is available. It cannot confirm which prompt completed. Collect replies only for explicitly queued individual work, and leave approval decisions and group settlement to the user. The watch filter limits stored notifications, not job authorization.
 
-Jobs use the original host, directory and target. The job token and occurrence deadline identify one delivery. A restart can find the Friends receipt before the next deadline has been recorded. Reconcile that receipt, preserve unconfirmed work for inspection and never resend an ambiguous occurrence. Keep the previous deadline when calculating cadence to avoid drifting after a late run.
+Jobs use the original host, directory and target. The job token and occurrence deadline identify one delivery. A restart can find the GetTomo receipt before the next deadline has been recorded. Reconcile that receipt, preserve unconfirmed work for inspection and never resend an ambiguous occurrence. Keep the previous deadline when calculating cadence to avoid drifting after a late run.
 
 ## Native Paseo panel
 
@@ -103,7 +103,7 @@ The [Slack adapter](slack.md) uses the Chat SDK Socket Mode transport. Filter th
 
 Capture automatic preview intent when accepting the DM so a settings change or restart cannot turn it into a paid request. The daily briefing reads recorded task metadata independently of the live watch. The pairing owns the delivery time and last attempted local date. Claim the date before posting to the owner, including across daylight saving changes.
 
-An explicit owner DM can start from a completed Friends task. Pin the host, session, source request and target before the first prompt. Keep the source separate from the Slack turn's own receipt. A link owns no agent turn. A reply owns a receipt keyed by its Slack message. If the worker stops between delivery and recording the new task in Slack, recover that receipt and collect the matching turn. Never treat failed command resolution as a prompt to the default Friend.
+An explicit owner DM can start from a completed GetTomo task. Pin the host, session, source request and target before the first prompt. Keep the source separate from the Slack turn's own receipt. A link owns no agent turn. A reply owns a receipt keyed by its Slack message. If the worker stops between delivery and recording the new task in Slack, recover that receipt and collect the matching turn. Never treat failed command resolution as a prompt to the default Friend.
 
 ## Live sessions and routing
 
@@ -121,11 +121,11 @@ A routed request ID belongs to its original target and captured session. Retryin
 
 | Rule                                                                                                | Enforced by                                                              |
 | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Every workspace is private, named `@uragentfriends/*` and exports exactly one entry point, `"."`                   | `scripts/architecture.ts`                                                |
+| Every workspace is private, named `@gettomo/*` and exports exactly one entry point, `"."`                   | `scripts/architecture.ts`                                                |
 | A workspace depends only on layers allowed above; adapters never depend on each other               | `scripts/architecture.ts` (`forbidden-dependency`)                       |
 | No dependency cycles                                                                                | `scripts/architecture.ts` (`cycle`), Oxlint `import/no-cycle`            |
 | Every imported package, including type-only imports, re-exports and `.d.ts` files, is declared in that workspace's `package.json` | `scripts/architecture.ts` (`undeclared-dependency`), Bun isolated linker |
-| Imports between workspaces use the package root, not `@uragentfriends/x/sub`, `/src/...` or `../../x` | `scripts/architecture.ts` (`deep-import`, `relative-escape`)             |
+| Imports between workspaces use the package root, not `@gettomo/x/sub`, `/src/...` or `../../x` | `scripts/architecture.ts` (`deep-import`, `relative-escape`)             |
 | Core declares only `effect` and imports no platform modules                                         | `scripts/architecture.ts` (`core-dependency`, `platform-import`)         |
 | Core source uses no platform globals                                                                | `packages/core/tsconfig.json` sets `"types": []`                         |
 | `import()` and `require()` take one string literal, so no load hides from the checker               | `scripts/architecture.ts` (`non-literal-import`)                         |
@@ -139,7 +139,7 @@ The checker is a guardrail for maintainers, not a sandbox for untrusted code. It
 
 ## Package exports
 
-Workspaces export TypeScript source (`"exports": {".": "./src/index.ts"}`). Bun runs it directly, so there is no prebuild step in development. `bun run build` bundles each library to `dist/` to prove it compiles alone, and bundles the CLI into one executable, `apps/cli/dist/friends.js`, targeting Bun.
+Workspaces export TypeScript source (`"exports": {".": "./src/index.ts"}`). Bun runs it directly, so there is no prebuild step in development. `bun run build` bundles each library to `dist/` to prove it compiles alone, and bundles the CLI into one executable, `apps/cli/dist/gettomo.js`, targeting Bun.
 
 ## TypeScript
 

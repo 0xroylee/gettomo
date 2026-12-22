@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { FriendsError, type Blocker, type SessionSummary } from "@uragentfriends/core";
+import { FriendsError, type Blocker, type SessionSummary } from "@gettomo/core";
 
 export function privateDatabase(file: string) {
   try {

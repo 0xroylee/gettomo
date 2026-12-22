@@ -7,7 +7,7 @@ import {
   type ProjectNote,
   type ProjectNotes,
   type ProjectRef,
-} from "@uragentfriends/core";
+} from "@gettomo/core";
 import { Effect } from "effect";
 
 type NotesShape = (typeof ProjectNotes)["Service"];
@@ -226,7 +226,7 @@ function relativeBase(env: Env, dir: string, common: string, open: () => Databas
   throw new FriendsError({
     code: "blocked",
     message:
-      "Run 'friends notes' in the main checkout once to resolve its relative origin, or configure an absolute origin.",
+      "Run 'gettomo notes' in the main checkout once to resolve its relative origin, or configure an absolute origin.",
   });
 }
 
@@ -331,7 +331,7 @@ const verify = (handle: Database): void => {
 const notFound = (id: number) =>
   new FriendsError({
     code: "not-found",
-    message: `no note #${id} in this project. Run 'friends notes' to list notes.`,
+    message: `no note #${id} in this project. Run 'gettomo notes' to list notes.`,
   });
 
 /** The row of this project, or not-found. Another project's id is never revealed. */

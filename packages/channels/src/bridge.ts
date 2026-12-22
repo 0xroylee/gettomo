@@ -5,7 +5,7 @@ import {
   nameProblem,
   type TurnReport,
   type Blocker,
-} from "@uragentfriends/core";
+} from "@gettomo/core";
 import {
   parseCommand,
   continueCommand,
@@ -243,7 +243,7 @@ function summarize(report: TurnReport, share: boolean) {
       lines.push(share ? `[${a.member}] ${a.outcome} (${a.reason})` : `Assignment ${a.outcome}`);
   }
   if (state === "attention") lines.push("Answer in Paseo to continue.");
-  if (blocked) lines.push("Check this task locally with friends task " + report.task.id + ".");
+  if (blocked) lines.push("Check this task locally with gettomo task " + report.task.id + ".");
   return { state, text: lines.join("\n"), tasks };
 }
 
@@ -337,7 +337,7 @@ export async function drain(
       ]);
       return;
     }
-    const reply = text ?? "Cannot read this run. Check it locally with friends run show.";
+    const reply = text ?? "Cannot read this run. Check it locally with gettomo run show.";
     // Record the attempt first: a restart during the post never posts again.
     s.db.run(
       "UPDATE messages SET state='posting',prompt='' WHERE id=? AND pairing=? AND state='following'",
@@ -401,7 +401,7 @@ export async function drain(
   )
     return finish(
       "blocked",
-      "Previous turn blocked. Check Friends locally and start a new thread.",
+      "Previous turn blocked. Check GetTomo locally and start a new thread.",
     );
   const requestId = key(s, p, m);
   const base = m.task ? m : previous;
@@ -445,7 +445,7 @@ export async function drain(
   } catch {
     return finish(
       "blocked",
-      "Could not confirm this turn. Check friends tasks and Paseo before retrying.",
+      "Could not confirm this turn. Check gettomo tasks and Paseo before retrying.",
     );
   }
   const { state, text, tasks } = summarize(
@@ -456,7 +456,7 @@ export async function drain(
     state,
     state === m.state ? "" : text,
     report.task.id,
-    tasks.map((t) => "friends task " + t.id).join(", "),
+    tasks.map((t) => "gettomo task " + t.id).join(", "),
   );
   const destination = s.current()?.notify;
   if (
@@ -471,7 +471,7 @@ export async function drain(
         ? "completed"
         : state === "attention"
           ? "needs permission in Paseo"
-          : "needs attention in Friends";
+          : "needs attention in GetTomo";
     await client.post(
       destination,
       "[" + report.task.friend + "] #" + report.task.id + " " + status + ".",

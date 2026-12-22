@@ -13,7 +13,7 @@ import {
   type SessionSummary,
   type Blocker,
   isGroupTarget,
-} from "@uragentfriends/core";
+} from "@gettomo/core";
 import { acquire, type Job, type State } from "./state.ts";
 
 type Services = AgentRuntime | HostEnv | FriendRegistry | Ledger | RunQueue;
@@ -37,8 +37,8 @@ function finish(
     outcome === "sent"
       ? null
       : taskId
-        ? "Inspect friends task " + taskId
-        : "Inspect friends tasks before rescheduling";
+        ? "Inspect gettomo task " + taskId
+        : "Inspect gettomo tasks before rescheduling";
   state.db
     .transaction(() => {
       state.db.run("UPDATE jobs SET state=?,lastTask=?,due=?,note=? WHERE id=?", [
@@ -58,7 +58,7 @@ function finish(
     .immediate();
 }
 
-// The Friends ledger can commit before the coordinator records the new deadline.
+// The GetTomo ledger can commit before the coordinator records the new deadline.
 // Recover only a matching durable acknowledgement. Never replay an unknown send.
 async function recover(state: State, execute: Execute, host: string) {
   for (const job of state.db
@@ -296,7 +296,7 @@ export async function runCoordinator(
       if (!unlock)
         throw new FriendsError({
           code: "conflict",
-          message: "The Friends daemon is already running.",
+          message: "The GetTomo daemon is already running.",
         });
       try {
         db.run(

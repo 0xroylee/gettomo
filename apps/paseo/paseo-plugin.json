@@ -1,1 +1,1 @@
-{ "id": "agent-friends", "name": "Agent Friends", "requirements": { "paseo": ">=0.21.5" } }
+{ "id": "agent-friends", "name": "GetTomo", "requirements": { "paseo": ">=0.21.5" } }

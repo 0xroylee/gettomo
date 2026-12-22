@@ -12,7 +12,7 @@ import {
   type ProviderInfo,
   type TurnOutcome,
   type TurnRef,
-} from "@uragentfriends/core";
+} from "@gettomo/core";
 import { Effect } from "effect";
 import { toolPermission } from "./tool-permission.ts";
 
@@ -39,7 +39,7 @@ const describe = (error: unknown): string =>
 const failWith = (code: ErrorCode, action: string) => (error: unknown) =>
   new FriendsError({ code, message: `${action}: ${describe(error)}` });
 
-// Friends never asks Paseo to widen a session's permissions. Paseo keeps its own workflow.
+// GetTomo never asks Paseo to widen a session's permissions. Paseo keeps its own workflow.
 const editRefused = Effect.fail(
   new FriendsError({
     code: "rejected",
@@ -122,7 +122,7 @@ export const makePaseoRuntime = (
     if (connecting === null) {
       const client = createPaseoClient({
         url: options.url,
-        clientId: "agent-friends-cli",
+        clientId: "gettomo-cli",
         reconnect: { enabled: false },
         connectTimeoutMs: options.connectTimeoutMs ?? 5_000,
       });
@@ -301,7 +301,7 @@ export const makePaseoRuntime = (
             if (handle.id !== request.agentId) {
               throw new FriendsError({
                 code: "uncertain",
-                message: `Paseo started session ${handle.id} instead of ${request.agentId}; attach it with 'friends link <task> --agent ${handle.id}' if it is yours`,
+                message: `Paseo started session ${handle.id} instead of ${request.agentId}; attach it with 'gettomo link <task> --agent ${handle.id}' if it is yours`,
               });
             }
             if (handle.status === "error" || handle.status === "closed") {

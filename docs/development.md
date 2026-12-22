@@ -17,9 +17,9 @@ Run these from the repository root.
 
 | Command                                          | What it does                                                                                      |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `bun run dev [args]`                             | Run the `friends` CLI from source, such as `bun run dev --help`. Exits when the command finishes. |
-| `bun run --filter @uragentfriends/cli dev:watch` | Run the CLI from source and restart on changes.                                                   |
-| `bun run build`                                  | Bundle every workspace to its `dist/`. The CLI becomes `apps/cli/dist/friends.js`.                |
+| `bun run dev [args]`                             | Run the `gettomo` CLI from source, such as `bun run dev --help`. Exits when the command finishes. |
+| `bun run --filter @gettomo/cli dev:watch` | Run the CLI from source and restart on changes.                                                   |
+| `bun run build`                                  | Bundle every workspace to its `dist/`. The CLI becomes `apps/cli/dist/gettomo.js`.                |
 | `bun run typecheck`                              | Type check root scripts and tests, then every workspace with its own `tsconfig.json`.             |
 | `bun run lint`                                   | Oxlint, warnings fail.                                                                            |
 | `bun run format`                                 | Biome formats files in place.                                                                     |
@@ -28,13 +28,17 @@ Run these from the repository root.
 | `bun run test:architecture`                      | Boundary checker on this repo, then its negative tests.                                           |
 | `bun run test:integration`                       | Builds the CLI, then runs smoke and end-to-end tests against the executable (scripted runtime).   |
 | `bun run test:isolation`                         | Builds and tests core in a copy that contains only core.                                          |
-| `bun run test:live`                              | Live smoke against a Paseo daemon; skipped unless `FRIENDS_LIVE_PASEO_URL` is set. Not in `check`. |
+| `bun run test:live`                              | Live smoke against a Paseo daemon; skipped unless `GETTOMO_LIVE_PASEO_URL` is set. Not in `check`. |
 | `bun run check`                                  | All of the above in CI order.                                                                     |
+
+## npm distribution
+
+Follow [the release guide](release.md) to build and verify `dist/release/gettomo-<v>.tgz`. Publish only the verified archive. The seven private workspaces use dependency links that resolve inside the repository.
 
 ## Add a workspace
 
 1. Create `packages/<name>` (or `apps/<name>`) with `package.json`, `src/index.ts`, `test/` and a `tsconfig.json` that extends `../../tsconfig.base.json`.
-2. Name it `@uragentfriends/<name>`, set `"private": true` and `"exports": {".": "./src/index.ts"}`.
+2. Name it `@gettomo/<name>`, set `"private": true` and `"exports": {".": "./src/index.ts"}`.
 3. Add `build`, `typecheck` and `test` scripts like the existing workspaces.
 4. Declare each dependency, using `"workspace:*"` for internal packages. A package in `packages/` other than core is an adapter: it may depend on core only.
 5. Run `bun install` and `bun run check`.
@@ -43,4 +47,4 @@ Paseo loads `apps/paseo/index.client.tsx` and `index.server.ts` directly. Its lo
 
 ## Editor
 
-Use an editor with TypeScript 7 support and the Biome extension. Biome formats; Oxlint lints.
+Use an editor with TypeScript 7 support and the Biome extension. Biome formats the code and Oxlint checks it.

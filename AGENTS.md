@@ -1,6 +1,6 @@
-# uragentfriends agent guide
+# gettomo agent guide
 
-Bun monorepo for the `friends` CLI. Seven private workspaces: `apps/{cli,paseo}` and `packages/{core,runtimes,storage,channels,daemon}`, all `@uragentfriends/*`. Bun 1.4.4, TypeScript 7 strict, Effect 4, Oxlint, Biome.
+Bun monorepo for the `gettomo` CLI. Seven private workspaces: `apps/{cli,paseo}` and `packages/{core,runtimes,storage,channels,daemon}`, all `@gettomo/*`. Bun 1.4.4, TypeScript 7 strict, Effect 4, Oxlint, Biome.
 
 ## Commands
 
@@ -37,6 +37,6 @@ Read a doc when the task needs it; use `rg` for literals.
 1. **Deliver small changes.** State the observable acceptance condition, implement the shortest production path, run focused checks, then `bun run check`. Claim a speedup only against a measured baseline.
 2. **Reuse the owner.** Trace callers before adding a function, port or fixture. Extend the canonical implementation (for example, a new boundary rule goes in `scripts/architecture.ts`) while keeping existing callers working.
 3. **Turn fixes into executable properties.** Keep each bug's original failing case and generalize it over meaningful inputs. Example: `tests/architecture/boundaries.test.ts` builds one valid fixture that must pass, then breaks exactly one rule per case and asserts only that rule fails.
-4. **Start with e2e.** Exercise the supported entry point first: the built `friends` executable or `bun run dev` (see `tests/integration`). Drop to unit tests only when e2e cannot observe the behavior, and say why.
+4. **Start with e2e.** Exercise the supported entry point first: the built `gettomo` executable or `bun run dev` (see `tests/integration`). Drop to unit tests only when e2e cannot observe the behavior, and say why.
 5. **Test implicit invariants.** State each property's domain and consequence, for example "core builds with only its declared dependencies" (`scripts/check-core-isolation.ts`). Keep confirmed defects as regressions and report unproven claims.
 6. **Load context on demand.** Keep this file short. Put a rule for one area in an `AGENTS.md` beside that code.

@@ -1,4 +1,4 @@
-import type { ToolPermission, TurnRef } from "@uragentfriends/core";
+import type { ToolPermission, TurnRef } from "@gettomo/core";
 
 export interface ToolRequest {
   readonly kind: string;

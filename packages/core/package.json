@@ -1,8 +1,8 @@
 {
-  "name": "@uragentfriends/core",
+  "name": "@gettomo/core",
   "version": "0.0.0",
   "private": true,
-  "description": "Runtime-neutral domain model and ports for uragentfriends. Depends on Effect only.",
+  "description": "Runtime-neutral domain model and ports for gettomo. Depends on Effect only.",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"

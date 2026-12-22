@@ -12,7 +12,7 @@ export default function contribute(server: PluginServerContext) {
     } catch {
       // Subprocess errors include arguments, paths and stderr. Keep them off the wire.
       throw new Error(
-        "Unable to confirm Friends work. Check your local CLI and session before retrying.",
+        "Unable to confirm GetTomo work. Check your local CLI and session before retrying.",
       );
     }
   });

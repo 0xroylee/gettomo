@@ -14,7 +14,7 @@ import type {
   TaskEntry,
   Workspace,
   TurnReport,
-} from "@uragentfriends/core";
+} from "@gettomo/core";
 
 export const table = (
   headers: ReadonlyArray<string>,
@@ -61,7 +61,7 @@ export const formatModels = (providers: ReadonlyArray<ProviderInfo>, all: boolea
 
 export const formatFriends = (entries: ReadonlyArray<FriendEntry>): string =>
   entries.length === 0
-    ? "No friends yet. Create one with 'friends create'.\n"
+    ? "No friends yet. Create one with 'gettomo create'.\n"
     : table(
         ["NAME", "PRESET", "MODEL", "STATUS", "DESCRIPTION"],
         entries.map((e) =>
@@ -79,7 +79,7 @@ export const formatFriends = (entries: ReadonlyArray<FriendEntry>): string =>
 
 export const formatGroups = (entries: ReadonlyArray<GroupEntry>): string =>
   entries.length === 0
-    ? "No groups yet. Create one with 'friends group create'.\n"
+    ? "No groups yet. Create one with 'gettomo group create'.\n"
     : table(
         ["NAME", "LEAD", "MEMBERS", "STATUS"],
         entries.map((e) =>
@@ -135,7 +135,7 @@ const statusLine = (task: Task): string => {
 const taskBody = (task: Task): Array<string> => {
   if (task.status === "completed" && task.result !== null) return [indent(task.result.trim())];
   if (task.status === "running") {
-    return [`    No reply yet. Run 'friends resume ${task.id}' to wait again.`];
+    return [`    No reply yet. Run 'gettomo resume ${task.id}' to wait again.`];
   }
   if (task.error !== null) return [indent(task.error)];
   return [];
@@ -156,7 +156,7 @@ const assignmentLines = (report: AssignmentReport): Array<string> => {
 const workspaceLines = (w: Workspace, task: number) => [
   `  Edits:    ${w.path} (from ${w.base.slice(0, 12)} in ${w.source})`,
   `  Review:   git -C ${shellQuote(w.path)} status && git -C ${shellQuote(w.path)} diff`,
-  `  Continue: friends resume ${task} "<prompt>" --edit`,
+  `  Continue: gettomo resume ${task} "<prompt>" --edit`,
 ];
 const shellQuote = (value: string) =>
   /^[\w@%+=:,./-]+$/u.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
@@ -177,7 +177,7 @@ export const formatTurn = (report: TurnReport): string => {
               ...taskBody(final),
             ]
           : [
-              `No final report yet. Check the assignments and run 'friends resume ${report.task.id}' to continue.`,
+              `No final report yet. Check the assignments and run 'gettomo resume ${report.task.id}' to continue.`,
             ]),
       ].join("\n") + "\n"
     );
@@ -281,7 +281,7 @@ export const formatRoute = (plan: RoutePlan): string =>
         `  #${s.taskId} ${s.friend} [${s.status}] ${oneLine(s.summary)} (${matched.join(", ")})`,
     ),
     plan.decision === "reuse"
-      ? "Preview only. Use --send to route, or friends resume " +
+      ? "Preview only. Use --send to route, or gettomo resume " +
         plan.match?.taskId +
         " <prompt> to select this task."
       : "Nothing sent.",
@@ -337,8 +337,8 @@ export function formatCoordinator(data: unknown): string {
     if ("running" in row) {
       lines.push(
         row["running"]
-          ? "Friends daemon running (PID " + String(row["pid"]) + ")"
-          : "Friends daemon stopped",
+          ? "GetTomo daemon running (PID " + String(row["pid"]) + ")"
+          : "GetTomo daemon stopped",
       );
       lines.push("Watching " + (row["group"] ? "@" + String(row["group"]) : "all linked Friends"));
     }
@@ -353,12 +353,12 @@ export function formatCoordinator(data: unknown): string {
       "Watch set to " + (row["group"] ? "@" + String(row["group"]) : "all linked Friends") + ".\n"
     );
   if (row["state"] === "cancelled") return "Cancelled job #" + String(row["id"]) + ".\n";
-  return `Queued job #${row["id"]} for ${row["target"]} at ${stamp(row["due"])}. Run 'friends daemon status' to check the worker.\n`;
+  return `Queued job #${row["id"]} for ${row["target"]} at ${stamp(row["due"])}. Run 'gettomo daemon status' to check the worker.\n`;
 }
 
 export const formatRuns = (entries: ReadonlyArray<RunEntry>): string =>
   entries.length === 0
-    ? "No runs. Queue one with 'friends run add @group \"<prompt>\"'.\n"
+    ? "No runs. Queue one with 'gettomo run add @group \"<prompt>\"'.\n"
     : table(
         ["RUN", "STATE", "GROUP", "LIMIT", "LEAD", "PROMPT"],
         entries.map((e) =>

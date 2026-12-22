@@ -1,5 +1,5 @@
 /**
- * Builds and tests @uragentfriends/core in a throwaway copy of the repository
+ * Builds and tests @gettomo/core in a throwaway copy of the repository
  * that contains only core and the dependencies core declares.
  *
  * 1. Copy the repository (tracked and unignored files) to a temporary directory.
@@ -110,7 +110,7 @@ try {
   step(
     "frozen install of core dependencies only",
     "bun",
-    ["install", "--frozen-lockfile", "--filter", "@uragentfriends/core"],
+    ["install", "--frozen-lockfile", "--filter", "@gettomo/core"],
     root,
   );
   rmSync(join(root, "apps"), { recursive: true, force: true });
@@ -150,8 +150,8 @@ try {
   expectFailure(
     "an adapter import from core",
     "canary-adapter.ts",
-    'export { descriptor } from "@uragentfriends/runtimes";\n',
-    "@uragentfriends/runtimes",
+    'export { descriptor } from "@gettomo/runtimes";\n',
+    "@gettomo/runtimes",
     core,
   );
   expectBundleFailure(

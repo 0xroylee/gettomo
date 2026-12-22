@@ -1,8 +1,8 @@
 {
-  "name": "@uragentfriends/runtimes",
+  "name": "@gettomo/runtimes",
   "version": "0.0.0",
   "private": true,
-  "description": "Agent runtime adapters implementing AgentRuntime from @uragentfriends/core: Paseo, Orca, Herdr, Rex and a scripted runtime for tests.",
+  "description": "Agent runtime adapters implementing AgentRuntime from @gettomo/core: Paseo, Orca, Herdr, Rex and a scripted runtime for tests.",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"
@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@getpaseo/client": "0.22.1",
-    "@uragentfriends/core": "workspace:*",
+    "@gettomo/core": "workspace:*",
     "effect": "4.2.1"
   }
 }

@@ -1,4 +1,4 @@
-import { type Blocker, dailyBriefing, briefingText } from "@uragentfriends/core";
+import { type Blocker, dailyBriefing, briefingText } from "@gettomo/core";
 import { acceptAction, approvalLoop } from "./approvals.ts";
 import { existsSync } from "node:fs";
 import { drain, receive, announceStall } from "./bridge.ts";

@@ -8,7 +8,7 @@ import {
   type Ledger,
   type HostEnv,
   type RunQueue,
-} from "@uragentfriends/core";
+} from "@gettomo/core";
 import { identify } from "./bot-api.ts";
 import { openStore, type Network, validTime } from "./state.ts";
 import type { Tokens, Transport } from "./socket.ts";
@@ -82,7 +82,7 @@ async function configure(options: Options, execute: Execute) {
     (action !== "connect" && (owner !== undefined || dm !== undefined)) ||
     (action !== "bind" && share)
   )
-    return invalid("See friends " + network + " --help.");
+    return invalid("See gettomo " + network + " --help.");
   const home = await execute(FriendRegistry.use((reg) => Effect.succeed(reg.home)));
   const store = openStore(home, network);
   const { db, current, status } = store;
@@ -149,7 +149,7 @@ async function configure(options: Options, execute: Execute) {
     if (!p || !channel) return invalid("Connect " + network + " first.");
     if (action === "briefing") {
       if (channel !== "off" && !validTime(channel))
-        return invalid("Use friends slack briefing HH:MM or off.");
+        return invalid("Use gettomo slack briefing HH:MM or off.");
       db.run("UPDATE pairing SET briefing=? WHERE id=?", [
         channel === "off" ? null : channel,
         p.id,
@@ -158,13 +158,13 @@ async function configure(options: Options, execute: Execute) {
     }
     if (action === "suggestions") {
       if (channel !== "on" && channel !== "off")
-        return invalid("Use friends slack suggestions on|off.");
+        return invalid("Use gettomo slack suggestions on|off.");
       db.run("UPDATE pairing SET suggestions=? WHERE id=?", [Number(channel === "on"), p.id]);
       return status();
     }
     if (action === "approvals") {
       if (channel !== "on" && channel !== "off")
-        return invalid("Use friends slack approvals on|off.");
+        return invalid("Use gettomo slack approvals on|off.");
       db.transaction(() => {
         db.run("UPDATE pairing SET approvals=? WHERE id=?", [Number(channel === "on"), p.id]);
         if (channel === "off")
