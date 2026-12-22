@@ -8,6 +8,8 @@ export {
   suggestWork,
   canContinue,
   delivered,
+  sessionOrigin,
+  linkedSessionReplacement,
   type Suggestion,
   type RoutePlan,
   type SessionSummary,

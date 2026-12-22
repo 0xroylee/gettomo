@@ -343,7 +343,10 @@ const daemonCommand = (first: "watch" | "daemon"): Command => ({
   },
 });
 const channelCommand = (network: "slack" | "telegram" | "discord"): Command => ({
-  flags: { values: ["owner", "dm"], booleans: ["share-results"] },
+  flags: {
+    values: network === "discord" ? ["owner", "dm", "friend", "activity"] : ["owner", "dm"],
+    booleans: ["share-results"],
+  },
   help: network,
   run: (parsed, io, exec) =>
     configureChannel(
@@ -353,45 +356,96 @@ const channelCommand = (network: "slack" | "telegram" | "discord"): Command => (
         owner: parsed.values.get("owner"),
         dm: parsed.values.get("dm"),
         share: parsed.booleans.has("share-results"),
+        friend: parsed.values.get("friend"),
+        activity: parsed.values.get("activity"),
         env: io.env,
       },
       executor(exec),
     ).pipe(
       Effect.map((data) => ({
         data,
-        text: !data.configured
-          ? network + " is disconnected.\n"
-          : [
-              (network === "slack" ? "Slack " + data.team : network) +
+        text:
+          [
+            ...(!data.configured
+              ? [
+                  data.damagedPairing
+                    ? "Unreadable Discord pairing. Repair discord.db."
+                    : network + " is disconnected.",
+                ]
+              : [
+                  (network === "slack" ? "Slack " + data.team : network) +
+                    " • bot " +
+                    data.bot +
+                    " • owner " +
+                    data.owner +
+                    (data.active
+                      ? " • worker active"
+                      : " • worker inactive (see gettomo daemon status)"),
+                  "DM default: " +
+                    (data.dm ?? "use name: prompt") +
+                    " • notifications: " +
+                    (data.notify ?? "off") +
+                    " • private approvals: " +
+                    (data.approvals ? "on" : "off") +
+                    " • suggestions: " +
+                    (data.suggestions ? "on" : "off") +
+                    " • daily briefing: " +
+                    (data.briefing ?? "off"),
+                ]),
+            ...(data.bindings ?? []).map(
+              (b) =>
+                (network === "slack" ? b.channel : b.channel.slice(1)) +
+                " → " +
+                b.target +
+                (b.share ? " (share results)" : " (status only)") +
+                ("activity" in b && b.activity ? " • " + b.activity + " activity" : ""),
+            ),
+            ...(data.configured
+              ? [
+                  ...(data.damaged ? ["Blocked records needing repair: " + data.damaged] : []),
+                  data.problem ?? "",
+                ]
+              : []),
+            ...(data.friends ?? []).map(
+              (f) =>
+                "Friend " +
+                (f.friend ?? "(unreadable)") +
                 " • bot " +
-                data.bot +
-                " • owner " +
-                data.owner +
-                (data.active
-                  ? " • worker active"
-                  : " • worker inactive (see gettomo daemon status)"),
-              "DM default: " +
-                (data.dm ?? "use name: prompt") +
-                " • notifications: " +
-                (data.notify ?? "off") +
-                " • private approvals: " +
-                (data.approvals ? "on" : "off") +
-                " • suggestions: " +
-                (data.suggestions ? "on" : "off") +
-                " • daily briefing: " +
-                (data.briefing ?? "off"),
-              ...(data.bindings ?? []).map(
-                (b) =>
-                  (network === "slack" ? b.channel : b.channel.slice(1)) +
-                  " → " +
-                  b.target +
-                  (b.share ? " (share results)" : " (status only)"),
-              ),
-              ...(data.damaged ? ["Blocked records needing repair: " + data.damaged] : []),
-              data.problem ?? "",
-            ]
-              .join("\n")
-              .trim() + "\n",
+                (f.bot ?? "(unreadable)") +
+                " • " +
+                (f.problem ?? (f.active ? "worker active" : "worker inactive")),
+            ),
+            ...(data.damagedItems ?? []).map(
+              (m) =>
+                "Unreadable Discord message record #" +
+                m.id +
+                (m.stamp ? " (message " + m.stamp + ")" : ""),
+            ),
+            ...(data.threads ?? []).map(
+              (root) => "Blocked Discord task thread " + (root ?? "(unreadable ID)"),
+            ),
+            ...(data.damagedReplies ?? []).map(
+              (reply) =>
+                "Unreadable Discord reply " +
+                (reply.stamp ?? "(unreadable ID)") +
+                (reply.channel ? " in channel " + reply.channel.slice(1) : ""),
+            ),
+            ...(data.damagedPreferences ?? []).map(
+              (preference) => "Unreadable Discord preference " + preference,
+            ),
+            ...(data.damagedBindings ?? []).map(
+              (channel) => "Unreadable Discord binding " + (channel?.slice(1) ?? "(unreadable ID)"),
+            ),
+            ...(data.blockedDMs ?? []).map(
+              (stamp) => "Discord DM unavailable for message " + (stamp ?? "(unreadable ID)"),
+            ),
+            ...(data.failedDMDeliveries ?? []).map(
+              (stamp) =>
+                "Discord DM reply delivery failed for message " + (stamp ?? "(unreadable ID)"),
+            ),
+          ]
+            .join("\n")
+            .trim() + "\n",
       })),
     ),
 });

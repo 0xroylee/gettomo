@@ -588,6 +588,19 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
       }),
     receipt: (scope, requestId) =>
       use("read the delivery receipt", (handle) => readReceipt(handle, scope, requestId)),
+    requestEvidence: (requestId) =>
+      use("locate request evidence", (handle) => {
+        const rows = handle
+          .query<{ id: number; source: string }, [string, string]>(
+            `SELECT id, 'task' AS source FROM tasks WHERE request_id=?
+           UNION ALL SELECT task_id, 'receipt' FROM receipts WHERE request_id=?`,
+          )
+          .all(requestId, requestId);
+        return {
+          tasks: rows.filter((row) => row.source === "task").map((row) => row.id),
+          receipts: rows.filter((row) => row.source === "receipt").map((row) => row.id),
+        };
+      }),
     updateTask: (id, patch: TaskPatch, now, expected) =>
       use(`update task #${id}`, (handle) => {
         // An unreadable row is never overwritten: reading it first fails with `blocked`.
