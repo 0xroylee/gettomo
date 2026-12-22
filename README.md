@@ -27,14 +27,14 @@
 
 **find the coding session you need and pick up where you left off.**
 
-- <a name="find-and-continue-a-session"></a>**search by topic** — send `suggest login redirect` in a bot DM. if Max investigated it in task #12, send `resume #12 Which test failed?` to continue that session. [sessions →](docs/sessions.md)
+- <a name="find-and-continue-a-session"></a>**search by topic** — DM the bot `suggest login redirect`. if it finds Max’s task #12, send `resume #12 Which test failed?` to pick up there. [sessions →](docs/sessions.md)
 - <a name="slack"></a><a name="telegram-and-discord"></a>**switch between chat and the terminal** — start in the CLI, send `link #12` in [Slack](docs/slack.md), [Telegram or Discord](docs/bots.md), then reply in the thread. linking alone sends no prompt.
-- <a name="coordinate-a-group"></a>**ask a team** — give `@engineering` one task. Alex can split it between Max and Luna, wait for their findings and write one report. [groups →](docs/groups.md)
-- <a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>**queue work** — limit how many assignments run at once, cancel unsent work or retry a failed assignment with another teammate. [run controls →](docs/groups.md#queue-a-group-run)
-- <a name="keep-watch-after-closing-the-terminal"></a>**catch a stalled task** — close the terminal and let the local coordinator watch for stuck sessions and permission requests. [coordinator →](docs/coordinator.md)
-- <a name="share-project-notes"></a><a name="how-it-works"></a>**give each agent a role** — choose a model, edit its memory and share project notes with the team. profiles and task records live on your machine. [local data →](docs/configuration.md)
-- <a name="native-paseo-panel"></a>**work inside Paseo** — start a task, collect a reply or open the linked agent from your workspace. [Paseo panel →](docs/README.md#native-paseo-panel)
-- <a name="other-execution-hosts"></a>**review edits before publishing** — run a single agent in an isolated Git worktree with Orca, Herdr or Rex. preview the files and approve the delivery before opening a PR. [terminal runtimes →](docs/terminal-runtimes.md)
+- <a name="coordinate-a-group"></a>**ask a team** — give `@engineering` one task. Alex can split it between Max and Luna, wait for their findings and write one report. [groups →](docs/groups.md)
+- <a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>**queue work** — limit how many assignments run at once, cancel unsent work or retry a failed assignment with another teammate. [run controls →](docs/groups.md#queue-a-group-run)
+- <a name="keep-watch-after-closing-the-terminal"></a>**catch a stalled task** — close the terminal and let the local coordinator watch for stuck sessions and permission requests. [coordinator →](docs/coordinator.md)
+- <a name="share-project-notes"></a><a name="how-it-works"></a>**give each agent a role** — choose a model, edit its memory and share project notes with the team. profiles and task records live on your machine. [local data →](docs/configuration.md)
+- <a name="native-paseo-panel"></a>**work inside Paseo** — start a task, collect a reply or open the linked agent from your workspace. [Paseo panel →](docs/README.md#native-paseo-panel)
+- <a name="other-execution-hosts"></a>**review edits before publishing** — run a single agent in an isolated Git worktree with Orca, Herdr or Rex. preview the files and approve the delivery before opening a PR. [terminal runtimes →](docs/terminal-runtimes.md)
 
 ---
 
@@ -53,7 +53,7 @@ gettomo init
 gettomo models
 ```
 
-pick a model from the list, create your first team and ask it to find your project’s test command. [quick start →](docs/quick-start.md)
+pick a model from the list, create your first team and ask it to find your project’s test command. [quick start →](docs/quick-start.md)
 
 ## docs
 
@@ -61,7 +61,7 @@ pick a model from the list, create your first team and ask it to find your proje
 
 ## thanks
 
-thanks to the [contributors](https://github.com/0xroylee/gettomo/graphs/contributors) and everyone who tests GetTomo in their own projects. [report an issue →](https://github.com/0xroylee/gettomo/issues/new/choose)
+thanks to the [contributors](https://github.com/0xroylee/gettomo/graphs/contributors) and everyone who tests GetTomo in their own projects. [report an issue →](https://github.com/0xroylee/gettomo/issues/new/choose)
 
 ## agent instructions
 

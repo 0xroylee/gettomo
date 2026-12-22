@@ -27,14 +27,14 @@
 
 **找到上次的编程会话，接着往下做。**
 
-- **找回上下文** — 给机器人发私信 `suggest login redirect`。如果 Max 在任务 #12 里排查过登录跳转问题，发 `resume #12 哪个测试失败了？` 就能在原会话里追问。[会话管理 →](docs/sessions.md)
+- **找回上下文** — 给机器人发私信 `suggest login redirect`。如果 Max 在任务 #12 里排查过登录跳转问题，发 `resume #12 哪个测试失败了？` 就能在原会话里追问。[会话管理 →](docs/sessions.md)
 - **在终端和聊天工具之间切换** — 在命令行发起任务，再通过 [Slack](docs/slack.md)、[Telegram 或 Discord](docs/bots.md) 私信发送 `link #12`。关联时不会调用模型，回复确认消息才会继续会话。
-- **把任务交给团队** — 给 `@engineering` 发一个任务，Alex 可以分派给 Max 和 Luna，等两人完成后汇总结果。[团队协作 →](docs/groups.md)
-- **安排队列** — 限制并发数，取消尚未发出的任务，或把确定失败的任务交给另一位成员重试。[队列管理 →](docs/groups.md#queue-a-group-run)
-- **发现卡住的任务** — 关掉终端后，本地协调进程会继续监控进度和待处理的权限请求。[后台运行 →](docs/coordinator.md)
-- **定义每个智能体的角色** — 分别选择模型、编辑记忆，再用项目笔记共享背景信息。角色配置和任务记录保存在本机。[本地数据 →](docs/configuration.md)
-- **在 Paseo 中操作** — 在工作区里发起任务、获取回复或打开对应的智能体。[Paseo 面板 →](docs/README.md#native-paseo-panel)
-- **先检查改动，再提交 PR** — 通过 Orca、Herdr 或 Rex 让一个智能体在独立的 Git 工作树里修改代码。预览文件并确认后，GetTomo 执行检查并创建 PR。[终端运行环境 →](docs/terminal-runtimes.md)
+- **把任务交给团队** — 给 `@engineering` 发一个任务，Alex 可以分派给 Max 和 Luna，等两人完成后汇总结果。[团队协作 →](docs/groups.md)
+- **安排队列** — 限制并发数，取消尚未发出的任务，或把确定失败的任务交给另一位成员重试。[队列管理 →](docs/groups.md#queue-a-group-run)
+- **发现卡住的任务** — 关掉终端后，本地协调进程会继续监控进度和待处理的权限请求。[后台运行 →](docs/coordinator.md)
+- **定义每个智能体的角色** — 分别选择模型、编辑记忆，再用项目笔记共享背景信息。角色配置和任务记录保存在本机。[本地数据 →](docs/configuration.md)
+- **在 Paseo 中操作** — 在工作区里发起任务、获取回复或打开对应的智能体。[Paseo 面板 →](docs/README.md#native-paseo-panel)
+- **先检查改动，再提交 PR** — 通过 Orca、Herdr 或 Rex 让一个智能体在独立的 Git 工作树里修改代码。预览文件并确认后，GetTomo 执行检查并创建 PR。[终端运行环境 →](docs/terminal-runtimes.md)
 
 ---
 
@@ -53,7 +53,7 @@ gettomo init
 gettomo models
 ```
 
-从列表中选一个模型，组建你的第一支团队，让它找出项目的测试命令。[快速开始 →](docs/quick-start.md)
+从列表中选一个模型，组建你的第一支团队，让它找出项目的测试命令。[快速开始 →](docs/quick-start.md)
 
 ## 文档
 
@@ -61,7 +61,7 @@ gettomo models
 
 ## 致谢
 
-感谢[贡献者](https://github.com/0xroylee/gettomo/graphs/contributors)和在自己的项目里试用 GetTomo 的开发者。[反馈问题 →](https://github.com/0xroylee/gettomo/issues/new/choose)
+感谢[贡献者](https://github.com/0xroylee/gettomo/graphs/contributors)和在自己的项目里试用 GetTomo 的开发者。[反馈问题 →](https://github.com/0xroylee/gettomo/issues/new/choose)
 
 ## 智能体须知
 
