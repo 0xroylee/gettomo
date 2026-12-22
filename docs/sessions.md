@@ -1,0 +1,57 @@
+# Find and continue a session
+
+## From chat
+
+In a connected [Slack](slack.md#continue-existing-work), [Telegram or Discord](bots.md#continue-a-conversation) DM, send `suggest login redirect` to find the session that investigated the bug. If GetTomo suggests Max’s task #12, send `resume #12 Which test failed?` as a new DM. Reply in the thread to continue. Use the task number from your own suggestion.
+
+## From a terminal
+
+Run these commands where the agent started. `gettomo sessions` lists local links offline. Use the live view to see current status.
+
+```sh
+gettomo sessions --live
+gettomo sessions --search "login"
+gettomo inbox --all
+gettomo inbox --watch --json
+```
+
+Live views show the active host's visible sessions, including ones you haven't linked. Use `--all` to include other directories on that host. Search looks at titles, paths, models, Friend names, agent IDs, status and the last five local task prompts. No transcript or memory file is fetched for search. The inbox lists pending permissions, failed work, delivery questions and replies to collect. Answer permissions in Paseo.
+
+`--watch` keeps the command running in the foreground. It polls every five seconds, prints only changed snapshots, and stops on Ctrl+C or a connection error. With `--json` each line is a complete snapshot.
+
+To use a session you found, copy its agent ID into `gettomo link max --agent <id>`, then run `gettomo resume <task>` once to collect its current reply.
+
+For a new request, let GetTomo decide whether to continue related work.
+
+```sh
+gettomo ask max "Investigate the login redirect" --reuse --request-id login-1
+gettomo ask max "Test the login redirect" --reuse --request-id login-2
+gettomo ask @engineering "Review the checkout timeout" --reuse
+```
+
+`ask --reuse` looks for a completed local ask in this directory on this host, with the same Friend or group lead and model. At least two topic words must match. A unique, idle match continues that session. A miss starts fresh. A weak match, tie or busy session stops the send. Use plain `ask` to start fresh or `resume <id>` to choose explicitly. Retry with the same request ID and flags to keep the original choice.
+
+Group asks stay with the group lead. Personal sessions, delegated work, Slack threads and scheduled jobs stay separate. To search the group's **workers** instead, preview a route before sending.
+
+```sh
+gettomo route @engineering "Check the login redirect"
+gettomo route @engineering "Check the login redirect" --send --request-id login-redirect-1
+```
+
+The first command previews the matching worker and shows the words that matched. The second evaluates the current matches again and sends only to a uniquely matched, ready session. To pin a particular choice, use `gettomo resume <task> "<prompt>"` instead. Reuse the same request ID when retrying a send.
+
+Routing checks linked sessions in the current directory. Give a Friend name to search that Friend's work, or a group to search its workers. Group lead conversations are excluded to avoid triggering new delegations. Session topics rank first, followed by matching terms in each Friend's description. Weak, tied or visibly busy matches stop the send. A route miss never starts a new agent.
+
+GetTomo checks the receipt's message ID against the latest complete Paseo turn before recording a reply or dispatching assignments. If another client has advanced the session, the timeline is incomplete, or an older in-flight prompt has no matching ID, collection stops with exit 5. Inspect the session in Paseo before retrying. The task stays unsettled and no prompt is resent. Paseo checks and message delivery are separate operations. If another client starts work in that gap, Paseo queues the prompt. Avoid using two clients to drive a session at the same time. A manually attached session has no original GetTomo prompt, so its initial read is a snapshot. You cannot move a group task to another session or repair a task by taking over a session that another task already tracks. Subsequent follow-ups use message IDs.
+
+## Find the right Friend
+
+```sh
+gettomo suggest "Investigate the login redirect"
+gettomo suggest @engineering "Refactor the parser"
+gettomo briefing
+```
+
+Suggestions are read-only. GetTomo looks for a unique session with at least two distinct topic matches in the current directory on this host. If a matching session is busy or the evidence is weak or tied, inspect the task or refine your prompt. With no matching session, GetTomo compares descriptions, then looks for role keywords from the manager and engineer presets. Use `--description` when creating a Friend to describe specialties. An optional group limits the search to its workers.
+
+The briefing works offline. It reports open turns from this GetTomo home and completions and failures recorded in the last 24 hours. Parent IDs connect group work and follow-ups. A completed lead turn can still have open workers. Use `--json` for the full list, or [request a daily Slack DM](slack.md#suggestions-and-daily-briefings).
