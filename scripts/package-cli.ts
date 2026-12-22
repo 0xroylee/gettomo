@@ -59,7 +59,7 @@ try {
     [
       "# GetTomo",
       "",
-      `Version ${version} of the \`gettomo\` command-line tool from [GetTomo](${docs("README.md")}). It coordinates local coding agents through [Paseo](https://paseo.sh) or a [local terminal runtime](${docs("docs/terminal-runtimes.md")}).`,
+      `Version ${version} of the \`gettomo\` command-line tool from [GetTomo](${docs("README.md")}). It coordinates local coding agents across [Paseo](https://paseo.sh) and [terminal runtimes](${docs("docs/terminal-runtimes.md")}) such as Orca, Herdr, and Rex from the terminal, Slack, Telegram, and Discord.`,
       "",
       "## Install",
       "",
@@ -88,7 +88,7 @@ try {
       "",
       "`gettomo --help` lists every command, and `gettomo <command> --help` explains one.",
       "",
-      `[Documentation](${docs("README.md")}) · [Slack](${docs("docs/slack.md")}) · [Terminal runtimes](${docs("docs/terminal-runtimes.md")}) · [Releases](${docs("docs/release.md")})`,
+      `[Documentation](${docs("README.md")}) · [Slack](${docs("docs/slack.md")}) · [Telegram and Discord](${docs("docs/bots.md")}) · [Terminal runtimes](${docs("docs/terminal-runtimes.md")}) · [Releases](${docs("docs/release.md")})`,
       "",
     ].join("\n"),
   );

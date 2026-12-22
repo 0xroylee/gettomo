@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import packageJson from "../package.json" with { type: "json" };
+import { commands } from "../src/help.ts";
 import { run } from "../src/index.ts";
 
 describe("cli", () => {
@@ -25,6 +26,18 @@ describe("cli", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("--request-id");
     expect((await run(["help", "link"])).stdout).toContain("link <friend> --agent <id>");
+  });
+
+  test("main help lists every command and every command supports --help", async () => {
+    const main = await run(["--help"]);
+    expect(main.exitCode).toBe(0);
+    for (const cmd of commands) {
+      expect(main.stdout).toMatch(new RegExp(`\\b${cmd}\\b`));
+      const help = await run(cmd === "help" ? ["help", "help"] : [cmd, "--help"]);
+      expect(help.exitCode).toBe(0);
+      expect(help.stdout).toContain("Usage: gettomo");
+      expect(help.stderr).toBe("");
+    }
   });
 
   test.each([

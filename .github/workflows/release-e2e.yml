@@ -27,3 +27,7 @@ jobs:
         run: bun run check:release
       - name: Package CLI release archive
         run: bun run package:cli
+      - name: Verify CLI release archive
+        run: |
+          VERSION=$(bun -e 'import pkg from "./apps/cli/package.json" with { type: "json" }; console.log(pkg.version)')
+          bun scripts/verify-release.ts "dist/release/gettomo-${VERSION}.tgz"

@@ -13,7 +13,7 @@ bun run package:cli
 
 The command bundles the CLI with Bun in a new temporary directory, packs it there with an empty npm configuration and prints the tarball path on its last line. It writes only `dist/release/gettomo-<v>.tgz` and `dist/release/gettomo-<v>.json`. Other files in `dist` stay as they are. The JSON file records the package name, version, filename, byte size, SHA-256 digest and archive entries.
 
-To stage a test release under another version, add `--version`, for example `bun scripts/package-cli.ts --version 0.2.1-rc.1`. Only the version reported by `gettomo --version` and the manifest change.
+To stage a test release under another version, add `--version`, for example `bun scripts/package-cli.ts --version 0.3.1-rc.1`. Only the version reported by `gettomo --version`, the manifest, and the packaged README change.
 
 The tarball contains the Bun executable `gettomo.js`, the npm manifest, and a README with standalone install steps and links to the full documentation. Workspace manifests, workspace links, source files, credentials, and local GetTomo state stay out of the package. The verifier refuses an archive with any other file, a dependency or workspace reference, a credential value such as a Slack or GitHub token or private key, or a build machine's home directory path.
 
@@ -37,7 +37,7 @@ Put `~/.local/bin` on your `PATH` and keep Bun available there or elsewhere on `
 
 ## Upgrade and roll back
 
-1. In the original project directory, stop the coordinator with `gettomo daemon stop` (use `friends daemon stop` on the old build).
+1. In the original project directory, stop the coordinator with `gettomo daemon stop`, or `friends daemon stop` when upgrading from 0.1.0.
 2. Back up the whole data directory. GetTomo uses `--home`, then `GETTOMO_HOME`, then `FRIENDS_HOME`. With no override it reuses an existing `~/.agent-friends` or starts in `~/.gettomo`.
 3. Install the verified archive or run `npm install -g gettomo`. Check `gettomo --version` and `gettomo tasks` before running `gettomo daemon start` in the same directory.
 
