@@ -1,6 +1,6 @@
 # Testing
 
-All tests use `bun test`. Every suite runs without network access to external services and without credentials.
+The regular test suites use `bun test` and run without credentials or access to external services. The live checks below require explicit setup.
 
 ## Suites
 
@@ -14,6 +14,16 @@ All tests use `bun test`. Every suite runs without network access to external se
 | Live (opt-in)  | `tests/live`                                    | `bun run test:live`         |
 
 Unit tests import a workspace through its public entry point (`src/index.ts`). Core tests provide fake implementations of the ports as Effect layers.
+
+## Discord
+
+- `bun run test:discord` runs the existing fast offline Discord safety tests.
+- `bun run test:discord:e2e` selects the Discord case in `tests/integration/bots.test.ts`. It runs the built CLI and background daemon against loopback Discord Gateway and REST fixtures with a scripted runtime. It covers simulated owner DMs, reply recovery, duplicate delivery and group privacy. No Discord account or bot setup is needed.
+- `bun run test:discord:live` contacts the official Discord bot REST API. For an intentional run, export `GETTOMO_DISCORD_LIVE_TEST=1`, `DISCORD_BOT_TOKEN` for an existing dedicated bot, `GETTOMO_DISCORD_LIVE_GUILD_ID` and `GETTOMO_DISCORD_LIVE_CHANNEL_ID` for a dedicated server text channel. Keep the token out of shell history and the checkout. To disable Bun's automatic dotenv loading on the outer command, use `bun --no-env-file run test:discord:live`.
+
+Grant the bot **View Channel**, **Send Messages**, **Create Public Threads**, **Send Messages in Threads** and **Read Message History** in the target channel, including applicable channel overrides. The smoke verifies the authenticated bot and channel before posting a uniquely marked starter. It opens a public thread from that starter, posts one message in the thread and reads it back to verify delivery. Both messages suppress mentions and notifications. The starter, thread and thread message are left in Discord for inspection. If the run fails after attempting a write, search for the marker in the error before running again. The smoke makes at most six requests and does not retry writes.
+
+The live smoke has no Gateway connection, pairing or owner interaction. It cannot establish whether an actual owner mention will reach the bot, whether Discord's Gateway intents deliver the expected payload, or whether a real owner's mention will pass GetTomo authorization. The simulated suite checks owner handling for fixture events. The smoke's failure paths use mocked API responses in the regular offline channel tests. Neither `bun run test:live` nor the regular checks invoke the Discord live smoke.
 
 ## Terminal hosts
 
