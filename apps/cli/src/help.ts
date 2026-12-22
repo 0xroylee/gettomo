@@ -331,10 +331,20 @@ for (const network of ["telegram", "discord"])
   commandHelp[network] = [
     "Usage: gettomo " + network + " connect --owner <user-id> [--dm <friend|@group>]",
     "       gettomo " + network + " status | disconnect | suggestions on|off | briefing HH:MM|off",
-    "       gettomo " + network + " bind <channel-id> <friend|@group> | unbind <channel-id>",
+    "       gettomo " +
+      network +
+      " bind <channel-id> <friend|@group>" +
+      (network === "discord" ? " [--share-results]" : ""),
+    "       gettomo " + network + " unbind <channel-id>",
     "Set " + network.toUpperCase() + "_BOT_TOKEN and use numeric IDs. Run gettomo daemon start.",
     "Only the owner can send work. DM max: <prompt>, tasks, sessions, briefing, link #12 or resume #12 <prompt>.",
-    "Reply to a bot message to continue. Bound groups require a mention and show status only.",
+    "Reply to a bot message to continue. Mention the bot to start work in a bound channel.",
+    ...(network === "discord"
+      ? [
+          "Channels show status by default. --share-results publishes answers to everyone in that channel.",
+          "Only use it in trusted channels. Bind again without the flag to stop sharing answers.",
+        ]
+      : ["Telegram groups show status only."]),
   ];
 commandHelp["help"] = [`Usage: ${NAME} help [command]`];
 

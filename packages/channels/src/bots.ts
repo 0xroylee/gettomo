@@ -109,9 +109,12 @@ function output(s: Store, p: Pairing, call: ReturnType<typeof api>) {
   async function post(channel: string, text: string, authorized: () => boolean, root?: string) {
     const chat = channel.slice(1);
     const chunks = Array.from(text);
-    while (chunks.length && authorized()) {
+    const size = tg ? 2000 : 1000;
+    for (let i = 0; i < chunks.length; i += size) {
+      if (i && !tg && channel.startsWith("C")) await Bun.sleep(1100);
+      if (!authorized()) return;
       // Discord counts UTF-16 code units. Do not split a surrogate pair.
-      const part = chunks.splice(0, tg ? 2000 : 1000).join("");
+      const part = chunks.slice(i, i + size).join("");
       const response = record(
         tg
           ? await call("sendMessage", {

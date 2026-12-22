@@ -26,11 +26,24 @@ gettomo discord bind 234567890123456789 @engineering
 
 The adapter uses the [Gateway](https://docs.discord.com/developers/events/gateway) and bot REST API. It requests direct and guild message events. Use a real bot mention to start a channel request. Mention the bot again on a channel reply if Discord omits message content. Outgoing messages suppress mention notifications.
 
+### Show answers in a trusted Discord channel
+
+Discord channels show task status by default. To include Max’s answers in a channel, replace the example ID with the channel ID and run the following command.
+
+```sh
+gettomo discord bind 234567890123456789 max --share-results
+gettomo discord status
+```
+
+Check for `(share results)` next to the channel. Start a fresh message by selecting the bot from Discord’s mention menu. Only the paired owner can send work. **Everyone who can read the channel can see the answers**, which may include private project details. Discord delivers long answers in multiple replies with mention notifications suppressed.
+
+To return to status only, run `gettomo discord bind 234567890123456789 max`. Changing the binding invalidates older reply chains. Use a new mention after changing it. Already posted messages remain visible.
+
 ## Continue a conversation
 
 Start `gettomo daemon start` in your trusted project directory. An already running coordinator picks up new pairings. Each bot accepts messages only from its configured owner. The optional `--dm` names the default Friend or group. In a DM, send `max: investigate the login issue` or `@engineering: plan the fix`. Reply to a bot response to continue the same session. An unrelated reply does not start work.
 
-Send `tasks`, `sessions`, `status #12`, `suggest login redirect` or `briefing` as a fresh DM. To move work from another channel, send `link #12` and reply to its confirmation, or send `resume #12 check the fix`. Use a completed task on the same host. A link sends no prompt. It continues the session with its current history, including work done elsewhere. DM results may include private project context. Bound group channels get status only. Handle permissions in Paseo.
+Send `tasks`, `sessions`, `status #12`, `suggest login redirect` or `briefing` as a fresh DM. To move work from another channel, send `link #12` and reply to its confirmation, or send `resume #12 check the fix`. Use a completed task on the same host. A link sends no prompt. It continues the session with its current history, including work done elsewhere. DM results may include private project context. Telegram groups show status only. Discord channels can [opt into full answers](#show-answers-in-a-trusted-discord-channel). Handle permissions in Paseo.
 
 Both services support `suggestions on|off` and `briefing HH:MM|off` with the same [owner DM behavior](slack.md#suggestions-and-daily-briefings). Settings are independent. For example, `gettomo telegram briefing 09:00` enables the daily Telegram DM. The bot needs an existing private chat. No schedule is enabled automatically.
 
