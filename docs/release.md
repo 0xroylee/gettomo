@@ -63,6 +63,6 @@ For a prerelease, add `--tag next`.
 
 1. In the original project directory, stop the coordinator with `gettomo daemon stop`, or `friends daemon stop` when upgrading from 0.1.0.
 2. Back up the whole data directory. GetTomo uses `--home`, then `GETTOMO_HOME`, then `FRIENDS_HOME`. With no override it reuses an existing `~/.agent-friends` or starts in `~/.gettomo`.
-3. Install the verified archive or run `npm install -g gettomo`. Check `gettomo --version` and `gettomo tasks` before running `gettomo daemon start` in the same directory.
+3. Install the verified archive or run `npm install -g gettomo@latest`. Check `gettomo --version` and `gettomo tasks` before running `gettomo daemon start` in the same directory.
 
 To roll back, stop the coordinator and reinstall your previous archive. Use your saved local archive for version 0.1.0. The npm package named `friends` belongs to another project. Restore the backup if needed and start the previous coordinator. The registry, `friends.db`, `coordinator.db`, `projects.db` and `runs.db` keep their on-disk names.

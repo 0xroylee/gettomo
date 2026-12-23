@@ -42,7 +42,7 @@
 需要 [Bun](https://bun.sh) 1.4.4 或更高版本和 npm。[本地构建](docs/release.md) · [从 Agent Friends 升级](docs/release.md#upgrade-and-roll-back)
 
 ```bash
-npm install -g gettomo
+npm install -g gettomo@latest
 ```
 
 启动 [Paseo](https://paseo.sh) 或[选择终端运行环境](docs/terminal-runtimes.md#choose-a-host)，然后在项目目录中运行引导配置。

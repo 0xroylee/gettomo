@@ -42,7 +42,7 @@
 you need [Bun](https://bun.sh) 1.4.4 or newer and npm. <a name="install-a-local-release" href="docs/release.md">local builds</a> · [upgrading from Agent Friends](docs/release.md#upgrade-and-roll-back)
 
 ```bash
-npm install -g gettomo
+npm install -g gettomo@latest
 ```
 
 start [Paseo](https://paseo.sh) or [choose a terminal runtime](docs/terminal-runtimes.md#choose-a-host), then run the guided setup in your project.
