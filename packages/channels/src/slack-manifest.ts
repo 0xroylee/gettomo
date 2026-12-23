@@ -21,7 +21,7 @@ oauth_config:
 settings:
   socket_mode_enabled: true
   interactivity:
-    enabled: true
+    is_enabled: true
   event_subscriptions:
     bot_events:
       - app_mention
