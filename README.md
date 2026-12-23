@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#install">install</a> · <a name="quick-start" href="docs/quick-start.md">quick start</a> · <a href="docs/README.md">docs</a>
+  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#install">install</a> · <a name="quick-start" href="docs/quick-start.md">quick start</a> · <a href="docs/README.md">docs</a> · <a href="#milestones">milestones</a>
 </p>
 
 <p align="center">
@@ -56,7 +56,17 @@ pick a model from the list, create your first team and ask it to find your proje
 
 ## docs
 
-[all guides](docs/README.md) · [quick start](docs/quick-start.md) · <a name="find-the-right-friend" href="docs/sessions.md#find-the-right-friend">suggestions</a> · [session reuse](docs/sessions.md) · [groups](docs/groups.md) · [scheduling](docs/coordinator.md#queue-work-explicitly) · [configuration](docs/configuration.md) · <a name="what-is-not-protected" href="docs/configuration.md#what-is-not-protected">permissions and privacy</a> · [Slack](docs/slack.md) · [Telegram](docs/bots.md#telegram) · [Discord](docs/bots.md#discord) · [GitHub delivery](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request)
+[all guides](docs/README.md) · [quick start](docs/quick-start.md) · <a name="find-the-right-friend" href="docs/sessions.md#find-the-right-friend">suggestions</a> · [session reuse](docs/sessions.md) · [groups](docs/groups.md) · [scheduling](docs/coordinator.md#queue-work-explicitly) · [configuration](docs/configuration.md) · <a name="what-is-not-protected" href="docs/configuration.md#what-is-not-protected">permissions and privacy</a> · [Slack](docs/slack.md) · [Telegram](docs/bots.md#telegram) · [Discord](docs/bots.md#discord) · [GitHub delivery](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [changelog](CHANGELOG.md)
+
+## milestones
+
+track progress on [GitHub milestones](https://github.com/0xroylee/gettomo/milestones) and see shipped releases in [CHANGELOG.md](CHANGELOG.md).
+
+- [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/milestone/1). [released](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0). headless CLI across Paseo, Orca, Herdr and Rex, isolated worktree edits, verified PR delivery, group queues, Slack/Telegram/Discord bridges and per-Friend Discord identities. [#45](https://github.com/0xroylee/gettomo/issues/45) · [#48](https://github.com/0xroylee/gettomo/issues/48)
+- [ ] [**v0.4.0**](https://github.com/0xroylee/gettomo/milestone/2). headless `gettomo mcp` server for personal agents, bounded multi-bot group discussion and proactive thread triage. [#49](https://github.com/0xroylee/gettomo/issues/49) · [#50](https://github.com/0xroylee/gettomo/issues/50)
+- [ ] [**v0.5.0**](https://github.com/0xroylee/gettomo/milestone/3). token-budgeted context assembly, automatic session summarization, `MEMORY.md` compaction and compact cross-runtime handoff packets. [#51](https://github.com/0xroylee/gettomo/issues/51)
+- [ ] [**v0.6.0**](https://github.com/0xroylee/gettomo/milestone/4). bounded `@group` edit/review/check/fix loop in isolated worktrees, `gettomo bench` multi-model benchmarking and Meta-Optimizer profile and note upgrade proposals. [#52](https://github.com/0xroylee/gettomo/issues/52) · [#53](https://github.com/0xroylee/gettomo/issues/53)
+- [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5). public `@gettomo/sdk` TypeScript package, stable headless ingress and runtime controller contracts and versioned SQLite migrations. [#54](https://github.com/0xroylee/gettomo/issues/54)
 
 ## thanks
 
