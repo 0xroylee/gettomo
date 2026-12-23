@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { SLACK_APP_MANIFEST_YAML, slackManifestCreateUrl } from "../src/index.ts";
+import {
+  SLACK_APP_MANIFEST,
+  SLACK_APP_MANIFEST_JSON,
+  SLACK_APP_MANIFEST_YAML,
+  slackAppOauthUrl,
+  slackManifestCreateUrl,
+} from "../src/index.ts";
 
 const allowedKeys = {
   root: new Set([
@@ -123,11 +129,14 @@ test("the bundled Slack manifest matches docs/slack-manifest.yaml and Slack's sc
   expect(SLACK_APP_MANIFEST_YAML).toBe(
     readFileSync(new URL("../../../docs/slack-manifest.yaml", import.meta.url), "utf8"),
   );
+  expect(Bun.YAML.parse(SLACK_APP_MANIFEST_YAML)).toEqual(SLACK_APP_MANIFEST);
+  expect(JSON.parse(SLACK_APP_MANIFEST_JSON)).toEqual(SLACK_APP_MANIFEST);
   validateSlackManifestYaml(SLACK_APP_MANIFEST_YAML);
   const url = new URL(slackManifestCreateUrl());
   expect(slackManifestCreateUrl()).toBe("https://api.slack.com/apps?new_app=1");
   expect(url.searchParams.has("manifest_yaml")).toBe(false);
   expect(url.searchParams.has("manifest_json")).toBe(false);
+  expect(slackAppOauthUrl("A0123ABC")).toBe("https://api.slack.com/apps/A0123ABC/oauth");
 });
 
 test("rejects the invalid settings.interactivity.enabled key and unknown manifest fields", () => {

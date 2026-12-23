@@ -1,6 +1,6 @@
 # GetTomo docs
 
-[Quick start](quick-start.md) · [Install or upgrade](release.md) · [Configuration and local data](configuration.md)
+[Quick start](quick-start.md) · [AI agent setup](agent-setup.md) · [Install or upgrade](release.md) · [Configuration and local data](configuration.md)
 
 ## Work with agents
 

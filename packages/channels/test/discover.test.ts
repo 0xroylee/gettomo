@@ -1,10 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
 import {
+  createSlackAppFromManifest,
   DISCORD_PRIMARY_PERMISSIONS,
   inspectTelegramUpdates,
   listDiscordChannels,
   listSlackChannels,
   sendWelcomeDm,
+  SLACK_APP_MANIFEST_JSON,
   verifyDiscordCredentials,
   verifySlackCredentials,
   verifyTelegramCredentials,
@@ -182,6 +184,62 @@ test("Discord welcome DM disables embeds and mentions and sanitizes failures", a
     const failure = await sendWelcomeDm("discord", { botToken: "fixture.bot" }, "123", WELCOME_DM);
     expect(failure.sent).toBe(false);
     expect(JSON.stringify(failure)).not.toContain("fixture.bot");
+  } finally {
+    requests.mockRestore();
+  }
+});
+
+test("Slack manifest app creation mints Socket Mode app tokens, discovers owner ID, and redacts secrets", async () => {
+  await expect(createSlackAppFromManifest("xoxb-wrong-token-kind")).rejects.toMatchObject({
+    code: "usage",
+  });
+  const configToken = "xoxe.xoxp-1-secret-config-token";
+  let failCreate: string | null = null;
+  let omitOwner = false;
+  const requests = mockFetch(async (req, options) => {
+    const url = String(req);
+    expect(new Headers(options?.headers).get("Authorization")).toBe("Bearer " + configToken);
+    if (url.endsWith("/auth.test")) {
+      return omitOwner
+        ? Response.json({ ok: false, error: "not_allowed_token_type" })
+        : Response.json({ ok: true, user_id: "U09OWNER1", team_id: "T01TEAM" });
+    }
+    expect(url).toBe("https://slack.com/api/apps.manifest.create");
+    expect(JSON.parse(String(options?.body))).toEqual({
+      manifest: SLACK_APP_MANIFEST_JSON,
+      generate_app_token: true,
+    });
+    if (failCreate) {
+      return Response.json({ ok: false, error: failCreate, secret: configToken });
+    }
+    return Response.json({
+      ok: true,
+      app_id: "A09NEWAPP",
+      app_token: "xapp-1-A09NEWAPP-generated",
+      credentials: {
+        client_id: "client-id",
+        client_secret: "private-client-secret",
+        signing_secret: "private-signing-secret",
+      },
+    });
+  });
+  try {
+    const created = await createSlackAppFromManifest(configToken);
+    expect(created).toEqual({
+      appId: "A09NEWAPP",
+      appToken: "xapp-1-A09NEWAPP-generated",
+      ownerId: "U09OWNER1",
+      oauthSettingsUrl: "https://api.slack.com/apps/A09NEWAPP/oauth",
+    });
+    expect(JSON.stringify(created)).not.toContain("private-");
+
+    omitOwner = true;
+    expect((await createSlackAppFromManifest(configToken)).ownerId).toBeNull();
+
+    failCreate = "token_expired";
+    const expired = await createSlackAppFromManifest(configToken).catch((err: unknown) => err);
+    expect(expired).toMatchObject({ code: "usage" });
+    expect(String(expired)).not.toContain(configToken);
   } finally {
     requests.mockRestore();
   }

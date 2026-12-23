@@ -41,18 +41,21 @@
 
 需要 [Bun](https://bun.sh) 1.4.4 或更高版本和 npm。[本地构建](docs/release.md) · [从 Agent Friends 升级](docs/release.md#upgrade-and-roll-back)
 
-```bash
-npm install -g gettomo@latest
+把下面这句提示词发给 Claude Code、Codex、Cursor 或 Paseo，让编程智能体自动安装 GetTomo 并按当前仓库定制智能体团队：
+
+```text
+Install and set up GetTomo in this repository by following https://raw.githubusercontent.com/0xroylee/gettomo/develop/docs/agent-setup.md
 ```
 
-启动 [Paseo](https://paseo.sh) 或[选择终端运行环境](docs/terminal-runtimes.md#choose-a-host)，然后在项目目录中运行引导配置。
+或者在启动 [Paseo](https://paseo.sh) 或[选择终端运行环境](docs/terminal-runtimes.md#choose-a-host)后手动执行两条命令：
 
 ```bash
+npm install -g gettomo@latest
 gettomo setup
 gettomo ask @engineering "Have max identify the test command in package.json. Summarize the result. Read only."
 ```
 
-`gettomo setup` 会保存默认运行环境、创建 `alex` 与 `max`（`@engineering`）初始团队，并可选择配对 [Slack](docs/slack.md)、[Telegram 或 Discord](docs/bots.md) 以及启动后台协调进程。后续单独接入聊天工具可运行 `gettomo slack setup`、`gettomo discord setup` 或 `gettomo telegram setup`。[快速开始 →](docs/quick-start.md)
+`gettomo setup` 会自动检测 Paseo，只需选择服务商和模型即可创建 `alex` 与 `max` 组成的 `@engineering` 初始团队。需要接入聊天工具时，再运行 `gettomo slack setup`、`gettomo telegram setup` 或 `gettomo discord setup`。[快速开始 →](docs/quick-start.md) · [AI 自动配置指南 →](docs/agent-setup.md)
 
 ## 文档
 

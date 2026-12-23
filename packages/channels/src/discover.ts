@@ -1,7 +1,13 @@
 import { FriendsError } from "@gettomo/core";
 import { api, BotRequestError, numeric, record, snowflake } from "./bot-api.ts";
+import { SLACK_APP_MANIFEST_JSON, slackAppOauthUrl } from "./slack-manifest.ts";
 import { SlackSocket, type Tokens } from "./socket.ts";
 import type { Network } from "./state.ts";
+
+const slackApiBase = "https://slack.com/api/";
+
+export const isSlackConfigToken = (token: string): boolean =>
+  /^xox(?:e\.xoxp|p)-[A-Za-z0-9-]+$/.test(token);
 
 function usage(message: string): never {
   throw new FriendsError({ code: "usage", message });
@@ -47,6 +53,95 @@ export async function listSlackChannels(
   ) => new SlackSocket(credentials),
 ) {
   return remote("Slack", async () => (await createTransport(tokens)).listChannels());
+}
+
+export async function createSlackAppFromManifest(configToken: string, apiUrl = slackApiBase) {
+  if (!isSlackConfigToken(configToken))
+    usage(
+      "Enter a Slack app configuration token (xoxe.xoxp-... or xoxp-...) from https://api.slack.com/apps.",
+    );
+  const post = async (method: string, body?: Record<string, unknown>) => {
+    const response = await fetch(apiUrl + method, {
+      method: "POST",
+      redirect: "error",
+      headers: {
+        Authorization: "Bearer " + configToken,
+        "Content-Type": "application/json; charset=utf-8",
+      },
+      body: JSON.stringify(body ?? {}),
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!response.ok) throw new BotRequestError(response.status);
+    return record(await response.json());
+  };
+
+  return remote("Slack", async () => {
+    let ownerId: string | null = null;
+    try {
+      const auth = await post("auth.test");
+      if (
+        auth["ok"] === true &&
+        typeof auth["user_id"] === "string" &&
+        /^U[A-Z0-9]+$/.test(auth["user_id"])
+      ) {
+        ownerId = auth["user_id"];
+      }
+    } catch {
+      ownerId = null;
+    }
+
+    const created = await post("apps.manifest.create", {
+      manifest: SLACK_APP_MANIFEST_JSON,
+      generate_app_token: true,
+    });
+    if (created["ok"] !== true) {
+      const code = typeof created["error"] === "string" ? created["error"] : "";
+      if (
+        [
+          "invalid_auth",
+          "token_expired",
+          "token_revoked",
+          "not_authed",
+          "account_inactive",
+        ].includes(code)
+      ) {
+        usage(
+          "Slack configuration token was rejected or expired. Generate a fresh token under Your App Configuration Tokens at https://api.slack.com/apps.",
+        );
+      }
+      if (code === "ratelimited") {
+        throw new FriendsError({
+          code: "unavailable",
+          message: "Slack rate-limited app creation. Wait a minute and try again.",
+        });
+      }
+      throw new FriendsError({
+        code: "unavailable",
+        message:
+          "Slack app creation failed. Check workspace app-creation permissions or create the app manually in your browser.",
+      });
+    }
+    const appId =
+      typeof created["app_id"] === "string" && /^A[A-Z0-9]+$/.test(created["app_id"])
+        ? created["app_id"]
+        : "";
+    if (!appId) {
+      throw new FriendsError({
+        code: "unavailable",
+        message: "Slack did not return a valid app ID.",
+      });
+    }
+    const appToken =
+      typeof created["app_token"] === "string" && created["app_token"].startsWith("xapp-")
+        ? created["app_token"]
+        : null;
+    return {
+      appId,
+      appToken,
+      ownerId,
+      oauthSettingsUrl: slackAppOauthUrl(appId),
+    };
+  });
 }
 
 export const DISCORD_PRIMARY_PERMISSIONS = "309237713920";

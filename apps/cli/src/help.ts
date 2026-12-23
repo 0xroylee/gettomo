@@ -16,7 +16,7 @@ export const mainHelp = (version: string): string =>
     `Usage: ${NAME} <command> [arguments] [options]`,
     "",
     "Setup:",
-    "  setup                                  Choose a runtime, create a team and pair chat apps",
+    "  setup                                  Save runtime defaults and create the starter team",
     "  init                                   Create the data directory and task database",
     "  models [--provider <id>] [--all]       List models offered by the selected runtime",
     "",
@@ -85,9 +85,10 @@ const channelSetupUsage = (network: string) =>
 const commandHelp: Record<string, ReadonlyArray<string>> = {
   setup: [
     "Usage: gettomo setup [--yes | --non-interactive] [--start-daemon] [--herdr-session <name>] [--model <provider/model>]",
-    "Save runtime defaults and create a starter team. Use -y or --yes to skip prompts.",
-    "Interactive setup can pair Slack, Discord and Telegram and start the daemon in the current project.",
-    "Headless setup keeps an existing team and starts the daemon only with --start-daemon.",
+    "Save runtime defaults and create the alex + max (@engineering) starter team.",
+    "Auto-selects Paseo when reachable and asks only for your provider and model.",
+    "Use -y or --yes to skip prompts, and --start-daemon to launch the background coordinator.",
+    "Pair chat apps anytime with gettomo <slack|discord|telegram> setup.",
   ],
   init: [
     `Usage: ${NAME} init`,

@@ -232,13 +232,14 @@ for (const network of ["slack", "discord", "telegram"] as const) {
   );
 }
 
-test("interactive home setup chooses multiple platforms and binds discovered channels", async () => {
+test("interactive 2-prompt setup creates the starter team, and channel setup auto-creates Slack and binds Discord and Telegram", async () => {
   const s = sandbox();
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     fetch(req) {
       const path = new URL(req.url).pathname;
+      const authHeader = req.headers.get("Authorization") ?? "";
       switch (path) {
         case "/users/@me":
           return Response.json({ id: "111", bot: true, username: "discord-bot" });
@@ -258,6 +259,22 @@ test("interactive home setup chooses multiple platforms and binds discovered cha
           ]);
         default: {
           switch (path.split("/").at(-1)) {
+            case "auth.test":
+              return authHeader.includes("xoxe.xoxp-")
+                ? Response.json({ ok: true, team_id: "T1", user_id: "U09AUTO" })
+                : Response.json({ ok: true, team_id: "T1", user_id: "UBOT", bot_id: "B1" });
+            case "apps.manifest.create":
+              return Response.json({
+                ok: true,
+                app_id: "A09CREATED",
+                app_token: "xapp-1-A09CREATED-auto",
+              });
+            case "apps.connections.open":
+              return Response.json({ ok: true, url: "wss://wss-primary.slack.com/link/?ticket=1" });
+            case "conversations.list":
+              return Response.json({ ok: true, channels: [] });
+            case "chat.postMessage":
+              return Response.json({ ok: true, channel: "D1", ts: "1.0" });
             case "getMe":
               return telegramResponse({ id: 901, username: "fixture_bot", is_bot: true });
             case "getWebhookInfo":
@@ -298,6 +315,7 @@ test("interactive home setup chooses multiple platforms and binds discovered cha
     writeFileSync(
       fixture,
       bundle
+        .replaceAll("https://slack.com/api/", server.url.href + "api/")
         .replaceAll("https://api.telegram.org", server.url.origin)
         .replaceAll("https://discord.com/api/v10", server.url.origin)
         .replace(
@@ -306,17 +324,17 @@ test("interactive home setup chooses multiple platforms and binds discovered cha
             `
   prompts: {
     async select(label, options) {
+      process.stdout.write("SELECT:" + label + "\\n");
       if (label.includes("Runtime")) return options.find((row) => row.value === "rex").value;
-      if (label === "DM default" || label.startsWith("Target for")) return options.find((row) => row.value === "@engineering").value;
       return options[0].value;
     },
     async multiSelect(label, options) {
-      const selected = options.filter(({ value }) => value !== "slack" && value !== "manual");
+      const selected = options.filter(({ value }) => value !== "manual");
       process.stdout.write(label + " => " + selected.map(({ label }) => label).join(", ") + "\\n");
       return selected.map(({ value }) => value);
     },
     async text(label) {
-      if (label !== "Owner ID") throw new Error("Unexpected text prompt");
+      if (label !== "Owner ID") throw new Error("Unexpected text prompt: " + label);
       return "999";
     },
     async secret(name) { return process.env[name]; },
@@ -324,39 +342,74 @@ test("interactive home setup chooses multiple platforms and binds discovered cha
   },`,
         ),
     );
-    const child = Bun.spawn(["bun", fixture, "setup"], {
-      cwd: s.dir,
-      stdout: "pipe",
-      stderr: "pipe",
-      env: s.env({
-        GETTOMO_RUNTIME: "paseo",
-        GETTOMO_PASEO_URL: "ws://127.0.0.1:9/ws",
-        GETTOMO_REX_BIN: "/bin/sh",
-        GETTOMO_CODEX_BIN: "/bin/sh",
-        GETTOMO_CODEX_MODELS: "fixture-model",
-        DISCORD_BOT_TOKEN: "fixture.bot",
-        TELEGRAM_BOT_TOKEN: "901:fixture",
-      }),
-    });
-    const [status, stdout, stderr] = await Promise.all([
-      child.exited,
-      new Response(child.stdout).text(),
-      new Response(child.stderr).text(),
-    ]);
-    expect(stderr).toBe("");
-    expect(status).toBe(0);
-    expect(stdout).toContain("Chat apps => Discord, Telegram");
-    expect(stdout).toContain("Fixture Guild / #engineering, Fixture Guild / #testing");
-    expect(stdout).toContain("Channel bindings (status only) => Fixture Group");
-    expect(stdout).not.toContain("#forum");
+    const runInteractive = async (...args: string[]) => {
+      const child = Bun.spawn(["bun", fixture, ...args], {
+        cwd: s.dir,
+        stdout: "pipe",
+        stderr: "pipe",
+        env: s.env({
+          GETTOMO_RUNTIME: "paseo",
+          GETTOMO_PASEO_URL: "ws://127.0.0.1:9/ws",
+          GETTOMO_REX_BIN: "/bin/sh",
+          GETTOMO_CODEX_BIN: "/bin/sh",
+          GETTOMO_CODEX_MODELS: "fixture-model",
+          GETTOMO_CLAUDE_BIN: "/bin/sh",
+          GETTOMO_CLAUDE_MODELS: "fixture-sonnet",
+          SLACK_CONFIG_TOKEN: "xoxe.xoxp-1-fixture-config",
+          SLACK_BOT_TOKEN: "xoxb-fixture-bot",
+          DISCORD_BOT_TOKEN: "fixture.bot",
+          TELEGRAM_BOT_TOKEN: "901:fixture",
+        }),
+      });
+      const [status, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      return { status, stdout, stderr };
+    };
+
+    // 1. Minimal home setup asks only Runtime (when Paseo 127.0.0.1:9 is down) + Provider + Model.
+    const homeOut = await runInteractive("setup");
+    expect(homeOut.stderr).toBe("");
+    expect(homeOut.status).toBe(0);
+    const selectPrompts = homeOut.stdout.split("\n").filter((line) => line.startsWith("SELECT:"));
+    expect(selectPrompts).toHaveLength(3);
+    expect(selectPrompts[0]).toContain("Runtime");
+    expect(selectPrompts[1]).toContain("Starter team model · provider");
+    expect(selectPrompts[2]).toContain("Starter team model");
     expect(readFileSync(join(s.home, "config.yaml"), "utf8")).toContain("runtime: rex");
-    const discord = s.json(["discord", "status"]);
-    const telegram = s.json(["telegram", "status"]);
-    expect(discord.bindings.map((entry: { channel: string }) => entry.channel)).toEqual([
-      "C666",
-      "C777",
-    ]);
-    expect(telegram).toMatchObject({
+
+    // 2. Slack setup auto-creates the app via SLACK_CONFIG_TOKEN, auto-detects U09AUTO, defaults DM to @engineering, and skips empty channel bindings.
+    const slackOut = await runInteractive("slack", "setup");
+    expect(slackOut.stderr).toBe("");
+    expect(slackOut.status).toBe(0);
+    expect(slackOut.stdout).toContain("Created Slack app A09CREATED");
+    expect(slackOut.stdout).toContain("Detected Slack owner · U09AUTO");
+    expect(slackOut.stdout).toContain("Tip: invite the app to a channel later");
+    expect(slackOut.stdout).not.toContain("Channel bindings (status only) =>");
+    expect(s.json(["slack", "status"])).toMatchObject({
+      owner: "U09AUTO",
+      dm: "@engineering",
+      bindings: [],
+    });
+
+    // 3. Discord and Telegram setup bind discovered channels and default DM to @engineering on Enter.
+    const discordOut = await runInteractive("discord", "setup");
+    expect(discordOut.stderr).toBe("");
+    expect(discordOut.status).toBe(0);
+    expect(discordOut.stdout).toContain("Fixture Guild / #engineering, Fixture Guild / #testing");
+    expect(discordOut.stdout).not.toContain("#forum");
+
+    const telegramOut = await runInteractive("telegram", "setup");
+    expect(telegramOut.stderr).toBe("");
+    expect(telegramOut.status).toBe(0);
+    expect(telegramOut.stdout).toContain("Channel bindings (status only) => Fixture Group");
+
+    expect(
+      s.json(["discord", "status"]).bindings.map((entry: { channel: string }) => entry.channel),
+    ).toEqual(["C666", "C777"]);
+    expect(s.json(["telegram", "status"])).toMatchObject({
       owner: "902",
       dm: "@engineering",
       bindings: [{ channel: "C-1001234567890", target: "@engineering", share: 0 }],

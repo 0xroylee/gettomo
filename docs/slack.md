@@ -4,17 +4,16 @@ Use one Slack app for one workspace and one owner. The local GetTomo daemon conn
 
 ## Guided pairing
 
-Run `gettomo setup` first (or create your Friends and group from the [quick start](quick-start.md)), then run `gettomo slack setup` in your trusted project directory:
+Run `gettomo setup` first, or create your Friends and group from the [quick start](quick-start.md), then run `gettomo slack setup` in your trusted project directory:
 
 ```sh
 gettomo slack setup
-gettomo daemon start
 ```
 
-1. Confirm opening `https://api.slack.com/apps?new_app=1` in your browser. Setup copies the GetTomo manifest YAML to your clipboard, or prints it if no clipboard tool is available. Choose **From a manifest**, select your workspace, switch to the **YAML** tab, paste the manifest, and create and install the app.
-2. In Slack app settings, create an app-level token with `connections:write` (`xapp-...`) under **Basic Information**, copy the bot token (`xoxb-...`) under **OAuth & Permissions**, and paste both into the masked prompts.
-3. Copy your Slack member ID (`U...`) from your Slack profile (**Profile → ⋮ → Copy member ID**) and choose your optional DM default. Setup verifies the tokens and sends a welcome DM.
-4. Invite the app to any channels you want to bind (`/invite @GetTomo`), use **Refresh list** if needed, toggle channels with Space + Enter to add status-only bindings, and run `gettomo daemon start` if the coordinator is not running yet.
+1. Select **Auto-create GetTomo app from CLI**. When `https://api.slack.com/apps` opens, scroll to **Your App Configuration Tokens**, click **Generate Token**, pick your workspace, and paste the `xoxe.xoxp-...` token into the masked prompt. GetTomo creates the Slack app via `apps.manifest.create`, generates the Socket Mode `xapp-...` token automatically, and detects your `U...` Slack member ID.
+2. When the app's **OAuth & Permissions** page opens, click **Install to Workspace**, copy the Bot User OAuth Token `xoxb-...`, and paste it into the masked prompt.
+3. Press Enter to accept `@engineering` as your DM default and confirm starting `gettomo daemon` so the bot can reply right away. Setup verifies the credentials and sends a welcome DM.
+4. To use GetTomo in channels later, invite the app with `/invite @GetTomo` and run `gettomo slack bind '#channel' @engineering` or rerun `gettomo slack setup`. If you already created a Slack app, choose **Use existing app tokens or create manually in browser** on step 1 instead.
 
 For scripts, export `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN`, then run `gettomo slack setup --yes --owner U0123456789 --dm @engineering --bind '#engineering=@engineering'`. Use `--replace` to replace an existing bot pairing.
 

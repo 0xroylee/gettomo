@@ -270,14 +270,14 @@ test("Paseo flags and environment refuse secret-bearing URLs without exposing th
 
 test("interactive setup can select Paseo over a saved terminal runtime with a URL flag", async () => {
   const home = mkdtempSync(join(tmpdir(), "gettomo-switch-paseo-"));
-  let destructive: boolean | undefined;
+  const selectLabels: string[] = [];
   const prompts: PromptDriver = {
     async select(label, options) {
-      const choice = label.includes("Runtime") ? "paseo" : "skip";
-      return options.find(({ value }) => value === choice)!.value;
+      selectLabels.push(label);
+      return options.find(({ value }) => value === "paseo")!.value;
     },
     async multiSelect() {
-      return [];
+      throw new Error("Unexpected multiSelect prompt");
     },
     async text() {
       throw new Error("Unexpected text prompt");
@@ -285,9 +285,8 @@ test("interactive setup can select Paseo over a saved terminal runtime with a UR
     async secret() {
       throw new Error("Unexpected secret prompt");
     },
-    async confirm(_label, _defaultValue, options) {
-      destructive = options?.destructive;
-      return false;
+    async confirm() {
+      throw new Error("Unexpected confirm prompt");
     },
   };
   try {
@@ -310,15 +309,17 @@ test("interactive setup can select Paseo over a saved terminal runtime with a UR
       },
     });
     expect(guided.exitCode).toBe(0);
+    expect(selectLabels).toHaveLength(1);
+    expect(selectLabels[0]).toContain("Runtime");
     expect(screen).toContain("FRIENDS_PASEO_URL overrides");
-    expect(destructive).toBe(true);
+    expect(screen).toContain("No ready models found on Paseo");
     expect(readFileSync(path, "utf8")).toContain("runtime: paseo");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
 });
 
-test("interactive slack setup copies the manifest, opens new_app=1 without manifest_yaml, and falls back to printing", async () => {
+test("interactive slack setup offers automatic config-token creation and manual clipboard fallback", async () => {
   const home = mkdtempSync(join(tmpdir(), "gettomo-slack-manifest-flow-"));
   const scenario = join(home, "scenario.json");
   writeFileSync(scenario, "{}");
@@ -327,13 +328,59 @@ test("interactive slack setup copies the manifest, opens new_app=1 without manif
       join(import.meta.dir, "../../../docs/slack-manifest.yaml"),
       "utf8",
     );
+    // 1. Default row 0 selects automatic CLI app creation via SLACK_CONFIG_TOKEN.
+    {
+      const openedUrls: string[] = [];
+      const secretNames: string[] = [];
+      let screen = "";
+      const result = await run(["slack", "setup"], {
+        cwd: home,
+        env: {
+          GETTOMO_HOME: home,
+          GETTOMO_RUNTIME: "scripted",
+          GETTOMO_SCRIPTED_SCENARIO: scenario,
+        },
+        prompts: {
+          async select(_label, options) {
+            return options[0]!.value;
+          },
+          async multiSelect() {
+            return [];
+          },
+          async text() {
+            throw new Error("Unexpected text");
+          },
+          async secret(name) {
+            secretNames.push(name);
+            throw new SetupCancelledError();
+          },
+          async confirm() {
+            return true;
+          },
+        },
+        openUrl: async (url) => {
+          openedUrls.push(url);
+          return true;
+        },
+        write: (text) => {
+          screen += text;
+        },
+      });
+      expect(result.exitCode).toBe(1);
+      expect(openedUrls).toEqual(["https://api.slack.com/apps"]);
+      expect(secretNames).toEqual(["SLACK_CONFIG_TOKEN"]);
+      expect(screen).toContain("Your App Configuration Tokens");
+    }
+
+    // 2. Manual browser flow copies manifest to clipboard or prints it when unavailable.
     for (const clipboardAvailable of [true, false]) {
       let copiedText: string | undefined;
       const openedUrls: string[] = [];
       let screen = "";
       const prompts: PromptDriver = {
-        async select() {
-          throw new Error("Unexpected select");
+        async select(label, options) {
+          expect(label).toBe("Slack app setup");
+          return options.find(({ value }) => value === false)!.value;
         },
         async multiSelect() {
           return [];

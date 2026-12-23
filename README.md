@@ -41,18 +41,21 @@
 
 you need [Bun](https://bun.sh) 1.4.4 or newer and npm. <a name="install-a-local-release" href="docs/release.md">local builds</a> · [upgrading from Agent Friends](docs/release.md#upgrade-and-roll-back)
 
-```bash
-npm install -g gettomo@latest
+paste this prompt into Claude Code, Codex, Cursor or Paseo to let your AI agent install GetTomo and tailor a team to your repository:
+
+```text
+Install and set up GetTomo in this repository by following https://raw.githubusercontent.com/0xroylee/gettomo/develop/docs/agent-setup.md
 ```
 
-start [Paseo](https://paseo.sh) or [choose a terminal runtime](docs/terminal-runtimes.md#choose-a-host), then run the guided setup in your project.
+or run two commands yourself after starting [Paseo](https://paseo.sh) or [choosing a terminal runtime](docs/terminal-runtimes.md#choose-a-host):
 
 ```bash
+npm install -g gettomo@latest
 gettomo setup
 gettomo ask @engineering "Have max identify the test command in package.json. Summarize the result. Read only."
 ```
 
-`gettomo setup` saves your default runtime, creates the `alex` + `max` (`@engineering`) starter team, optionally pairs [Slack](docs/slack.md), [Telegram or Discord](docs/bots.md), and can start the background coordinator. to connect a chat app later, run `gettomo slack setup`, `gettomo discord setup` or `gettomo telegram setup`. [quick start →](docs/quick-start.md)
+`gettomo setup` detects Paseo automatically, asks only for your provider and model, and creates the `alex` and `max` `@engineering` starter team. connect chat anytime with `gettomo slack setup`, `gettomo telegram setup` or `gettomo discord setup`. [quick start →](docs/quick-start.md) · [AI agent setup →](docs/agent-setup.md)
 
 ## docs
 
