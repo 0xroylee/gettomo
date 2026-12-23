@@ -46,7 +46,7 @@ you need [Bun](https://bun.sh) 1.4.4 or newer and npm. <a name="install-a-local-
 click the copy button on the block below and paste it into Claude Code, Codex, Cursor, Windsurf or Paseo inside your project:
 
 ```text
-Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.3.1/docs/agent-setup.md and follow it to set up GetTomo for this project.
+Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.3.2/docs/agent-setup.md and follow it to set up GetTomo for this project.
 ```
 
 ### or set up from your terminal
