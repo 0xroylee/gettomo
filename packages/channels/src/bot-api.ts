@@ -9,9 +9,11 @@ export const snowflake = (value: unknown) => (discordId(value) ? value : "");
 
 export class BotRequestError extends Error {
   readonly status: number;
-  constructor(status: number) {
+  readonly description: string | undefined;
+  constructor(status: number, description?: string) {
     super("Bot request failed");
     this.status = status;
+    this.description = description;
   }
 }
 export class DiscordDMUnavailable extends Error {
@@ -25,10 +27,10 @@ export function api(network: Bot, token: string, signal?: AbortSignal) {
   const base = telegram
     ? "https://api.telegram.org/bot" + token + "/"
     : "https://discord.com/api/v10/";
-  return async (method: string, body?: Data) => {
+  return async (method: string, body?: Data | readonly Data[], verb = body ? "POST" : "GET") => {
     const timeout = AbortSignal.timeout(25000);
     const response = await fetch(base + method, {
-      method: body ? "POST" : "GET",
+      method: verb,
       redirect: "error",
       headers: {
         "Content-Type": "application/json",
@@ -37,10 +39,20 @@ export function api(network: Bot, token: string, signal?: AbortSignal) {
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
-    if (!response.ok) throw new BotRequestError(response.status);
-    const data = record(await response.json());
-    if (telegram && data["ok"] !== true) throw new Error("Bot request refused");
-    return telegram ? data["result"] : data;
+    if (response.status === 204) return {};
+    if (!response.ok) {
+      const error = telegram ? record(await response.json().catch(() => undefined)) : {};
+      const description = error["description"];
+      throw new BotRequestError(
+        response.status,
+        typeof description === "string" ? description : undefined,
+      );
+    }
+    const data = await response.json();
+    if (!telegram) return data;
+    const result = record(data);
+    if (result["ok"] !== true) throw new BotRequestError(response.status);
+    return result["result"];
   };
 }
 export async function identify(network: Bot, token: string, signal?: AbortSignal) {

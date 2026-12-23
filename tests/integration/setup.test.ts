@@ -1,6 +1,6 @@
 import { Database } from "bun:sqlite";
 import { beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bin, buildCli, sandbox } from "./cli-sandbox.ts";
 
@@ -206,6 +206,35 @@ test("a damaged coordinator database blocks setup before rewriting saved default
     expect(result.error.message).toContain("coordinator.db");
     expect(readFileSync(config)).toEqual(originalConfig);
     expect(readFileSync(coordinator)).toEqual(originalDb);
+  } finally {
+    rmSync(s.dir, { recursive: true, force: true });
+  }
+});
+
+test("damaged command settings block setup and stay intact", () => {
+  const s = sandbox();
+  try {
+    mkdirSync(s.home);
+    const path = join(s.home, "commands.yaml");
+    const damaged = "tasks: {enabled: false,\n  enabled: true}\n";
+    writeFileSync(path, damaged, { mode: 0o600 });
+    for (const command of [
+      ["setup", "--runtime", "rex"],
+      ["slack", "setup"],
+      ["discord", "setup"],
+      ["telegram", "setup"],
+    ]) {
+      expect(s.json([...command, "--yes"], 4).error.message).toContain("Unreadable commands.yaml");
+    }
+    expect(readFileSync(path, "utf8")).toBe(damaged);
+    if (process.platform !== "win32") {
+      writeFileSync(path, "tasks: {enabled: false}\n", { mode: 0o600 });
+      for (const mode of [0o700, 0o400]) {
+        chmodSync(path, mode);
+        expect(s.json(["setup", "--yes", "--runtime", "rex"], 4).error.code).toBe("blocked");
+        expect(s.json(["telegram", "setup", "--yes"], 4).error.code).toBe("blocked");
+      }
+    }
   } finally {
     rmSync(s.dir, { recursive: true, force: true });
   }

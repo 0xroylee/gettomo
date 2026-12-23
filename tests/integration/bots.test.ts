@@ -58,6 +58,13 @@ for (const network of ["telegram", "discord"] as const) {
       [friendToken, "654321"],
     ]);
     const posts: Data[] = [];
+    const edits: Data[] = [];
+    const commands: Data[][] = [];
+    const interactions = new Map<string, Data>();
+    const interactionCallbacks: string[] = [];
+    const interactionResults: Data[] = [];
+    const completeDM = (post: Data, id: number) =>
+      post["channel"] === "777" && post["text"].includes("task #" + id + ", reply to continue");
     const sockets = new Map<string, (x: string) => void>();
     const threads = new Map<string, Data>();
     let beforeThread: ((id: string, create: () => Data) => Promise<Response>) | undefined;
@@ -118,6 +125,32 @@ for (const network of ["telegram", "discord"] as const) {
           await Bun.sleep(50);
           return json(updates.filter((u) => u["update_id"] >= offset));
         }
+        if (method === "setMyCommands" || (method === "commands" && req.method === "PUT")) {
+          commands.push(tg ? body["commands"] : (body as unknown as Data[]));
+          return json(tg ? true : body);
+        }
+        if (method === "callback") {
+          const id = url.pathname.split("/").at(-3)!;
+          interactionCallbacks.push(id);
+          interactions.set(id, body);
+          return new Response(null, { status: 204 });
+        }
+        if (method === "@original" && req.method === "PATCH") {
+          interactionResults.push(body);
+          return json({ id: "1" });
+        }
+        if (
+          method === "editMessageText" ||
+          (req.method === "PATCH" && url.pathname.includes("/messages/"))
+        ) {
+          const id = Number(tg ? body["message_id"] : method);
+          const channel = String(tg ? body["chat_id"] : url.pathname.split("/").at(-3));
+          const post = posts.find((p) => p["id"] === id && p["channel"] === channel);
+          if (!post) return new Response(null, { status: 404 });
+          post["text"] = body["content"] ?? body["text"];
+          edits.push({ id, channel, text: post["text"] });
+          return json(tg ? { message_id: id } : { id: String(id) });
+        }
         if (method === "sendMessage" || method === "messages") {
           const id = 500 + posts.length;
           posts.push({
@@ -147,7 +180,8 @@ for (const network of ["telegram", "discord"] as const) {
             if (first) {
               expect(pkt.d.seq).toBe(seq - 1);
               resumeCheckpoint = pkt.d.seq;
-              replaySequence = seq++;
+              replaySequence = seq;
+              seq += 2;
             } else {
               expect(pkt.d.seq).toBe(resumeCheckpoint);
             }
@@ -164,6 +198,21 @@ for (const network of ["telegram", "discord"] as const) {
                   author: { id: "777" },
                   content: "missed Gateway follow-up",
                   message_reference: { channel_id: "777", message_id: String(replayReply) },
+                },
+              }),
+            );
+            ws.send(
+              JSON.stringify({
+                op: 0,
+                s: replaySequence! + 1,
+                t: "INTERACTION_CREATE",
+                d: {
+                  type: 2,
+                  id: "3001",
+                  token: "resume-token",
+                  channel_id: "777",
+                  user: { id: "777" },
+                  data: { name: "team" },
                 },
               }),
             );
@@ -327,7 +376,37 @@ for (const network of ["telegram", "discord"] as const) {
       }
       await run(network, "connect", "--owner", "777", "--dm", "max");
       await run(network, "bind", tg ? "-222" : "222", "max");
+      writeFileSync(
+        join(env.GETTOMO_HOME, "commands.yaml"),
+        "review: {description: Review changes, target: max, prompt: 'Check $ARGUMENTS'}\n" +
+          "empty: {description: Input, target: max, prompt: '$ARGUMENTS'}\n" +
+          Array.from(
+            { length: 93 },
+            (_, i) => "custom-" + i + ": {description: Check, target: max, prompt: Check}\n",
+          ).join(""),
+        { mode: 0o600 },
+      );
       await start();
+      await until(() => commands.length === 1);
+      expect(commands[0]).toHaveLength(100);
+      expect(commands[0]?.[0]).toMatchObject(tg ? { command: "tomo" } : { name: "tomo" });
+      expect(commands[0]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining(
+            tg ? { command: "daily_review" } : { name: "daily-review", contexts: [0, 1] },
+          ),
+          expect.objectContaining(
+            tg
+              ? { command: "review" }
+              : {
+                  name: "review",
+                  options: [
+                    { type: 3, name: "args", description: "Optional arguments", required: false },
+                  ],
+                },
+          ),
+        ]),
+      );
       emit(10, "other", undefined, 999);
       emit(11, "unrelated", 99);
       emit(12, "link #1");
@@ -335,6 +414,38 @@ for (const network of ["telegram", "discord"] as const) {
       await until(() => posts.some((p) => p["text"].includes("Linked #1")));
       expect(posts).toHaveLength(1);
       expect((await run("tasks")).length).toBe(1);
+      if (tg) {
+        emit(2006, "/empty@FriendsBot");
+        await until(() => posts.some((p) => p["text"] === "Provide arguments for /empty."));
+      } else {
+        send!(
+          JSON.stringify({
+            op: 0,
+            s: seq++,
+            t: "INTERACTION_CREATE",
+            d: {
+              type: 2,
+              id: "2006",
+              token: "no-args",
+              channel_id: "777",
+              user: { id: "777" },
+              data: { name: "empty" },
+            },
+          }),
+        );
+        await until(() => interactions.has("2006"));
+        expect(interactions.get("2006")).toMatchObject({
+          type: 4,
+          data: { flags: 68, content: "Provide arguments for /empty." },
+        });
+        interactions.delete("2006");
+        expect(interactionResults).toHaveLength(0);
+        emit(2007, "/empty");
+        await until(() => posts.some((p) => p["text"] === "Provide arguments for /empty."));
+      }
+      expect((await run(network, "status")).damaged).toBe(0);
+      expect(await spawn([network, "setup", "--yes"]).exited).toBe(0);
+      expect(await run("tasks")).toHaveLength(1);
       await stop();
       if (!tg) {
         // Recreate the previous schema with a live pairing and an existing
@@ -368,16 +479,23 @@ for (const network of ["telegram", "discord"] as const) {
       if (!tg) emit(12, "link #1");
       emit(13, "continue", 500);
       emit(13, "continue", 500);
-      await until(() => posts.some((p) => p["text"].includes("#2 completed")));
+      await until(() => posts.some((p) => completeDM(p, 2)));
       expect((await run("task", "2")).task.agentId).toBe(task.agentId);
+      expect(edits.some((edit) => completeDM(edit, 2))).toBe(true);
       const replayed = tg ? 0 : 1;
       if (!tg) {
-        replayReply = posts.find((p) => p["text"].includes("#2 completed"))!["id"];
+        replayReply = posts.find((p) => completeDM(p, 2))!["id"];
         send!(JSON.stringify({ op: 7, d: null }));
         await until(() => resumeCheckpoint !== undefined);
         expect(await run("tasks")).toHaveLength(2);
-        await until(() => resumed);
-        await until(() => posts.some((p) => p["text"].includes("#3 completed")));
+        await until(() => resumed && interactions.has("3001"));
+        expect(interactions.get("3001")).toMatchObject({
+          type: 4,
+          data: { flags: 4, content: expect.stringContaining("Max") },
+        });
+        expect(interactionCallbacks.filter((id) => id === "3001")).toHaveLength(1);
+        interactions.delete("3001");
+        await until(() => posts.some((p) => completeDM(p, 3)));
         expect((await run("task", "3")).task).toMatchObject({
           agentId: task.agentId,
           prompt: "missed Gateway follow-up",
@@ -434,7 +552,7 @@ for (const network of ["telegram", "discord"] as const) {
       expect(briefings()[1]?.["channel"]).toBe("777");
       // Group run controls are Slack-only: here "runs" is an ordinary prompt for the DM Friend.
       emit(18, "runs");
-      await until(() => posts.some((p) => p["text"].includes("#" + (4 + replayed) + " completed")));
+      await until(() => posts.some((p) => completeDM(p, 4 + replayed)));
       expect(posts.some((p) => p["text"].startsWith("Runs ("))).toBe(false);
       expect((await run("task", String(4 + replayed))).task.prompt).toBe("runs");
       if (tg) {
@@ -445,19 +563,11 @@ for (const network of ["telegram", "discord"] as const) {
           db.exec("PRAGMA busy_timeout=3000");
           db.run("UPDATE bindings SET share=1 WHERE channel='C-222'");
           const startOfPosts = posts.length;
-          emit(19, "@FriendsBot legacy shared binding", undefined, 777, true);
-          await until(() =>
-            posts
-              .slice(startOfPosts)
-              .some((post) => post["channel"] === "-222" && post["text"].includes("completed")),
-          );
-          expect(
-            posts
-              .slice(startOfPosts)
-              .filter((post) => post["channel"] === "-222")
-              .map((post) => post["text"])
-              .join(" "),
-          ).not.toContain("Private answer");
+          const previousOffset = seq;
+          emit(19, "/review@FriendsBot damaged binding", undefined, 777, true);
+          await until(() => offset > previousOffset);
+          expect(posts).toHaveLength(startOfPosts);
+          expect(db.query("SELECT 1 FROM messages WHERE stamp='19'").get()).toBeNull();
         } finally {
           try {
             db.run("UPDATE bindings SET share=0 WHERE channel='C-222'");
@@ -856,6 +966,32 @@ for (const network of ["telegram", "discord"] as const) {
             [154, 155].every((id) => stateOf(id) === "done"),
         );
         expect(sockets.has("123456")).toBe(false);
+        const friendPrompts = ["hello", "tasks", "help", "team", "hello again"];
+        for (const [index, content] of friendPrompts.entries()) {
+          sockets.get("654321")!(
+            JSON.stringify({
+              op: 0,
+              s: seq++,
+              t: "MESSAGE_CREATE",
+              d: {
+                id: String(300 + index),
+                channel_id: "777",
+                type: 0,
+                author: { id: "777" },
+                content,
+              },
+            }),
+          );
+        }
+        await until(() => friendPrompts.every((_, index) => stateOf(300 + index) === "done"));
+        const friendTasks = await allTasks();
+        for (const content of friendPrompts)
+          expect(taskWith(friendTasks, content)).toMatchObject({
+            friend: "max",
+            target: "max",
+            status: "completed",
+          });
+
         const damagedPrimary = await run("discord", "status");
         expect(damagedPrimary.damagedPairing).toBe(true);
         expect(damagedPrimary.friends).toContainEqual(
@@ -1060,7 +1196,15 @@ for (const network of ["telegram", "discord"] as const) {
         );
         const privateTeamPosts = posts.slice(dmStart);
         expect(privateTeamPosts.every((post) => post["channel"] === "777")).toBe(true);
-        expect(privateTeamPosts.map((post) => post["text"]).join("\n")).toContain("Lead [alex]");
+        expect(privateTeamPosts).toHaveLength(1);
+        expect(privateTeamPosts[0]?.["text"]).toContain("Alex · @team · task #");
+        expect(
+          edits.some(
+            (edit) =>
+              edit["id"] === privateTeamPosts[0]?.["id"] &&
+              edit["text"].includes("FINAL-TEAM-ANSWER"),
+          ),
+        ).toBe(true);
         expect(privateTeamPosts.map((post) => post["text"]).join("\n")).not.toContain(
           "PRIVATE-WORKER-ANSWER",
         );
@@ -1199,6 +1343,138 @@ for (const network of ["telegram", "discord"] as const) {
         ).toEqual({ target: "qa", prompt: "damaged queued row" });
         expect(stateOf(125)).toBeUndefined();
         expect((await run("discord", "status")).friends).toEqual([]);
+      }
+      if (tg) {
+        const path = join(env.GETTOMO_HOME, "commands.yaml");
+        writeFileSync(
+          path,
+          "tasks: {enabled: false}\nsessions: {description: Run a check, target: max, prompt: 'Session $ARGUMENTS'}\nreview: {description: Review, target: max, prompt: 'Check $ARGUMENTS'}\n",
+        );
+        const beforeCommands = (await run("tasks")).length;
+        emit(1997, "/tasks@FriendsBot extra");
+        emit(1998, "/no_such_command extra");
+        await until(
+          () =>
+            posts.some((p) => p["text"] === "Command /tasks is disabled.") &&
+            posts.some((p) => p["text"] === "Unknown command /no-such-command. Try /help."),
+        );
+        expect(await run("tasks")).toHaveLength(beforeCommands);
+        emit(1999, "/sessions@FriendsBot custom args");
+        await until(() => posts.some((p) => completeDM(p, beforeCommands + 1)));
+        expect((await run("task", String(beforeCommands + 1))).task.prompt).toBe(
+          "Session custom args",
+        );
+
+        const tgStore = new Database(join(env.GETTOMO_HOME, "telegram.db"));
+        try {
+          const updateId = seq;
+          tgStore.exec(`CREATE TRIGGER fail_ingress BEFORE INSERT ON messages
+            WHEN new.stamp='2000' BEGIN SELECT RAISE(ABORT, 'test write refusal'); END`);
+          emit(2000, "/team");
+          await Bun.sleep(650);
+          expect(
+            tgStore.query<{ offset: number }, []>("SELECT offset FROM polling").get()?.offset,
+          ).toBe(updateId);
+          expect(tgStore.query("SELECT 1 FROM messages WHERE stamp='2000'").get()).toBeNull();
+          tgStore.exec("DROP TRIGGER fail_ingress");
+          await stop();
+          await start();
+          await until(() => posts.some((p) => p["text"].startsWith("Team\n")));
+          expect(offset).toBeGreaterThan(updateId);
+        } finally {
+          tgStore.close();
+        }
+      }
+      if (tg) {
+        const first = posts.length;
+        const before = (await run("tasks")).length;
+        emit(2001, "/daily_review@OtherBot", undefined, 777, true);
+        emit(2002, "/daily_review@FriendsBot", undefined, 777, true);
+        await until(() =>
+          posts.slice(first).some((post) => post["text"].startsWith("Daily review")),
+        );
+        expect(posts.slice(first)).toHaveLength(1);
+        expect(posts[first]?.["text"]).not.toMatch(/private login redirect|Private answer/);
+        expect(await run("tasks")).toHaveLength(before);
+        emit(2003, "/review@FriendsBot group inputs", undefined, 777, true);
+        await until(() =>
+          posts.slice(first + 1).some((post) => post["text"].includes("completed")),
+        );
+        expect(posts.at(-1)?.["text"]).not.toContain("Private answer");
+        expect((await run("tasks")).length).toBe(before + 1);
+      } else {
+        await run("discord", "bind", "333", "max");
+        // The previous tests stopped the daemon while checking persisted damage.
+        await start();
+        await run("discord", "bind", "333", "qa");
+        const damagedBefore = (await run("discord", "status")).damagedReplies;
+        const before = (await run("tasks")).length;
+        emit(2004, "<@123456> /review cross-target", undefined, 777, true, "333");
+        emit(2004, "<@123456> /review cross-target", undefined, 777, true, "333");
+        await until(() =>
+          posts.some(
+            (post) =>
+              post["channel"] === "333" && post["text"] === "[max] #" + (before + 1) + " completed",
+          ),
+        );
+        const store = new Database(join(env.GETTOMO_HOME, "discord.db"), { readonly: true });
+        try {
+          expect(
+            store
+              .query(`SELECT m.command,m.state,m.target,i.message FROM messages m
+            JOIN discord_intents i ON i.message=m.id WHERE m.stamp='2004'`)
+              .get(),
+          ).toMatchObject({
+            command: "slash-prompt:review",
+            state: "done",
+            target: "max",
+            message: expect.any(Number),
+          });
+          expect(
+            store.query("SELECT stamp FROM replies WHERE root='2004'").all().length,
+          ).toBeGreaterThan(0);
+        } finally {
+          store.close();
+        }
+        expect((await run("discord", "status")).damagedReplies).toEqual(damagedBefore);
+        expect(await run("tasks")).toHaveLength(before + 1);
+        const interaction = (id: string, owner: string, name: string, args = "") => {
+          send!(
+            JSON.stringify({
+              op: 0,
+              s: seq++,
+              t: "INTERACTION_CREATE",
+              d: {
+                type: 2,
+                id,
+                token: "token-" + id,
+                channel_id: "333",
+                guild_id: "555",
+                member: { user: { id: owner } },
+                data: { name, options: args ? [{ name: "args", value: args }] : [] },
+              },
+            }),
+          );
+        };
+        interaction("2001", "999", "team");
+        interaction("2002", "777", "team");
+        interaction("2003", "777", "review", "$& $$");
+        await until(() => interactions.size === 3 && interactionResults.length === 1);
+        expect(interactions.get("2001")).toMatchObject({
+          type: 4,
+          data: { flags: 68, content: expect.stringContaining("Only the paired owner") },
+        });
+        expect(interactions.get("2002")).toMatchObject({
+          type: 4,
+          data: { flags: 68, content: expect.stringContaining("Max") },
+        });
+        expect(interactions.get("2003")).toEqual({ type: 5, data: { flags: 64 } });
+        expect(interactionResults[0]?.["content"]).toContain("PRIVATE-DIRECT-ANSWER");
+        expect(
+          (await run("tasks")).find(
+            (entry: Data) => entry["task"]?.requestId === "discord-slash:2003",
+          )?.["task"],
+        ).toMatchObject({ prompt: "Check $& $$", target: "max" });
       }
       const destination = tg ? "-222" : "333";
       await run(network, "bind", destination, "max");

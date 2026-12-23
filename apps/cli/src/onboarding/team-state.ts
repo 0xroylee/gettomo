@@ -1,7 +1,8 @@
-import { Friends, FriendsError } from "@gettomo/core";
+import { chatCommands, Friends, FriendsError } from "@gettomo/core";
 import type { Execute } from "@gettomo/daemon";
 
 export const readSetupTeam = async (execute: Execute) => {
+  await execute(chatCommands);
   const friends = (await execute(Friends.listFriends)).map((entry) => {
     if (entry._tag === "Unreadable")
       throw new FriendsError({

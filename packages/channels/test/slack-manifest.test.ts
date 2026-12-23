@@ -94,6 +94,29 @@ function validateSlackManifestYaml(yaml: string) {
   if (!Array.isArray(botScopes) || !botScopes.every((s) => typeof s === "string"))
     throw new Error("oauth_config.scopes.bot must be a string list");
 
+  const slashCommands = features["slash_commands"];
+  if (slashCommands !== undefined) {
+    if (!Array.isArray(slashCommands) || !botScopes.includes("commands"))
+      throw new Error("Slash commands require the commands scope");
+    for (const entry of slashCommands) {
+      const slash = asRecord(entry, "features.slash_commands");
+      checkAllowedKeys(
+        slash,
+        new Set(["command", "description", "should_escape", "usage_hint"]),
+        "features.slash_commands",
+      );
+      if (
+        typeof slash["command"] !== "string" ||
+        !/^\/[a-z][a-z0-9-]{0,31}$/.test(slash["command"]) ||
+        typeof slash["description"] !== "string" ||
+        !slash["description"].trim() ||
+        typeof slash["should_escape"] !== "boolean" ||
+        (slash["usage_hint"] !== undefined && typeof slash["usage_hint"] !== "string")
+      )
+        throw new Error("Invalid Slack slash command");
+    }
+  }
+
   const settings = asRecord(root["settings"], "settings");
   checkAllowedKeys(settings, allowedKeys.settings, "settings");
   const socketMode = settings["socket_mode_enabled"] === true;

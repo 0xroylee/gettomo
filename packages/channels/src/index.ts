@@ -18,3 +18,5 @@ export {
 export { startSlack } from "./worker.ts";
 export * from "./discover.ts";
 export * from "./slack-manifest.ts";
+
+export { formatChat, splitChat } from "./format.ts";

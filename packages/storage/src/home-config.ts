@@ -20,6 +20,8 @@ import {
 import { Effect } from "effect";
 import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "./file-registry.ts";
 
+import { rejectDuplicateKeys } from "./yaml-guard.ts";
+
 const header =
   "# GetTomo home defaults. Flags and GETTOMO_* environment variables override these values.\n";
 export const homeConfigPath = (home: string): string => join(home, "config.yaml");
@@ -55,45 +57,6 @@ function validate(data: unknown): HomeConfig {
     ...(paseoUrl !== undefined ? { paseoUrl } : {}),
     ...(herdrSession !== undefined ? { herdrSession } : {}),
   };
-}
-
-// Defaults are a flat mapping. Check key spellings before Bun collapses duplicate entries.
-function rejectDuplicateKeys(source: string) {
-  const lines = source.split(/\r\n?|\n/).filter((line) => {
-    const text = line.trim();
-    return text && !text.startsWith("#") && !/^(?:---|\.\.\.)(?:\s+#.*)?$/.test(text);
-  });
-  if (!lines.length) return;
-  const first = lines[0]!;
-  const flow = first.trimStart().startsWith("{");
-  const indent = first.length - first.trimStart().length;
-  // Within a flow mapping a comma inside a quoted scalar is part of that scalar.
-  const entries = flow
-    ? (lines
-        .map((line) =>
-          line.replace(/"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:^|\s)#.*$/g, (match) =>
-            match.startsWith('"') || match.startsWith("'") ? match : "",
-          ),
-        )
-        .join("\n")
-        .trim()
-        .slice(1)
-        .match(/(?:[^,"']|"[^"\\\r\n]*(?:\\.[^"\\\r\n]*)*"|'(?:[^'\r\n]|'')*')+/g) ?? [])
-    : lines.filter((line) => line.length - line.trimStart().length === indent);
-  const seen = new Set<unknown>();
-  for (const entry of entries) {
-    const match =
-      /^\s*("[^"\\\r\n]*(?:\\.[^"\\\r\n]*)*"|'(?:[^'\r\n]|'')*'|[a-zA-Z][a-zA-Z0-9]*)\s*:/.exec(
-        entry,
-      );
-    if (!match) {
-      if (flow && /^\s*}\s*(?:#.*)?$/.test(entry)) continue;
-      throw new Error("Expected a top-level default key");
-    }
-    const key = Bun.YAML.parse(match[1]!);
-    if (seen.has(key)) throw new Error("Duplicate home default key");
-    seen.add(key);
-  }
 }
 
 export function readHomeConfigSync(home: string): HomeConfig | null {

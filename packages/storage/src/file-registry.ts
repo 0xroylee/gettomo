@@ -2,6 +2,7 @@ import {
   appendFileSync,
   existsSync,
   mkdirSync,
+  lstatSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -10,6 +11,9 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import {
+  type CommandConfig,
+  type CommandEntry,
+  STARTER_COMMANDS,
   type FriendConfig,
   type FriendEntry,
   type FriendPaths,
@@ -23,6 +27,8 @@ import {
   parseModelRef,
 } from "@gettomo/core";
 import { Effect } from "effect";
+
+import { rejectDuplicateKeys } from "./yaml-guard.ts";
 
 type RegistryShape = (typeof FriendRegistry)["Service"];
 
@@ -68,6 +74,51 @@ const field = (data: Record<string, unknown>, key: string, label: string): strin
   if (typeof value !== "string") throw new Damaged(`${label} needs a string "${key}"`);
   return value;
 };
+
+function parseCommands(source: string): CommandEntry[] {
+  // The document is a mapping of names to flat settings mappings.
+  rejectDuplicateKeys(source, true);
+  const data = parseYaml(source, "commands.yaml");
+  const commands = new Map<string, CommandConfig>(STARTER_COMMANDS.map((c) => [c.name, c]));
+  for (const [name, value] of Object.entries(data)) {
+    const builtin = STARTER_COMMANDS.find((c) => c.name === name);
+    if (
+      name === "tomo" ||
+      nameProblem("friend", name) ||
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value)
+    )
+      throw new Damaged("Invalid command " + name);
+    const settings = value as Record<string, unknown>;
+    const allowed = builtin
+      ? ["description", "enabled"]
+      : ["description", "enabled", "target", "prompt"];
+    const { description = builtin?.description, enabled = true, target, prompt } = settings;
+    if (
+      Object.keys(settings).some((key) => !allowed.includes(key)) ||
+      typeof description !== "string" ||
+      !description.trim() ||
+      [...description].length > 100 ||
+      /[\r\n\u0085\u2028\u2029]/.test(description) ||
+      typeof enabled !== "boolean"
+    )
+      throw new Damaged("Invalid settings for " + name);
+    if (builtin) commands.set(name, { ...builtin, description, enabled });
+    else {
+      if (
+        typeof target !== "string" ||
+        nameProblem(target.startsWith("@") ? "group" : "friend", target.replace(/^@/, "")) ||
+        typeof prompt !== "string" ||
+        !prompt.trim() ||
+        [...prompt].length > 8000
+      )
+        throw new Damaged("Invalid target or prompt for " + name);
+      commands.set(name, { kind: "prompt", name, description, enabled, target, prompt });
+    }
+  }
+  return [...commands.values()].map((command) => ({ _tag: "Command", command }));
+}
 
 const parseFriendConfig = (text: string, name: string): FriendConfig => {
   const label = "friend.yaml";
@@ -245,6 +296,19 @@ export const makeFileRegistry = (home: string): RegistryShape => {
     home,
     paths,
     groupPath,
+    listCommands: () =>
+      Effect.sync((): ReadonlyArray<CommandEntry> => {
+        try {
+          const path = join(home, "commands.yaml");
+          const stat = lstatSync(path, { bigint: false, throwIfNoEntry: false });
+          if (!stat) return STARTER_COMMANDS.map((command) => ({ _tag: "Command", command }));
+          if (!stat.isFile() || (process.platform !== "win32" && (stat.mode & 0o777) !== 0o600))
+            throw new Damaged("Expected a private regular file");
+          return parseCommands(readText(path, "commands.yaml"));
+        } catch {
+          return [{ _tag: "UnreadableCommand", problem: "Repair it locally." }];
+        }
+      }),
     init: () =>
       Effect.try({
         try: () => {

@@ -1,6 +1,7 @@
 import { Context, type Effect } from "effect";
 import type { FriendsError } from "./errors.ts";
 import type {
+  CommandEntry,
   Decision,
   DeliveryReceipt,
   FriendConfig,
@@ -39,6 +40,7 @@ export class FriendRegistry extends Context.Service<
     readonly init: () => Effect.Effect<ReadonlyArray<string>, FriendsError>;
     readonly paths: (name: string) => FriendPaths;
     readonly groupPath: (name: string) => string;
+    readonly listCommands?: () => Effect.Effect<ReadonlyArray<CommandEntry>, FriendsError>;
     readonly listFriends: () => Effect.Effect<ReadonlyArray<FriendEntry>, FriendsError>;
     readonly readFriend: (name: string) => Effect.Effect<FriendProfile, FriendsError>;
     readonly createFriend: (profile: FriendProfile) => Effect.Effect<FriendPaths, FriendsError>;

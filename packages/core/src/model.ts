@@ -329,3 +329,42 @@ export function isPaseoEndpoint(url: {
     url.hash === ""
   );
 }
+
+const builtinDescriptions = {
+  "whats-going-on": "See active work and blockers",
+  "daily-review": "Review work from the last 24 hours",
+  team: "See teams and teammates",
+  tasks: "List task numbers and status",
+  help: "List available chat commands",
+} as const;
+
+export type InstantView = keyof typeof builtinDescriptions;
+interface CommandSettings {
+  readonly description: string;
+  readonly enabled: boolean;
+}
+export type CommandConfig =
+  | (CommandSettings & { readonly kind: "builtin"; readonly name: InstantView })
+  | (CommandSettings & {
+      readonly kind: "prompt";
+      readonly name: string;
+      readonly target: string;
+      readonly prompt: string;
+    });
+export type CommandEntry =
+  | { readonly _tag: "Command"; readonly command: CommandConfig }
+  | { readonly _tag: "UnreadableCommand"; readonly problem: string };
+
+export const STARTER_COMMANDS: ReadonlyArray<CommandConfig & { kind: "builtin" }> = (
+  Object.keys(builtinDescriptions) as InstantView[]
+).map((name) => ({ kind: "builtin", name, enabled: true, description: builtinDescriptions[name] }));
+
+export const normalizeCommandLookup = (name: string) =>
+  name.replace(/^\/+/, "").toLowerCase().replaceAll("_", "-");
+export const telegramCommandName = (name: string) => name.replaceAll("-", "_");
+
+export function expandCommandPrompt(template: string, args: string) {
+  const trimmed = args.trim();
+  if (template.includes("$ARGUMENTS")) return template.split("$ARGUMENTS").join(trimmed);
+  return trimmed ? template + "\n\nArguments: " + trimmed : template;
+}

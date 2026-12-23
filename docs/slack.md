@@ -144,3 +144,18 @@ Disconnect deletes the local credentials, queued prompts, bindings and thread ma
 Treat `$GETTOMO_HOME/slack.db` (`~/.gettomo/slack.db` on a new installation) as a secret. It stores plaintext tokens in an owner-only SQLite file, plus routing, pending prompts and delivery state. Programs running as you can read it. Keep it out of source control and unprotected backups. A damaged or insecure file blocks Slack. If a thread link is damaged, the worker preserves the affected record, flags it in `gettomo slack status` and continues serving other threads. Stop the GetTomo daemon and preserve a copy for recovery before repair.
 
 The worker stores accepted messages before acknowledgment. The task ledger deduplicates repeated requests. Outgoing Slack posts are best effort. A crash or network failure after a local state change can lose a notification. Check `gettomo tasks` before submitting work again. Messages sent while the daemon is offline can be missed.
+
+## Chat commands
+
+Install the updated Slack manifest and grant `im:write` to verify the owner’s bot DM. The manifest adds the native `/whats-going-on`,
+`/daily-review`, `/team`, `/tasks`, and `/tomo` menu entries. Use `/tomo help`
+to see enabled commands. Views appear privately in shared channels unless the
+binding shares results. Custom native commands need a DM or a bound channel
+and return their answer privately unless the binding shares results.
+
+Use `$GETTOMO_HOME/commands.yaml` to override descriptions, disable built-ins,
+and define read-only prompt commands. See the [command settings example](bots.md#chat-commands).
+Run a custom command with `/tomo <command> [args]` or type `/<command> [args]`
+in a DM. Start a new DM with `engineering:` or `@engineering:` to address a team,
+or `max:` to address a teammate. GetTomo updates your DM status message when the
+answer is ready. Reply in the same thread to continue.

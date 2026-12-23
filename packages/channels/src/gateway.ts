@@ -8,6 +8,7 @@ export function gateway(
   ready: (on: boolean) => void,
   receive: (msg: Record<string, unknown>) => void,
   failed: () => void,
+  interaction?: (data: Record<string, unknown>) => void,
 ) {
   const endpoint = "wss://gateway.discord.gg";
   let resumeAt = endpoint;
@@ -16,6 +17,10 @@ export function gateway(
   let retry: ReturnType<typeof setTimeout> | undefined;
   let active: WebSocket | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const dispatch = (type: string, data: Record<string, unknown>) => {
+    if (type === "MESSAGE_CREATE") receive(data);
+    if (type === "INTERACTION_CREATE" && data?.["type"] === 2) interaction?.(data);
+  };
   function connect() {
     if (signal.aborted) return;
     const ws = (active = new WebSocket((session ? resumeAt : endpoint) + "/?v=10&encoding=json"));
@@ -24,7 +29,10 @@ export function gateway(
       authenticated = false,
       resuming = false;
     let replaySeq: number | null = null;
-    const replay: Record<string, unknown>[] = [];
+    const replay: {
+      type: "MESSAGE_CREATE" | "INTERACTION_CREATE";
+      data: Record<string, unknown>;
+    }[] = [];
     const send = (op: number, d: unknown) => ws.send(JSON.stringify({ op, d }));
     function heartbeat() {
       if (waiting) return ws.close(4000);
@@ -87,17 +95,18 @@ export function gateway(
               ws.close(4000);
               return;
             }
-            for (const message of replay) receive(message);
+            for (const entry of replay) dispatch(entry.type, entry.data);
             replay.length = 0;
             resuming = false;
             authenticated = true;
             ready(true);
           } else if (resuming) {
             if (Number.isSafeInteger(s) && (replaySeq === null || s > replaySeq)) {
-              if (t === "MESSAGE_CREATE") replay.push(d);
+              if (t === "MESSAGE_CREATE" || t === "INTERACTION_CREATE")
+                replay.push({ type: t, data: d });
               replaySeq = s;
             }
-          } else if (t === "MESSAGE_CREATE" && authenticated) receive(d);
+          } else if (authenticated) dispatch(t, d);
           // A closed or rejected resume discards its socket-local buffer and
           // leaves the last authenticated cursor available for the next retry.
           if (authenticated && Number.isSafeInteger(s) && (seq === null || s > seq)) seq = s;

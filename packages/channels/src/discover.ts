@@ -148,7 +148,7 @@ export const DISCORD_PRIMARY_PERMISSIONS = "309237713920";
 export const discordInviteUrl = (applicationId: string): string =>
   "https://discord.com/oauth2/authorize?client_id=" +
   applicationId +
-  "&scope=bot&permissions=" +
+  "&scope=bot%20applications.commands&permissions=" +
   DISCORD_PRIMARY_PERMISSIONS;
 
 const list = (data: unknown): unknown[] => (Array.isArray(data) ? data : []);

@@ -1,6 +1,8 @@
 import { SlackAdapter } from "@chat-adapter/slack";
 import { ConsoleLogger } from "chat";
 
+import { formatChat } from "./format.ts";
+
 const slackApiUrl = "https://slack.com/api/";
 
 const label = (text: string) => ({ type: "plain_text" as const, text });
@@ -13,6 +15,16 @@ export interface DiscordDelivery {
   threadRoot?: string;
   verify: () => Promise<boolean>;
 }
+export type SlashAck = (response?: {
+  response_type: "ephemeral" | "in_channel";
+  text: string;
+}) => Promise<void>;
+type SlashListener = (body: Record<string, unknown>, ack: SlashAck) => Promise<void>;
+export interface PostedMessage {
+  channel: string;
+  stamp: string;
+}
+
 export interface Transport {
   identity(): Promise<{ team: string; bot: string }>;
   verifyApp(token: string): Promise<void>;
@@ -20,6 +32,7 @@ export interface Transport {
   listen(
     receive: (body: Record<string, unknown>) => void,
     action: (body: Record<string, unknown>) => void,
+    slash?: SlashListener,
   ): Promise<void>;
   card(
     owner: string,
@@ -34,7 +47,25 @@ export interface Transport {
     authorized: () => boolean,
     thread?: string,
     discordDelivery?: DiscordDelivery,
+    formatted?: boolean,
+  ): Promise<void | PostedMessage>;
+  edit?(
+    channel: string,
+    stamp: string,
+    text: string,
+    authorized: () => boolean,
+    formatted?: boolean,
+  ): Promise<boolean>;
+  ephemeral?(
+    channel: string,
+    user: string,
+    text: string,
+    authorized: () => boolean,
+    thread?: string,
+    formatted?: boolean,
   ): Promise<void>;
+  channelPrivate?(channel: string): Promise<boolean>;
+  ownerDmChannel?(owner: string): Promise<string | null>;
   disconnect(): Promise<void>;
 }
 
@@ -42,6 +73,7 @@ export interface Transport {
 // pass. The generic Chat message path acknowledges before durable ingestion.
 export class SlackSocket extends SlackAdapter implements Transport {
   private receive?: (body: Record<string, unknown>) => void;
+  private slash?: SlashListener | undefined;
   private action?: (body: Record<string, unknown>) => void;
   constructor(tokens: Tokens) {
     super({
@@ -117,16 +149,19 @@ export class SlackSocket extends SlackAdapter implements Transport {
   async listen(
     receive: (body: Record<string, unknown>) => void,
     action: (body: Record<string, unknown>) => void,
+    slash?: SlashListener,
   ) {
     this.receive = receive;
     this.action = action;
+    this.slash = slash;
     await this.startSocketMode();
   }
   protected override async routeSocketEvent(
     body: Record<string, unknown>,
     type: string,
-    ack: () => Promise<void>,
+    ack: SlashAck,
   ) {
+    if (type === "slash_commands" && this.slash) return this.slash(body, ack);
     if (type === "events_api") this.receive?.(body);
     if (type === "interactive") this.action?.(body);
     await ack();
@@ -190,28 +225,83 @@ export class SlackSocket extends SlackAdapter implements Transport {
       unfurl_media: false,
     });
   }
-  async post(channel: string, text: string, authorized: () => boolean, thread?: string) {
-    if (!channel.startsWith("D")) {
-      const { channel: info } = await this.webClient.conversations.info({ channel });
-      if (!info?.is_member || info.is_archived || info.is_shared || info.is_ext_shared)
-        throw new Error("Channel no longer private to workspace");
-    }
+  private readonly ownerDms = new Map<string, Promise<string | null>>();
+  ownerDmChannel(owner: string) {
+    const cached = this.ownerDms.get(owner);
+    if (cached) return cached;
+    const open = this.webClient.conversations
+      .open({ users: owner, prevent_creation: true })
+      .then(({ channel }) => {
+        const id = channel?.id;
+        return id && /^D[A-Z0-9]+$/.test(id) ? id : null;
+      })
+      .catch(() => null)
+      .then((id) => {
+        if (!id) this.ownerDms.delete(owner);
+        return id;
+      });
+    this.ownerDms.set(owner, open);
+    return open;
+  }
+  async channelPrivate(channel: string) {
+    if (channel.startsWith("D")) return true;
+    const { channel: info } = await this.webClient.conversations.info({ channel });
+    return info?.is_member === true && !info.is_archived && !info.is_shared && !info.is_ext_shared;
+  }
+  async post(
+    channel: string,
+    text: string,
+    authorized: () => boolean,
+    thread?: string,
+    _delivery?: DiscordDelivery,
+    formatted = false,
+  ) {
+    if (!(await this.channelPrivate(channel)))
+      throw new Error("Channel no longer private to workspace");
     // The owner may have revoked sharing while Slack checked membership.
-    if (!authorized()) return;
+    if (!authorized()) return undefined;
     const { postMessage: send } = this.webClient.chat;
-    await send({
+    const result = await send({
       channel,
       ...(thread ? { thread_ts: thread } : {}),
-      text: text
-        .slice(0, 3500)
-        .replaceAll("&", "&amp;")
-        .replaceAll("<", "&lt;")
-        .replaceAll(">", "&gt;"),
-      mrkdwn: false,
-      parse: "none",
+      text: formatted ? text : formatChat(text, "slack"),
       unfurl_links: false,
       unfurl_media: false,
     });
+    return result.channel && result.ts ? { channel: result.channel, stamp: result.ts } : undefined;
+  }
+  async edit(
+    channel: string,
+    stamp: string,
+    text: string,
+    authorized: () => boolean,
+    formatted = false,
+  ) {
+    if (!channel.startsWith("D") || !authorized()) return false;
+    const result = await this.webClient.chat.update({
+      channel,
+      ts: stamp,
+      text: formatted ? text : formatChat(text, "slack"),
+      blocks: [],
+    });
+    return result.ok === true;
+  }
+  async ephemeral(
+    channel: string,
+    user: string,
+    text: string,
+    authorized: () => boolean,
+    thread?: string,
+    formatted = false,
+  ) {
+    if (!(await this.channelPrivate(channel))) return;
+    if (authorized())
+      await this.webClient.chat.postEphemeral({
+        channel,
+        user,
+        text: formatted ? text : formatChat(text, "slack"),
+        ...(thread ? { thread_ts: thread } : {}),
+      });
   }
 }
 

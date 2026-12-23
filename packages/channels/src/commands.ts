@@ -1,5 +1,12 @@
 import {
   AgentRuntime,
+  chatCommands,
+  normalizeCommandLookup,
+  renderInstantView,
+  STARTER_COMMANDS,
+  ASSIGNMENT_FENCE,
+  type Blocker,
+  type CommandConfig,
   suggestWork,
   dailyBriefing,
   briefingText,
@@ -13,11 +20,100 @@ import {
   type RunView,
   Runs,
   type Task,
+  type TurnReport,
 } from "@gettomo/core";
 import { Effect } from "effect";
 import type { Execute } from "./config.ts";
-import type { Message, Pairing, Store } from "./state.ts";
+import type { Message, Network, Pairing, Store } from "./state.ts";
 import { discordTaskEvidence } from "./discord-evidence.ts";
+
+export function chatInvocation(text: string, dm: boolean) {
+  const match = /^(\/?[a-z][a-z0-9_-]*)(?:\s+([\s\S]*))?$/i.exec(text.trim());
+  if (!match) return text.trimStart().startsWith("/") ? { name: "", args: "" } : null;
+  let name = normalizeCommandLookup(match[1]!);
+  let args = match[2] ?? "";
+  if (name === "tomo") {
+    if (!match[1]!.startsWith("/")) return null;
+    const sub = /^(\S+)(?:\s+([\s\S]*))?$/.exec(args.trim());
+    name = normalizeCommandLookup(sub?.[1] ?? "");
+    args = sub?.[2] ?? "";
+  } else if (
+    !match[1]!.startsWith("/") &&
+    !(dm && !args && STARTER_COMMANDS.some((c) => c.name === name))
+  )
+    return null;
+  return { name: /^[a-z][a-z0-9-]{0,31}$/.test(name) ? name : "", args };
+}
+
+export async function resolveCommand(execute: Execute, invocation: { name: string; args: string }) {
+  const commands = await execute(chatCommands).catch(() => null);
+  if (!commands) return { text: "Unreadable commands.yaml. Repair it locally." };
+  const command = commands.find((c) => c.name === invocation.name);
+  if (command && !command.enabled) return { text: "Command /" + command.name + " is disabled." };
+  return command
+    ? { command, args: invocation.args }
+    : {
+        missing: true as const,
+        text: "Unknown command" + (invocation.name ? " /" + invocation.name : "") + ". Try /help.",
+      };
+}
+
+export async function instantCommand(
+  execute: Execute,
+  command: CommandConfig & { kind: "builtin" },
+  network: Network,
+  includeDetails: boolean,
+  blockers: readonly Blocker[] = [],
+) {
+  return execute(
+    renderInstantView({ view: command.name, includeDetails, blockers, network }),
+  ).catch(() => "Cannot read this view. Check GetTomo locally.");
+}
+
+export async function runPromptCommand(
+  execute: Execute,
+  command: CommandConfig & { kind: "prompt" },
+  prompt: string,
+  requestId: string | undefined,
+  authorized: () => boolean,
+  includeDetails: boolean,
+) {
+  if (!authorized()) return null;
+  const report = await execute(
+    Friends.ask({
+      target: command.target,
+      prompt,
+      requestId,
+      wait: true,
+      timeoutMs: 120000,
+      synthesize: true,
+    }),
+  ).catch(() => null);
+  if (!authorized()) return null;
+  if (!report) return "Could not confirm this turn. Check gettomo tasks before retrying.";
+  return promptReport(report, includeDetails);
+}
+
+export function promptReport(report: TurnReport, includeDetails: boolean) {
+  const { state, tasks } = summarize(report, false, "GetTomo");
+  const { task, synthesis } = report;
+  const status =
+    state === "done"
+      ? "completed"
+      : state === "waiting"
+        ? "running"
+        : state === "attention"
+          ? "needs attention"
+          : "blocked";
+  const result =
+    includeDetails && state === "done"
+      ? (synthesis?.task ?? (tasks.length === 1 ? task : undefined))?.result
+          ?.split("```" + ASSIGNMENT_FENCE)[0]
+          ?.trim()
+      : "";
+  const line = "[" + task.friend + "] #" + task.id + " " + status;
+  return result ? result + "\n\n" + line : line;
+}
 
 const usage =
   "Usage: suggest [@group] <prompt>, briefing, tasks, sessions, status #12, link #12, resume #12 <prompt>, runs, run #3, cancel run #3 [member] or retry run #3 <member> [to <friend>]. Start a new DM for each command.";
@@ -56,6 +152,38 @@ export function parseCommand(text: string, dm: boolean, runs = false) {
     return { command: "invalid", prompt: "" };
   return { command: verb + " #" + match[2], prompt };
 }
+
+export const pendingSlash = (command: string | null) =>
+  /^(slash|native):([a-z][a-z0-9-]{0,31}|)$/.exec(command ?? "");
+export function promptSlash(command: string | null) {
+  const match = /^(slash|native)-prompt:([a-z][a-z0-9-]{0,31})$/.exec(command ?? "");
+  const name = match?.[2];
+  return !name || name === "tomo" || STARTER_COMMANDS.some((c) => c.name === name) ? null : match;
+}
+
+export const argumentsRequired = (name: string) => "Provide arguments for /" + name + ".";
+
+export const instantStoredCommands = [
+  "tasks",
+  "sessions",
+  "briefing",
+  ...STARTER_COMMANDS.map((command) => "slash:" + command.name),
+];
+
+export const isInstantStoredCommand = (command: string | null) =>
+  command !== null &&
+  (instantStoredCommands.includes(command) || /^status #[1-9]\d*$/.test(command));
+
+export const validStoredCommand = (command: string | null, dm: boolean, network: Network) =>
+  command === null ||
+  (!!pendingSlash(command) && (!command.startsWith("native:") || network === "slack")) ||
+  (!!promptSlash(command) && (!command.startsWith("native-") || network === "slack")) ||
+  (dm &&
+    (command === "address" ||
+      command === "invalid" ||
+      command === "suggest" ||
+      parseCommand(command, true, network === "slack")?.command === command ||
+      taskLinkReference(command)?.kind === "resume"));
 
 const validName = (task: Task) =>
   !nameProblem("friend", task.friend) &&
@@ -176,7 +304,7 @@ async function runCommand(
   return null;
 }
 
-async function inspectCommand(command: string, prompt: string, execute: Execute) {
+export async function inspectCommand(command: string, prompt: string, execute: Execute) {
   if (command === "briefing") return briefingText(await execute(dailyBriefing));
   if (command === "suggest") {
     if (!prompt.trim() || /^@\S+$/.test(prompt)) return usage;
@@ -349,4 +477,56 @@ export async function continueCommand(
           }),
     ),
   };
+}
+export function summarize(report: TurnReport, share: boolean, label: string) {
+  const tasks = [
+    report.task,
+    ...report.assignments.flatMap((a) => (a.child ? [a.child.task] : [])),
+    ...(report.synthesis ? [report.synthesis.task] : []),
+  ];
+  const blocked =
+    report.error ||
+    report.assignmentProblem ||
+    report.synthesis?.error ||
+    (report.synthesisRequested &&
+      !report.synthesis &&
+      !report.assignments.some(
+        (a) =>
+          a.outcome === "waiting" ||
+          a.child?.task.status === "running" ||
+          a.child?.task.status === "needs-attention",
+      )) ||
+    report.assignments.some(
+      (a) =>
+        a.outcome === "rejected" ||
+        a.outcome === "blocked" ||
+        a.child?.error ||
+        (a.outcome === "assigned" && !a.child),
+    ) ||
+    tasks.some((t) => !["running", "completed", "needs-attention"].includes(t.status));
+  const state = tasks.some((t) => t.status === "needs-attention")
+    ? "attention"
+    : tasks.some((t) => t.status === "running") ||
+        (!blocked && report.assignments.some((a) => a.outcome === "waiting"))
+      ? "waiting"
+      : blocked
+        ? "blocked"
+        : "done";
+  const lines = tasks.map((t) => {
+    const result =
+      share &&
+      (!report.synthesisRequested || report.synthesis?.task.id === t.id) &&
+      t.status === "completed" &&
+      t.result
+        ? t.result.split("```" + ASSIGNMENT_FENCE)[0]?.trim()
+        : "";
+    return "[" + t.friend + "] #" + t.id + " " + t.status + (result ? "\n" + result : "");
+  });
+  for (const a of report.assignments) {
+    if (a.outcome === "waiting" || a.outcome === "blocked")
+      lines.push(share ? `[${a.member}] ${a.outcome} (${a.reason})` : `Assignment ${a.outcome}`);
+  }
+  if (state === "attention") lines.push("Answer in " + label + " to continue.");
+  if (blocked) lines.push("Check this task locally with gettomo task " + report.task.id + ".");
+  return { state, text: lines.join("\n"), tasks };
 }
