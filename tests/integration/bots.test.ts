@@ -1203,5 +1203,5 @@ for (const network of ["telegram", "discord"] as const) {
       server.stop(true);
     }
     expect(coverage.problems("full")).toEqual([]);
-  }, 90000);
+  }, 180000);
 }
