@@ -100,13 +100,20 @@ Use `bun run test:integration` for a 30-second default per test. One queue scena
 
 ## Live smoke
 
-`tests/live/paseo-live.test.ts` runs only when `GETTOMO_LIVE_PASEO_URL` is set, so CI needs no daemon or credentials:
+Set `GETTOMO_LIVE_PASEO_URL` to the WebSocket URL of a dedicated Paseo daemon before running a live test. The test commands skip when the URL is unset. The full command requires all four scenarios to run. The smoke command requires the smoke scenario. For manual filtering, set `GETTOMO_LIVE_TIER=focused` and pass `--test-name-pattern` to `bun test`. Each selected scenario still checks all its declared observations.
 
-```sh
-GETTOMO_LIVE_PASEO_URL=ws://127.0.0.1:6767/ws bun run test:live
-```
+| Command | Coverage |
+| --- | --- |
+| `bun run test:live:plan` | Validates and prints the four-scenario plan offline |
+| `bun run test:live:smoke` | Checks models, delegation, synthesis, discovery, route preview and resume |
+| `bun run test:live` | Also checks concurrent retries and session linking, cross-home collection safety, and a multi-worker DAG |
+| `bun run test:live:sweep` | Lists owned Paseo agents and workspaces whose last recorded update is more than two hours old |
 
-It uses temporary data and working directories, starts only new sessions, and sends short prompts that ask for no tools or files. A second group assigns two independent words to separate workers, checks that a dependent gets both results, and verifies a single lead synthesis across resume. An independent CLI home advances a disposable session before the original client collects its reply. Collection must leave the earlier task unconfirmed, without storing the later output. `GETTOMO_LIVE_LEAD_MODEL` and `GETTOMO_LIVE_WORKER_MODEL` override the default models (`claude/claude-opus-5-5`, `codex/gpt-6.2-sol`).
+Each scenario builds on a separate temporary working directory and isolated GetTomo home. It uses short prompts that ask for no tools or file access. Model selection prefers fast ready models from `gettomo models --json` and uses distinct models when both roles are auto-selected and two are available. Set `GETTOMO_LIVE_LEAD_MODEL` or `GETTOMO_LIVE_WORKER_MODEL` to override the corresponding choice with a ready `provider/model`.
+
+Each scenario uses a separate Paseo client to archive its agents before its workspaces, then removes its local directory. Cleanup is restricted to verified `gettomo-live-<12hex>-*` directories under the canonical system temp root. Workspace archival requires the agent listing to report a total count that matches the received records. Cleanup and sweep abort archival if the Paseo SDK reports skipped or invalid directory entries. Set `GETTOMO_LIVE_KEEP=1` to preserve the local files and Paseo sessions for inspection. Scenario failures print a redacted CLI timing trace with arguments, durations and exit codes.
+
+Run the sweep with the same `GETTOMO_LIVE_PASEO_URL` and from the same machine. Use `bun --no-env-file run test:live:sweep` to take sweep settings only from the current environment. Set `GETTOMO_LIVE_SWEEP=delete` to archive the eligible leftovers in Paseo. The default mode lists candidates without archiving anything. If `updatedAt` is missing or null, the sweep uses `createdAt`. A malformed `updatedAt` skips the item. When the sweep falls back to `createdAt`, that timestamp must be present and valid.
 
 ## Session management
 
