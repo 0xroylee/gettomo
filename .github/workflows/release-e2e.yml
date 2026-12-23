@@ -45,8 +45,8 @@ jobs:
           version=$(bun -e 'import cli from "./apps/cli/package.json"; console.log(cli.version)')
           prerelease=$(bun -e 'import cli from "./apps/cli/package.json"; import { isPrerelease } from "./scripts/release-notes.ts"; console.log(isPrerelease(cli.version))')
           printf 'version=%s\nprerelease=%s\n' "$version" "$prerelease" >> "$GITHUB_OUTPUT"
-      - name: Run full release check
-        run: bun run check:release
+      - name: Run static, unit, architecture, smoke, and isolation checks
+        run: bun run check
       - name: Package CLI release archive
         run: bun run package:cli
       - name: Verify CLI release archive and render notes
@@ -84,8 +84,30 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  integration:
+    name: integration (${{ matrix.shard }}/4)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Install with the frozen lockfile
+        run: bun install --frozen-lockfile
+      - name: Run integration shard ${{ matrix.shard }}/4
+        run: bun scripts/integration-shards.ts --shard "${{ matrix.shard }}" --total 4
+
   github-release:
-    needs: [verify]
+    needs: [verify, integration]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -123,7 +145,7 @@ jobs:
             "gettomo-${VERSION}.tgz" "gettomo-${VERSION}.json" release-notes.md SHA256SUMS.txt
 
   publish-npm:
-    needs: [verify, github-release]
+    needs: [verify, integration, github-release]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.NPM_PUBLISH_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10

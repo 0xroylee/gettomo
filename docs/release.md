@@ -45,7 +45,7 @@ bun scripts/release-notes.ts check
 
 Once both changes are on `develop`, tag the release commit `v<version>` and push that tag to `origin`. For example, for version `0.3.0` run `git tag v0.3.0 develop` and `git push origin v0.3.0`.
 
-The tag push triggers `.github/workflows/release-e2e.yml`. The `verify` job checks the tag and changelog, runs the full release suite, packages the CLI, and uploads the release assets. `SHA256SUMS.txt` covers the `.tgz`, `.json`, and `release-notes.md` files. Both publishing jobs check the checksum file against the digest from `verify`, validate all listed files, and check the tarball against its separate digest.
+The tag push triggers `.github/workflows/release-e2e.yml`. The `verify` job checks the tag and changelog, runs `bun run check`, packages and verifies the CLI archive, and uploads the release assets while four parallel `integration` matrix shards run the full `tests/integration` suite through `scripts/integration-shards.ts`. `SHA256SUMS.txt` covers the `.tgz`, `.json`, and `release-notes.md` files. Both publishing jobs wait for `verify` and all `integration` shards, check the checksum file against the digest from `verify`, validate all listed files, and check the tarball against its separate digest.
 
 The `github-release` job creates the release and fails if it already exists. The optional `publish-npm` job runs after the GitHub Release succeeds. Manual workflow dispatches only run `verify` and upload the artifacts, including when dispatched on a tag.
 
