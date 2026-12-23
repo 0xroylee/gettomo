@@ -57,42 +57,56 @@ async function checkTarget(execute: Execute, target: string) {
     await execute(FriendRegistry.use((reg) => reg.readFriend(target)));
   }
 }
+const commonCommands = {
+  status: { argc: 1, options: [] },
+  unbind: { argc: 2, options: [] },
+  suggestions: { argc: 2, options: [] },
+  briefing: { argc: 2, options: [] },
+} as const;
+
+export const CHANNEL_COMMANDS = {
+  slack: {
+    ...commonCommands,
+    connect: { argc: 1, options: ["--owner", "--dm"] },
+    disconnect: { argc: 1, options: [] },
+    bind: { argc: 3, options: ["--share-results"] },
+    notify: { argc: 2, options: [] },
+    approvals: { argc: 2, options: [] },
+  },
+  telegram: {
+    ...commonCommands,
+    connect: { argc: 1, options: ["--owner", "--dm"] },
+    disconnect: { argc: 1, options: [] },
+    bind: { argc: 3, options: [] },
+  },
+  discord: {
+    ...commonCommands,
+    connect: { argc: 1, options: ["--owner", "--dm", "--friend"] },
+    disconnect: { argc: 1, options: ["--friend"] },
+    bind: { argc: 3, options: ["--share-results", "--activity"] },
+  },
+} as const;
+
 async function configure(options: Options, execute: Execute) {
   const { owner, dm, share, env, args, friend, activity } = options;
   const { network } = options;
   const [action, channel, target] = args;
+  const commands: Readonly<Record<string, { argc: number; options: readonly string[] }>> =
+    CHANNEL_COMMANDS[network];
+  const command = action && Object.hasOwn(commands, action) ? commands[action] : undefined;
   if (
-    !action ||
-    (network !== "slack" && (action === "notify" || action === "approvals")) ||
-    (network === "telegram" && share) ||
-    ![
-      "connect",
-      "disconnect",
-      "status",
-      "bind",
-      "unbind",
-      "notify",
-      "approvals",
-      "suggestions",
-      "briefing",
-    ].includes(action) ||
-    args.length !==
-      (action === "bind"
-        ? 3
-        : ["notify", "unbind", "approvals", "suggestions", "briefing"].includes(action)
-          ? 2
-          : 1) ||
-    (action !== "connect" && (owner !== undefined || dm !== undefined)) ||
-    (action !== "bind" && share) ||
+    !command ||
+    args.length !== command.argc ||
+    (owner !== undefined && !command.options.includes("--owner")) ||
+    (dm !== undefined && !command.options.includes("--dm")) ||
+    (share && !command.options.includes("--share-results")) ||
     (friend !== undefined &&
-      (network !== "discord" ||
-        !["connect", "disconnect"].includes(action) ||
+      (!command.options.includes("--friend") ||
         !!nameProblem("friend", friend) ||
         owner !== undefined ||
         dm !== undefined)) ||
     (activity !== undefined &&
-      (network !== "discord" ||
-        action !== "bind" ||
+      (!command.options.includes("--activity") ||
         !target?.startsWith("@") ||
         !validActivity(activity)))
   )

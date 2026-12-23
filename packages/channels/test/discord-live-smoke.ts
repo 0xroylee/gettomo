@@ -1,7 +1,177 @@
 import { record, type Data } from "../src/bot-api.ts";
 import { discordId } from "../src/state.ts";
+import {
+  isEnabled,
+  openLiveWebSocket,
+  SmokeError,
+  smokeSession,
+  socketFrames,
+  type OpenWebSocket,
+  type SmokeEnv,
+  type SmokeFetch,
+} from "./live-smoke-common.ts";
 
-class SmokeError extends Error {}
+const gatewayUrl = "wss://gateway.discord.gg/?v=10&encoding=json";
+const validToken = (value: string | undefined): value is string =>
+  !!value && value.length <= 256 && /^[\w-]+\.[\w-]+\.[\w-]+$/.test(value);
+
+function resumeUrl(value: unknown) {
+  if (
+    typeof value !== "string" ||
+    !/^wss:\/\/(gateway|gateway-[a-z0-9-]+)\.discord\.gg\/?$/.test(value)
+  )
+    throw new SmokeError("Gateway READY returned an untrusted resume URL.");
+  return new URL("/?v=10&encoding=json", value).href;
+}
+
+function gatewayFrames(socket: ReturnType<typeof socketFrames>) {
+  let pendingAcks = 0;
+  const heartbeat = (seq: number | null) => {
+    socket.send({ op: 1, d: seq });
+    pendingAcks++;
+  };
+  return {
+    send: socket.send,
+    close: socket.close,
+    heartbeat,
+    async next(seq: number | null, waitForHeartbeats = false): Promise<Data> {
+      for (;;) {
+        const frame = await socket.next();
+        if (frame["op"] === 1) heartbeat(seq);
+        else if (frame["op"] === 11) {
+          if (pendingAcks === 0)
+            throw new SmokeError("Gateway returned an unsolicited heartbeat ACK.");
+          pendingAcks--;
+          if (waitForHeartbeats && pendingAcks === 0) return frame;
+        } else return frame;
+      }
+    },
+  };
+}
+
+async function gatewayCheck(
+  timing: ReturnType<typeof smokeSession>["timing"],
+  open: OpenWebSocket,
+  token: string,
+  botId: string,
+  friend: boolean,
+) {
+  const connect = async <T>(
+    url: string,
+    seq: number | null,
+    work: (socket: ReturnType<typeof gatewayFrames>) => Promise<T>,
+    code?: number,
+  ) => {
+    let socket: ReturnType<typeof gatewayFrames> | undefined;
+    try {
+      await timing.time(friend ? "Friend Gateway HELLO" : "Gateway HELLO", "WS", url, async () => {
+        socket = gatewayFrames(socketFrames(open, url, AbortSignal.timeout(10000)));
+        const hello = await socket.next(seq);
+        const interval = record(hello["d"])["heartbeat_interval"];
+        if (
+          hello["op"] !== 10 ||
+          typeof interval !== "number" ||
+          !Number.isFinite(interval) ||
+          interval < 100
+        )
+          throw new SmokeError("Gateway HELLO returned unexpected heartbeat evidence.");
+      });
+      return await work(socket!);
+    } finally {
+      // A normal close invalidates the session. A 4000 close allows RESUME.
+      socket?.close(code);
+    }
+  };
+
+  const ready = await connect(
+    gatewayUrl,
+    null,
+    async (socket) => {
+      const identity = await timing.time(
+        friend ? "Friend Gateway IDENTIFY" : "Gateway IDENTIFY",
+        "WS",
+        gatewayUrl,
+        async () => {
+          socket.send({
+            op: 2,
+            d: {
+              token,
+              intents: 512 | 4096,
+              properties: {
+                os: process.platform,
+                browser: "gettomo-smoke",
+                device: "gettomo-smoke",
+              },
+            },
+          });
+          const frame = await socket.next(null);
+          const data = record(frame["d"]);
+          const session = data["session_id"];
+          const readySeq = frame["s"];
+          if (
+            frame["op"] !== 0 ||
+            frame["t"] !== "READY" ||
+            record(data["user"])["id"] !== botId ||
+            typeof session !== "string" ||
+            !session.trim() ||
+            typeof readySeq !== "number" ||
+            !Number.isSafeInteger(readySeq) ||
+            readySeq < 0
+          )
+            throw new SmokeError(
+              "Gateway READY returned unexpected session or bot identity evidence.",
+            );
+          return { session, seq: readySeq, url: resumeUrl(data["resume_gateway_url"]) };
+        },
+      );
+      if (!friend) {
+        identity.seq = await timing.time("Gateway heartbeat", "WS", gatewayUrl, async () => {
+          let seq = identity.seq;
+          socket.heartbeat(seq);
+          for (;;) {
+            const ack = await socket.next(seq, true);
+            if (ack["op"] === 11) return seq;
+            const nextSeq = ack["s"];
+            if (
+              ack["op"] !== 0 ||
+              typeof nextSeq !== "number" ||
+              !Number.isSafeInteger(nextSeq) ||
+              nextSeq <= seq
+            )
+              throw new SmokeError("Gateway heartbeat did not receive an ACK.");
+            seq = nextSeq;
+          }
+        });
+      }
+      return identity;
+    },
+    friend ? undefined : 4000,
+  );
+  if (friend) return;
+
+  await connect(ready.url, ready.seq, (socket) =>
+    timing.time("Gateway RESUME", "WS", ready.url, async () => {
+      socket.send({ op: 6, d: { token, session_id: ready.session, seq: ready.seq } });
+      let replaySeq = ready.seq;
+      for (;;) {
+        const frame = await socket.next(replaySeq);
+        if (frame["op"] !== 0) throw new SmokeError("Gateway refused to resume the session.");
+        const seq = frame["s"];
+        if (frame["t"] === "RESUMED") {
+          if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < replaySeq)
+            throw new SmokeError(
+              "Gateway returned invalid or regressing resume sequence evidence.",
+            );
+          return;
+        }
+        if (typeof frame["t"] !== "string" || frame["t"] === "READY")
+          throw new SmokeError("Gateway returned unexpected replay evidence.");
+        if (typeof seq === "number" && Number.isSafeInteger(seq) && seq > replaySeq)
+          replaySeq = seq;
+      }
+    }),
+  );
+}
 
 const validId = (value: unknown): value is string =>
   discordId(value) && BigInt(value) <= 18446744073709551615n;
@@ -13,139 +183,138 @@ const quietMessage = (content: string) => ({
 });
 
 export async function discordLiveSmoke(
-  env: Readonly<Record<string, string | undefined>>,
-  fetchDiscord: (url: string, init: BunFetchRequestInit) => Promise<Response> = fetch,
+  env: SmokeEnv,
+  fetchDiscord?: SmokeFetch,
+  openWebSocket?: OpenWebSocket,
 ): Promise<string> {
-  if (env["GETTOMO_DISCORD_LIVE_TEST"] !== "1") {
+  if (!isEnabled(env["GETTOMO_DISCORD_LIVE_TEST"])) {
     throw new SmokeError("Set GETTOMO_DISCORD_LIVE_TEST=1 to enable the Discord live smoke.");
   }
   const token = env["DISCORD_BOT_TOKEN"];
+  const friendToken = env["GETTOMO_DISCORD_LIVE_FRIEND_BOT_TOKEN"];
   const guildId = env["GETTOMO_DISCORD_LIVE_GUILD_ID"];
   const channelId = env["GETTOMO_DISCORD_LIVE_CHANNEL_ID"];
-  if (!token || token.length > 256 || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) {
+  if (!validToken(token))
     throw new SmokeError("Set DISCORD_BOT_TOKEN to the raw token of a dedicated Discord bot.");
-  }
-  if (!validId(guildId) || !validId(channelId)) {
+  if (friendToken !== undefined && !validToken(friendToken))
+    throw new SmokeError(
+      "Set GETTOMO_DISCORD_LIVE_FRIEND_BOT_TOKEN to the raw token of a dedicated Friend bot.",
+    );
+  if (!validId(guildId) || !validId(channelId))
     throw new SmokeError(
       "Set GETTOMO_DISCORD_LIVE_GUILD_ID and GETTOMO_DISCORD_LIVE_CHANNEL_ID to valid Discord IDs.",
     );
-  }
 
-  const marker = "GetTomo smoke " + crypto.randomUUID();
-  const inspect = " Inspect the destination for " + marker + " before running again.";
+  // A custom fetch alone keeps the legacy REST-only test entry point offline.
+  const open = openWebSocket ?? (fetchDiscord === undefined ? openLiveWebSocket : undefined);
+  const {
+    marker,
+    timing,
+    fail,
+    request: http,
+    finish,
+  } = smokeSession("Discord", [token, friendToken ?? ""], fetchDiscord ?? fetch);
   const channel = "channels/" + channelId;
-  let writeAttempted = false;
-  const fail = (step: string, reason: string): never => {
-    throw new SmokeError(step + " failed. " + reason + (writeAttempted ? inspect : ""));
-  };
-  const request = async (step: string, path: string, body?: Data): Promise<Data> => {
-    let response: Response;
-    if (body) writeAttempted = true;
-    try {
-      response = await fetchDiscord("https://discord.com/api/v10/" + path, {
-        method: body ? "POST" : "GET",
-        headers: { Authorization: "Bot " + token, "Content-Type": "application/json" },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-        redirect: "error",
-        proxy: false,
-        tls: { rejectUnauthorized: true },
-        verbose: false,
-        keepalive: false,
-        signal: AbortSignal.timeout(10000),
-      });
-    } catch {
-      return fail(step, "No Discord API response. Check HTTPS connectivity and timeouts.");
+  const request = (step: string, path: string, body?: Data, authorization = token) =>
+    http(step, body ? "POST" : "GET", "https://discord.com/api/v10/" + path, {
+      authorization: "Bot " + authorization,
+      ...(body ? { body, write: true } : {}),
+    });
+
+  return finish(async () => {
+    const bot = await request("Verify bot", "users/@me");
+    const botId = bot["id"];
+    if (!validId(botId) || bot["bot"] !== true) {
+      return fail("Verify bot", "The authenticated identity is not a Discord bot.");
     }
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      switch (response.status) {
-        case 401:
-          return fail(step, "Discord rejected the bot token (401). Check DISCORD_BOT_TOKEN.");
-        case 403:
-          return fail(step, "Discord denied access (403). Check bot and channel permissions.");
-        case 404:
-          return fail(step, "Discord could not find the resource (404). Check IDs and bot access.");
-        case 429:
-          return fail(step, "Discord rate limited the request (429). Wait before running again.");
-        default:
-          return fail(step, `Discord returned HTTP ${response.status}. Check Discord API status.`);
+    const destination = await request("Verify destination", channel);
+    if (
+      destination["id"] !== channelId ||
+      destination["guild_id"] !== guildId ||
+      destination["type"] !== 0
+    ) {
+      return fail(
+        "Verify destination",
+        "Use a dedicated server text channel in the specified guild.",
+      );
+    }
+
+    if (open) await gatewayCheck(timing, open, token, botId, false);
+    if (friendToken !== undefined) {
+      const friend = await request("Verify Friend bot", "users/@me", undefined, friendToken);
+      const friendId = friend["id"];
+      if (!validId(friendId) || friend["bot"] !== true || friendId === botId)
+        return fail("Verify Friend bot", "Use a separate Discord bot for the Friend identity.");
+      if (open) await gatewayCheck(timing, open, friendToken, friendId, true);
+    }
+
+    const matchesMessage = (data: Data, expectedChannel: string, content: string) =>
+      data["channel_id"] === expectedChannel &&
+      (data["guild_id"] === undefined || data["guild_id"] === guildId) &&
+      record(data["author"])["id"] === botId &&
+      record(data["author"])["bot"] === true &&
+      data["content"] === content;
+
+    const starter = await request("Post starter", channel + "/messages", quietMessage(marker));
+    const starterId = starter["id"];
+    if (
+      !validId(starterId) ||
+      starterId === channelId ||
+      !matchesMessage(starter, channelId, marker)
+    ) {
+      return fail("Verify starter", "Discord returned unexpected message evidence.");
+    }
+    const thread = await request(
+      "Create public thread",
+      channel + "/messages/" + starterId + "/threads",
+      {
+        name: marker,
+      },
+    );
+    if (
+      thread["id"] !== starterId ||
+      thread["parent_id"] !== channelId ||
+      thread["guild_id"] !== guildId ||
+      thread["owner_id"] !== botId ||
+      thread["type"] !== 11
+    ) {
+      return fail("Verify public thread", "Discord returned unexpected thread evidence.");
+    }
+    const threadMessages = "channels/" + starterId + "/messages";
+    const content = marker + " delivery check";
+    const reply = await request("Post thread message", threadMessages, quietMessage(content));
+    const replyId = reply["id"];
+    if (!validId(replyId) || replyId === starterId || !matchesMessage(reply, starterId, content)) {
+      return fail("Verify thread message", "Discord returned unexpected message evidence.");
+    }
+    const readback = await request("Read thread message", threadMessages + "/" + replyId);
+    if (readback["id"] !== replyId || !matchesMessage(readback, starterId, content)) {
+      return fail("Verify readback", "Discord returned unexpected delivery evidence.");
+    }
+    if (isEnabled(env["GETTOMO_DISCORD_LIVE_CLEANUP"])) {
+      for (const path of [
+        threadMessages + "/" + replyId,
+        "channels/" + starterId,
+        channel + "/messages/" + starterId,
+      ]) {
+        try {
+          await http("Cleanup", "DELETE", "https://discord.com/api/v10/" + path, {
+            authorization: "Bot " + token,
+            write: true,
+          });
+        } catch {
+          console.warn("Discord cleanup failed. Inspect the destination for " + marker + ".");
+        }
       }
     }
-    try {
-      return record(await response.json());
-    } catch {
-      return fail(step, "Discord returned unreadable evidence.");
-    }
-  };
-
-  const bot = await request("Verify bot", "users/@me");
-  const botId = bot["id"];
-  if (!validId(botId) || bot["bot"] !== true) {
-    return fail("Verify bot", "The authenticated identity is not a Discord bot.");
-  }
-  const destination = await request("Verify destination", channel);
-  if (
-    destination["id"] !== channelId ||
-    destination["guild_id"] !== guildId ||
-    destination["type"] !== 0
-  ) {
-    return fail(
-      "Verify destination",
-      "Use a dedicated server text channel in the specified guild.",
-    );
-  }
-
-  const matchesMessage = (data: Data, expectedChannel: string, content: string) =>
-    data["channel_id"] === expectedChannel &&
-    (data["guild_id"] === undefined || data["guild_id"] === guildId) &&
-    record(data["author"])["id"] === botId &&
-    record(data["author"])["bot"] === true &&
-    data["content"] === content;
-
-  const starter = await request("Post starter", channel + "/messages", quietMessage(marker));
-  const starterId = starter["id"];
-  if (
-    !validId(starterId) ||
-    starterId === channelId ||
-    !matchesMessage(starter, channelId, marker)
-  ) {
-    return fail("Verify starter", "Discord returned unexpected message evidence.");
-  }
-  const thread = await request(
-    "Create public thread",
-    channel + "/messages/" + starterId + "/threads",
-    {
-      name: marker,
-    },
-  );
-  if (
-    thread["id"] !== starterId ||
-    thread["parent_id"] !== channelId ||
-    thread["guild_id"] !== guildId ||
-    thread["owner_id"] !== botId ||
-    thread["type"] !== 11
-  ) {
-    return fail("Verify public thread", "Discord returned unexpected thread evidence.");
-  }
-  const threadMessages = "channels/" + starterId + "/messages";
-  const content = marker + " delivery check";
-  const reply = await request("Post thread message", threadMessages, quietMessage(content));
-  const replyId = reply["id"];
-  if (!validId(replyId) || replyId === starterId || !matchesMessage(reply, starterId, content)) {
-    return fail("Verify thread message", "Discord returned unexpected message evidence.");
-  }
-  const readback = await request("Read thread message", threadMessages + "/" + replyId);
-  if (readback["id"] !== replyId || !matchesMessage(readback, starterId, content)) {
-    return fail("Verify readback", "Discord returned unexpected delivery evidence.");
-  }
-  return marker;
+  });
 }
 
 if (import.meta.main) {
   try {
     const marker = await discordLiveSmoke(process.env);
     console.log(
-      "Discord live smoke verified bot, destination, public thread and delivery. " + marker,
+      "Discord live smoke verified bot, Gateway resume, public thread and delivery. " + marker,
     );
   } catch (error) {
     console.error(
