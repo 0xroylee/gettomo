@@ -139,4 +139,4 @@ For a live check, use a dedicated test group with a disposable session. Watch th
 - `core-isolation` calls the reusable `.github/workflows/core-isolation.yml` on a clean runner when `code` is true and changes touch `packages/core/**`, `scripts/**`, `tests/architecture/**`, root or workspace `package.json` or `tsconfig*.json`, `bun.lock`, `bunfig.toml`, or `.github/workflows/**`.
 - `check` is the single required status check. It fails unless `changes` succeeded and the expected downstream jobs succeeded while inactive branches stayed `skipped`.
 
-`.github/workflows/release-e2e.yml` runs on `v*` tag pushes and `workflow_dispatch`. It executes `bun run check:release` (which runs `bun run check` plus the full `test:integration` suite) and then `bun run package:cli`.
+`.github/workflows/release-e2e.yml` runs on `v*` tag pushes and `workflow_dispatch`. Its `verify` job runs `bun run check`, `bun run package:cli`, and `scripts/verify-release.ts` in parallel with four `integration` matrix shards driven by `scripts/integration-shards.ts`.
