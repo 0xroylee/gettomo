@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#安装">安装</a> · <a name="quick-start" href="docs/quick-start.md">快速开始</a> · <a href="docs/README.md">文档</a> · <a href="#里程碑">里程碑</a>
+  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#安装">安装</a> · <a href="#让-ai-自动安装与配置">AI 配置</a> · <a name="quick-start" href="docs/quick-start.md">快速开始</a> · <a href="docs/README.md">文档</a> · <a href="#里程碑">里程碑</a>
 </p>
 
 <p align="center">
@@ -41,13 +41,22 @@
 
 需要 [Bun](https://bun.sh) 1.4.4 或更高版本和 npm。[本地构建](docs/release.md) · [从 Agent Friends 升级](docs/release.md#upgrade-and-roll-back)
 
-把下面这句提示词发给 Claude Code、Codex、Cursor 或 Paseo，让编程智能体自动安装 GetTomo 并按当前仓库定制智能体团队：
+### 让 AI 自动安装与配置
+
+点击下方代码块右上角的复制按钮，粘贴到你项目里的 Claude Code、Codex、Cursor、Windsurf 或 Paseo：
 
 ```text
-Install and set up GetTomo in this repository by following https://raw.githubusercontent.com/0xroylee/gettomo/develop/docs/agent-setup.md
+请通过网页读取或 curl -fsSL 获取 https://raw.githubusercontent.com/0xroylee/gettomo/develop/docs/agent-setup.md，为当前仓库安装并配置 GetTomo：
+1. 检查 Bun >= 1.4.4，执行 `npm install -g gettomo@latest`，若当前 latest 尚未包含 `gettomo setup --help` 则执行 `npm install -g gettomo@next`，并用 `which -a gettomo` 确认没有旧版本遮挡。
+2. 执行 `gettomo setup --yes --json` 保存检测到的运行环境，创建由 `alex` 和 `max` 组成的 `@engineering` 初始团队。
+3. 查看当前仓库的技术栈与测试命令，用 `gettomo notes add` 记录不超过 3 条关键约定；若仓库包含多个领域，用 `gettomo create` 或 `gettomo set` 补充专业成员。
+4. 执行 `gettomo ask @engineering "Have max identify the primary test and check commands in this repository. Summarize in 3 short bullets. Read only."` 并用 `gettomo tasks` 确认完成。
+5. 展示 `gettomo list`、`gettomo group list` 和 `gettomo notes`，再询问我是否要在终端接入 Slack、Telegram 或 Discord。
 ```
 
-或者在启动 [Paseo](https://paseo.sh) 或[选择终端运行环境](docs/terminal-runtimes.md#choose-a-host)后手动执行两条命令：
+### 或手动执行两条命令
+
+启动 [Paseo](https://paseo.sh) 或[选择终端运行环境](docs/terminal-runtimes.md#choose-a-host)后执行：
 
 ```bash
 npm install -g gettomo@latest
