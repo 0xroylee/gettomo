@@ -7,7 +7,7 @@ Ask two coding agents to find the test command in your project. Alex plans the w
 You need [Bun](https://bun.sh) 1.4.4 or newer on your `PATH` and npm. If you already run Agent Friends, [stop the coordinator and back up your data](release.md#upgrade-and-roll-back) before upgrading.
 
 ```bash
-npm install -g gettomo
+npm install -g gettomo@latest
 gettomo --version
 ```
 

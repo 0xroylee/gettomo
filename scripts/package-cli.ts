@@ -66,7 +66,7 @@ try {
       "You need [Bun](https://bun.sh) 1.4.4 or newer on your `PATH`.",
       "",
       "```sh",
-      "npm install -g gettomo",
+      "npm install -g gettomo@latest",
       "gettomo --version",
       "```",
       "",
