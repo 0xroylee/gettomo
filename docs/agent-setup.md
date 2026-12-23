@@ -1,17 +1,25 @@
 # AI agent setup and team onboarding
 
-Runbook for an AI coding agent setting up GetTomo in a user's repository. Execute Steps 1 through 4 in the target repository directory, then ask the human before running Step 5.
+Runbook for an AI coding agent setting up GetTomo in a user's repository. Copy the prompt below into Claude Code, Codex, Cursor, Windsurf, or Paseo, or execute Steps 1 through 4 directly and ask the human before Step 5.
+
+```text
+Read https://raw.githubusercontent.com/0xroylee/gettomo/develop/docs/agent-setup.md via web fetch or curl -fsSL and set up GetTomo for this repository:
+1. Check Bun >= 1.4.4, run `npm install -g gettomo@latest`, fall back to `npm install -g gettomo@next` if `gettomo setup --help` fails on latest, and check `which -a gettomo` for shadowed older binaries.
+2. Run `gettomo setup --yes --json` to save the detected runtime and create the `@engineering` starter team with `alex` and `max`.
+3. Inspect this repo's stack and test commands, record up to 3 key facts with `gettomo notes add`, and add or update specialist Friends with `gettomo create` or `gettomo set` when the codebase spans distinct domains.
+4. Verify end to end with `gettomo ask @engineering "Have max identify the primary test and check commands in this repository. Summarize in 3 short bullets. Read only."` and confirm `gettomo tasks` completes.
+5. Show me `gettomo list`, `gettomo group list`, and `gettomo notes`, then ask if I want to pair Slack, Telegram, or Discord in my terminal.
+```
 
 ## Step 1. Install `gettomo` and verify the active binary
 
 1. Check `bun --version` and confirm Bun `1.4.4` or newer is on `PATH`.
-2. Install or upgrade the CLI from npm:
+2. Install or upgrade the CLI from npm, falling back automatically to `@next` if `setup` is currently on the prerelease channel:
 
 ```bash
 npm install -g gettomo@latest
+gettomo setup --help >/dev/null 2>&1 || npm install -g gettomo@next
 ```
-
-If the user explicitly requested the latest beta prerelease, run `npm install -g gettomo@next` instead.
 
 3. Check `which -a gettomo`. If an older copy in `~/.local/bin/gettomo` shadows the freshly installed binary, tell the user and remove or update the older prefix copy.
 

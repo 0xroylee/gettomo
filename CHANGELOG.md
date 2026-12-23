@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.3.1-beta.3] - 2026-12-23
+
+### Added
+
+- Added automatic Slack app creation to `gettomo slack setup` via `SLACK_CONFIG_TOKEN`, calling `apps.manifest.create` with `generate_app_token: true` to mint the Socket Mode `xapp-...` token and `auth.test` to detect the human `U...` owner ID. (#71)
+- Added `docs/agent-setup.md` and one-click copyable AI onboarding prompts in `README.md` and `README.zh-CN.md` so coding agents can install GetTomo, tailor Friends and project notes to a repository, and verify end-to-end coordination. (#71)
+
+### Changed
+
+- Simplified interactive `gettomo setup` to a 2-prompt flow that auto-selects Paseo when reachable, asks only for provider and model, and creates the `@engineering` starter team immediately. (#71)
+- Defaulted channel setup DM routing to `@engineering`, skipped empty channel-binding loops on newly created bots, and offered immediate background daemon startup after pairing. (#71)
+- Parallelized `Release E2E` integration suites across four balanced matrix shards via `scripts/integration-shards.ts`. (#70)
+
 ## [0.3.1-beta.2] - 2026-12-23
 
 ### Fixed

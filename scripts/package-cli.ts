@@ -84,7 +84,7 @@ try {
       "",
       "`gettomo --help` lists every command, and `gettomo <command> --help` explains one.",
       "",
-      `[Documentation](${docs("README.md")}) · [Slack](${docs("docs/slack.md")}) · [Telegram and Discord](${docs("docs/bots.md")}) · [Terminal runtimes](${docs("docs/terminal-runtimes.md")}) · [Releases](${docs("docs/release.md")})`,
+      `[Documentation](${docs("README.md")}) · [AI agent setup](${docs("docs/agent-setup.md")}) · [Slack](${docs("docs/slack.md")}) · [Telegram and Discord](${docs("docs/bots.md")}) · [Terminal runtimes](${docs("docs/terminal-runtimes.md")}) · [Releases](${docs("docs/release.md")})`,
       "",
     ].join("\n"),
   );

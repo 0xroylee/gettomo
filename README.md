@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#install">install</a> · <a name="quick-start" href="docs/quick-start.md">quick start</a> · <a href="docs/README.md">docs</a> · <a href="#milestones">milestones</a>
+  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#install">install</a> · <a href="#ai-setup">ai setup</a> · <a name="quick-start" href="docs/quick-start.md">quick start</a> · <a href="docs/README.md">docs</a> · <a href="#milestones">milestones</a>
 </p>
 
 <p align="center">
@@ -41,13 +41,22 @@
 
 you need [Bun](https://bun.sh) 1.4.4 or newer and npm. <a name="install-a-local-release" href="docs/release.md">local builds</a> · [upgrading from Agent Friends](docs/release.md#upgrade-and-roll-back)
 
-paste this prompt into Claude Code, Codex, Cursor or Paseo to let your AI agent install GetTomo and tailor a team to your repository:
+### <a name="ai-setup"></a>copy one prompt to your AI agent
+
+click the copy button on the block below and paste it into Claude Code, Codex, Cursor, Windsurf or Paseo inside your project:
 
 ```text
-Install and set up GetTomo in this repository by following https://raw.githubusercontent.com/0xroylee/gettomo/develop/docs/agent-setup.md
+Read https://raw.githubusercontent.com/0xroylee/gettomo/develop/docs/agent-setup.md via web fetch or curl -fsSL and set up GetTomo for this repository:
+1. Check Bun >= 1.4.4, run `npm install -g gettomo@latest`, fall back to `npm install -g gettomo@next` if `gettomo setup --help` fails on latest, and check `which -a gettomo` for shadowed older binaries.
+2. Run `gettomo setup --yes --json` to save the detected runtime and create the `@engineering` starter team with `alex` and `max`.
+3. Inspect this repo's stack and test commands, record up to 3 key facts with `gettomo notes add`, and add or update specialist Friends with `gettomo create` or `gettomo set` when the codebase spans distinct domains.
+4. Verify end to end with `gettomo ask @engineering "Have max identify the primary test and check commands in this repository. Summarize in 3 short bullets. Read only."` and confirm `gettomo tasks` completes.
+5. Show me `gettomo list`, `gettomo group list`, and `gettomo notes`, then ask if I want to pair Slack, Telegram, or Discord in my terminal.
 ```
 
-or run two commands yourself after starting [Paseo](https://paseo.sh) or [choosing a terminal runtime](docs/terminal-runtimes.md#choose-a-host):
+### or run two commands yourself
+
+start [Paseo](https://paseo.sh) or [choose a terminal runtime](docs/terminal-runtimes.md#choose-a-host), then run:
 
 ```bash
 npm install -g gettomo@latest
