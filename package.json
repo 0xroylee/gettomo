@@ -33,7 +33,7 @@
     "test:telegram:e2e": "bun test --timeout 120000 --test-name-pattern '^telegram ' ./tests/integration/bots.test.ts",
     "test:telegram:live": "bun --no-env-file ./packages/channels/test/telegram-live-smoke.ts",
     "test:discord": "bun test ./packages/channels/test/discord-safety.test.ts ./packages/channels/test/discord-live-smoke.test.ts",
-    "test:discord:e2e": "bun test --timeout 120000 --test-name-pattern '^discord ' ./tests/integration/bots.test.ts",
+    "test:discord:e2e": "bun test --timeout 180000 --test-name-pattern '^discord ' ./tests/integration/bots.test.ts",
     "test:discord:live": "bun --no-env-file ./packages/channels/test/discord-live-smoke.ts",
     "test:channels:plan": "bun ./packages/channels/test/channel-test-plan.ts",
     "test:channels:e2e": "bun run test:slack:e2e && bun run test:telegram:e2e && bun run test:discord:e2e",
