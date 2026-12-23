@@ -3,7 +3,7 @@ export const NAME = "gettomo";
 const GLOBAL = [
   "Global options:",
   "  --home <dir>        Data directory (default: $GETTOMO_HOME or ~/.gettomo, reuses ~/.agent-friends)",
-  "  --runtime <name>    paseo (default), orca, herdr or rex. Overrides GETTOMO_RUNTIME.",
+  "  --runtime <name>    paseo, orca, herdr or rex. Flags override environment and config.yaml.",
   "  --paseo-url <url>   Paseo daemon (default: $GETTOMO_PASEO_URL or ws://127.0.0.1:6767/ws)",
   "  --json              Print machine-readable JSON on stdout",
   "  -h, --help          Show help",
@@ -16,6 +16,7 @@ export const mainHelp = (version: string): string =>
     `Usage: ${NAME} <command> [arguments] [options]`,
     "",
     "Setup:",
+    "  setup                                  Choose a runtime, create a team and pair chat apps",
     "  init                                   Create the data directory and task database",
     "  models [--provider <id>] [--all]       List models offered by the selected runtime",
     "",
@@ -35,7 +36,7 @@ export const mainHelp = (version: string): string =>
     "  group list | group show <name>",
     "",
     "Coordinator:",
-    "  telegram | discord                     Connect a bot and bind groups or channels",
+    "  <slack|telegram|discord> setup          Pair a bot and bind channels",
     "  slack connect | status | bind | notify Set up Slack DMs and channel threads",
     "  daemon start | status | stop           Monitor linked work in the background",
     "  watch @group | --all                   Select which Friends to monitor",
@@ -62,6 +63,7 @@ export const mainHelp = (version: string): string =>
     "  -v, --version       Print the version",
     "",
     "Files (under the data directory):",
+    "  config.yaml                            Saved runtime defaults",
     "  friends.db                             Tasks, decisions, session links, delivery receipts",
     "  friends/<name>/friend.yaml             Preset, model and description",
     "  friends/<name>/ROLE.md                 Role instructions sent at session start",
@@ -77,7 +79,16 @@ export const mainHelp = (version: string): string =>
     "",
   ].join("\n");
 
+const channelSetupUsage = (network: string) =>
+  `Usage: gettomo ${network} setup [--yes | --non-interactive] [--owner <id>] [--dm <friend|@group|off>] [--bind <channel>=<target>] [--replace]`;
+
 const commandHelp: Record<string, ReadonlyArray<string>> = {
+  setup: [
+    "Usage: gettomo setup [--yes | --non-interactive] [--start-daemon] [--herdr-session <name>] [--model <provider/model>]",
+    "Save runtime defaults and create a starter team. Use -y or --yes to skip prompts.",
+    "Interactive setup can pair Slack, Discord and Telegram and start the daemon in the current project.",
+    "Headless setup keeps an existing team and starts the daemon only with --start-daemon.",
+  ],
   init: [
     `Usage: ${NAME} init`,
     "",
@@ -244,7 +255,8 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "Headless workspace projection and profile actions for external integrations.",
   ],
   slack: [
-    "Usage: gettomo slack connect --owner U... [--dm <friend|@group>]",
+    channelSetupUsage("slack"),
+    "       gettomo slack connect --owner U... [--dm <friend|@group>]",
     "       gettomo slack status | disconnect | approvals on|off",
     "       gettomo slack suggestions on|off | briefing HH:MM|off",
     "       gettomo slack bind '#channel' <friend|@group> [--share-results]",
@@ -337,7 +349,8 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
 
 for (const network of ["telegram", "discord"])
   commandHelp[network] = [
-    "Usage: gettomo " + network + " connect --owner <user-id> [--dm <friend|@group>]",
+    channelSetupUsage(network),
+    "       gettomo " + network + " connect --owner <user-id> [--dm <friend|@group>]",
     "       gettomo " + network + " status | disconnect | suggestions on|off | briefing HH:MM|off",
     "       gettomo " +
       network +

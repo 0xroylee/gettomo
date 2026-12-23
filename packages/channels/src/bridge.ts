@@ -347,6 +347,7 @@ export function enqueue(
 
 const canShare = (s: Store, p: Pairing, m: Message) => {
   if (m.channel.startsWith("D")) return true;
+  if (s.network === "telegram") return false;
   const binding = s.binding(m.channel);
   return binding?.share === 1 && (p.friend === undefined || binding.target === p.friend);
 };

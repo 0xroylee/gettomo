@@ -19,7 +19,7 @@ Use `gettomo --help` to list commands, `gettomo <command> --help` for options an
 
 [Slack](slack.md) · [Telegram](bots.md#telegram) · [Discord](bots.md#discord)
 
-One local coordinator runs your connected bots. Start it from the trusted project where requests should run. Send `tasks` in an owner DM, then `link #12` with your task number. Reply to the confirmation to continue that session.
+Run `gettomo <slack|telegram|discord> setup` (or `gettomo setup`) from the trusted project where requests should run, then start the local coordinator with `gettomo daemon start` if it is not already running. Send `tasks` in an owner DM, then `link #12` with your task number. Reply to the confirmation to continue that session.
 
 ## Contribute
 

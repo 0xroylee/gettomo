@@ -296,3 +296,36 @@ export const parseModelRef = (value: string): ModelRef | null => {
 export const formatModelRef = (ref: ModelRef): string => `${ref.provider}/${ref.model}`;
 
 export const isGroupTarget = (target: string): boolean => target.startsWith("@");
+
+export const runtimeNames = ["paseo", "orca", "herdr", "rex"] as const;
+export type RuntimeName = (typeof runtimeNames)[number];
+export const isRuntimeName = (value: string): value is RuntimeName =>
+  (runtimeNames as ReadonlyArray<string>).includes(value);
+
+export interface HomeConfig {
+  readonly runtime: RuntimeName;
+  readonly paseoUrl?: string | undefined;
+  readonly herdrSession?: string | undefined;
+}
+
+export const isValidHerdrSession = (value: string): boolean =>
+  /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(value);
+
+export const PASEO_URL_REQUIREMENT =
+  "Paseo URL must use ws:// or wss:// without credentials, a query string or a fragment.";
+
+export function isPaseoEndpoint(url: {
+  protocol: string;
+  username: string;
+  password: string;
+  search: string;
+  hash: string;
+}): boolean {
+  return (
+    (url.protocol === "ws:" || url.protocol === "wss:") &&
+    url.username === "" &&
+    url.password === "" &&
+    url.search === "" &&
+    url.hash === ""
+  );
+}

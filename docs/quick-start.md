@@ -11,9 +11,25 @@ npm install -g gettomo
 gettomo --version
 ```
 
+## Guided setup
+
+Start [Paseo](https://paseo.sh) and sign in to a provider, or [choose a terminal runtime](terminal-runtimes.md#choose-a-host) such as Rex, Orca or Herdr. Then run `gettomo setup` in a trusted project directory with a `package.json`.
+
+```bash
+gettomo setup
+```
+
+The wizard probes available runtimes, saves your choice to `config.yaml`, lets you pick a provider and model, creates the `alex` + `max` (`@engineering`) starter team or keeps your existing team, optionally pairs Slack, Discord or Telegram, and confirms before starting `gettomo daemon` in your current directory. Once `gettomo setup` finishes, skip straight to [Ask the group](#ask-the-group).
+
+For unattended scripts, pass `--yes` (and `--start-daemon` to start background monitoring):
+
+```bash
+gettomo setup --yes --runtime paseo
+```
+
 ## Choose a model
 
-Start [Paseo](https://paseo.sh) and sign in to Codex on the machine running Paseo. For a setup without Paseo, [choose a terminal runtime](terminal-runtimes.md#choose-a-host) first. Run the following commands in a trusted project with a `package.json`.
+If you prefer manual step-by-step commands instead of `gettomo setup`, run the following in your project directory.
 
 ```bash
 gettomo init

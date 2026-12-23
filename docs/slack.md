@@ -1,8 +1,24 @@
 # Slack
 
-Use one Slack app for one workspace and one owner. The local GetTomo daemon connects to Slack over [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/). It needs outbound internet access and a running Paseo host. No public callback URL is required.
+Use one Slack app for one workspace and one owner. The local GetTomo daemon connects to Slack over [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/). It needs outbound internet access and a running runtime host. No public callback URL is required.
 
-## Connect
+## Guided pairing
+
+Run `gettomo setup` first (or create your Friends and group from the [quick start](quick-start.md)), then run `gettomo slack setup` in your trusted project directory:
+
+```sh
+gettomo slack setup
+gettomo daemon start
+```
+
+1. Confirm opening the pre-filled Slack manifest creation link in your browser, select your workspace, and install the app.
+2. In Slack app settings, create an app-level token with `connections:write` (`xapp-...`) under **Basic Information**, copy the bot token (`xoxb-...`) under **OAuth & Permissions**, and paste both into the masked prompts.
+3. Copy your Slack member ID (`U...`) from your Slack profile (**Profile → ⋮ → Copy member ID**) and choose your optional DM default. Setup verifies the tokens and sends a welcome DM.
+4. Invite the app to any channels you want to bind (`/invite @GetTomo`), use **Refresh list** if needed, toggle channels with Space + Enter to add status-only bindings, and run `gettomo daemon start` if the coordinator is not running yet.
+
+For scripts, export `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN`, then run `gettomo slack setup --yes --owner U0123456789 --dm @engineering --bind '#engineering=@engineering'`. Use `--replace` to replace an existing bot pairing.
+
+## Manual connect
 
 1. Create your Friends and group using the [quick start](quick-start.md). Choose a project directory you trust. Slack requests run with the same project access and provider costs as local asks.
 2. In [Your Apps](https://api.slack.com/apps), choose **Create New App** → **From a manifest**. Select your workspace, paste [slack-manifest.yaml](slack-manifest.yaml), review the scopes and install the app. Use a dedicated app. Another Socket Mode consumer could receive events meant for this machine.

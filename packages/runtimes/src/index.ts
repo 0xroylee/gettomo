@@ -8,10 +8,15 @@ export {
   previewDelivery,
   publishDelivery,
 } from "./delivery.ts";
-export { isTerminalHost } from "./terminal-host.ts";
+export { isTerminalHost, probeTerminalHost, type TerminalHostProbe } from "./terminal-host.ts";
 export { makeTerminalRuntime } from "./terminal-runtime.ts";
 export { runTerminalWorker } from "./terminal-worker.ts";
-export { DEFAULT_PASEO_URL, makePaseoRuntime, type PaseoRuntimeOptions } from "./paseo-runtime.ts";
+export {
+  DEFAULT_PASEO_URL,
+  isValidPaseoUrl,
+  makePaseoRuntime,
+  type PaseoRuntimeOptions,
+} from "./paseo-runtime.ts";
 export {
   defaultScenarioProviders,
   makeScriptedRuntime,

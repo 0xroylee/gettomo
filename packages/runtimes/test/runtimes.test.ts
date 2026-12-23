@@ -4,7 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FriendsError } from "@gettomo/core";
 import { Effect } from "effect";
-import { descriptor, makePaseoRuntime, makeScriptedRuntime } from "../src/index.ts";
+import {
+  descriptor,
+  makePaseoRuntime,
+  makeScriptedRuntime,
+  probeTerminalHost,
+} from "../src/index.ts";
 
 const run = <A>(effect: Effect.Effect<A, FriendsError>) => Effect.runPromise(effect);
 const flip = <A>(effect: Effect.Effect<A, FriendsError>) => Effect.runPromise(Effect.flip(effect));
@@ -91,4 +96,47 @@ describe("scripted runtime", () => {
     expect(await run(runtime.host())).toBe("scripted-host");
     await runtime.close();
   });
+});
+
+test("terminal host probe uses the same binary, session and model lookup as the runtime", async () => {
+  const env = {
+    PATH: "",
+    FRIENDS_HERDR_BIN: "/bin/sh",
+    FRIENDS_HERDR_SESSION: "work-1",
+    GETTOMO_CODEX_BIN: "/bin/sh",
+    GETTOMO_CODEX_MODELS: "model-a,invalid model,model-a,model-b",
+  };
+  const found = await probeTerminalHost("herdr", env);
+  expect(found).toMatchObject({
+    kind: "herdr",
+    binary: "/bin/sh",
+    herdrSession: "work-1",
+    herdrSessionValid: true,
+  });
+  expect(found.providers[0]?.models.map((model) => model.id)).toEqual(["model-a", "model-b"]);
+  const missing = await probeTerminalHost("herdr", {
+    ...env,
+    GETTOMO_HERDR_BIN: "relative",
+    GETTOMO_HERDR_SESSION: "-bad",
+  });
+  expect(missing).toMatchObject({ binary: null, herdrSession: "-bad", herdrSessionValid: false });
+  const rex = await probeTerminalHost("rex", { ...env, GETTOMO_REX_BIN: "/bin/sh" });
+  expect(rex).toMatchObject({ binary: "/bin/sh", herdrSession: null, herdrSessionValid: false });
+});
+
+test("Paseo refuses credentials, queries and fragments before calling the SDK", async () => {
+  for (const url of [
+    "ws://hidden-user:hidden-password@127.0.0.1:9/ws",
+    "ws://127.0.0.1:9/ws?token=hidden-token",
+    "wss://127.0.0.1:9/ws#hidden-fragment",
+  ]) {
+    const runtime = makePaseoRuntime({ url });
+    try {
+      const error = await flip(runtime.host());
+      expect(error.code).toBe("usage");
+      expect(error.message).not.toContain("hidden-");
+    } finally {
+      await runtime.close();
+    }
+  }
 });

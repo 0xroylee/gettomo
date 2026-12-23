@@ -1,6 +1,8 @@
 import { SlackAdapter } from "@chat-adapter/slack";
 import { ConsoleLogger } from "chat";
 
+const slackApiUrl = "https://slack.com/api/";
+
 const label = (text: string) => ({ type: "plain_text" as const, text });
 
 export interface Tokens {
@@ -46,7 +48,7 @@ export class SlackSocket extends SlackAdapter implements Transport {
       appToken: tokens.appToken,
       botToken: tokens.botToken,
       mode: "socket",
-      apiUrl: "https://slack.com/api/",
+      apiUrl: slackApiUrl,
       logger: new ConsoleLogger("silent"),
       webClientOptions: {
         timeout: 8000,
@@ -66,8 +68,18 @@ export class SlackSocket extends SlackAdapter implements Transport {
     const response = await this.withBotToken(token, () => this.webClient.apps.connections.open({}));
     if (!response.ok || typeof response["url"] !== "string")
       throw new Error("Expected Socket Mode URL");
+    const apiOrigin = new URL(this.slackApiUrl ?? slackApiUrl);
+    const socketUrl = new URL(response["url"]);
+    const slackHost =
+      socketUrl.hostname === "slack.com" || socketUrl.hostname.endsWith(".slack.com");
+    const loopback = apiOrigin.protocol === "http:" && apiOrigin.hostname === "127.0.0.1";
+    const valid = loopback
+      ? ["ws:", "wss:"].includes(socketUrl.protocol) &&
+        (socketUrl.hostname === "127.0.0.1" || slackHost)
+      : socketUrl.protocol === "wss:" && slackHost;
+    if (!valid) throw new Error("Expected Slack Socket Mode URL");
   }
-  async channel(name: string) {
+  private async *memberChannels() {
     let cursor = "";
     do {
       const page = await this.webClient.conversations.list({
@@ -79,15 +91,27 @@ export class SlackSocket extends SlackAdapter implements Transport {
       for (const item of page.channels ?? []) {
         if (
           item.id &&
-          (item.id === name || "#" + item.name === name) &&
-          item.is_member &&
+          item.name &&
+          item.is_member === true &&
+          !item.is_archived &&
           !item.is_ext_shared &&
           !item.is_shared
-        )
-          return item.id;
+        ) {
+          yield { id: item.id, name: item.name, isPrivate: item.is_private === true };
+        }
       }
       cursor = page.response_metadata?.next_cursor ?? "";
     } while (cursor);
+  }
+  async listChannels() {
+    const channels = [];
+    for await (const channel of this.memberChannels()) channels.push(channel);
+    return channels.toSorted((a, b) => a.name.localeCompare(b.name));
+  }
+  async channel(name: string) {
+    for await (const item of this.memberChannels()) {
+      if (item.id === name || "#" + item.name === name) return item.id;
+    }
     return null;
   }
   async listen(

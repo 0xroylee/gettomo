@@ -548,3 +548,30 @@ export const makeProjectNotes = (
       ),
   };
 };
+
+// Setup checks the entire home, including notes belonging to other projects.
+export const inspectProjectNotes = (file: string): Effect.Effect<void, FriendsError> =>
+  Effect.try({
+    try: () => {
+      const info = lstatSync(file);
+      if (!info.isFile() || (info.mode & 0o077) !== 0) throw new Error("Insecure notes file");
+      const handle = new Database(file, { readonly: true, strict: true });
+      try {
+        handle.run("PRAGMA busy_timeout = 5000");
+        handle
+          .transaction(() => {
+            verify(handle);
+            const version = handle
+              .query<{ user_version: number }, []>("PRAGMA user_version")
+              .get()!.user_version;
+            if (version === 0) return;
+            for (const row of handle.query<Row, []>("SELECT * FROM notes").all()) toNote(row);
+          })
+          .deferred();
+      } finally {
+        handle.close();
+      }
+    },
+    catch: () =>
+      new FriendsError({ code: "blocked", message: "Unreadable projects.db or note records." }),
+  });

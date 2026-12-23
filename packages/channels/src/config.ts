@@ -9,6 +9,7 @@ import {
   type HostEnv,
   type RunQueue,
 } from "@gettomo/core";
+import { inspectTelegramUpdates, listDiscordChannels, listSlackChannels } from "./discover.ts";
 import { identify } from "./bot-api.ts";
 import { openStore, readableBinding, type Network, validTime, validActivity } from "./state.ts";
 import type { Tokens, Transport } from "./socket.ts";
@@ -25,6 +26,8 @@ export const socket = async (tokens: Tokens): Promise<Transport> =>
 
 interface Options {
   network: Network;
+  inspect?: boolean | undefined;
+  replace?: { owner: string; bot: string } | undefined;
   args: readonly string[];
   owner: string | undefined;
   dm: string | undefined;
@@ -112,7 +115,7 @@ async function configure(options: Options, execute: Execute) {
   )
     return invalid("See gettomo " + network + " --help.");
   const home = await execute(FriendRegistry.use((reg) => Effect.succeed(reg.home)));
-  const store = openStore(home, network);
+  const store = openStore(home, network, action === "status" && options.inspect);
   const { db, current, status } = store;
   try {
     if (action === "status") return status();
@@ -120,8 +123,10 @@ async function configure(options: Options, execute: Execute) {
     const reductionOnly =
       network === "discord" && !primary && (action === "unbind" || (action === "bind" && !share));
     const p = friend !== undefined || reductionOnly ? store.routingPairing() : primary;
-    if (store.damagedPairing() && !((friend !== undefined || reductionOnly) && p))
-      return invalid("Unreadable Discord pairing. Repair discord.db.");
+    if (store.damagedPairing() && !((friend !== undefined || reductionOnly) && p)) {
+      if (action === "bind") throw damaged(network);
+      return invalid(pairingProblem(network));
+    }
     if (friend !== undefined) {
       if (!p) return invalid("Connect the primary Discord bot first.");
       if (action === "disconnect") {
@@ -161,7 +166,21 @@ async function configure(options: Options, execute: Execute) {
       return status();
     }
     if (action === "connect") {
-      if (p) return invalid("Disconnect " + network + " before changing the pairing.");
+      if (p && !options.replace)
+        return invalid("Disconnect " + network + " before changing the pairing.");
+      const replace = () => {
+        const latest = current();
+        if (!options.replace && !latest) return;
+        if (
+          !options.replace ||
+          !latest ||
+          latest.id !== p?.id ||
+          latest.owner !== options.replace.owner ||
+          latest.bot !== options.replace.bot
+        )
+          throw new FriendsError({ code: "conflict", message: "Pairing changed. Try again." });
+        store.forget();
+      };
       if (network !== "slack") {
         if (!owner || !/^[1-9]\d{0,19}$/.test(owner))
           return invalid("Use --owner with your numeric user ID.");
@@ -181,11 +200,12 @@ async function configure(options: Options, execute: Execute) {
         db.transaction(() => {
           if (store.damagedPairing())
             return invalid("Unreadable Discord pairing. Repair discord.db.");
-          if (current()) return invalid("Disconnect " + network + " before changing the pairing.");
+
           if (network === "discord" && store.knownFriendIdentity(me.id))
             return invalid(
               "This Discord bot already has a saved Friend pairing. Inspect Discord status.",
             );
+          replace();
           const pairingId = crypto.randomUUID();
           db.run(
             "INSERT INTO pairing(singleton,id,team,bot,owner,botToken,appToken,dm,since) VALUES(1,?,?,?,?,?,?,?,?)",
@@ -209,10 +229,13 @@ async function configure(options: Options, execute: Execute) {
         return identity;
       });
       if (bot === owner) return invalid("Choose a human owner.");
-      db.run(
-        "INSERT INTO pairing(singleton,id,team,bot,owner,botToken,appToken,dm) VALUES(1,?,?,?,?,?,?,?)",
-        [crypto.randomUUID(), team, bot, owner, botToken, appToken, dm ?? null],
-      );
+      db.transaction(() => {
+        replace();
+        db.run(
+          "INSERT INTO pairing(singleton,id,team,bot,owner,botToken,appToken,dm) VALUES(1,?,?,?,?,?,?,?)",
+          [crypto.randomUUID(), team, bot, owner, botToken, appToken, dm ?? null],
+        );
+      }).immediate();
       return status();
     }
     if (!p || !channel) return invalid("Connect " + network + " first.");
@@ -262,16 +285,17 @@ async function configure(options: Options, execute: Execute) {
             });
     if (!id) return invalid("Invite the bot to a non-shared channel and use its '#name' or ID.");
     db.transaction(() => {
+      const existing = action === "bind" ? store.binding(id) : undefined;
+      if (existing && !readableBinding(existing, network)) throw unreadableBindings(network);
+      if (action === "bind" && !reductionOnly && store.damagedPairing()) throw damaged(network);
       const pairing = reductionOnly ? store.routingPairing() : current();
       if (pairing?.id !== p.id) invalid("Pairing changed. Try again.");
       if (action === "notify")
         db.run("UPDATE pairing SET notify=?,since=?,cursor=0", [id, Date.now()]);
       else if (action === "unbind") db.run("DELETE FROM bindings WHERE channel=?", [id]);
       else if (reductionOnly) {
-        const existing = store.binding(id);
         if (
           !existing ||
-          !readableBinding(existing) ||
           existing.target !== target ||
           (activity !== undefined && activity !== existing.activity)
         )
@@ -303,17 +327,100 @@ async function configure(options: Options, execute: Execute) {
     store.close();
   }
 }
+const channelError = (network: Network, error: unknown) =>
+  error instanceof FriendsError
+    ? error
+    : new FriendsError({
+        code: "blocked",
+        message: "Cannot use " + network + ".db. Check its contents and owner-only permissions.",
+      });
+
 export const configureChannel = (options: Options, execute: Execute) =>
   Effect.tryPromise({
     try: () => configure(options, execute),
-    catch: (error) =>
-      error instanceof FriendsError
-        ? error
-        : new FriendsError({
-            code: "blocked",
-            message:
-              "Cannot use " +
-              options.network +
-              ".db. Check its contents and owner-only permissions.",
-          }),
+    catch: (error) => channelError(options.network, error),
   });
+
+async function withStore<T>(
+  network: Network,
+  execute: Execute,
+  work: (store: ReturnType<typeof openStore>) => T,
+) {
+  try {
+    const home = await execute(FriendRegistry.use((reg) => Effect.succeed(reg.home)));
+    const store = openStore(home, network);
+    try {
+      return work(store);
+    } finally {
+      store.close();
+    }
+  } catch (error) {
+    throw channelError(network, error);
+  }
+}
+
+const pairingProblem = (network: Network) =>
+  network === "discord"
+    ? "Unreadable Discord pairing. Repair discord.db."
+    : "Unreadable " + network + " pairing. Repair " + network + ".db.";
+
+const damaged = (network: Network) =>
+  new FriendsError({
+    code: "blocked",
+    message: pairingProblem(network),
+  });
+
+const unreadableBindings = (network: Network) =>
+  new FriendsError({
+    code: "blocked",
+    message: "Unreadable " + network + " binding. Repair " + network + ".db.",
+  });
+
+export const setChannelDmDefault = (network: Network, dm: string | null, execute: Execute) =>
+  Effect.tryPromise({
+    try: async () => {
+      const target = dm === "off" ? null : dm;
+      if (target !== null) await checkTarget(execute, target);
+      return withStore(network, execute, (store) =>
+        store.db
+          .transaction(() => {
+            const status = store.status();
+            if (status.damagedPairing || status.damagedPreferences.includes("dm"))
+              throw damaged(network);
+            if (status.damagedBindings.length) throw unreadableBindings(network);
+            const p = store.current();
+            if (!p) return invalid("Connect " + network + " first.");
+            store.db.run("UPDATE pairing SET dm=? WHERE id=?", [target, p.id]);
+            return store.status();
+          })
+          .immediate(),
+      );
+    },
+    catch: (error) => channelError(network, error),
+  });
+
+export const pairingTokensDiffer = (network: Network, env: Options["env"], execute: Execute) =>
+  withStore(network, execute, (store) => {
+    const p = store.current();
+    if (!p) return false;
+    const bot = env[network.toUpperCase() + "_BOT_TOKEN"];
+    const app = network === "slack" ? env["SLACK_APP_TOKEN"] : undefined;
+    return (!!bot && bot !== p.botToken) || (!!app && app !== p.appToken);
+  });
+
+export async function discoverPairedChannels(network: Network, execute: Execute) {
+  const p = await withStore(network, execute, (store) => store.current());
+  if (!p) return [];
+  if (network === "slack")
+    return (await listSlackChannels(p)).map(({ id, name }) => ({ id, label: "#" + name }));
+  if (network === "discord")
+    return (await listDiscordChannels(p.botToken)).map(({ id, name, guildName }) => ({
+      id,
+      label: guildName + " / #" + name,
+    }));
+  if (p.heartbeat > Date.now() - 30000) return [];
+  return (await inspectTelegramUpdates(p.botToken)).chats.map(({ id, title }) => ({
+    id,
+    label: title,
+  }));
+}

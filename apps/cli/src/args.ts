@@ -50,6 +50,10 @@ export const parseArgs = (argv: ReadonlyArray<string>, spec: FlagSpec): Parsed =
       booleans.add("help");
       continue;
     }
+    if (token === "-y" && booleanFlags.has("yes")) {
+      booleans.add("yes");
+      continue;
+    }
     if (!token.startsWith("--")) throw new UsageError(`unknown option: ${token}`);
     const eq = token.indexOf("=");
     const name = token.slice(2, eq === -1 ? undefined : eq);

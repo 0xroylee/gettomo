@@ -8,6 +8,8 @@ import {
   type AgentRuntime,
   type ErrorCode,
   FriendsError,
+  isPaseoEndpoint,
+  PASEO_URL_REQUIREMENT,
   type LiveSession,
   type ProviderInfo,
   type TurnOutcome,
@@ -19,6 +21,15 @@ import { toolPermission } from "./tool-permission.ts";
 type RuntimeShape = (typeof AgentRuntime)["Service"];
 
 export const DEFAULT_PASEO_URL = "ws://127.0.0.1:6767/ws";
+
+export const isValidPaseoUrl = (value: string): boolean => {
+  try {
+    const url = new URL(value);
+    return isPaseoEndpoint(url) && !/[?#]/.test(value);
+  } catch {
+    return false;
+  }
+};
 
 export interface PaseoRuntimeOptions {
   readonly url: string;
@@ -144,11 +155,13 @@ export const makePaseoRuntime = (
   ): Effect.Effect<A, FriendsError> =>
     Effect.tryPromise({
       try: async () => {
+        if (!isValidPaseoUrl(options.url))
+          throw new FriendsError({ code: "usage", message: PASEO_URL_REQUIREMENT });
         let client: PaseoClient;
         try {
           client = await connect();
-        } catch (error) {
-          throw new Unreachable(describe(error));
+        } catch {
+          throw new Unreachable();
         }
         return use(client);
       },
@@ -156,7 +169,7 @@ export const makePaseoRuntime = (
         error instanceof Unreachable
           ? new FriendsError({
               code: "unavailable",
-              message: `cannot reach Paseo at ${options.url}: ${error.message}`,
+              message: `cannot reach Paseo at ${options.url}`,
             })
           : error instanceof FriendsError
             ? error
