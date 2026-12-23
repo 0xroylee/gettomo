@@ -1,14 +1,17 @@
 import { readSetupTeam } from "./team-state.ts";
 import {
   configureChannel,
+  createSlackAppFromManifest,
   discoverPairedChannels,
   inspectTelegramUpdates,
+  isSlackConfigToken,
   listDiscordChannels,
   listSlackChannels,
   pairingTokensDiffer,
   sendWelcomeDm,
   setChannelDmDefault,
   SLACK_APP_MANIFEST_YAML,
+  SLACK_APPS_URL,
   slackManifestCreateUrl,
   verifyDiscordCredentials,
   verifySlackCredentials,
@@ -16,7 +19,7 @@ import {
   WELCOME_DM,
 } from "@gettomo/channels";
 import { FriendsError } from "@gettomo/core";
-import type { Execute } from "@gettomo/daemon";
+import { coordinator, type Execute } from "@gettomo/daemon";
 import type { Parsed } from "../args.ts";
 import { UsageError } from "../args.ts";
 import type { CliIo } from "../cli.ts";
@@ -36,6 +39,35 @@ export const nonInteractiveSetup = (parsed: Parsed, io: CliIo) => {
     );
   return nonInteractive;
 };
+
+export async function runSetupDaemon(
+  daemonCommand: "status" | "start",
+  io: CliIo,
+  execute: Execute,
+): Promise<{ running: boolean; pid: number | null }> {
+  const info = await execute(
+    coordinator(
+      {
+        args: [daemonCommand],
+        entry: io.entry,
+        env: {
+          ...io.env,
+          GETTOMO_RUNTIME: undefined,
+          FRIENDS_RUNTIME: undefined,
+          GETTOMO_PASEO_URL: undefined,
+          FRIENDS_PASEO_URL: undefined,
+          GETTOMO_HERDR_SESSION: undefined,
+          FRIENDS_HERDR_SESSION: undefined,
+        },
+        reset: async () => {},
+      },
+      execute,
+    ),
+  );
+  if (!("running" in info) || !("pid" in info))
+    throw new FriendsError({ code: "failed", message: "Unexpected daemon status." });
+  return info as { running: boolean; pid: number | null };
+}
 
 export async function channelStatus(network: Network, execute: Execute, env: CliIo["env"]) {
   const status = await channelSettings(network, execute)(["status"], { inspect: true, env });
@@ -158,8 +190,8 @@ export async function setupChannel(
   const chooseDm = () =>
     prompts?.select("DM default", [
       ...(saved && !replace ? [{ label: "Keep current default", value: undefined }] : []),
-      { label: "None", value: "off" },
       ...targets,
+      { label: "None", value: "off" },
     ]);
   const updating = saved !== null && !replace;
   let inviteUrl: string | null = null;
@@ -184,9 +216,8 @@ export async function setupChannel(
       write(inline(url) + "\n");
       if (await prompts?.confirm(question, true)) await io.openUrl?.(url);
     };
-    const readToken = async (name: string, pattern: RegExp) => {
-      const error = (value: string) =>
-        pattern.test(value) ? undefined : "Enter a valid " + name + ".";
+    const readToken = async (name: string, valid: (value: string) => boolean) => {
+      const error = (value: string) => (valid(value) ? undefined : "Enter a valid " + name + ".");
       return prompts ? prompts.secret(name, { validate: error }) : (io.env[name] ?? "");
     };
 
@@ -195,21 +226,69 @@ export async function setupChannel(
     let botId: string;
     if (network === "slack") {
       if (prompts) {
-        const copied = (await io.copyText?.(SLACK_APP_MANIFEST_YAML)) ?? false;
-        write(
-          copied
-            ? "Copied the GetTomo Slack manifest YAML to your clipboard.\n"
-            : "Copy this Slack app manifest YAML:\n\n" + SLACK_APP_MANIFEST_YAML + "\n",
+        const hasExistingEnvTokens =
+          Boolean(io.env["SLACK_APP_TOKEN"] && io.env["SLACK_BOT_TOKEN"]) &&
+          !io.env["SLACK_CONFIG_TOKEN"];
+        const methods: Choice<boolean>[] = [
+          {
+            label: "Auto-create GetTomo app from CLI (paste 1 Slack Config Token)",
+            value: true,
+          },
+          {
+            label: "Use existing app tokens or create manually in browser",
+            value: false,
+          },
+        ];
+        const autoCreate = await prompts.select(
+          "Slack app setup",
+          hasExistingEnvTokens ? methods.toReversed() : methods,
         );
-        await openLink(slackManifestCreateUrl(), "Open Slack app creation page in browser?");
-        write(
-          "In Slack: From a manifest → pick your workspace → YAML tab → paste the manifest → Create.\n" +
-            "Then Basic Information → App-Level Tokens → create token with connections:write (xapp-...),\n" +
-            "and OAuth & Permissions → Install to Workspace → copy Bot User OAuth Token (xoxb-...).\n",
-        );
+        if (autoCreate) {
+          await openLink(SLACK_APPS_URL, "Open Slack apps page to click 'Generate Token'?");
+          write(
+            "Scroll to 'Your App Configuration Tokens' → Generate Token → pick your workspace → Copy Token.\n",
+          );
+          const configToken = await readToken("SLACK_CONFIG_TOKEN", isSlackConfigToken);
+          const created = await createSlackAppFromManifest(configToken);
+          write(
+            paint("lens", "✓") +
+              "  Created Slack app " +
+              inline(created.appId) +
+              (created.appToken ? " and generated Socket Mode token" : "") +
+              "\n",
+          );
+          if (!owner && created.ownerId) {
+            owner = created.ownerId;
+            write(paint("lens", "✓") + "  Detected Slack owner · " + inline(owner) + "\n");
+          }
+          await openLink(
+            created.oauthSettingsUrl,
+            "Open OAuth & Permissions to install the app and copy xoxb- token?",
+          );
+          write("Click 'Install to Workspace' → Allow → copy Bot User OAuth Token (xoxb-...).\n");
+          appToken =
+            created.appToken ?? (await readToken("SLACK_APP_TOKEN", (v) => /^xapp-.+/.test(v)));
+          botToken = await readToken("SLACK_BOT_TOKEN", (v) => /^xoxb-.+/.test(v));
+        } else {
+          const copied = (await io.copyText?.(SLACK_APP_MANIFEST_YAML)) ?? false;
+          write(
+            copied
+              ? "Copied the GetTomo Slack manifest YAML to your clipboard.\n"
+              : "Copy this Slack app manifest YAML:\n\n" + SLACK_APP_MANIFEST_YAML + "\n",
+          );
+          await openLink(slackManifestCreateUrl(), "Open Slack app creation page in browser?");
+          write(
+            "In Slack: From a manifest → pick your workspace → YAML tab → paste the manifest → Create.\n" +
+              "Then Basic Information → App-Level Tokens → create token with connections:write (xapp-...),\n" +
+              "and OAuth & Permissions → Install to Workspace → copy Bot User OAuth Token (xoxb-...).\n",
+          );
+          appToken = await readToken("SLACK_APP_TOKEN", (v) => /^xapp-.+/.test(v));
+          botToken = await readToken("SLACK_BOT_TOKEN", (v) => /^xoxb-.+/.test(v));
+        }
+      } else {
+        appToken = io.env["SLACK_APP_TOKEN"] ?? "";
+        botToken = io.env["SLACK_BOT_TOKEN"] ?? "";
       }
-      appToken = await readToken("SLACK_APP_TOKEN", /^xapp-.+/);
-      botToken = await readToken("SLACK_BOT_TOKEN", /^xoxb-.+/);
       botId = (await verifySlackCredentials({ appToken, botToken })).bot;
       if (!owner)
         write(
@@ -219,7 +298,7 @@ export async function setupChannel(
       write(
         "In Discord Developer Portal (https://discord.com/developers/applications): create an app → Bot → Reset/Copy Token.\n",
       );
-      botToken = await readToken("DISCORD_BOT_TOKEN", /^[A-Za-z0-9_.-]+$/);
+      botToken = await readToken("DISCORD_BOT_TOKEN", (v) => /^[A-Za-z0-9_.-]+$/.test(v));
       const bot = await verifyDiscordCredentials(botToken);
       botId = bot.botId;
       inviteUrl = bot.inviteUrl;
@@ -230,7 +309,7 @@ export async function setupChannel(
         );
     } else {
       write("Message @BotFather → /newbot to get a token.\n");
-      botToken = await readToken("TELEGRAM_BOT_TOKEN", /^\d+:[A-Za-z0-9_-]+$/);
+      botToken = await readToken("TELEGRAM_BOT_TOKEN", (v) => /^\d+:[A-Za-z0-9_-]+$/.test(v));
       const bot = await verifyTelegramCredentials(botToken);
       botId = bot.botId;
       if (prompts) {
@@ -295,13 +374,14 @@ export async function setupChannel(
                 id,
                 label: guildName + " / #" + name,
               }));
-      await chooseBindings(prompts, targets, bindings, discover, network, bindPattern);
+      await chooseBindings(prompts, write, targets, bindings, discover, network, bindPattern);
     }
   }
 
   if (prompts && targets.length && !bindings.length && (updating || network === "telegram")) {
     await chooseBindings(
       prompts,
+      write,
       targets,
       bindings,
       () =>
@@ -311,6 +391,26 @@ export async function setupChannel(
     );
   }
   for (const { channel, target } of bindings) status = await configure(["bind", channel, target]);
+
+  let daemonLine = "gettomo daemon start";
+  if (prompts && !nested) {
+    let daemonStatus = await runSetupDaemon("status", io, execute);
+    if (
+      !daemonStatus.running &&
+      (await prompts.confirm(
+        "Start background daemon in " +
+          io.cwd +
+          " now so " +
+          networkLabels[network] +
+          " can reply?",
+        true,
+      ))
+    ) {
+      daemonStatus = await runSetupDaemon("start", io, execute);
+    }
+    if (daemonStatus.running) daemonLine = "Daemon: running (PID " + daemonStatus.pid + ")";
+  }
+
   return {
     data: { network, action, welcomeDmSent, warning, inviteUrl, status },
     text:
@@ -318,7 +418,7 @@ export async function setupChannel(
         ? summary([
             networkLabels[network] + " pairing " + action + ".",
             "gettomo " + network + " status",
-            "gettomo daemon start",
+            daemonLine,
           ])
         : networkLabels[network] + " pairing " + action + ".\n",
   };
@@ -326,22 +426,26 @@ export async function setupChannel(
 
 async function chooseBindings(
   prompts: PromptDriver,
+  write: (text: string) => void,
   targets: Choice<string>[],
   bindings: { channel: string; target: string }[],
   discover: () => Promise<{ id: string; label: string }[]>,
   network: Network,
   pattern: RegExp,
 ) {
-  let channels = await discover();
-  if (network !== "telegram")
-    while (
-      !channels.length &&
-      (await prompts.select("No channels found", [
-        { label: "Refresh list", value: true },
-        { label: "Continue", value: false },
-      ]))
-    )
-      channels = await discover();
+  const channels = await discover();
+  if (!channels.length) {
+    const exampleTarget = targets[0]?.value ?? "@engineering";
+    const hint =
+      network === "slack"
+        ? "Tip: invite the app to a channel later (/invite @GetTomo), then run: gettomo slack bind '#channel' " +
+          exampleTarget
+        : network === "discord"
+          ? "Tip: after inviting the bot to a server, run 'gettomo discord setup' to pick channels."
+          : "Tip: add the bot to a group and send a message there, then run 'gettomo telegram setup' to bind it.";
+    write(hint + "\n");
+    return;
+  }
   const manual = "manual";
   const selected = await prompts.multiSelect("Channel bindings (status only)", [
     ...channels.map(({ id, label }) => ({ label, value: id })),

@@ -13,15 +13,15 @@ gettomo --version
 
 ## Guided setup
 
-Start [Paseo](https://paseo.sh) and sign in to a provider, or [choose a terminal runtime](terminal-runtimes.md#choose-a-host) such as Rex, Orca or Herdr. Then run `gettomo setup` in a trusted project directory with a `package.json`.
+Start [Paseo](https://paseo.sh) and sign in to a provider, or [choose a terminal runtime](terminal-runtimes.md#choose-a-host) such as Rex, Orca or Herdr. Then run `gettomo setup` in a trusted project directory with a `package.json`. You can also hand [agent-setup.md](agent-setup.md) to your coding agent to install and tailor your team automatically.
 
 ```bash
 gettomo setup
 ```
 
-The wizard probes available runtimes, saves your choice to `config.yaml`, lets you pick a provider and model, creates the `alex` + `max` (`@engineering`) starter team or keeps your existing team, optionally pairs Slack, Discord or Telegram, and confirms before starting `gettomo daemon` in your current directory. Once `gettomo setup` finishes, skip straight to [Ask the group](#ask-the-group).
+When Paseo is running locally, `gettomo setup` selects it automatically, asks only for your provider and model, saves your choice to `config.yaml`, and creates the `alex` manager, `max` engineer, and `@engineering` team. Once `gettomo setup` finishes, skip straight to [Ask the group](#ask-the-group). To connect Slack, Discord, or Telegram later, run `gettomo <slack|discord|telegram> setup`.
 
-For unattended scripts, pass `--yes` (and `--start-daemon` to start background monitoring):
+For unattended scripts, pass `--yes`, and add `--start-daemon` to start background monitoring:
 
 ```bash
 gettomo setup --yes --runtime paseo

@@ -15,7 +15,6 @@ import {
   runtimeNames,
   type HomeConfig,
 } from "@gettomo/core";
-import { coordinator } from "@gettomo/daemon";
 import {
   DEFAULT_PASEO_URL,
   isValidPaseoUrl,
@@ -26,7 +25,7 @@ import { readHomeConfigSync, inspectProjectNotes, writeHomeConfig } from "@getto
 import { Effect } from "effect";
 import { UsageError, type Parsed } from "../args.ts";
 import type { CliExecute, CliIo } from "../cli.ts";
-import { channelStatus, networkLabels, networks, setupChannel } from "./channel-setup.ts";
+import { channelStatus, networkLabels, networks, runSetupDaemon } from "./channel-setup.ts";
 import type { PromptDriver } from "./prompts.ts";
 import { heading, inline, paint, stepLabel, summary } from "./theme.ts";
 
@@ -59,7 +58,7 @@ async function reachable(url: string) {
 const unreadableStore = (name: string) =>
   new FriendsError({ code: "blocked", message: "Unreadable " + name + "." });
 
-const step = (n: number, label: string) => stepLabel(n, 5, label);
+const step = (n: number, label: string) => stepLabel(n, 3, label);
 
 export async function setupHome(
   parsed: Parsed,
@@ -79,30 +78,7 @@ export async function setupHome(
   const existing = await readSetupTeam(execute);
   const exists = (name: string) =>
     lstatSync(join(home, name), { throwIfNoEntry: false }) !== undefined;
-  const daemon = async (action: "status" | "start") => {
-    const status = await execute(
-      coordinator(
-        {
-          args: [action],
-          entry: io.entry,
-          env: {
-            ...io.env,
-            GETTOMO_RUNTIME: undefined,
-            FRIENDS_RUNTIME: undefined,
-            GETTOMO_PASEO_URL: undefined,
-            FRIENDS_PASEO_URL: undefined,
-            GETTOMO_HERDR_SESSION: undefined,
-            FRIENDS_HERDR_SESSION: undefined,
-          },
-          reset: async () => {},
-        },
-        execute,
-      ),
-    );
-    if (!("running" in status) || !("pid" in status))
-      throw new FriendsError({ code: "failed", message: "Unexpected daemon status." });
-    return status as { running: boolean; pid: number | null };
-  };
+  const daemon = (daemonCommand: "status" | "start") => runSetupDaemon(daemonCommand, io, execute);
   if (exists("coordinator.db")) await daemon("status");
   if (exists("runs.db")) {
     const entries = await execute(Runs.listRuns).catch(() => {
@@ -118,7 +94,6 @@ export async function setupHome(
   );
   if (exists("projects.db")) {
     await execute(inspectProjectNotes(join(home, "projects.db")));
-    // Also exercise the normal project-scoped read when setup runs inside a checkout.
     const project = await execute(Notes.listNotes).catch((error) => {
       if (error instanceof FriendsError && (error.code === "invalid" || error.code === "usage"))
         return;
@@ -131,27 +106,39 @@ export async function setupHome(
 
   const paseoUrl = resolvePaseoUrl(parsed, io, saved);
   let runtime = resolveRuntime(parsed, io, saved);
+  let runtimeSettled = !prompts || parsed.values.has("runtime");
   if (prompts && !parsed.values.has("runtime")) {
     const [paseoReady, ...hosts] = await Promise.all([
       isValidPaseoUrl(paseoUrl) ? reachable(paseoUrl) : Promise.resolve(false),
       ...(["orca", "herdr", "rex"] as const).map((kind) => probeTerminalHost(kind, io.env)),
     ] as const);
-    const ordered = runtimeNames.toSorted((a, b) => Number(b === runtime) - Number(a === runtime));
-    runtime = await prompts.select(
-      step(2, "Runtime"),
-      ordered.map((kind) => {
-        const installed =
-          kind === "paseo" ? paseoReady : !!hosts.find((host) => host?.kind === kind)?.binary;
-        return {
-          value: kind,
-          label: runtimeLabel(kind),
-          status: {
-            label: installed ? (kind === "paseo" ? "reachable" : "installed") : "not found",
-            available: installed,
-          },
-        };
-      }),
-    );
+    if (
+      runtime === "paseo" &&
+      paseoReady &&
+      !parsed.values.has("paseo-url") &&
+      (!saved || saved.runtime === "paseo")
+    ) {
+      runtimeSettled = true;
+    } else {
+      const ordered = runtimeNames.toSorted(
+        (a, b) => Number(b === runtime) - Number(a === runtime),
+      );
+      runtime = await prompts.select(
+        step(2, "Runtime"),
+        ordered.map((kind) => {
+          const installed =
+            kind === "paseo" ? paseoReady : !!hosts.find((host) => host?.kind === kind)?.binary;
+          return {
+            value: kind,
+            label: runtimeLabel(kind),
+            status: {
+              label: installed ? (kind === "paseo" ? "reachable" : "installed") : "not found",
+              available: installed,
+            },
+          };
+        }),
+      );
+    }
   }
   if (!isRuntimeName(runtime)) throw new UsageError("Choose paseo, orca, herdr or rex for setup.");
   if (runtime !== "paseo" && parsed.values.has("paseo-url"))
@@ -200,7 +187,7 @@ export async function setupHome(
   if (runtime === "herdr") warnOverride("HERDR_SESSION", herdrSession);
   for (const warning of warnings) write(paint("forge", inline(warning)) + "\n");
   execute = await switchRuntime(config);
-  if (!prompts || parsed.values.has("runtime")) settled(2, runtimeLabel(runtime));
+  if (runtimeSettled) settled(2, "Runtime · " + runtimeLabel(runtime));
 
   const persist = () => execute(writeHomeConfig(home, config));
   const { action: teamAction, path } = await setupTeam(
@@ -209,36 +196,15 @@ export async function setupHome(
     existing,
     prompts,
     write,
-    step(3, "Team"),
+    settled,
+    runtime,
+    warnings,
     persist,
   );
   const team = await readSetupTeam(execute);
 
-  const chosen =
-    (await prompts?.multiSelect(
-      step(4, "Chat apps"),
-      configuredChannels.map(({ network, status }) => ({
-        value: network,
-        label: networkLabels[network] + (status.configured ? " (paired)" : ""),
-      })),
-    )) ?? [];
-  for (const network of chosen) {
-    const result = await setupChannel(network, parsed, io, execute, prompts, true);
-    const channel = configuredChannels.find((entry) => entry.network === network);
-    if (channel) channel.status = result.data.status;
-    if (result.data.warning) warnings.push(networkLabels[network] + ": " + result.data.warning);
-  }
-
   let daemonStatus = await daemon("status");
-  write("Project: " + inline(io.cwd) + "\n");
-  if (daemonStatus.running) settled(5, "Daemon already running (PID " + daemonStatus.pid + ")");
-  else if (
-    prompts
-      ? await prompts.confirm(step(5, "Start background daemon in " + io.cwd + "?"), false, {
-          destructive: true,
-        })
-      : parsed.booleans.has("start-daemon")
-  )
+  if (!daemonStatus.running && parsed.booleans.has("start-daemon"))
     daemonStatus = await daemon("start");
 
   const channels = configuredChannels.filter(({ status }) => status.configured);
@@ -265,14 +231,15 @@ export async function setupHome(
       "Runtime: " + runtimeLabel(runtime),
       "Friends: " + (team.friends.map(({ name }) => name).join(", ") || "none"),
       "Groups: " + (team.groups.map(({ name }) => "@" + name).join(", ") || "none"),
-      "Chat apps: " + (channels.map(({ network }) => networkLabels[network]).join(", ") || "none"),
-      "Daemon: " + (daemonStatus.running ? "running (PID " + daemonStatus.pid + ")" : "stopped"),
+      ...(channels.length
+        ? ["Chat apps: " + channels.map(({ network }) => networkLabels[network]).join(", ")]
+        : []),
+      ...(daemonStatus.running ? ["Daemon: running (PID " + daemonStatus.pid + ")"] : []),
       ...(exampleTarget
-        ? ["gettomo ask " + exampleTarget + ' "Summarize this project"']
+        ? ["gettomo ask " + exampleTarget + ' "Summarize this project. Read only."']
         : ["gettomo models"]),
-      ...networks.map((network) => "gettomo " + network + " setup"),
-      daemonStatus.running ? "gettomo daemon status" : "gettomo daemon start",
-      "gettomo tasks",
+      "gettomo slack setup  |  gettomo telegram setup  |  gettomo discord setup",
+      "gettomo list  |  gettomo create <name> --preset engineer --model <provider/model>",
     ]),
     ...(warnings.length && !prompts ? { stderr: warnings.join("\n") + "\n" } : {}),
   };
@@ -284,13 +251,14 @@ async function setupTeam(
   existing: Awaited<ReturnType<typeof readSetupTeam>>,
   prompts: PromptDriver | undefined,
   write: (text: string) => void,
-  teamLabel: string,
+  settled: (n: number, label: string) => void,
+  runtime: HomeConfig["runtime"],
+  warnings: string[],
   persist: () => Promise<string>,
 ) {
   const { friends, groups } = existing;
   const hasTeam = friends.length > 0 || groups.length > 0;
   const modelFlag = parsed.values.get("model");
-  // A kept team can be inspected offline. Explicit model choices still require validation.
   const providers = await execute(Friends.listModels()).catch((error) => {
     if (error instanceof FriendsError && error.code === "unavailable" && modelFlag === undefined)
       return [];
@@ -307,46 +275,7 @@ async function setupTeam(
   );
   const configured =
     modelFlag === undefined ? undefined : await execute(Friends.validateModel(modelFlag));
-  let choice: string = hasTeam ? "keep" : "starter";
-  const canCreateStarter =
-    !groups.some((g) => g.name === "engineering") &&
-    !friends.some(
-      (f) =>
-        (f.name === "alex" && f.preset !== "manager") ||
-        (f.name === "max" && f.preset !== "engineer"),
-    );
-  if (prompts) {
-    if (hasTeam) {
-      write("Friends: " + inline(friends.map((f) => f.name).join(", ") || "none") + "\n");
-      write("Groups: " + inline(groups.map((g) => "@" + g.name).join(", ") || "none") + "\n");
-    }
-    for (const preset of Object.values(presets))
-      write(runtimeLabel(preset.id) + " · " + preset.description + "\n");
-    choice = await prompts.select(
-      teamLabel,
-      hasTeam
-        ? [
-            { label: "Keep existing team", value: "keep" },
-            ...(canCreateStarter
-              ? [
-                  {
-                    label: "Create starter team (alex manager, max engineer, @engineering)",
-                    value: "starter",
-                  },
-                ]
-              : []),
-            { label: "Add a Friend / group", value: "custom" },
-          ]
-        : [
-            { label: "Create starter team (alex + max + @engineering)", value: "starter" },
-            { label: "Customize starter team names/models", value: "customize" },
-            { label: "Create a custom Friend & group", value: "custom" },
-            { label: "Skip team creation for now", value: "skip" },
-          ],
-    );
-  }
-  if (choice === "keep" || choice === "skip")
-    return { action: choice === "keep" ? "kept" : "skipped", path: await persist() };
+
   const pickModel = async (label: string) => {
     if (configured !== undefined) return configured;
     const fallback = ready.find((model) => model.isDefault) ?? ready[0];
@@ -393,11 +322,20 @@ async function setupTeam(
         nameProblem(kind, name) ??
         (occupied.includes(name) ? "That name is already in use." : undefined),
     });
+
   const friendNames = friends.map((f) => f.name);
   const groupNames = groups.map((g) => g.name);
-  if (choice === "custom" && prompts) {
+
+  if (hasTeam) {
+    if (!prompts) return { action: "kept", path: await persist() };
+    write("Friends: " + inline(friendNames.join(", ") || "none") + "\n");
+    write("Groups: " + inline(groupNames.map((name) => "@" + name).join(", ") || "none") + "\n");
+    const choice = await prompts.select(step(3, "Team"), [
+      { label: "Keep existing team", value: "keep" as const },
+      { label: "Add a Friend or group", value: "custom" as const },
+    ]);
+    if (choice === "keep") return { action: "kept", path: await persist() };
     if (
-      hasTeam &&
       friends.length &&
       (await prompts.select("Add to your team", [
         { label: "Add a Friend", value: false },
@@ -431,40 +369,34 @@ async function setupTeam(
         });
     const name = await askName("Friend name", "friend", friendNames);
     const model = await pickModel("Model for " + name);
-    const group =
-      !hasTeam || (await prompts.confirm("Create a group led by " + name + "?", true))
-        ? await askName("Group name", "group", groupNames)
-        : undefined;
+    const group = (await prompts.confirm("Create a group led by " + name + "?", false))
+      ? await askName("Group name", "group", groupNames)
+      : undefined;
     const path = await persist();
     await execute(Friends.createFriend({ name, model, preset, role }));
     if (group) await execute(Friends.createGroup({ name: group, lead: name, members: [name] }));
     return { action: "created", path };
   }
 
-  const customized = choice === "customize" && prompts;
-  const lead = customized ? await askName("Manager name", "friend", friendNames, "alex") : "alex";
-  const engineer = customized
-    ? await askName("Engineer name", "friend", [...friendNames, lead], "max")
-    : "max";
-  const group = customized
-    ? await askName("Group name", "group", groupNames, "engineering")
-    : "engineering";
-  const leadModel = friendNames.includes(lead)
-    ? undefined
-    : await pickModel(customized ? "Model for " + lead : "Starter team model");
-  const engineerModel = friendNames.includes(engineer)
-    ? undefined
-    : customized || leadModel === undefined
-      ? await pickModel("Model for " + engineer)
-      : leadModel;
+  // Fresh home: 2-prompt fast path (Provider -> Model) directly creates the starter team.
+  if (prompts && configured === undefined && ready.length === 0) {
+    const path = await persist();
+    const message =
+      "No ready models found on " +
+      runtimeLabel(runtime) +
+      ". Start the runtime and re-run 'gettomo setup'.";
+    warnings.push(message);
+    write(paint("forge", inline(message)) + "\n");
+    return { action: "skipped", path };
+  }
+
+  const model = await pickModel(step(3, "Starter team model"));
   const path = await persist();
-  if (leadModel)
-    await execute(Friends.createFriend({ name: lead, model: leadModel, preset: "manager" }));
-  if (engineerModel)
-    await execute(
-      Friends.createFriend({ name: engineer, model: engineerModel, preset: "engineer" }),
-    );
-  if (!groupNames.includes(group))
-    await execute(Friends.createGroup({ name: group, lead, members: [lead, engineer] }));
+  await execute(Friends.createFriend({ name: "alex", model, preset: "manager" }));
+  await execute(Friends.createFriend({ name: "max", model, preset: "engineer" }));
+  await execute(
+    Friends.createGroup({ name: "engineering", lead: "alex", members: ["alex", "max"] }),
+  );
+  settled(3, "Starter team · @engineering (alex, max)");
   return { action: "created", path };
 }
