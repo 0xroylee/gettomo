@@ -1,7 +1,10 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import packageJson from "../package.json" with { type: "json" };
 import { commands } from "../src/help.ts";
-import { run } from "../src/index.ts";
+import { parseArgs, resolvePaseoUrl, run, type PromptDriver } from "../src/index.ts";
 
 describe("cli", () => {
   test.each([[[]], [["--help"]], [["-h"]], [["help"]]])("%p prints help", async (argv) => {
@@ -68,4 +71,243 @@ describe("cli", () => {
     expect(result.exitCode).toBe(2);
     expect(result.stderr).toContain("GETTOMO_RUNTIME");
   });
+});
+
+test("setup resolves runtime and Herdr session with flags, environment aliases, and saved defaults", async () => {
+  const home = mkdtempSync(join(tmpdir(), "gettomo-precedence-"));
+  const path = join(home, "config.yaml");
+  const env = { GETTOMO_HOME: home, GETTOMO_CODEX_BIN: "/bin/sh", GETTOMO_CODEX_MODELS: "fixture" };
+  const setup = async (flags: string[], variables: Record<string, string> = {}) => {
+    const result = await run(["setup", "-y", "--json", ...flags], {
+      cwd: home,
+      env: { ...env, ...variables },
+      entry: "/fixture",
+    });
+    expect(result.exitCode).toBe(0);
+    return JSON.parse(result.stdout);
+  };
+  try {
+    const modern = { GETTOMO_RUNTIME: "orca", FRIENDS_RUNTIME: "herdr" };
+    writeFileSync(path, "runtime: paseo\npaseoUrl: ws://127.0.0.1:9/ws\n");
+    expect((await setup(["--runtime", "rex"], modern)).config.runtime).toBe("rex");
+    expect((await setup([], modern)).config.runtime).toBe("orca");
+    expect((await setup([], { FRIENDS_RUNTIME: "rex" })).config.runtime).toBe("rex");
+    expect((await setup([])).config.runtime).toBe("rex");
+    writeFileSync(path, "runtime: herdr\nherdrSession: saved\n");
+    expect((await setup([])).config.herdrSession).toBe("saved");
+    expect((await setup([], { FRIENDS_HERDR_SESSION: "legacy" })).config.herdrSession).toBe(
+      "legacy",
+    );
+    const sessions = { GETTOMO_HERDR_SESSION: "modern", FRIENDS_HERDR_SESSION: "legacy" };
+    expect((await setup([], sessions)).config.herdrSession).toBe("modern");
+    expect((await setup(["--herdr-session", "flag"], sessions)).config.herdrSession).toBe("flag");
+    const explicitUrl = await run(["list", "--runtime", "rex", "--paseo-url", "ws://localhost"], {
+      cwd: home,
+      env,
+      entry: "/fixture",
+    });
+    expect(explicitUrl.exitCode).toBe(2);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("Paseo URL precedence includes flag, modern and legacy env, saved config and fallback", async () => {
+  const io = {
+    cwd: ".",
+    env: { GETTOMO_PASEO_URL: "ws://modern", FRIENDS_PASEO_URL: "ws://legacy" },
+  };
+  const saved = { runtime: "paseo", paseoUrl: "ws://saved" } as const;
+  const args = parseArgs([], {});
+  expect(resolvePaseoUrl(parseArgs(["--paseo-url", "ws://flag"], {}), io, saved)).toBe("ws://flag");
+  expect(resolvePaseoUrl(args, io, saved)).toBe("ws://modern");
+  expect(resolvePaseoUrl(args, { ...io, env: { FRIENDS_PASEO_URL: "ws://legacy" } }, saved)).toBe(
+    "ws://legacy",
+  );
+  expect(resolvePaseoUrl(args, { ...io, env: {} }, saved)).toBe("ws://saved");
+  expect(resolvePaseoUrl(args, { ...io, env: {} }, null)).toBe("ws://127.0.0.1:6767/ws");
+});
+
+test("every damaged config shape is an exit-4 guard even with a runtime flag", async () => {
+  const home = mkdtempSync(join(tmpdir(), "gettomo-damaged-"));
+  const path = join(home, "config.yaml");
+  const io = { cwd: home, env: { GETTOMO_HOME: home }, entry: "/fixture" };
+  const check = async () => {
+    const result = await run(["setup", "--yes", "--runtime", "rex", "--json"], io);
+    expect(result.exitCode).toBe(4);
+    expect(JSON.parse(result.stdout).error.code).toBe("blocked");
+  };
+  try {
+    for (const bytes of [
+      Buffer.from([255]),
+      "runtime: [",
+      "[]",
+      "null",
+      "rex",
+      "",
+      "runtime: scripted",
+      "runtime: 3",
+      "runtime: rex\nunknown: true",
+      "runtime: paseo\npaseoUrl: ''",
+      "runtime: paseo\npaseoUrl: https://host",
+      "runtime: herdr\nherdrSession: '-bad'",
+    ]) {
+      writeFileSync(path, bytes);
+      const original = readFileSync(path);
+      await check();
+      expect(readFileSync(path)).toEqual(original);
+    }
+    rmSync(path);
+    mkdirSync(path);
+    await check();
+    rmSync(path, { recursive: true });
+    const target = join(home, "target");
+    writeFileSync(target, "runtime: rex");
+    symlinkSync(target, path);
+    await check();
+    expect(readFileSync(target, "utf8")).toBe("runtime: rex");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test.each(
+  [
+    ["slack", "status", "--non-interactive"],
+    ["discord", "status", "-y"],
+    ["telegram", "status", "--yes"],
+    ["slack", "status", "--replace"],
+    ["telegram", "status", "--bind", "-1001234567890=@engineering"],
+    ["slack", "setup", "--yes", "--owner", "UOWNER", "--share-results"],
+    ["discord", "setup", "--yes", "--owner", "123", "--activity", "summary"],
+    ["discord", "setup", "--yes", "--owner", "123", "--friend", "max"],
+    ["telegram", "setup", "--yes", "extra"],
+    ["list", "-y"],
+    ["telegram", "setup", "--yes", "--owner", "123", "--bind", "-1001234567890=@engineering:share"],
+  ].map((args) => [args] as const),
+)("rejects setup flags outside their supported commands (%p)", async (args) => {
+  const home = mkdtempSync(join(tmpdir(), "gettomo-setup-flags-"));
+  try {
+    const result = await run(args, {
+      cwd: home,
+      env: {
+        GETTOMO_HOME: home,
+        TELEGRAM_BOT_TOKEN: "123:fixture",
+        SLACK_BOT_TOKEN: "xoxb-fixture",
+        SLACK_APP_TOKEN: "xapp-fixture",
+        DISCORD_BOT_TOKEN: "fixture.bot",
+      },
+    });
+    expect(result.exitCode).toBe(2);
+    expect(result.stderr).not.toContain("requires a TTY");
+    if (["--share-results", "--activity", "--friend"].some((flag) => args.includes(flag)))
+      expect(result.stderr).toContain("Channel setup creates status-only primary bot bindings.");
+    if (args[1] === "setup" && args.includes("--bind"))
+      expect(result.stderr).toContain("--bind requires <channel>=<target>");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("panel sanitizes both context and command failures", async () => {
+  const blocked = await run(["panel", "--agents", "--home", "/dev/null", "--json"]);
+  expect(blocked.exitCode).toBe(4);
+  expect(JSON.parse(blocked.stdout).error.message).toBe(
+    "Local data is unreadable and was left unchanged.",
+  );
+  expect(blocked.stdout + blocked.stderr).not.toContain("/dev/null");
+  const home = mkdtempSync(join(tmpdir(), "gettomo-panel-sanitized-"));
+  try {
+    writeFileSync(join(home, "friends.db"), "damaged");
+    const scenario = join(home, "scenario.json");
+    writeFileSync(scenario, "{}");
+    const result = await run(["panel", "--agents", "--home", home, "--json"], {
+      cwd: home,
+      env: { GETTOMO_RUNTIME: "scripted", GETTOMO_SCRIPTED_SCENARIO: scenario },
+    });
+    expect(result.exitCode).toBe(4);
+    expect(JSON.parse(result.stdout).error).toEqual({
+      code: "blocked",
+      message: "Task database is unreadable and was left unchanged.",
+    });
+    expect(result.stdout + result.stderr).not.toContain(home);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("Paseo flags and environment refuse secret-bearing URLs without exposing the values", async () => {
+  const home = mkdtempSync(join(tmpdir(), "gettomo-paseo-url-"));
+  try {
+    for (const suffix of [
+      "private-url-user:private-url-pass@127.0.0.1",
+      "127.0.0.1?token=private-url-token",
+      "127.0.0.1#private-url-fragment",
+    ]) {
+      const url = "ws://" + suffix;
+      for (const [flag, env] of [
+        [["--paseo-url", url], {}],
+        [[], { GETTOMO_PASEO_URL: url }],
+      ] as const) {
+        const result = await run(["setup", "--yes", "--json", ...flag], {
+          cwd: home,
+          env: { GETTOMO_HOME: home, ...env },
+        });
+        expect(result.exitCode).toBe(2);
+        expect(result.stdout + result.stderr).not.toContain("private-url-");
+      }
+    }
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("interactive setup can select Paseo over a saved terminal runtime with a URL flag", async () => {
+  const home = mkdtempSync(join(tmpdir(), "gettomo-switch-paseo-"));
+  let destructive: boolean | undefined;
+  const prompts: PromptDriver = {
+    async select(label, options) {
+      const choice = label.includes("Runtime") ? "paseo" : "skip";
+      return options.find(({ value }) => value === choice)!.value;
+    },
+    async multiSelect() {
+      return [];
+    },
+    async text() {
+      throw new Error("Unexpected text prompt");
+    },
+    async secret() {
+      throw new Error("Unexpected secret prompt");
+    },
+    async confirm(_label, _defaultValue, options) {
+      destructive = options?.destructive;
+      return false;
+    },
+  };
+  try {
+    const path = join(home, "config.yaml");
+    const original = "runtime: rex\n";
+    writeFileSync(path, original);
+    const env = { GETTOMO_HOME: home, FRIENDS_PASEO_URL: "ws://127.0.0.1:8/ws" };
+    const args = ["setup", "--paseo-url", "ws://127.0.0.1:9/ws"];
+    const refused = await run([...args, "--yes"], { cwd: home, env });
+    expect(refused.exitCode).toBe(2);
+    expect(refused.stderr).toContain("--paseo-url only applies to Paseo.");
+    expect(readFileSync(path, "utf8")).toBe(original);
+    let screen = "";
+    const guided = await run(args, {
+      cwd: home,
+      env,
+      prompts,
+      write: (text) => {
+        screen += text;
+      },
+    });
+    expect(guided.exitCode).toBe(0);
+    expect(screen).toContain("FRIENDS_PASEO_URL overrides");
+    expect(destructive).toBe(true);
+    expect(readFileSync(path, "utf8")).toContain("runtime: paseo");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
 });

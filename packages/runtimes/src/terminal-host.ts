@@ -1,6 +1,6 @@
 import { existsSync, readlinkSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { FriendsError, type ProviderInfo } from "@gettomo/core";
+import { FriendsError, isValidHerdrSession, type ProviderInfo } from "@gettomo/core";
 
 export const terminalHosts = ["orca", "herdr", "rex"] as const;
 export type TerminalHost = (typeof terminalHosts)[number];
@@ -129,7 +129,7 @@ export async function launch(
       "--json",
     ]);
   const session = herdrSession(env);
-  if (!session || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$/.test(session))
+  if (!session || !isValidHerdrSession(session))
     throw problem(
       "unavailable",
       "Set GETTOMO_HERDR_SESSION to a running named local Herdr session.",
@@ -150,4 +150,26 @@ export async function launch(
   if (typeof pane !== "string" || !/^w\d+:p\d+$/.test(pane))
     throw problem("unavailable", "Herdr did not identify the new pane.");
   return command([...prefix, "pane", "run", pane, line]);
+}
+
+export interface TerminalHostProbe {
+  readonly kind: TerminalHost;
+  readonly binary: string | null;
+  readonly herdrSession: string | null;
+  readonly herdrSessionValid: boolean;
+  readonly providers: ReadonlyArray<ProviderInfo>;
+}
+
+export async function probeTerminalHost(
+  kind: TerminalHost,
+  env: Environment,
+): Promise<TerminalHostProbe> {
+  const session = kind === "herdr" ? (herdrSession(env) ?? null) : null;
+  return {
+    kind,
+    binary: executable(kind, env),
+    herdrSession: session,
+    herdrSessionValid: session !== null && isValidHerdrSession(session),
+    providers: await providers(env),
+  };
 }

@@ -390,5 +390,5 @@ export function panel(host: string | undefined, action: PanelAction) {
       ...(thread ? { thread } : {}),
       ...(agents ? { agents } : {}),
     };
-  }).pipe(Effect.mapError(sanitizePanelError));
+  });
 }

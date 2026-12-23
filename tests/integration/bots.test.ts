@@ -440,6 +440,31 @@ for (const network of ["telegram", "discord"] as const) {
       if (tg) {
         await refuse(telegramShareRefusal);
         expect((await run(network, "status")).bindings[0].share).toBe(0);
+        const db = new Database(join(env.GETTOMO_HOME, "telegram.db"));
+        try {
+          db.exec("PRAGMA busy_timeout=3000");
+          db.run("UPDATE bindings SET share=1 WHERE channel='C-222'");
+          const startOfPosts = posts.length;
+          emit(19, "@FriendsBot legacy shared binding", undefined, 777, true);
+          await until(() =>
+            posts
+              .slice(startOfPosts)
+              .some((post) => post["channel"] === "-222" && post["text"].includes("completed")),
+          );
+          expect(
+            posts
+              .slice(startOfPosts)
+              .filter((post) => post["channel"] === "-222")
+              .map((post) => post["text"])
+              .join(" "),
+          ).not.toContain("Private answer");
+        } finally {
+          try {
+            db.run("UPDATE bindings SET share=0 WHERE channel='C-222'");
+          } finally {
+            db.close();
+          }
+        }
       } else {
         const textIn = (channel: string) =>
           posts

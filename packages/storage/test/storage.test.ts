@@ -1,6 +1,15 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  statSync,
+  symlinkSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ClaimInput, FriendsError } from "@gettomo/core";
@@ -8,6 +17,9 @@ import { Effect } from "effect";
 import {
   descriptor,
   makeFileRegistry,
+  homeConfigPath,
+  readHomeConfig,
+  writeHomeConfig,
   makeSqliteLedger,
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
@@ -337,3 +349,112 @@ process.exit(result._tag === "Success" ? 0 : 1);`;
   }
   expect(failures).toEqual([]);
 }, 60000);
+
+test("home defaults round-trip with private mode and only the active runtime's settings", async () => {
+  const home = temp();
+  try {
+    expect(await run(readHomeConfig(home))).toBeNull();
+    const path = await run(
+      writeHomeConfig(home, {
+        runtime: "paseo",
+        paseoUrl: "wss://localhost:8080/ws",
+        herdrSession: "ignored",
+      }),
+    );
+    expect(path).toBe(homeConfigPath(home));
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(readFileSync(path, "utf8")).toStartWith("# GetTomo home defaults.");
+    expect(await run(readHomeConfig(home))).toEqual({
+      runtime: "paseo",
+      paseoUrl: "wss://localhost:8080/ws",
+    });
+    await run(
+      writeHomeConfig(home, {
+        runtime: "herdr",
+        paseoUrl: "ws://localhost",
+        herdrSession: "dev.session-2",
+      }),
+    );
+    expect(await run(readHomeConfig(home))).toEqual({
+      runtime: "herdr",
+      herdrSession: "dev.session-2",
+    });
+    await run(writeHomeConfig(home, { runtime: "orca" }));
+    expect(await run(readHomeConfig(home))).toEqual({ runtime: "orca" });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  "",
+  "null",
+  "rex",
+  "[]",
+  "runtime: [",
+  "runtime: scripted\nruntime: rex",
+  'runtime: rex\n"runt\\u0069me": paseo',
+  "{runtime: scripted, runtime: rex}",
+  "runtime: rex\npaseoUrl: ws://localhost",
+  "runtime: paseo\nherdrSession: work",
+  "runtime: paseo\npaseoUrl: ws://private-user:private-password@localhost/ws",
+  "runtime: paseo\npaseoUrl: ws://localhost/ws?token=private",
+  "runtime: paseo\npaseoUrl: ws://localhost/ws#private",
+  "runtime: scripted",
+  "runtime: 7",
+  "runtime: rex\nextra: 1",
+  "runtime: rex\npaseoUrl: https://example.test",
+  "runtime: paseo\npaseoUrl: ''",
+  "runtime: paseo\npaseoUrl: null",
+  "runtime: herdr\nherdrSession: '-leading-dash'",
+  "runtime: herdr\nherdrSession: 123",
+  "runtime: herdr\nherdrSession: " + "a".repeat(65),
+  Buffer.from([0xff, 0xfe]),
+])("damaged defaults cannot be read or overwritten (%p)", async (bytes) => {
+  const home = temp();
+  try {
+    const path = homeConfigPath(home);
+    writeFileSync(path, bytes);
+    const original = readFileSync(path);
+    expect(await code(readHomeConfig(home))).toBe("blocked");
+    expect(await code(writeHomeConfig(home, { runtime: "rex" }))).toBe("blocked");
+    expect(readFileSync(path)).toEqual(original);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("config path refuses directories and symlinks", async () => {
+  const home = temp();
+  try {
+    const path = homeConfigPath(home);
+    mkdirSync(path);
+    expect(await code(readHomeConfig(home))).toBe("blocked");
+    rmSync(path, { recursive: true });
+    const target = join(home, "other.yaml");
+    writeFileSync(target, "runtime: rex\n");
+    symlinkSync(target, path);
+    expect(await code(writeHomeConfig(home, { runtime: "paseo" }))).toBe("blocked");
+    expect(readFileSync(target, "utf8")).toBe("runtime: rex\n");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("flow defaults accept comments containing commas outside quoted keys and values", async () => {
+  const home = temp();
+  try {
+    const path = homeConfigPath(home);
+    writeFileSync(path, "{runtime: rex} # note, generated\n");
+    expect(await run(readHomeConfig(home))).toEqual({ runtime: "rex" });
+    writeFileSync(path, '{ "runtime": paseo, paseoUrl: "ws://localhost/a,b" } # note, generated\n');
+    expect(await run(readHomeConfig(home))).toEqual({
+      runtime: "paseo",
+      paseoUrl: "ws://localhost/a,b",
+    });
+    writeFileSync(path, "{runtime: scripted, runtime: rex} # comment, generated\n");
+    expect(await code(readHomeConfig(home))).toBe("blocked");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

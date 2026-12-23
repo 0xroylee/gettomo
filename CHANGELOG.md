@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.3.1-beta] - 2026-12-23
+
+### Added
+
+- Added `gettomo setup` and `gettomo <slack|discord|telegram> setup` with interactive terminal prompts, provider and model pickers, runtime probing, starter team creation, channel discovery, welcome DM verification, and opt-in background daemon startup.
+- Persisted default runtime settings in `config.yaml` with `0600` atomic writes, precedence checks, and exit-4 protection against overwriting damaged state.
+
+### Fixed
+
+- Sanitized home config failures in `gettomo panel --json`, enforced Socket Mode host checks in Slack verification, and kept Telegram group bindings status-only even on legacy records.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added

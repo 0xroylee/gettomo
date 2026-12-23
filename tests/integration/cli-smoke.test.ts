@@ -44,7 +44,7 @@ describe("gettomo CLI smoke", () => {
   });
 
   test("the built executable prints the version", () => {
-    expect(Bun.semver.satisfies(manifest.version, ">=0.3.0")).toBe(true);
+    expect(Bun.semver.order(manifest.version, "0.3.0")).toBeGreaterThanOrEqual(0);
     const result = exec(binPath, ["--version"]);
     expect(result.status).toBe(0);
     expect(result.stdout).toBe(`${manifest.version}\n`);

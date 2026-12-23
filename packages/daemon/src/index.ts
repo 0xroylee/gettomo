@@ -23,6 +23,7 @@ export interface CommandOptions {
   entry?: string | undefined;
   runtime?: string | undefined;
   url?: string | undefined;
+  env?: Readonly<Record<string, string | undefined>>;
   reset: () => Promise<void>;
 }
 
@@ -143,6 +144,7 @@ async function command(options: CommandOptions, execute: Execute) {
         const current = state.status();
         if (current.running) return current;
         if (!options.entry) return invalid("Start the daemon through the gettomo executable.");
+        const { cwd } = await execute(HostEnv.use(Effect.succeed));
         const child = spawn(
           process.execPath,
           [
@@ -157,8 +159,9 @@ async function command(options: CommandOptions, execute: Execute) {
           {
             detached: true,
             stdio: "ignore",
+            cwd,
             env: {
-              ...process.env,
+              ...(options.env ?? process.env),
               GETTOMO_HOME: home,
               ...(options.runtime ? { GETTOMO_RUNTIME: options.runtime } : {}),
               ...(options.url ? { GETTOMO_PASEO_URL: options.url } : {}),

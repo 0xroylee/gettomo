@@ -45,14 +45,14 @@ you need [Bun](https://bun.sh) 1.4.4 or newer and npm. <a name="install-a-local-
 npm install -g gettomo
 ```
 
-start [Paseo](https://paseo.sh) or [choose a terminal runtime](docs/terminal-runtimes.md#choose-a-host), then run these commands in your project.
+start [Paseo](https://paseo.sh) or [choose a terminal runtime](docs/terminal-runtimes.md#choose-a-host), then run the guided setup in your project.
 
 ```bash
-gettomo init
-gettomo models
+gettomo setup
+gettomo ask @engineering "Have max identify the test command in package.json. Summarize the result. Read only."
 ```
 
-pick a model from the list, create your first team and ask it to find your project’s test command. [quick start →](docs/quick-start.md)
+`gettomo setup` saves your default runtime, creates the `alex` + `max` (`@engineering`) starter team, optionally pairs [Slack](docs/slack.md), [Telegram or Discord](docs/bots.md), and can start the background coordinator. to connect a chat app later, run `gettomo slack setup`, `gettomo discord setup` or `gettomo telegram setup`. [quick start →](docs/quick-start.md)
 
 ## docs
 

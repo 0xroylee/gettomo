@@ -2,6 +2,20 @@
 
 Pair a dedicated bot with your numeric owner ID. Discord also supports separate bot accounts for individual Friends under the same owner. An owner can start work in the directory where the GetTomo daemon runs. These requests can run local tools and consume provider credits. Keep bot tokens in your shell's secret store and out of chat, shell history and the repository.
 
+## Guided pairing
+
+After running `gettomo setup` (or creating Friends from the [quick start](quick-start.md)), pair Telegram or Discord interactively from your trusted project directory:
+
+```sh
+gettomo telegram setup
+gettomo discord setup
+gettomo daemon start
+```
+
+- **Telegram (`gettomo telegram setup`):** Create a bot with `@BotFather` (`/newbot`), paste the token into the masked prompt, open the printed `https://t.me/<bot>` link and press **Start**, then pick your discovered numeric user ID (or enter it manually) and check any groups the bot has joined.
+- **Discord (`gettomo discord setup`):** Create an app and bot in the [Discord Developer Portal](https://discord.com/developers/applications), paste the bot token into the masked prompt, open the generated OAuth2 invite URL (`View Channel`, `Send Messages`, `Read Message History`, `Create Public Threads`, `Send Messages in Threads`) to add the bot to your server, enter your numeric Discord user ID (enable **User Settings → Advanced → Developer Mode**), and select server text channels to bind.
+- **Scripted one-liner:** Export `TELEGRAM_BOT_TOKEN` or `DISCORD_BOT_TOKEN` and pass `--yes --owner <id>` with repeatable status-only `--bind <channel>=<target>`, for example `gettomo telegram setup --yes --owner 123456789 --dm @engineering --bind '-1001234567890=@engineering'`. Add `--replace` to replace an existing pairing.
+
 ## Telegram
 
 Create a dedicated bot with [BotFather](https://core.telegram.org/bots/features#botfather). Set `TELEGRAM_BOT_TOKEN` in the environment for the connect command. Use your numeric Telegram user ID, not a username. Start a private conversation with the bot first.
@@ -78,4 +92,4 @@ Treat `telegram.db` and `discord.db` in the GetTomo home as secrets. They contai
 
 If GetTomo cannot verify the owner's Discord DM, status identifies the deferred request. GetTomo retains it for retry while processing eligible server requests. A failed reply delivery appears separately, and its task remains available in GetTomo.
 
-If a Discord pairing disagrees with its saved identity, GetTomo pauses that pairing and retains its queued requests. An unreadable primary credential pauses only the primary bot while the saved routing identity remains valid. You can still inspect bindings, unbind a channel, or turn off result sharing by rebinding it to the same target without `--share-results`. Queued work with inconsistent request or delivery records stays blocked until repaired. Check `gettomo discord status` for the affected pairing or request.
+If a Discord pairing disagrees with its saved identity, GetTomo pauses that pairing and retains its queued requests. An unreadable primary credential pauses only the primary bot while the saved routing identity remains valid. You can still inspect or remove bindings, or turn off result sharing by rebinding a readable channel to the same target without `--share-results`. Queued work with inconsistent request or delivery records stays blocked until repaired. Check `gettomo discord status` for the affected pairing or request.

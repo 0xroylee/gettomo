@@ -9,5 +9,12 @@ export const descriptor: AdapterDescriptor = defineAdapterPackage({
   adapters: ["slack", "telegram", "discord"],
 });
 export { startBot } from "./bots.ts";
-export { configureChannel } from "./config.ts";
+export {
+  configureChannel,
+  setChannelDmDefault,
+  pairingTokensDiffer,
+  discoverPairedChannels,
+} from "./config.ts";
 export { startSlack } from "./worker.ts";
+export * from "./discover.ts";
+export * from "./slack-manifest.ts";

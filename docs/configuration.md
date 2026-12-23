@@ -1,5 +1,9 @@
 # Configuration and local data
 
+## Saved runtime defaults
+
+`gettomo setup` writes `$GETTOMO_HOME/config.yaml` with the selected runtime and its optional `paseoUrl` or `herdrSession`. CLI flags take precedence over `GETTOMO_*` variables, followed by legacy `FRIENDS_*` variables, the YAML values, and built-in defaults. Paseo URLs must use WebSockets and omit credentials, query strings, and fragments. A damaged config blocks commands with exit status 4. Repair the file before rerunning setup.
+
 New installations use `~/.gettomo`. GetTomo reuses an existing `~/.agent-friends` directory, including Slack pairing and session links. To override the location, use `--home`, `GETTOMO_HOME` or `FRIENDS_HOME`, in that order. See [upgrade and rollback](release.md#upgrade-and-roll-back).
 
 The default runtime is Paseo at `ws://127.0.0.1:6767/ws`. Use `--paseo-url` or `GETTOMO_PASEO_URL` to select a different daemon. Use `--runtime` or `GETTOMO_RUNTIME` to [choose another host](terminal-runtimes.md#choose-a-host). The corresponding `GETTOMO_*` settings take precedence over legacy `FRIENDS_*` variables.

@@ -1,5 +1,5 @@
 import { panel, sanitizePanelError, type PanelAction } from "./panel.ts";
-import { coordinator, type Execute } from "@gettomo/daemon";
+import { coordinator } from "@gettomo/daemon";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { configureChannel, startSlack, startBot, descriptor as channels } from "@gettomo/channels";
@@ -22,10 +22,12 @@ import {
   RunQueue,
   Runs,
   type TurnReport,
+  type HomeConfig,
+  PASEO_URL_REQUIREMENT,
 } from "@gettomo/core";
 import {
-  DEFAULT_PASEO_URL,
   makePaseoRuntime,
+  isValidPaseoUrl,
   makeTerminalRuntime,
   isTerminalHost,
   makeScriptedRuntime,
@@ -36,6 +38,7 @@ import {
 } from "@gettomo/runtimes";
 import {
   makeFileRegistry,
+  readHomeConfigSync,
   makeProjectNotes,
   makeRunQueue,
   makeSqliteLedger,
@@ -59,6 +62,13 @@ import {
   formatTurn,
 } from "./format.ts";
 import { helpFor, mainHelp, NAME } from "./help.ts";
+import { setupHome, resolveRuntime, resolvePaseoUrl } from "./onboarding/setup.ts";
+import { networks, nonInteractiveSetup, setupChannel } from "./onboarding/channel-setup.ts";
+import {
+  createPromptDriver,
+  SetupCancelledError,
+  type PromptDriver,
+} from "./onboarding/prompts.ts";
 
 export const name = NAME;
 export const version: string = packageJson.version;
@@ -74,6 +84,11 @@ export interface CliIo {
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly cwd: string;
   readonly entry?: string;
+  readonly isTTY?: boolean;
+  readonly write?: (text: string) => void;
+  readonly writeError?: (text: string) => void;
+  readonly prompts?: PromptDriver;
+  readonly openUrl?: (url: string) => Promise<boolean>;
   /** Opens a file in an interactive editor and resolves with its exit status. */
   readonly publish?: (snapshot: string) => void;
   readonly openEditor?: (editor: string, path: string) => Promise<number>;
@@ -116,34 +131,48 @@ const dataHome = (parsed: Parsed, io: CliIo) => {
   return resolve(io.cwd, configured);
 };
 
-const makeContext = (parsed: Parsed, io: CliIo): Context => {
+const makeContext = (
+  parsed: Parsed,
+  io: CliIo,
+  selected?: HomeConfig,
+  initialSetup = false,
+): Context => {
   const home = dataHome(parsed, io);
+  const homeConfig = readHomeConfigSync(home);
+  const runtimeKind = selected?.runtime ?? resolveRuntime(parsed, io, homeConfig);
+  const herdrSession =
+    selected?.herdrSession ??
+    (io.env["GETTOMO_HERDR_SESSION"] === undefined && io.env["FRIENDS_HERDR_SESSION"] === undefined
+      ? homeConfig?.herdrSession
+      : undefined);
+  const runtimeEnv =
+    runtimeKind === "herdr" && herdrSession !== undefined
+      ? { ...io.env, GETTOMO_HERDR_SESSION: herdrSession }
+      : io.env;
   const registry = makeFileRegistry(home);
   const ledger = makeSqliteLedger(join(home, "friends.db"));
   const runs = makeRunQueue(join(home, "runs.db"));
   const notes = makeProjectNotes(join(home, "projects.db"), io.env);
-  const runtimeKind =
-    parsed.values.get("runtime") ??
-    io.env["GETTOMO_RUNTIME"] ??
-    io.env["FRIENDS_RUNTIME"] ??
-    "paseo";
   let runtime: ReturnType<typeof makePaseoRuntime>;
   if (runtimeKind === "scripted") {
     const scenario = io.env["GETTOMO_SCRIPTED_SCENARIO"] ?? io.env["FRIENDS_SCRIPTED_SCENARIO"];
     if (!scenario) throw new UsageError("GETTOMO_RUNTIME=scripted needs GETTOMO_SCRIPTED_SCENARIO");
     runtime = makeScriptedRuntime(resolve(io.cwd, scenario));
   } else if (isTerminalHost(runtimeKind)) {
-    if (!io.entry) throw new UsageError("Terminal hosts require the GetTomo executable.");
-    if (parsed.values.has("paseo-url")) throw new UsageError("--paseo-url only applies to Paseo.");
-    runtime = makeTerminalRuntime({ kind: runtimeKind, home, entry: io.entry, env: io.env });
-  } else if (runtimeKind === "paseo") {
-    runtime = makePaseoRuntime({
-      url:
-        parsed.values.get("paseo-url") ??
-        io.env["GETTOMO_PASEO_URL"] ??
-        io.env["FRIENDS_PASEO_URL"] ??
-        DEFAULT_PASEO_URL,
+    if (!io.entry && !initialSetup)
+      throw new UsageError("Terminal hosts require the GetTomo executable.");
+    if (!initialSetup && parsed.values.has("paseo-url"))
+      throw new UsageError("--paseo-url only applies to Paseo.");
+    runtime = makeTerminalRuntime({
+      kind: runtimeKind,
+      home,
+      entry: io.entry ?? "",
+      env: runtimeEnv,
     });
+  } else if (runtimeKind === "paseo") {
+    const url = selected?.paseoUrl ?? resolvePaseoUrl(parsed, io, homeConfig);
+    if (!isValidPaseoUrl(url)) throw new UsageError(PASEO_URL_REQUIREMENT);
+    runtime = makePaseoRuntime({ url });
   } else {
     throw new UsageError(
       `unknown GETTOMO_RUNTIME "${runtimeKind}" (use paseo, orca, herdr, rex or scripted)`,
@@ -292,8 +321,10 @@ const directoryCommand = (inbox: boolean): Command => ({
   },
 });
 
+export type CliExecute = <A>(program: Effect.Effect<A, FriendsError, Services>) => Promise<A>;
+
 const executor =
-  (exec: Parameters<Command["run"]>[2]): Execute =>
+  (exec: Parameters<Command["run"]>[2]): CliExecute =>
   async (programToRun) => {
     const outcome = await Effect.runPromise(Effect.result(exec(programToRun)));
     if (outcome._tag === "Failure") throw outcome.failure;
@@ -330,6 +361,7 @@ const daemonCommand = (first: "watch" | "daemon"): Command => ({
           };
         },
         entry: io.entry,
+        env: io.env,
         runtime: parsed.values.get("runtime"),
         url: parsed.values.get("paseo-url"),
         interval: parsed.values.get("interval"),
@@ -345,7 +377,8 @@ const daemonCommand = (first: "watch" | "daemon"): Command => ({
 const channelCommand = (network: "slack" | "telegram" | "discord"): Command => ({
   flags: {
     values: network === "discord" ? ["owner", "dm", "friend", "activity"] : ["owner", "dm"],
-    booleans: ["share-results"],
+    booleans: ["share-results", "yes", "non-interactive", "replace"],
+    lists: ["bind"],
   },
   help: network,
   run: (parsed, io, exec) =>
@@ -451,6 +484,10 @@ const channelCommand = (network: "slack" | "telegram" | "discord"): Command => (
 });
 const panelUsage = () => new UsageError("Use gettomo panel [--host-id <id>] --json");
 
+const setupFlags: FlagSpec = {
+  booleans: ["non-interactive", "yes", "start-daemon"],
+  values: ["herdr-session", "model"],
+};
 const commandTable: Record<string, Command> = {
   slack: channelCommand("slack"),
   telegram: channelCommand("telegram"),
@@ -1255,7 +1292,7 @@ const readRoleFile = (io: CliIo, path: string): string => {
 };
 
 /** Parses arguments and returns output without writing to the process, so tests can call it. */
-export const run = async (
+const runCommand = async (
   argv: ReadonlyArray<string>,
   io: CliIo = { env: {}, cwd: "." },
 ): Promise<CliResult> => {
@@ -1278,14 +1315,14 @@ export const run = async (
       : { exitCode: 0, stdout: text, stderr: "" };
   }
   const command = commandTable[first];
-  if (command === undefined) {
+  if (command === undefined && first !== "setup") {
     return usageError(
       first.startsWith("-") ? `unknown option: ${first}` : `unknown command: ${first}`,
     );
   }
   let parsed: Parsed;
   try {
-    parsed = parseArgs(rest, command.flags);
+    parsed = parseArgs(rest, command?.flags ?? setupFlags);
   } catch (error) {
     if (error instanceof UsageError) {
       const message =
@@ -1298,27 +1335,67 @@ export const run = async (
   }
   const json = parsed.booleans.has("json");
   if (parsed.booleans.has("help")) {
-    return { exitCode: 0, stdout: helpFor(command.help) ?? helpText(), stderr: "" };
+    return { exitCode: 0, stdout: helpFor(command?.help ?? "setup") ?? helpText(), stderr: "" };
   }
-  let context: Context;
+  let context: Context | undefined;
   try {
-    context = makeContext(parsed, io);
-  } catch (error) {
-    if (error instanceof UsageError) {
-      const message =
-        first === "panel"
-          ? sanitizePanelError(new FriendsError({ code: "usage", message: error.message })).message
-          : error.message;
-      return usageError(message, json);
-    }
-    throw error;
-  }
-  try {
+    const network = networks.find((candidate) => candidate === first);
+    const channelSetup = network !== undefined && parsed.positionals[0] === "setup";
+    if (
+      network &&
+      !channelSetup &&
+      (["non-interactive", "yes", "replace"].some((flag) => parsed.booleans.has(flag)) ||
+        parsed.lists.has("bind"))
+    )
+      throw new UsageError("Setup options require gettomo " + network + " setup.");
+    if (
+      channelSetup &&
+      (parsed.booleans.has("share-results") ||
+        parsed.values.has("friend") ||
+        parsed.values.has("activity"))
+    )
+      throw new UsageError("Channel setup creates status-only primary bot bindings.");
+    const onboarding = first === "setup" || channelSetup;
+    if (onboarding)
+      exactly(parsed, channelSetup ? 1 : 0, channelSetup ? network + " setup" : "setup");
+    const interactive = onboarding && !nonInteractiveSetup(parsed, io);
+    const prompts = interactive
+      ? (io.prompts ??
+        createPromptDriver(
+          process.stdin,
+          io.write ?? ((text) => process.stdout.write(text)),
+          io.env,
+        ))
+      : undefined;
+    context = makeContext(parsed, io, undefined, first === "setup");
     const exec = <A>(program: Effect.Effect<A, FriendsError, Services>) =>
-      Effect.provide(program, context.layer);
+      Effect.provide(program, context!.layer);
+    if (first === "setup" || (network && channelSetup)) {
+      const execute = executor(exec);
+      const output: Output =
+        first === "setup"
+          ? await setupHome(
+              parsed,
+              io,
+              execute,
+              async (selected) => {
+                await context!.close();
+                context = undefined;
+                context = makeContext(parsed, io, selected);
+                return execute;
+              },
+              prompts,
+            )
+          : await setupChannel(network!, parsed, io, execute, prompts);
+      return {
+        exitCode: 0,
+        stdout: json ? toJson(output.data) : output.text,
+        stderr: output.stderr ?? "",
+      };
+    }
     const program = Effect.suspend(() => {
       try {
-        return command.run(parsed, io, exec, context.reset);
+        return command!.run(parsed, io, exec, context!.reset);
       } catch (error) {
         if (error instanceof UsageError) {
           return Effect.fail(new FriendsError({ code: "usage", message: error.message }));
@@ -1340,9 +1417,8 @@ export const run = async (
     }
     const result = await Effect.runPromise(Effect.result(program));
     if (result._tag === "Failure") {
-      return result.failure.code === "usage"
-        ? usageError(result.failure.message, json)
-        : failure(result.failure, json);
+      const error = first === "panel" ? sanitizePanelError(result.failure) : result.failure;
+      return error.code === "usage" ? usageError(error.message, json) : failure(error, json);
     }
     const output = result.success;
     return {
@@ -1350,7 +1426,36 @@ export const run = async (
       stdout: json ? toJson(output.data) : output.text,
       stderr: output.stderr ?? "",
     };
+  } catch (error) {
+    if (error instanceof SetupCancelledError)
+      return failure(new FriendsError({ code: "failed", message: "Setup cancelled." }), json);
+    if (error instanceof UsageError || (error instanceof FriendsError && error.code === "usage")) {
+      const message =
+        first === "panel"
+          ? sanitizePanelError(new FriendsError({ code: "usage", message: error.message })).message
+          : error.message;
+      return usageError(message, json);
+    }
+    if (error instanceof FriendsError)
+      return failure(first === "panel" ? sanitizePanelError(error) : error, json);
+    throw error;
   } finally {
-    await context.close();
+    await context?.close();
   }
+};
+
+/** Capture incremental stderr for callers that don't supply a stream. */
+export const run = async (
+  argv: ReadonlyArray<string>,
+  io: CliIo = { env: {}, cwd: "." },
+): Promise<CliResult> => {
+  if (io.writeError) return runCommand(argv, io);
+  let stderr = "";
+  const result = await runCommand(argv, {
+    ...io,
+    writeError: (text) => {
+      stderr += text;
+    },
+  });
+  return { ...result, stderr: stderr + result.stderr };
 };

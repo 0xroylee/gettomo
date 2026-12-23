@@ -45,14 +45,14 @@
 npm install -g gettomo
 ```
 
-启动 [Paseo](https://paseo.sh) 或[选择终端运行环境](docs/terminal-runtimes.md#choose-a-host)，然后在项目目录中运行以下命令。
+启动 [Paseo](https://paseo.sh) 或[选择终端运行环境](docs/terminal-runtimes.md#choose-a-host)，然后在项目目录中运行引导配置。
 
 ```bash
-gettomo init
-gettomo models
+gettomo setup
+gettomo ask @engineering "Have max identify the test command in package.json. Summarize the result. Read only."
 ```
 
-从列表中选一个模型，组建你的第一支团队，让它找出项目的测试命令。[快速开始 →](docs/quick-start.md)
+`gettomo setup` 会保存默认运行环境、创建 `alex` 与 `max`（`@engineering`）初始团队，并可选择配对 [Slack](docs/slack.md)、[Telegram 或 Discord](docs/bots.md) 以及启动后台协调进程。后续单独接入聊天工具可运行 `gettomo slack setup`、`gettomo discord setup` 或 `gettomo telegram setup`。[快速开始 →](docs/quick-start.md)
 
 ## 文档
 

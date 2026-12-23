@@ -47,13 +47,21 @@ const discordRevision = (value: string) =>
   /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(value);
 export const validTarget = (target: string) =>
   target.startsWith("@") ? !nameProblem("group", target.slice(1)) : !nameProblem("friend", target);
-export const readableBinding = (row: Binding) =>
-  row.channel.startsWith("C") &&
-  discordId(row.channel.slice(1)) &&
-  discordRevision(row.revision) &&
-  validTarget(row.target) &&
-  (row.share === 0 || row.share === 1) &&
-  validActivity(row.activity);
+export const readableBinding = (row: Binding, network: Network = "discord") => {
+  const channel =
+    network === "slack"
+      ? /^[CG][A-Z0-9]+$/.test(row.channel)
+      : network === "telegram"
+        ? /^C-[1-9]\d{0,18}$/.test(row.channel)
+        : row.channel.startsWith("C") && discordId(row.channel.slice(1));
+  return (
+    channel &&
+    discordRevision(row.revision) &&
+    validTarget(row.target) &&
+    (network === "telegram" ? row.share === 0 : row.share === 0 || row.share === 1) &&
+    (network !== "discord" || validActivity(row.activity))
+  );
+};
 export const readableSuggestions = (value: number) => value === 0 || value === 1;
 
 interface Identity {
@@ -169,44 +177,61 @@ PRAGMA user_version=1;`;
 
 export type Network = "slack" | "telegram" | "discord";
 export const pathFor = (home: string, network: Network = "slack") => join(home, network + ".db");
-export function openStore(home: string, network: Network = "slack") {
-  mkdirSync(home, { recursive: true, mode: 0o700 });
+export function openStore(home: string, network: Network = "slack", inspect = false) {
   const path = pathFor(home, network);
-  try {
-    writeFileSync(path, "", { flag: "wx", mode: 0o600 });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  if (!inspect) {
+    mkdirSync(home, { recursive: true, mode: 0o700 });
+    try {
+      writeFileSync(path, "", { flag: "wx", mode: 0o600 });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
   }
-  const stat = lstatSync(path);
-  const secure = (file: typeof stat) =>
+  const stat = inspect
+    ? lstatSync(path, { bigint: false, throwIfNoEntry: false })
+    : lstatSync(path, { bigint: false, throwIfNoEntry: true });
+  const secure = (file: NonNullable<typeof stat>) =>
     file.isFile() &&
     (file.mode & 0o077) === 0 &&
     (network !== "discord" || ((file.mode & 0o600) === 0o600 && file.nlink === 1));
-  if (!secure(stat)) throw new Error("Insecure " + network + " store");
+  if (stat && !secure(stat)) throw new Error("Insecure " + network + " store");
   const assertFile = () => {
+    if (!stat) return;
     const now = lstatSync(path);
     if (now.dev !== stat.dev || now.ino !== stat.ino || !secure(now))
       throw new Error(network + " store replaced or insecure");
   };
-  const db = new Database(path, { readwrite: true, strict: true });
+  let db = new Database(stat ? path : ":memory:", { readonly: inspect && !!stat, strict: true });
   try {
     assertFile();
-    db.exec("PRAGMA busy_timeout=3000; PRAGMA secure_delete=ON;");
-    db.transaction(() => {
-      const version = db
-        .query<{ user_version: number }, []>("PRAGMA user_version")
-        .get()?.user_version;
-      if (version === 0 && !db.query("SELECT name FROM sqlite_master WHERE type='table'").get())
-        db.exec(schema);
-      else if (!version || version < 1 || version > (network === "discord" ? 12 : 5))
-        throw new Error("Unknown " + network + " store");
-      if (version === 0 || version === 1)
-        db.exec(`
+    db.exec("PRAGMA busy_timeout=3000;");
+    const latest = network === "discord" ? 12 : 5;
+    const storedVersion = db
+      .query<{ user_version: number }, []>("PRAGMA user_version")
+      .get()!.user_version;
+    // Inspect older stores with their migrations applied to a private SQLite snapshot.
+    if (inspect && stat && storedVersion !== latest) {
+      const snapshot = Database.deserialize(db.serialize());
+      db.close();
+      db = snapshot;
+    }
+    if (!inspect) db.exec("PRAGMA secure_delete=ON;");
+    if (!inspect || storedVersion !== latest)
+      db.transaction(() => {
+        const version = db
+          .query<{ user_version: number }, []>("PRAGMA user_version")
+          .get()?.user_version;
+        if (version === 0 && !db.query("SELECT name FROM sqlite_master WHERE type='table'").get())
+          db.exec(schema);
+        else if (!version || version < 1 || version > (network === "discord" ? 12 : 5))
+          throw new Error("Unknown " + network + " store");
+        if (version === 0 || version === 1)
+          db.exec(`
         CREATE TABLE retired(team TEXT NOT NULL, channel TEXT NOT NULL, stamp TEXT NOT NULL,
           PRIMARY KEY(team,channel,stamp)) STRICT;
         PRAGMA user_version=2;`);
-      if (version < 3)
-        db.exec(`
+        if (version < 3)
+          db.exec(`
         ALTER TABLE pairing ADD COLUMN approvals INTEGER NOT NULL DEFAULT 0 CHECK(approvals IN(0,1));
         CREATE TABLE notices(pairing TEXT NOT NULL,task INTEGER NOT NULL,at INTEGER NOT NULL,channel TEXT NOT NULL,
           PRIMARY KEY(pairing,task)) STRICT;
@@ -218,23 +243,23 @@ export function openStore(home: string, network: Network = "slack") {
         ) STRICT;
         CREATE INDEX cards_state ON cards(state);
         PRAGMA user_version=3;`);
-      if (version < 4)
-        db.exec(`
+        if (version < 4)
+          db.exec(`
           ALTER TABLE messages ADD COLUMN command TEXT;
           ALTER TABLE messages ADD COLUMN anchor TEXT;
           PRAGMA user_version=4;`);
-      if (version < 5)
-        db.exec(`
+        if (version < 5)
+          db.exec(`
         ALTER TABLE pairing ADD COLUMN suggestions INTEGER NOT NULL DEFAULT 0 CHECK(suggestions IN(0,1));
         ALTER TABLE pairing ADD COLUMN briefing TEXT;
         ALTER TABLE pairing ADD COLUMN lastBriefing TEXT;
         PRAGMA user_version=5;`);
-      if (network !== "slack")
-        db.exec(`
+        if (network !== "slack")
+          db.exec(`
         CREATE TABLE IF NOT EXISTS replies(pairing TEXT,channel TEXT,stamp TEXT,root TEXT,PRIMARY KEY(pairing,channel,stamp)) STRICT;
         CREATE TABLE IF NOT EXISTS polling(bot TEXT PRIMARY KEY,offset INTEGER NOT NULL) STRICT;`);
-      if (network === "discord" && version < 6)
-        db.exec(`
+        if (network === "discord" && version < 6)
+          db.exec(`
         ALTER TABLE bindings ADD COLUMN activity TEXT NOT NULL DEFAULT 'detailed'
           CHECK(activity IN ('summary','detailed'));
         ALTER TABLE messages ADD COLUMN discord_thread INTEGER NOT NULL DEFAULT 0
@@ -253,20 +278,20 @@ export function openStore(home: string, network: Network = "slack") {
         CREATE TABLE discord_updates(message TEXT NOT NULL, event TEXT NOT NULL,
           PRIMARY KEY(message,event)) STRICT;
         PRAGMA user_version=6;`);
-      if (network === "discord" && version < 7)
-        db.exec(`CREATE TABLE discord_reply_conflicts(
+        if (network === "discord" && version < 7)
+          db.exec(`CREATE TABLE discord_reply_conflicts(
           pairing TEXT NOT NULL, channel TEXT NOT NULL, stamp TEXT NOT NULL, root TEXT NOT NULL,
           PRIMARY KEY(pairing,channel,stamp,root)
         ) STRICT;
         PRAGMA user_version=7;`);
-      if (network === "discord" && version < 8)
-        db.exec(`
+        if (network === "discord" && version < 8)
+          db.exec(`
           ALTER TABLE messages ADD COLUMN discord_via TEXT NOT NULL DEFAULT 'legacy';
           ALTER TABLE messages ADD COLUMN discord_ref TEXT;
           ALTER TABLE messages ADD COLUMN discord_dm TEXT;
           PRAGMA user_version=8;`);
-      if (network === "discord" && version < 9)
-        db.exec(`
+        if (network === "discord" && version < 9)
+          db.exec(`
           CREATE TABLE discord_reply_origins(
             stamp TEXT PRIMARY KEY, pairing TEXT NOT NULL, channel TEXT NOT NULL, root TEXT NOT NULL
           ) STRICT;
@@ -274,15 +299,15 @@ export function openStore(home: string, network: Network = "slack") {
           ALTER TABLE messages ADD COLUMN discord_dm_blocked INTEGER NOT NULL DEFAULT 0
             CHECK(discord_dm_blocked IN (0,1));
           PRAGMA user_version=9;`);
-      if (network === "discord" && version < 10)
-        db.exec(`
+        if (network === "discord" && version < 10)
+          db.exec(`
           ALTER TABLE messages ADD COLUMN discord_dm_delivery_failed INTEGER NOT NULL DEFAULT 0
             CHECK(discord_dm_delivery_failed IN (0,1));
           UPDATE messages SET discord_dm_delivery_failed=1, discord_dm_blocked=0
             WHERE discord_dm_blocked=1 AND state IN ('done','info','linked','blocked');
           PRAGMA user_version=10;`);
-      if (network === "discord" && version < 11)
-        db.exec(`
+        if (network === "discord" && version < 11)
+          db.exec(`
           CREATE TABLE discord_identity_origins(
             id TEXT PRIMARY KEY, bot TEXT NOT NULL, owner TEXT NOT NULL, parent TEXT, friend TEXT,
             CHECK((parent IS NULL) = (friend IS NULL))
@@ -292,21 +317,22 @@ export function openStore(home: string, network: Network = "slack") {
           INSERT OR IGNORE INTO discord_identity_origins
             SELECT i.id,i.bot,p.owner,i.pairing,i.friend FROM identities i JOIN pairing p ON i.pairing=p.id;
           PRAGMA user_version=11;`);
-      if (network === "discord" && version < 12) {
-        db.exec(`CREATE TABLE discord_intents(
+        if (network === "discord" && version < 12) {
+          db.exec(`CREATE TABLE discord_intents(
           message INTEGER PRIMARY KEY, envelope TEXT NOT NULL, prompt TEXT NOT NULL
         ) STRICT;`);
-        for (const row of db.query<DiscordMessage, []>("SELECT * FROM messages").all())
-          db.run("INSERT INTO discord_intents VALUES(?,?,?)", [
-            row.id,
-            discordIntent(row.pairing, row),
-            digest(row.prompt),
-          ]);
-        db.exec("PRAGMA user_version=12;");
-      }
-    }).immediate();
+          for (const row of db.query<DiscordMessage, []>("SELECT * FROM messages").all())
+            db.run("INSERT INTO discord_intents VALUES(?,?,?)", [
+              row.id,
+              discordIntent(row.pairing, row),
+              digest(row.prompt),
+            ]);
+          db.exec("PRAGMA user_version=12;");
+        }
+      }).immediate();
     const damagedPreferences = (p: Pairing) =>
       [
+        p.dm !== null && !validTarget(p.dm) ? "dm" : null,
         !readableSuggestions(p.suggestions) ? "suggestions" : null,
         p.briefing !== null && !validTime(p.briefing) ? "briefing" : null,
         p.lastBriefing !== null && !validDay(p.lastBriefing) ? "lastBriefing" : null,
@@ -330,9 +356,27 @@ export function openStore(home: string, network: Network = "slack") {
       origin.owner === p.owner;
     const readableCredential = (p: Pairing) => /^[A-Za-z0-9_.-]+$/.test(p.botToken);
     const damagedPairing = () => {
-      if (network !== "discord") return false;
       assertFile();
       const p = savedPairing();
+      if (network === "slack")
+        return (
+          !!p &&
+          (!p.botToken.startsWith("xoxb-") ||
+            !p.appToken.startsWith("xapp-") ||
+            !/^\S+$/.test(p.bot) ||
+            !/^\S+$/.test(p.team) ||
+            !/^U[A-Z0-9]+$/.test(p.owner) ||
+            p.bot === p.owner)
+        );
+      if (network === "telegram")
+        return (
+          !!p &&
+          (!/^\d+:[A-Za-z0-9_-]+$/.test(p.botToken) ||
+            !discordId(p.bot) ||
+            p.team !== p.bot ||
+            !discordId(p.owner) ||
+            p.bot === p.owner)
+        );
       const origin = primaryOrigin();
       return p ? !readablePrimary(p, origin) || !readableCredential(p) : !!origin;
     };
@@ -356,9 +400,11 @@ export function openStore(home: string, network: Network = "slack") {
       if (network === "discord" && p && !readablePrimary(p, primaryOrigin())) return null;
       const damaged = p ? damagedPreferences(p) : [];
       if (!p || !damaged.length) return p;
-      if (network !== "discord") throw new Error("Unreadable " + network + " preferences");
+      if (network !== "discord" && damaged.some((preference) => preference !== "dm"))
+        throw new Error("Unreadable " + network + " preferences");
       return {
         ...p,
+        dm: damaged.includes("dm") ? null : p.dm,
         briefing:
           damaged.includes("briefing") || damaged.includes("lastBriefing") ? null : p.briefing,
         lastBriefing: damaged.includes("lastBriefing") ? null : p.lastBriefing,
@@ -767,20 +813,18 @@ export function openStore(home: string, network: Network = "slack") {
               })
               .map((row) => ({ id: row.id, stamp: discordId(row.stamp) ? row.stamp : null }))
           : [];
-      const threads =
+      const threadRows =
         network === "discord"
-          ? db
-              .query<DiscordThread, []>("SELECT * FROM discord_threads ORDER BY root")
-              .all()
-              .filter((row) => row.state === "blocked" || !readableThread(row))
-              .map(({ root }) => (discordId(root) ? root : null))
+          ? db.query<DiscordThread, []>("SELECT * FROM discord_threads ORDER BY root").all()
           : [];
-      const saved = network === "discord" ? savedPairing() : null;
+      const threads = threadRows
+        .filter((row) => row.state === "blocked" || !readableThread(row))
+        .map(({ root }) => (discordId(root) ? root : null));
+      const saved = savedPairing();
       const discord =
         network === "discord"
           ? {
               friends: friendStatus,
-              damagedPairing: damagedPairing(),
               damagedItems,
               blockedDMs: db
                 .query<{ stamp: string }, []>(
@@ -794,13 +838,8 @@ export function openStore(home: string, network: Network = "slack") {
                 )
                 .all()
                 .map(({ stamp }) => (discordId(stamp) ? stamp : null)),
-              damagedBindings: db
-                .query<Binding, []>("SELECT * FROM bindings ORDER BY channel")
-                .all()
-                .filter((row) => !readableBinding(row))
-                .map((row) => (discordChannel(row.channel) ? row.channel : null)),
               threads,
-              damagedPreferences: saved ? damagedPreferences(saved) : [],
+              damagedThreads: threadRows.filter((row) => !readableThread(row)).length,
               damagedReplies: db
                 .query<Reply, []>(`SELECT * FROM replies UNION
                   SELECT pairing,channel,stamp,root FROM discord_reply_origins AS origin
@@ -821,6 +860,22 @@ export function openStore(home: string, network: Network = "slack") {
                 })),
             }
           : {};
+      const damage = {
+        damagedPairing: damagedPairing(),
+        damaged: db
+          .query<{ count: number }, []>(
+            "SELECT COUNT(*) AS count FROM messages WHERE state='damaged'",
+          )
+          .get()!.count,
+        damagedBindings: db
+          .query<Binding, []>("SELECT * FROM bindings ORDER BY channel")
+          .all()
+          .filter((row) => !readableBinding(row, network))
+          .map((row) =>
+            network === "discord" && !discordChannel(row.channel) ? null : row.channel,
+          ),
+        damagedPreferences: saved ? damagedPreferences(saved) : [],
+      };
       const bindings = routing
         ? db
             .query<Binding, []>(
@@ -842,6 +897,7 @@ export function openStore(home: string, network: Network = "slack") {
           active: false,
           ...(routing ? { bindings } : {}),
           ...discord,
+          ...damage,
         };
       return {
         configured: true as const,
@@ -855,13 +911,9 @@ export function openStore(home: string, network: Network = "slack") {
         suggestions: p.suggestions === 1,
         briefing: p.briefing,
         bindings,
-        damaged: db
-          .query<{ count: number }, []>(
-            "SELECT COUNT(*) AS count FROM messages WHERE state='damaged'",
-          )
-          .get()!.count,
         problem: p.problem,
         ...discord,
+        ...damage,
       };
     };
     return {
