@@ -3,6 +3,26 @@ export const SLACK_APP_MANIFEST = {
     name: "GetTomo",
   },
   features: {
+    slash_commands: [
+      {
+        command: "/whats-going-on",
+        description: "See active work and blockers",
+        should_escape: false,
+      },
+      {
+        command: "/daily-review",
+        description: "Review work from the last 24 hours",
+        should_escape: false,
+      },
+      { command: "/team", description: "See teams and teammates", should_escape: false },
+      { command: "/tasks", description: "List task numbers and status", should_escape: false },
+      {
+        command: "/tomo",
+        description: "Run a GetTomo command",
+        should_escape: false,
+        usage_hint: "<command> [args]",
+      },
+    ],
     app_home: {
       home_tab_enabled: false,
       messages_tab_enabled: true,
@@ -20,9 +40,11 @@ export const SLACK_APP_MANIFEST = {
         "channels:history",
         "channels:read",
         "chat:write",
+        "commands",
         "groups:history",
         "groups:read",
         "im:history",
+        "im:write",
       ],
     },
   },
@@ -42,6 +64,23 @@ export const SLACK_APP_MANIFEST_JSON = JSON.stringify(SLACK_APP_MANIFEST);
 export const SLACK_APP_MANIFEST_YAML = `display_information:
   name: GetTomo
 features:
+  slash_commands:
+    - command: /whats-going-on
+      description: See active work and blockers
+      should_escape: false
+    - command: /daily-review
+      description: Review work from the last 24 hours
+      should_escape: false
+    - command: /team
+      description: See teams and teammates
+      should_escape: false
+    - command: /tasks
+      description: List task numbers and status
+      should_escape: false
+    - command: /tomo
+      description: Run a GetTomo command
+      should_escape: false
+      usage_hint: "<command> [args]"
   app_home:
     home_tab_enabled: false
     messages_tab_enabled: true
@@ -56,9 +95,11 @@ oauth_config:
       - channels:history
       - channels:read
       - chat:write
+      - commands
       - groups:history
       - groups:read
       - im:history
+      - im:write
 settings:
   socket_mode_enabled: true
   interactivity:

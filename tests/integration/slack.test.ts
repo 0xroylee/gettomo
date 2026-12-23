@@ -22,7 +22,14 @@ const slackSandbox = () => {
   s.setup();
   const posts: Array<Record<string, string>> = [];
   const acks: string[] = [];
+  const ackTimes = new Map<string, number>();
+  let infoRequests = 0;
   const edits: Record<string, string>[] = [];
+  const initialPosts: Record<string, string>[] = [];
+  const slashAcks = new Map<string, Record<string, string>>();
+  const ephemeral: Record<string, string>[] = [];
+  let channelInfo: Record<string, boolean> = { is_member: true };
+  const postTimes: number[] = [];
   let beforeInfo: (() => Promise<void>) | undefined;
   // Post faults: refuse the next N posts with ok:false, or hold the response of matching posts.
   let refusePosts = 0;
@@ -54,9 +61,13 @@ const slackSandbox = () => {
           return Response.json({ ok: true, url: "ws://127.0.0.1:" + listener.port + "/socket" });
         case "conversations.list":
           return Response.json({ ok: true, channels });
+        case "conversations.open":
+          return Response.json({ ok: true, channel: { id: "D11" } });
         case "conversations.info":
+          infoRequests++;
           await beforeInfo?.();
-          return Response.json({ ok: true, channel: { is_member: true } });
+          return Response.json({ ok: true, channel: channelInfo });
+        case "chat.postEphemeral":
         case "chat.update":
         case "chat.postMessage": {
           const data = await req.text();
@@ -67,7 +78,19 @@ const slackSandbox = () => {
             refusePosts--;
             return Response.json({ ok: false, error: "channel_not_found" });
           }
-          (method === "chat.update" ? edits : posts).push(item);
+          if (method === "chat.postEphemeral") {
+            ephemeral.push(item);
+            return Response.json({ ok: true, message_ts: "999.1" });
+          }
+          if (method === "chat.update") {
+            edits.push(item);
+            const previous = posts.find((_, i) => item.ts === "900." + (i + 1));
+            if (previous) previous["text"] = item.text;
+          } else {
+            posts.push(item);
+            postTimes.push(performance.now());
+            initialPosts.push({ ...item });
+          }
           if (method === "chat.postMessage" && uncertainPosts > 0) {
             uncertainPosts--;
             return Response.json({ ok: false, error: "internal_error" });
@@ -96,7 +119,10 @@ const slackSandbox = () => {
         send = undefined;
       },
       message(_ws, msg) {
-        acks.push(JSON.parse(String(msg)).envelope_id);
+        const ack = JSON.parse(String(msg));
+        acks.push(ack.envelope_id);
+        ackTimes.set(ack.envelope_id, performance.now());
+        if (ack.payload) slashAcks.set(ack.envelope_id, ack.payload);
       },
     },
   });
@@ -133,9 +159,10 @@ const slackSandbox = () => {
   };
   let count = 0;
   function emit(event: Record<string, unknown>, extra: Record<string, unknown> = {}) {
+    const id = String(++count);
     send!(
       JSON.stringify({
-        envelope_id: String(++count),
+        envelope_id: id,
         type: "events_api",
         payload: {
           type: "event_callback",
@@ -153,6 +180,27 @@ const slackSandbox = () => {
         },
       }),
     );
+    return id;
+  }
+  function slash(name: string, text = "", extra: Record<string, string> = {}) {
+    const id = String(++count);
+    send!(
+      JSON.stringify({
+        type: "slash_commands",
+        envelope_id: id,
+        accepts_response_payload: true,
+        payload: {
+          command: name,
+          text,
+          team_id: "T1",
+          user_id: "U1",
+          channel_id: "C11",
+          trigger_id: id,
+          ...extra,
+        },
+      }),
+    );
+    return id;
   }
   function click(
     card: Record<string, string>,
@@ -209,6 +257,7 @@ const slackSandbox = () => {
   };
   return {
     s,
+    spawn,
     posts,
     command,
     until,
@@ -239,10 +288,32 @@ const slackSandbox = () => {
     answers: () => s.state().answers,
     acked: () => acks.length === count,
     edits,
+    initialPosts,
+    postTimes,
+    acks,
+    ackTimes,
+    infoRequests: () => infoRequests,
+    delayInfoOnce: (ms: number) => {
+      beforeInfo = async () => {
+        beforeInfo = undefined;
+        await Bun.sleep(ms);
+      };
+    },
+    setChannelInfo: (info: Record<string, boolean>) => {
+      channelInfo = info;
+    },
+    slash,
+    slashAcks,
+    ephemeral,
     click,
     disconnected: () => !send,
   };
 };
+const settled = (post: Record<string, string>, task: number) =>
+  post["text"]?.includes(
+    post["channel"] === "D11" ? "task #" + task + ", reply to continue" : "#" + task + " completed",
+  );
+
 const slackTest = (
   title: string,
   check: (context: ReturnType<typeof slackSandbox>) => Promise<void>,
@@ -261,6 +332,444 @@ const slackTest = (
 };
 
 describe("Slack CLI", () => {
+  slackTest(
+    "Slack native slash commands enforce ownership and private channel replies",
+    async ({
+      s,
+      start,
+      slash,
+      slashAcks,
+      command,
+      until,
+      ephemeral,
+      acked,
+      posts,
+      setChannelInfo,
+    }) => {
+      const path = join(s.home, "commands.yaml");
+      writeFileSync(
+        path,
+        "tasks: {enabled: false}\nreview: {description: Review, target: max, prompt: 'Check $ARGUMENTS'}\n",
+        { mode: 0o600 },
+      );
+      await start();
+      const unauthorized = slash("/team", "", { user_id: "U2" });
+      const disabled = slash("/tasks");
+      const unbound = slash("/tomo", "review refused");
+      await until(acked);
+      expect(slashAcks.get(unauthorized) ?? {}).toEqual({});
+      expect(slashAcks.get(disabled)?.["text"]).toBe("Command /tasks is disabled.");
+      expect(slashAcks.get(unbound)?.["text"]).toContain("Bind this channel first");
+      expect(s.state().messages).toHaveLength(0);
+      await command("slack", "bind", "C11", "alex");
+      const view = slash("/team");
+      slash("/tomo", "review $& $$");
+      await until(
+        () => !!slashAcks.get(view) && ephemeral.some((p) => p["text"]?.includes("Private result")),
+      );
+      expect(slashAcks.get(view)).toMatchObject({ response_type: "ephemeral" });
+      expect(ephemeral.some((p) => p["text"]?.includes("Private result &lt;!here&gt;"))).toBe(true);
+      expect(s.json(["task", "1"]).task).toMatchObject({ target: "max", prompt: "Check $& $$" });
+      expect(posts).toHaveLength(0);
+      await command("slack", "bind", "C11", "alex", "--share-results");
+      const shared = slash("/team");
+      await until(() => !!slashAcks.get(shared));
+      expect(slashAcks.get(shared)?.["response_type"]).toBe("in_channel");
+      for (const info of [
+        { is_member: false },
+        { is_member: true, is_ext_shared: true },
+        { is_member: true, is_shared: true },
+        { is_member: true, is_archived: true },
+      ]) {
+        setChannelInfo(info);
+        const refused = slash("/daily-review");
+        await until(() => slashAcks.has(refused));
+        expect(slashAcks.get(refused)).toEqual({
+          response_type: "ephemeral",
+          text: "This channel is no longer private to the workspace.",
+        });
+      }
+      setChannelInfo({ is_member: true });
+      writeFileSync(path, "tasks: {enabled: false, enabled: true}\n");
+      const corrupt = slash("/team");
+      await until(() => !!slashAcks.get(corrupt));
+      expect(slashAcks.get(corrupt)?.["text"]).toBe("Unreadable commands.yaml. Repair it locally.");
+    },
+  );
+
+  slackTest(
+    "Slack native prompt DMs edit their first message and accept a threaded follow-up",
+    async ({ s, start, slash, emit, initialPosts, edits, posts, until, acks }) => {
+      writeFileSync(
+        join(s.home, "commands.yaml"),
+        "review: {description: Review, target: max, prompt: 'Check $ARGUMENTS'}\n",
+        { mode: 0o600 },
+      );
+      s.setScenario({
+        faults: { await: "timeout" },
+        replies: [{ match: "", text: "Native result" }],
+      });
+      await start();
+      slash("/tomo", "review native", { channel_id: "D11" });
+      await until(() => initialPosts.some((p) => p["text"]?.includes("is looking into this")));
+      expect(initialPosts[0]?.["thread_ts"]).toBeUndefined();
+      s.setScenario({});
+      await until(() => edits.some((e) => e["text"]?.includes("Native result")));
+      expect(posts).toHaveLength(1);
+      expect(edits.at(-1)).toMatchObject({ channel: "D11", ts: "900.1" });
+      emit({ channel: "D11", ts: "901.1", thread_ts: "900.1", text: "continue native" });
+      await until(() => posts.some((p) => settled(p, 2)));
+      expect(s.json(["task", "2"]).task.parentId).toBe(1);
+      expect(s.json(["task", "1"]).task.prompt).toBe("Check native");
+      expect(s.json(["task", "2"]).task.prompt).toBe("continue native");
+      expect(new Set(s.state().messages.map((m) => m.agent_id)).size).toBe(1);
+      emit({ channel: "D11", ts: "901.2", thread_ts: "900.1", text: "/resume #2 literal" });
+      await until(() => posts.some((p) => settled(p, 3)));
+      expect(s.json(["task", "3"]).task).toMatchObject({
+        parentId: 2,
+        prompt: "/resume #2 literal",
+      });
+      expect(s.state().messages[2]?.agent_id).toBe(s.state().messages[0]?.agent_id);
+      const unrelated = emit({
+        channel: "D11",
+        ts: "901.3",
+        thread_ts: "888.8",
+        text: "/tomo review unrelated",
+      });
+      await until(() => acks.includes(unrelated));
+      const saved = new Database(join(s.home, "slack.db"), { readonly: true });
+      try {
+        expect(saved.query("SELECT id FROM messages WHERE stamp='901.3'").get()).toBeNull();
+      } finally {
+        saved.close();
+      }
+      expect(s.state().messages).toHaveLength(3);
+    },
+  );
+
+  slackTest(
+    "Slack accepts native views privately in human DMs and ACKs before slow channel checks",
+    async ({
+      s,
+      command,
+      start,
+      slash,
+      slashAcks,
+      ackTimes,
+      infoRequests,
+      delayInfoOnce,
+      until,
+      posts,
+    }) => {
+      writeFileSync(
+        join(s.home, "commands.yaml"),
+        "review: {description: Review, target: max, prompt: Check}\n",
+        { mode: 0o600 },
+      );
+      await command("slack", "bind", "C11", "alex");
+      await start();
+      const initialChecks = infoRequests();
+      const humanView = slash("/team", "", { channel_id: "D22" });
+      const botView = slash("/team", "", { channel_id: "D11" });
+      const channelView = slash("/team");
+      const refused = slash("/tomo", "review", { channel_id: "D22" });
+      await until(() =>
+        [humanView, botView, channelView, refused].every((id) => slashAcks.has(id)),
+      );
+      for (const id of [humanView, botView, channelView])
+        expect(slashAcks.get(id)).toMatchObject({
+          response_type: "ephemeral",
+          text: expect.stringContaining("Alex"),
+        });
+      expect(slashAcks.get(refused)).toEqual({
+        response_type: "ephemeral",
+        text: "Run this command in your direct message with GetTomo or a bound channel.",
+      });
+      expect(infoRequests()).toBe(initialChecks);
+      expect(s.state().messages).toHaveLength(0);
+      await command("slack", "bind", "C11", "alex", "--share-results");
+      delayInfoOnce(3250);
+      const started = performance.now();
+      const delayed = slash("/team");
+      await until(() => ackTimes.has(delayed));
+      expect(ackTimes.get(delayed)! - started).toBeLessThan(2000);
+      expect(slashAcks.get(delayed) ?? {}).toEqual({});
+      expect(posts).toHaveLength(0);
+      await until(() => posts.some((p) => p["channel"] === "C11" && p["text"]?.includes("Alex")));
+    },
+  );
+
+  slackTest(
+    "Slack persists native prompt triggers across sharing changes and rejects empty expansions",
+    async ({
+      s,
+      spawn,
+      command,
+      start,
+      stop,
+      slash,
+      slashAcks,
+      ackTimes,
+      ephemeral,
+      posts,
+      until,
+      emit,
+    }) => {
+      writeFileSync(
+        join(s.home, "commands.yaml"),
+        "review: {description: Review, target: max, prompt: Check}\nempty: {description: Input, target: max, prompt: '$ARGUMENTS'}\n",
+        { mode: 0o600 },
+      );
+      await command("slack", "bind", "C11", "alex");
+      await start();
+      const missing = slash("/tomo", "empty", { channel_id: "D11" });
+      emit({ channel: "D11", ts: "200.1", text: "/empty" });
+      await until(
+        () =>
+          slashAcks.has(missing) &&
+          posts.some((p) => p["text"] === "Provide arguments for /empty."),
+      );
+      expect(slashAcks.get(missing)?.["text"]).toBe("Provide arguments for /empty.");
+      expect(s.state().messages).toHaveLength(0);
+      expect(await spawn("slack", "setup", "--yes").exited).toBe(0);
+      expect((await command("slack", "status")).damaged).toBe(0);
+      posts.length = 0;
+      slash("/tomo", "review", { trigger_id: "original.1" });
+      await until(() => ephemeral.some((p) => p["text"]?.includes("Private result")));
+      expect(posts).toHaveLength(0);
+      const db = new Database(join(s.home, "slack.db"), { readonly: true });
+      try {
+        const before = db
+          .query("SELECT revision,state FROM messages WHERE stamp LIKE 'native:%'")
+          .get();
+        expect(before).toMatchObject({ state: "done" });
+        await stop();
+        await command("slack", "bind", "C11", "alex", "--share-results");
+        await start();
+        const replay = slash("/tomo", "review", { trigger_id: "original.1" });
+        await until(() => ackTimes.has(replay));
+        expect(
+          db.query("SELECT revision,state FROM messages WHERE stamp LIKE 'native:%'").all(),
+        ).toEqual([before]);
+        expect(
+          db.query("SELECT revision FROM bindings WHERE channel='C11'").get(),
+        ).not.toMatchObject({ revision: (before as { revision: string }).revision });
+        expect(posts).toHaveLength(0);
+        expect(s.state().messages).toHaveLength(1);
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  slackTest(
+    "Slack rejects forged prompt labels and distinguishes compact targets, URLs, and slash syntax",
+    async ({ s, command, emit, start, posts, until }) => {
+      writeFileSync(
+        join(s.home, "commands.yaml"),
+        "review: {description: Review, target: max, prompt: 'Check $ARGUMENTS'}\n",
+        { mode: 0o600 },
+      );
+      const db = new Database(join(s.home, "slack.db"));
+      try {
+        const pairing = db.query<{ id: string }, []>("SELECT id FROM pairing").get()!.id;
+        for (const [stamp, label] of [
+          ["190.1", "slash-prompt:tasks"],
+          ["native:forged", "native-prompt:tomo"],
+          ["190.3", "slash-prompt:unconfigured"],
+        ]) {
+          db.run(
+            `INSERT INTO messages(pairing,channel,stamp,root,target,revision,prompt,command)
+          VALUES(?,'D11',?,?,'max',?,'preserve original prompt',?)`,
+            [pairing, stamp!, stamp!, pairing, label!],
+          );
+        }
+        await command("slack", "suggestions", "on");
+        await start();
+        emit({ channel: "D11", ts: "200.1", text: "tomo review this please" });
+        await until(() => posts.some((p) => p["text"]?.includes("No work started.")));
+        expect(s.state().messages).toHaveLength(0);
+        expect(
+          db
+            .query(
+              "SELECT state,prompt FROM messages WHERE stamp IN ('190.1','native:forged','190.3')",
+            )
+            .all(),
+        ).toEqual(
+          Array.from({ length: 3 }, () => ({
+            state: "damaged",
+            prompt: "preserve original prompt",
+          })),
+        );
+        emit({ channel: "D11", ts: "200.2", text: "/tomo review this please" });
+        await until(() => posts.some((p) => settled(p, 1)));
+        await command("slack", "suggestions", "off");
+        emit({ channel: "D11", ts: "200.3", text: "max:check" });
+        emit({ channel: "D11", ts: "200.4", text: "https://example.org/a" });
+        await until(() => posts.some((p) => settled(p, 3)));
+        expect(s.json(["task", "1"]).task).toMatchObject({
+          target: "max",
+          prompt: "Check this please",
+        });
+        expect(s.json(["task", "2"]).task).toMatchObject({ target: "max", prompt: "check" });
+        expect(s.json(["task", "3"]).task).toMatchObject({
+          target: "alex",
+          prompt: "https://example.org/a",
+        });
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  slackTest(
+    "Slack text slash replies remain private across replay and reject damaged bindings",
+    async ({ s, start, stop, emit, command, ephemeral, posts, until, acks }) => {
+      writeFileSync(
+        join(s.home, "commands.yaml"),
+        "review: {description: Review, target: max, prompt: 'Check $ARGUMENTS'}\n",
+        { mode: 0o600 },
+      );
+      await command("slack", "bind", "C11", "alex");
+      await command("slack", "notify", "C22");
+      const faults = { await: "timeout" };
+      const replies = [{ match: "", text: "Private result <!here>" }];
+      s.setScenario({ faults, replies });
+      await start("--stall-after", "2s");
+      emit({ text: "<@UBOT> /team", ts: "200.1" });
+      emit({ text: "<@UBOT> /review private", ts: "200.2" });
+      await until(() => ephemeral.some((p) => p["text"]?.includes("running")));
+      const agent = s.state().agents[0]!.id;
+      s.setScenario({ faults, replies, sessions: [{ id: agent, status: "running" }] });
+      await until(() => ephemeral.some((p) => p["text"]?.includes("no reported progress")));
+      expect(posts).toHaveLength(0);
+      s.setScenario({ replies, sessions: [{ id: agent, status: "idle" }] });
+      await until(() => ephemeral.some((p) => p["text"]?.includes("Private result")));
+      expect(ephemeral.find((p) => p["thread_ts"] === "200.1")?.["text"]).toContain("Alex");
+      expect(ephemeral.every((p) => p["user"] === "U1")).toBe(true);
+      expect(posts).toHaveLength(0);
+      await stop();
+      await command("slack", "bind", "C11", "alex", "--share-results");
+      await start();
+      emit({ text: "<@UBOT> /review private", ts: "200.2" });
+      emit({ text: "<@UBOT> /team", ts: "200.3" });
+      await until(() => posts.some((p) => p["thread_ts"] === "200.3"));
+      expect(posts).toHaveLength(1);
+      expect(posts[0]?.["text"]).not.toContain("Private result");
+      const db = new Database(join(s.home, "slack.db"));
+      try {
+        db.run("UPDATE bindings SET target='broken!' WHERE channel='C11'");
+        const id = emit({ text: "<@UBOT> /review forbidden", ts: "200.4" });
+        await until(() => acks.includes(id));
+        expect(db.query("SELECT 1 FROM messages WHERE stamp='200.4'").get()).toBeNull();
+        expect(s.state().messages).toHaveLength(1);
+        expect(s.json(["task", "1"]).task.prompt).toBe("Check private");
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  slackTest(
+    "Slack ACKs only persisted text, preserves damaged rows, and wakes for a DM view",
+    async ({ s, start, stop, emit, slash, acks, until, posts, postTimes }) => {
+      writeFileSync(
+        join(s.home, "commands.yaml"),
+        "review: {description: Review, target: max, prompt: Check}\n",
+        { mode: 0o600 },
+      );
+      const db = new Database(join(s.home, "slack.db"));
+      try {
+        db.exec(`CREATE TRIGGER fail_insert BEFORE INSERT ON messages
+        WHEN new.stamp='200.1' OR new.stamp LIKE 'native:%' BEGIN SELECT RAISE(ABORT, 'test write refusal'); END`);
+        await start();
+        const nativeFailed = slash("/tomo", "review", { channel_id: "D11" });
+        const failed = emit({ channel: "D11", ts: "200.1", text: "/team" });
+        await Bun.sleep(150);
+        expect(acks).not.toContain(failed);
+        expect(acks).not.toContain(nativeFailed);
+        expect(db.query("SELECT 1 FROM messages WHERE stamp LIKE 'native:%'").get()).toBeNull();
+        expect(db.query("SELECT 1 FROM messages WHERE stamp='200.1'").get()).toBeNull();
+        await stop();
+        db.exec("DROP TRIGGER fail_insert");
+        const p = db.query<{ id: string }, []>("SELECT id FROM pairing").get()!;
+        db.run(
+          `INSERT INTO messages(pairing,channel,stamp,root,target,revision,prompt,command)
+        VALUES(?,'D11','199.1','199.1','max',?,'saved private prompt','chat-info')`,
+          [p.id, p.id],
+        );
+        db.run("UPDATE pairing SET dm='Bad!'");
+        await start();
+        const badDM = emit({ channel: "D11", ts: "200.2", text: "do not route" });
+        await until(() => acks.includes(badDM));
+        expect(db.query("SELECT 1 FROM messages WHERE stamp='200.2'").get()).toBeNull();
+        db.run("UPDATE pairing SET dm='alex'");
+        const started = performance.now();
+        const retry = emit({ channel: "D11", ts: "200.1", text: "/team" });
+        for (const ts of ["200.3", "200.4", "200.5"]) emit({ channel: "D11", ts, text: "/team" });
+        await until(() => acks.includes(retry) && posts.length === 4);
+        expect(posts[0]?.["text"]).toContain("Alex");
+        expect(postTimes.at(-1)! - started).toBeLessThan(200);
+        expect(db.query("SELECT state,prompt FROM messages WHERE stamp='199.1'").get()).toEqual({
+          state: "damaged",
+          prompt: "saved private prompt",
+        });
+        expect(s.state().messages).toHaveLength(0);
+      } finally {
+        db.close();
+      }
+    },
+  );
+
+  slackTest(
+    "Slack native grouped prompts report rejected work as blocked",
+    async ({ s, command, start, slash, ephemeral, posts, until }) => {
+      writeFileSync(
+        join(s.home, "commands.yaml"),
+        "review: {description: Review, target: '@engineering', prompt: 'Check $ARGUMENTS'}\n",
+        { mode: 0o600 },
+      );
+      s.setScenario({
+        rejectWorkers: ["max"],
+        replies: [
+          {
+            match: "## Group @engineering",
+            text: "PRIVATE PLAN\n" + assignmentPlan([{ member: "max", instructions: "review" }]),
+          },
+        ],
+      });
+      await command("slack", "bind", "C11", "alex");
+      await start();
+      slash("/tomo", "review");
+      await until(() => ephemeral.some((post) => post["text"]?.includes("blocked")));
+      const settledReply = ephemeral.find((post) => post["text"]?.includes("blocked"));
+      expect(settledReply?.["text"]).not.toMatch(/completed|PRIVATE PLAN|friends-assignments/);
+      slash("/tomo", "review", { channel_id: "D11" });
+      await until(() => posts.some((p) => p["text"]?.includes("(blocked)")));
+      expect(posts.find((p) => p["text"]?.includes("(blocked)"))?.["text"]).not.toMatch(
+        /completed|PRIVATE PLAN|friends-assignments/,
+      );
+    },
+  );
+
+  slackTest(
+    "Slack edits a DM status into the answer on the same message",
+    async ({ s, start, emit, initialPosts, posts, edits, until }) => {
+      s.setScenario({
+        faults: { await: "timeout" },
+        replies: [{ match: "", text: "Private result <!here>" }],
+      });
+      await start();
+      emit({ channel: "D11", text: "@MAX: check" });
+      await until(() => initialPosts.some((p) => p["text"]?.includes("is looking into this")));
+      s.setScenario({ replies: [{ match: "", text: "Private result <!here>" }] });
+      await until(() => edits.some((e) => e["text"]?.includes("reply to continue")));
+      expect(posts).toHaveLength(1);
+      expect(edits.at(-1)).toMatchObject({ channel: "D11", ts: "900.1" });
+      expect(posts[0]?.["text"]).toContain("Private result &lt;!here&gt;");
+    },
+  );
+
   slackTest(
     "Slack DM returns only the manager's answer after workers finish",
     async ({ start, emit, posts, s, until }) => {
@@ -392,7 +901,7 @@ describe("Slack CLI", () => {
       await start("--stall-after", "2s");
       await until(() => s.json(["daemon", "status"]).lastScan !== null);
       s.setScenario({ sessions: [{ id, status: "idle" }] });
-      await until(() => posts.some((p) => p["text"]?.includes("#1 completed")));
+      await until(() => posts.some((p) => settled(p, 1)));
       expect(notices()).toHaveLength(1);
     },
   );
@@ -488,7 +997,7 @@ describe("Slack CLI", () => {
       await until(() => acked() && posts.length >= cases.length);
       const reply = (i: number) => posts.find((p) => p["thread_ts"] === "200." + i)?.["text"];
       for (const i of [0, 1, 2]) expect(reply(i)).toContain("#1");
-      expect(reply(0)).toContain("max");
+      expect(reply(0)).toContain("Max");
       expect(reply(1)).toContain("idle");
       expect(reply(2)).toContain("completed");
       expect(reply(3)).toContain("Cannot");
@@ -517,11 +1026,11 @@ describe("Slack CLI", () => {
       dm("link #1", "200.1");
       dm("question", "200.2", "200.1");
       dm("question", "200.2", "200.1");
-      await until(() => posts.some((p) => p["text"]?.includes("#2 completed")));
+      await until(() => posts.some((p) => settled(p, 2)));
       dm("resume #2 follow up", "201.1");
       dm("resume #2 follow up", "201.1");
       dm("status #1", "201.2", "201.1");
-      await until(() => acked() && posts.some((p) => p["text"]?.includes("#4 completed")));
+      await until(() => acked() && posts.some((p) => settled(p, 4)));
       expect(s.state().messages.slice(1)).toEqual(
         ["question", "follow up", "status #1"].map((prompt) => ({
           prompt,
@@ -587,7 +1096,7 @@ describe("Slack CLI", () => {
       ledger.close();
       await start();
       emit({ channel: "D11", text: "continue here", thread_ts: "100.001", ts: "100.002" });
-      await until(() => posts.some((p) => p["text"]?.includes("#2 completed")));
+      await until(() => posts.some((p) => settled(p, 2)));
       expect(s.state().messages).toEqual([{ agent_id: "external", prompt: "continue here" }]);
       expect(JSON.stringify(posts)).not.toContain("private history");
       await stop();
@@ -613,7 +1122,7 @@ describe("Slack CLI", () => {
       expect(posts[0]?.["text"]).toContain("Linked #1");
       s.json(["resume", "1", "local follow-up"]);
       emit({ channel: "D11", text: "next step", ts: "100.002", thread_ts: "100.001" });
-      await until(() => acked() && posts.some((p) => p["text"]?.includes("#3 completed")));
+      await until(() => acked() && posts.some((p) => settled(p, 3)));
       expect(s.json(["task", "3"]).task).toMatchObject({
         agentId: task.agentId,
         target: "@engineering",
@@ -621,7 +1130,7 @@ describe("Slack CLI", () => {
       });
       expect(s.state().agents).toHaveLength(1);
       emit({ channel: "D11", text: "max: tasks", ts: "101.1" });
-      await until(() => posts.some((p) => p["text"]?.includes("#4 completed")));
+      await until(() => posts.some((p) => settled(p, 4)));
       expect(s.json(["task", "4"]).task.prompt).toBe("tasks");
     },
   );
@@ -660,7 +1169,7 @@ describe("Slack CLI", () => {
       emit({ channel: "D11", text: "resume #1 " + prompt });
       await until(() => posts.length > 0);
       expect(posts[0]?.["text"]).toContain("#3");
-      await until(() => posts.some((p) => p["text"]?.includes("#3 completed")));
+      await until(() => posts.some((p) => settled(p, 3)));
       expect(s.json(["task", "3"]).task.requestScope).toBe("resume:1");
       expect(s.state().messages).toHaveLength(3);
     },
@@ -676,7 +1185,7 @@ describe("Slack CLI", () => {
       emit({ text: "<@UBOT> resume writing the docs", ts: "100.003" });
       emit({ text: "<@UBOT> status #1", ts: "100.004" });
       await until(acked);
-      await until(() => posts.some((p) => p["text"]?.includes("#2 completed")));
+      await until(() => posts.some((p) => settled(p, 2)));
       expect(s.state().messages).toHaveLength(2);
       expect(s.json(["task", "1"]).task.prompt).toBe("link the tests to this issue");
       expect(s.json(["task", "2"]).task.prompt).toBe("resume writing the docs");
@@ -702,11 +1211,11 @@ describe("Slack CLI", () => {
       expect(s.state().messages).toHaveLength(1);
       emit({ channel: "D11", text: "max: literal", ts: "104.1" });
       emit({ channel: "D11", text: "briefing", ts: "104.2", thread_ts: "104.1" });
-      await until(() => posts.some((p) => p["text"]?.includes("#3 completed")));
+      await until(() => posts.some((p) => settled(p, 3)));
       expect(s.json(["task", "3"]).task.prompt).toBe("briefing");
       await command("slack", "suggestions", "off");
       emit({ channel: "D11", text: "ordinary work", ts: "105.1" });
-      await until(() => posts.some((p) => p["text"]?.includes("#4 completed")));
+      await until(() => posts.some((p) => settled(p, 4)));
       expect(s.json(["task", "4"]).task.friend).toBe("alex");
     },
   );
@@ -877,11 +1386,7 @@ describe("Slack CLI", () => {
       emit({ ts: "108.001", thread_ts: "099.001" });
       emit({ type: "app_mention" });
       emit({});
-      await until(
-        () =>
-          acked() &&
-          posts.some((p) => p["channel"] === "C11" && p["text"]?.includes("[max] #2 completed")),
-      );
+      await until(() => acked() && posts.some((p) => p["channel"] === "C11" && settled(p, 2)));
       expect(s.state().messages).toHaveLength(2);
       expect(
         posts.filter((p) => p["channel"] === "C11").every((p) => p["thread_ts"] === "100.001"),
@@ -898,7 +1403,7 @@ describe("Slack CLI", () => {
       await start();
       emit({});
       emit({ channel: "D11", text: "continue", ts: "200.002", thread_ts: "200.001" });
-      await until(() => acked() && posts.some((p) => p["text"]?.includes("[max] #4 completed")));
+      await until(() => acked() && posts.some((p) => settled(p, 4)));
       const messages = s.state().messages;
       expect(messages).toHaveLength(4);
       expect(messages[3]?.agent_id).toBe(messages[2]?.agent_id);
@@ -985,11 +1490,11 @@ describe("Slack CLI", () => {
       const reply = (ts: string, text: string) =>
         emit({ ts, channel: "D11", thread_ts: "100.001", text });
       emit({ channel: "D11", text: "original" });
-      await until(() => posts.some((p) => p["text"]?.includes("#1 completed")));
+      await until(() => posts.some((p) => settled(p, 1)));
       reply("100.003", "first");
       reply("100.002", "late");
       reply("100.003", "first");
-      await until(() => acked() && posts.some((p) => p["text"]?.includes("#3 completed")));
+      await until(() => acked() && posts.some((p) => settled(p, 3)));
       expect(
         s
           .state()
@@ -1020,7 +1525,7 @@ describe("Slack CLI", () => {
     async ({ start, stop, emit, until, posts, s }) => {
       await start();
       emit({ channel: "D11", text: "original" });
-      await until(() => posts.some((p) => p["text"]?.includes("#1 completed")));
+      await until(() => posts.some((p) => settled(p, 1)));
       await stop();
       // Crash between the ledger's delivered receipt and its task status write.
       const turn = s.json([
@@ -1038,14 +1543,10 @@ describe("Slack CLI", () => {
       const reply = (ts: string, text: string) =>
         emit({ ts, channel: "D11", thread_ts: "100.001", text });
       reply("100.002", "confirmed");
-      await until(() =>
-        posts.some(
-          (p) => p["text"]?.includes("#2 completed") || p["text"]?.includes("#2 dispatching"),
-        ),
-      );
+      await until(() => posts.some((p) => settled(p, 2) || p["text"]?.includes("#2 dispatching")));
       expect(s.json(["task", "2"]).task.status).toBe("completed");
       reply("100.003", "next");
-      await until(() => posts.some((p) => p["text"]?.includes("#3 completed")));
+      await until(() => posts.some((p) => settled(p, 3)));
       expect(
         s
           .state()
@@ -1061,7 +1562,7 @@ describe("Slack CLI", () => {
       s.setScenario({});
       await start();
       reply("100.004", "ambiguous");
-      await until(() => posts.some((p) => p["text"]?.includes("#4 uncertain")));
+      await until(() => posts.some((p) => p["text"]?.includes("task #4 (uncertain)")));
       expect(s.run(["resume", "4"]).status).toBe(5);
       expect(s.state().messages.filter((m) => m.prompt === "ambiguous")).toHaveLength(1);
       expect(new Set(s.state().messages.map((m) => m.agent_id)).size).toBe(1);
@@ -1070,20 +1571,41 @@ describe("Slack CLI", () => {
 
   slackTest(
     "Slack keeps long DM results in the same thread with a bounded local fallback",
-    async ({ start, s, posts, emit, until }) => {
+    async ({ start, s, posts, postTimes, emit, until }) => {
       s.setScenario({
-        replies: [{ match: "", text: "first line\n" + "x".repeat(4900) + "third finding" }],
+        replies: [
+          {
+            match: "",
+            text:
+              "first line\n" +
+              "x".repeat(3483) +
+              " file:///work/private/src/main.ts#L10 " +
+              "y".repeat(1400) +
+              "third finding",
+          },
+        ],
       });
       await start();
       emit({ channel: "D11", text: "review" });
+      await until(() => posts.some((p) => p["text"]?.includes("first line")));
+      const started = performance.now();
+      emit({ channel: "D11", ts: "100.002", text: "/team" });
+      const teamPost = () =>
+        posts.findIndex((p) => p["thread_ts"] === "100.002" && p["text"]?.includes("Alex"));
+      await until(() => teamPost() >= 0);
+      expect(postTimes[teamPost()]! - started).toBeLessThan(100);
+      expect(posts.some((p) => p["text"]?.includes("third finding"))).toBe(false);
       await until(() => posts.some((p) => p["text"]?.includes("third finding")));
+      expect(posts.filter((p) => p["thread_ts"] === "100.002")).toHaveLength(1);
       const replies = posts.filter((p) => p["thread_ts"] === "100.001");
-      expect(replies).toHaveLength(3);
+      expect(replies).toHaveLength(2);
+      expect(replies.some((p) => p["text"]?.includes("`main.ts:10`"))).toBe(true);
+      expect(replies.map((p) => p["text"]).join("")).not.toMatch(/file:\/\/|work\/private/);
       expect(replies.every((p) => p["channel"] === "D11" && p["text"]!.length <= 3500)).toBe(true);
       s.setScenario({ replies: [{ match: "", text: "y".repeat(12000) }] });
       emit({ channel: "D11", text: "long", ts: "101.001" });
       await until(() => posts.some((p) => p["text"]?.includes("gettomo task 2")));
-      expect(posts.filter((p) => p["thread_ts"] === "101.001")).toHaveLength(4);
+      expect(posts.filter((p) => p["thread_ts"] === "101.001")).toHaveLength(3);
       expect(s.state().messages).toHaveLength(2);
     },
   );
@@ -1093,7 +1615,7 @@ describe("Slack CLI", () => {
     async ({ s, start, emit, posts, until, command }) => {
       await start();
       emit({ channel: "D11", text: "initial" });
-      await until(() => posts.some((p) => p["text"]?.includes("#1 completed")));
+      await until(() => posts.some((p) => settled(p, 1)));
       const db = new Database(join(s.home, "slack.db"));
       try {
         db.exec("PRAGMA busy_timeout=3000; UPDATE messages SET task=999 WHERE id=1");
@@ -1118,7 +1640,7 @@ describe("Slack CLI", () => {
     async ({ start, emit, s, until, posts, disconnected }) => {
       await start();
       emit({ channel: "D11", text: "initial" });
-      await until(() => posts.some((p) => p["text"]?.includes("#1 completed")));
+      await until(() => posts.some((p) => settled(p, 1)));
       chmodSync(join(s.home, "slack.db"), 0o644);
       emit({ channel: "D11", ts: "101.001", text: "do not execute" });
       await until(disconnected);

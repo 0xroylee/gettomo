@@ -2,6 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
 import {
   AgentRuntime,
+  expandCommandPrompt,
+  FriendRegistry,
+  HostEnv,
+  Ledger,
+  renderInstantView,
+  type Task,
+  normalizeCommandLookup,
+  resolveChatTarget,
   coordinatorPrompt,
   defineAdapterPackage,
   delegatedPrompt,
@@ -175,4 +183,159 @@ describe("model validation through the runtime port", () => {
     expect(await validate("claude/nope")).toStartWith('invalid: provider "claude" has no model');
     expect(await validate("down/m")).toStartWith('invalid: provider "down" is not available');
   });
+});
+
+test("chat command expansion treats user text literally", () => {
+  expect(normalizeCommandLookup("/DAILY_REVIEW")).toBe("daily-review");
+  expect(expandCommandPrompt("$ARGUMENTS / $ARGUMENTS", " $& $$ ")).toBe("$& $$ / $& $$");
+  expect(expandCommandPrompt("Review", " api ")).toBe("Review\n\nArguments: api");
+});
+
+test("chat targets prefer engineering for unconfigured DMs and suggest explicit corrections", async () => {
+  const registry = FriendRegistry.of({
+    ...({} as (typeof FriendRegistry)["Service"]),
+    listFriends: () =>
+      Effect.succeed(
+        ["alex", "max"].map((name) => ({ _tag: "Readable" as const, friend: friend(name, "") })),
+      ),
+    listGroups: () =>
+      Effect.succeed([
+        {
+          _tag: "Readable",
+          group: {
+            name: "engineering",
+            lead: "alex",
+            members: ["alex"],
+            createdAt: "",
+          },
+        },
+      ]),
+  });
+  const resolve = (text: string) =>
+    Effect.runPromise(
+      Effect.provideService(resolveChatTarget(text, null), FriendRegistry, registry),
+    );
+  for (const text of ["check", "Engineering: check", "@engineering: check"])
+    expect(await resolve(text)).toEqual({ target: "@engineering", prompt: "check" });
+  expect(await resolve("@ALEX: check")).toEqual({ target: "alex", prompt: "check" });
+  expect(await resolve("max:check")).toEqual({ target: "max", prompt: "check" });
+  for (const prefix of ["engineer", "engneering", "gineer"])
+    expect(await resolve(prefix + ": check")).toHaveProperty(
+      "text",
+      expect.stringContaining("Did you mean @engineering?"),
+    );
+  expect(await resolve("https://example.org/a")).toEqual({
+    target: "@engineering",
+    prompt: "https://example.org/a",
+  });
+});
+
+test.each(["team", "friend"] as const)(
+  "unreadable %s settings prevent fallback and name the damaged record",
+  async (kind) => {
+    const missing = {
+      _tag: "Unreadable" as const,
+      name: kind === "team" ? "engineering" : "alex",
+      problem: "damaged",
+    };
+    const registry = FriendRegistry.of({
+      ...({} as (typeof FriendRegistry)["Service"]),
+      listFriends: () => Effect.succeed(kind === "friend" ? [missing] : []),
+      listGroups: () =>
+        Effect.succeed([
+          {
+            _tag: "Readable",
+            group: { name: "sales", lead: "max", members: ["max"], createdAt: "" },
+          },
+          ...(kind === "team" ? [missing] : []),
+        ]),
+    });
+    const resolve = (text: string) =>
+      Effect.runPromise(
+        Effect.provideService(resolveChatTarget(text, null), FriendRegistry, registry),
+      );
+    expect(await resolve("private prompt")).toHaveProperty(
+      "text",
+      expect.stringContaining("Repair"),
+    );
+    expect(await resolve(missing.name + ": check")).toHaveProperty(
+      "text",
+      expect.stringContaining(
+        kind === "team" ? "Team @engineering is unreadable" : "Friend alex is unreadable",
+      ),
+    );
+  },
+);
+
+test("instant views fall back to recorded work and redact private content", async () => {
+  const task = {
+    ...({} as Task),
+    id: 29,
+    target: "@engineering",
+    friend: "alex",
+    status: "running",
+    prompt: "Private topic\nSecond line",
+    result: null,
+  } satisfies Task;
+  const registry = FriendRegistry.of({
+    ...({} as (typeof FriendRegistry)["Service"]),
+    listFriends: () => Effect.succeed([{ _tag: "Readable", friend: friend("alex", "") }]),
+    listGroups: () =>
+      Effect.succeed([
+        {
+          _tag: "Readable",
+          group: {
+            name: "engineering",
+            lead: "alex",
+            members: ["alex"],
+            createdAt: "",
+          },
+        },
+      ]),
+  });
+  const render = (
+    view: "whats-going-on" | "tasks" | "daily-review",
+    includeDetails: boolean,
+    prompt = task.prompt,
+  ) =>
+    Effect.runPromise(
+      renderInstantView({ view, includeDetails }).pipe(
+        Effect.provideService(FriendRegistry, registry),
+        Effect.provideService(
+          AgentRuntime,
+          AgentRuntime.of({
+            ...({} as (typeof AgentRuntime)["Service"]),
+            discover: () => Effect.never,
+          }),
+        ),
+        Effect.provideService(
+          Ledger,
+          Ledger.of({
+            ...({} as (typeof Ledger)["Service"]),
+            listTasks: () => Effect.succeed([{ _tag: "Task", task: { ...task, prompt } }]),
+          }),
+        ),
+        Effect.provideService(
+          HostEnv,
+          HostEnv.of({
+            ...({} as (typeof HostEnv)["Service"]),
+            now: () => "2026-01-01T00:00:00Z",
+          }),
+        ),
+      ),
+    );
+  const detailed = await render("whats-going-on", true);
+  expect(detailed).toContain("#29 Alex (@engineering lead) · running · Private topic");
+  expect(detailed).not.toContain("Second line");
+  expect(await render("whats-going-on", false)).not.toContain("Private topic");
+  expect(await render("tasks", true)).not.toContain("Private topic");
+  for (const separator of ["\r", "\r\n", "\n", "\u0085", "\u2028", "\u2029"]) {
+    const detail = await render(
+      "daily-review",
+      true,
+      "One\u0000 line" + separator + "secret second line",
+    );
+    expect(detail).toContain("One line");
+    expect(detail).not.toContain("secret second line");
+  }
 });

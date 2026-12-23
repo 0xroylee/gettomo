@@ -62,6 +62,30 @@ export const readableBinding = (row: Binding, network: Network = "discord") => {
     (network !== "discord" || validActivity(row.activity))
   );
 };
+export function channelAccess(
+  network: Network,
+  p: Pairing,
+  channel: string,
+  binding: Binding | null,
+  revision?: string,
+) {
+  if (channel.startsWith("D"))
+    return revision === undefined || revision === p.id ? { revision: p.id, share: true } : null;
+  if (
+    !binding ||
+    !readableBinding(binding, network) ||
+    (revision !== undefined && binding.revision !== revision)
+  )
+    return null;
+  return {
+    revision: binding.revision,
+    binding,
+    share:
+      network !== "telegram" &&
+      binding.share === 1 &&
+      (p.friend === undefined || binding.target === p.friend),
+  };
+}
 export const readableSuggestions = (value: number) => value === 0 || value === 1;
 
 interface Identity {
@@ -133,7 +157,9 @@ const discordIntent = (pairing: string, row: Message) =>
       row.revision,
       row.previous,
       row.command,
-      row.command === null ? row.target : null,
+      row.command === null || row.command === "address" || row.command.startsWith("slash-prompt:")
+        ? row.target
+        : null,
       row.discord_thread,
       row.discord_ref,
       row.discord_dm,
@@ -338,6 +364,12 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
         p.lastBriefing !== null && !validDay(p.lastBriefing) ? "lastBriefing" : null,
       ].flatMap((name) => (name ? [name] : []));
     const savedPairing = () => db.query<Pairing, []>("SELECT * FROM pairing").get();
+    const damagedDM = (p: Pairing) => {
+      const saved = savedPairing();
+      return (
+        p.friend === undefined && saved?.id === p.id && damagedPreferences(saved).includes("dm")
+      );
+    };
     const primaryOrigin = () =>
       db
         .query<DiscordIdentityOrigin, []>(
@@ -501,14 +533,15 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
       if (!Number.isSafeInteger(id)) throw new Error("Discord message ID exhausted");
       return id;
     };
-    const rememberDiscordIntent = (id: number) => {
+    const rememberDiscordIntent = (id: number, replace = false) => {
       const row = db.query<DiscordMessage, [number]>("SELECT * FROM messages WHERE id=?").get(id);
       if (!row) throw new Error("Missing Discord message");
-      db.run("INSERT INTO discord_intents VALUES(?,?,?)", [
-        id,
-        discordIntent(row.pairing, row),
-        digest(row.prompt),
-      ]);
+      db.run(
+        replace
+          ? "UPDATE discord_intents SET envelope=?2,prompt=?3 WHERE message=?1"
+          : "INSERT INTO discord_intents VALUES(?,?,?)",
+        [id, discordIntent(row.pairing, row), digest(row.prompt)],
+      );
     };
     const readableEnvelope = (p: Pairing, m: Message) => {
       const intent = db
@@ -519,7 +552,7 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
       if (
         !intent ||
         intent.envelope !== discordIntent(p.id, m) ||
-        (m.state === "queued" && intent.prompt !== digest(m.prompt))
+        ((m.state === "queued" || m.state === "posting") && intent.prompt !== digest(m.prompt))
       )
         return false;
       const route = thread(m.root);
@@ -530,10 +563,18 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
         !discordId(m.stamp) ||
         !discordId(m.root) ||
         !discordRevision(m.revision) ||
-        !["queued", "waiting", "attention", "done", "blocked", "info", "linked"].includes(
-          m.state,
-        ) ||
+        ![
+          "queued",
+          "posting",
+          "waiting",
+          "attention",
+          "done",
+          "blocked",
+          "info",
+          "linked",
+        ].includes(m.state) ||
         (m.anchor !== null && !m.command) ||
+        (m.state === "posting" && (m.previous !== null || m.task !== null || !m.command)) ||
         (m.stamp === m.root) !== (m.previous === null) ||
         (m.task !== null && (!Number.isSafeInteger(m.task) || m.task < 1)) ||
         (["waiting", "attention", "done"].includes(m.state) && m.task === null) ||
@@ -547,11 +588,16 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
         (m.discord_via === "implicit" && (!dm || p.friend !== undefined)) ||
         (p.friend === undefined &&
           currentBinding?.revision === m.revision &&
-          currentBinding.target !== m.target) ||
+          currentBinding.target !== m.target &&
+          !m.command?.startsWith("slash-prompt:")) ||
         (route &&
           currentBinding?.revision === m.revision &&
           route.activity !== currentBinding.activity) ||
-        (m.command !== null && !m.channel.startsWith("D")) ||
+        (m.command !== null &&
+          !dm &&
+          !m.command.startsWith("slash:") &&
+          !m.command.startsWith("slash-prompt:") &&
+          !m.command.startsWith("view:")) ||
         (m.discord_thread === 1
           ? !route || !validThread(route, m, p)
           : m.discord_thread !== 0 || !!route) ||
@@ -692,8 +738,8 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
       if (!readableMessage(p, m)) return { state: "damaged" as const, share: false };
       const pairedNow = paired(p);
       const bound = m.channel.startsWith("C") ? binding(m.channel) : null;
-      if (!pairedNow || (m.channel.startsWith("C") && bound?.revision !== m.revision))
-        return { state: "revoked" as const, share: false };
+      const access = channelAccess(network, p, m.channel, bound, m.revision);
+      if (!pairedNow || !access) return { state: "revoked" as const, share: false };
       if (
         !readableSuggestions(pairedNow.suggestions) &&
         ((m.discord_via === "implicit" && m.state === "queued") ||
@@ -707,8 +753,7 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
         return { state: "damaged" as const, share: false };
       return {
         state: "active" as const,
-        share:
-          !bound || (bound.share === 1 && (p.friend === undefined || bound.target === p.friend)),
+        share: access.share,
       };
     };
     const forgetDiscordMessages = (p: Pairing) => {
@@ -922,6 +967,7 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
       current,
       routingPairing,
       damagedPairing,
+      damagedDM,
       rememberDiscordIdentity,
       nextDiscordMessageId,
       rememberDiscordIntent,

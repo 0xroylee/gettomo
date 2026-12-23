@@ -93,3 +93,35 @@ Treat `telegram.db` and `discord.db` in the GetTomo home as secrets. They contai
 If GetTomo cannot verify the owner's Discord DM, status identifies the deferred request. GetTomo retains it for retry while processing eligible server requests. A failed reply delivery appears separately, and its task remains available in GetTomo.
 
 If a Discord pairing disagrees with its saved identity, GetTomo pauses that pairing and retains its queued requests. An unreadable primary credential pauses only the primary bot while the saved routing identity remains valid. You can still inspect or remove bindings, or turn off result sharing by rebinding a readable channel to the same target without `--share-results`. Queued work with inconsistent request or delivery records stays blocked until repaired. Check `gettomo discord status` for the affected pairing or request.
+
+## Chat commands
+
+Use `/whats-going-on`, `/daily-review`, `/team`, `/tasks`, or `/help` for
+instant views. Telegram's menu uses underscores, for example `/daily_review` or
+`/daily_review@YourBot`. Discord registers native commands on the primary bot.
+Discord native channel responses are private to the owner unless the binding
+shares results. Telegram groups only show status and task metadata.
+
+Start a new DM with `engineering: <request>`, `@engineering: <request>`, or
+`max: <request>` to pick a team or teammate. With no configured DM target,
+GetTomo prefers `@engineering`, then a sole team or teammate, and asks you to
+pick if the target is ambiguous. Reply to the bot's updated DM to continue.
+
+Create `$GETTOMO_HOME/commands.yaml` to change menu descriptions, disable entries,
+or add read-only commands. On POSIX, keep this file private with mode `0600`. Changes apply when you invoke a command. The native
+menus refresh when the bot connects.
+
+```yaml
+daily-review:
+  description: Review today's work
+tasks:
+  enabled: false
+review-api:
+  description: Review the API
+  target: '@engineering'
+  prompt: Review the API for $ARGUMENTS
+```
+
+Run `/tomo review-api authentication` or select the custom entry. The full
+argument text replaces `$ARGUMENTS`. If the template has no placeholder,
+GetTomo appends any arguments. Repair invalid settings locally before setup.

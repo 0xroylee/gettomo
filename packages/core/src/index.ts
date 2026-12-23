@@ -71,3 +71,4 @@ export type {
   TurnReport,
   WaitOptions,
 } from "./service.ts";
+export * from "./views.ts";

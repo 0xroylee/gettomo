@@ -458,3 +458,59 @@ test("flow defaults accept comments containing commas outside quoted keys and va
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+test("command settings merge with starters and reject damaged files", async () => {
+  const home = temp();
+  const path = join(home, "commands.yaml");
+  const read = () => run(makeFileRegistry(home).listCommands!());
+  try {
+    expect(await read()).toHaveLength(5);
+    writeFileSync(
+      path,
+      "tasks: {enabled: false}\nreview:\n  description: Review changes\n  target: '@engineering'\n  prompt: |\n    Review $ARGUMENTS\n",
+      { mode: 0o600 },
+    );
+    expect(await read()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          command: expect.objectContaining({ name: "tasks", enabled: false }),
+        }),
+        expect.objectContaining({
+          command: expect.objectContaining({ name: "review", target: "@engineering" }),
+        }),
+      ]),
+    );
+    if (process.platform !== "win32") {
+      for (const permissions of [0o644, 0o666, 0o700, 0o400]) {
+        chmodSync(path, permissions);
+        expect((await read())[0]?._tag).toBe("UnreadableCommand");
+      }
+      chmodSync(path, 0o600);
+    }
+    writeFileSync(path, "tasks: {description: 'First line, with # text',\n  enabled: false}\n");
+    expect(await read()).toHaveLength(5);
+    for (const source of [
+      "{tasks: {},\n tasks: {}}",
+      'true: {description: First, target: max, prompt: x}\n"true": {description: Second, target: max, prompt: y}',
+      "tasks: {enabled: false,\n  enabled: true}",
+      'tasks: {enabled: false, # comment\n  "enabled": true}',
+      "tasks:\n  {enabled: false,\n   enabled: true}",
+      "{tasks: {enabled: false,\n enabled: true}}",
+      "tasks:\n  enabled: true\n  enabled: false",
+      "tasks: {enabled: false, enabled: true}",
+      "tasks: {}\ntasks: {}",
+      "tomo: {}",
+      "tasks: {enabled: null}",
+      Buffer.from([255]),
+    ]) {
+      writeFileSync(path, source);
+      expect((await read())[0]?._tag).toBe("UnreadableCommand");
+      expect(readFileSync(path)).toEqual(Buffer.from(source));
+    }
+    rmSync(path);
+    symlinkSync(join(home, "missing"), path);
+    expect((await read())[0]?._tag).toBe("UnreadableCommand");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
