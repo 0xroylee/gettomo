@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-23
+
+### Added
+
+- Added flexible `/` slash commands across Slack, Discord, and Telegram with five zero-token instant views, `whats-going-on`, `daily-review`, `team`, `tasks`, and `help`, plus optional `0600` `$GETTOMO_HOME/commands.yaml` overrides and custom read-only `$ARGUMENTS` prompt templates. (#75)
+- Added automatic `/` command menu registration on Discord via Application Commands and Gateway `INTERACTION_CREATE` and on Telegram via `setMyCommands`, alongside Slack Socket Mode `slash_commands`, `/tomo <command>`, and updated `docs/slack-manifest.yaml` scopes. (#75)
+
+### Changed
+
+- Added case-insensitive `@name:` and `name:` DM addressing, automatic `@engineering` fallback when `dm` is unset, fuzzy `"Did you mean ...?"` target suggestions, and in-place live DM status updates with safe Slack `mrkdwn` formatting and clean relative `` `path:line` `` file references. (#75)
+- Shortened the copyable AI onboarding prompt in `README.md` and `README.zh-CN.md` to a single-line version-pinned pointer. (#74)
+
 ## [0.3.1] - 2026-12-23
 
 ### Added
