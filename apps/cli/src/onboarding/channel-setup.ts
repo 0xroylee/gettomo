@@ -8,6 +8,7 @@ import {
   pairingTokensDiffer,
   sendWelcomeDm,
   setChannelDmDefault,
+  SLACK_APP_MANIFEST_YAML,
   slackManifestCreateUrl,
   verifyDiscordCredentials,
   verifySlackCredentials,
@@ -194,10 +195,17 @@ export async function setupChannel(
     let botId: string;
     if (network === "slack") {
       if (prompts) {
-        await openLink(slackManifestCreateUrl(), "Open Slack app creation link in browser?");
+        const copied = (await io.copyText?.(SLACK_APP_MANIFEST_YAML)) ?? false;
         write(
-          "In Slack app settings: Basic Information → App-Level Tokens → create token with connections:write (xapp-...).\n" +
-            "Then OAuth & Permissions → Install to Workspace → copy Bot User OAuth Token (xoxb-...).\n",
+          copied
+            ? "Copied the GetTomo Slack manifest YAML to your clipboard.\n"
+            : "Copy this Slack app manifest YAML:\n\n" + SLACK_APP_MANIFEST_YAML + "\n",
+        );
+        await openLink(slackManifestCreateUrl(), "Open Slack app creation page in browser?");
+        write(
+          "In Slack: From a manifest → pick your workspace → YAML tab → paste the manifest → Create.\n" +
+            "Then Basic Information → App-Level Tokens → create token with connections:write (xapp-...),\n" +
+            "and OAuth & Permissions → Install to Workspace → copy Bot User OAuth Token (xoxb-...).\n",
         );
       }
       appToken = await readToken("SLACK_APP_TOKEN", /^xapp-.+/);

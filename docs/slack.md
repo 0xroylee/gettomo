@@ -11,7 +11,7 @@ gettomo slack setup
 gettomo daemon start
 ```
 
-1. Confirm opening the pre-filled Slack manifest creation link in your browser, select your workspace, and install the app.
+1. Confirm opening `https://api.slack.com/apps?new_app=1` in your browser. Setup copies the GetTomo manifest YAML to your clipboard, or prints it if no clipboard tool is available. Choose **From a manifest**, select your workspace, switch to the **YAML** tab, paste the manifest, and create and install the app.
 2. In Slack app settings, create an app-level token with `connections:write` (`xapp-...`) under **Basic Information**, copy the bot token (`xoxb-...`) under **OAuth & Permissions**, and paste both into the masked prompts.
 3. Copy your Slack member ID (`U...`) from your Slack profile (**Profile → ⋮ → Copy member ID**) and choose your optional DM default. Setup verifies the tokens and sends a welcome DM.
 4. Invite the app to any channels you want to bind (`/invite @GetTomo`), use **Refresh list** if needed, toggle channels with Space + Enter to add status-only bindings, and run `gettomo daemon start` if the coordinator is not running yet.
