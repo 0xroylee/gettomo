@@ -1,4 +1,4 @@
-# Local CLI releases
+# CLI releases
 
 ## Build
 
@@ -34,6 +34,30 @@ npm install -g --prefix ~/.local <tgz> --offline --no-audit --no-fund --no-updat
 ```
 
 Put `~/.local/bin` on your `PATH` and keep Bun available there or elsewhere on `PATH`. The local workflow requires no network access, uses no registry credentials, and creates no Git tags.
+
+## Release CI/CD and publishing
+
+Update the version in `apps/cli/package.json` and add a matching version heading with release notes in `CHANGELOG.md`. From the repository root, run the offline check.
+
+```sh
+bun scripts/release-notes.ts check
+```
+
+Once both changes are on `develop`, tag the release commit `v<version>` and push that tag to `origin`. For example, for version `0.3.0` run `git tag v0.3.0 develop` and `git push origin v0.3.0`.
+
+The tag push triggers `.github/workflows/release-e2e.yml`. The `verify` job checks the tag and changelog, runs the full release suite, packages the CLI, and uploads the release assets. `SHA256SUMS.txt` covers the `.tgz`, `.json`, and `release-notes.md` files. Both publishing jobs check the checksum file against the digest from `verify`, validate all listed files, and check the tarball against its separate digest.
+
+The `github-release` job creates the release and fails if it already exists. The optional `publish-npm` job runs after the GitHub Release succeeds. Manual workflow dispatches only run `verify` and upload the artifacts, including when dispatched on a tag.
+
+To enable npm Trusted Publishing, configure a GitHub Actions trusted publisher for the `gettomo` package on npmjs.com. Set the repository to `0xroylee/gettomo`, the workflow filename to `release-e2e.yml` (under `.github/workflows/`), and the environment to `npm`. Then set the GitHub repository variable `NPM_PUBLISH_ENABLED` to `true`. Publishing uses OIDC credentials and provenance. Stable releases use npm's default `latest` dist-tag and prereleases explicitly use `next`. Publish jobs run one at a time per dist-tag and refuse a version that is equal to or older than the version currently on that tag.
+
+For manual publishing, sign in to npm with a package maintainer account and publish the verified archive. Replace `<v>` with the version.
+
+```sh
+npm publish dist/release/gettomo-<v>.tgz
+```
+
+For a prerelease, add `--tag next`.
 
 ## Upgrade and roll back
 

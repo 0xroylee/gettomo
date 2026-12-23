@@ -6,14 +6,23 @@ on:
     tags:
       - "v*"
 
-permissions:
-  contents: read
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  release-e2e:
-    name: release-e2e
+  verify:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      prerelease: ${{ steps.release.outputs.prerelease }}
+      sha256: ${{ steps.checksums.outputs.sha256 }}
+      sums_sha256: ${{ steps.checksums.outputs.sums_sha256 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,11 +32,192 @@ jobs:
           bun-version-file: package.json
       - name: Install with the frozen lockfile
         run: bun install --frozen-lockfile
+      - name: Validate release version and changelog
+        id: release
+        env:
+          TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
+        run: |
+          tag_args=()
+          if [[ -n "$TAG" ]]; then
+            tag_args=(--tag "$TAG")
+          fi
+          bun scripts/release-notes.ts check "${tag_args[@]}"
+          version=$(bun -e 'import cli from "./apps/cli/package.json"; console.log(cli.version)')
+          prerelease=$(bun -e 'import cli from "./apps/cli/package.json"; import { isPrerelease } from "./scripts/release-notes.ts"; console.log(isPrerelease(cli.version))')
+          printf 'version=%s\nprerelease=%s\n' "$version" "$prerelease" >> "$GITHUB_OUTPUT"
       - name: Run full release check
         run: bun run check:release
       - name: Package CLI release archive
         run: bun run package:cli
-      - name: Verify CLI release archive
+      - name: Verify CLI release archive and render notes
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          TAG: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || '' }}
         run: |
-          VERSION=$(bun -e 'import pkg from "./apps/cli/package.json" with { type: "json" }; console.log(pkg.version)')
-          bun scripts/verify-release.ts "dist/release/gettomo-${VERSION}.tgz"
+          stem="dist/release/gettomo-${VERSION}"
+          tag_args=()
+          if [[ -n "$TAG" ]]; then
+            tag_args=(--tag "$TAG")
+          fi
+          bun scripts/verify-release.ts "$stem.tgz"
+          bun scripts/release-notes.ts render --version "$VERSION" "${tag_args[@]}" \
+            --meta "$stem.json" --tarball "$stem.tgz" --output dist/release/release-notes.md
+      - name: Write and verify release checksums
+        id: checksums
+        working-directory: dist/release
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          sha256sum "gettomo-${VERSION}.tgz" "gettomo-${VERSION}.json" release-notes.md > SHA256SUMS.txt
+          sha256sum --check --strict SHA256SUMS.txt
+          read -r sha256 _ < SHA256SUMS.txt
+          sums_sha256=$(sha256sum SHA256SUMS.txt)
+          printf 'sha256=%s\nsums_sha256=%s\n' "$sha256" "${sums_sha256%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-assets
+          path: |
+            dist/release/gettomo-${{ steps.release.outputs.version }}.tgz
+            dist/release/gettomo-${{ steps.release.outputs.version }}.json
+            dist/release/SHA256SUMS.txt
+            dist/release/release-notes.md
+          if-no-files-found: error
+          retention-days: 30
+
+  github-release:
+    needs: [verify]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Verify assets and create GitHub Release
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          SHA256: ${{ needs.verify.outputs.sha256 }}
+          SUMS_SHA256: ${{ needs.verify.outputs.sums_sha256 }}
+        run: |
+          if [[ "$TAG" != "v$VERSION" ]]; then
+            echo "Release tag does not match verified version" >&2
+            exit 1
+          fi
+          printf '%s  SHA256SUMS.txt\n' "$SUMS_SHA256" | sha256sum --check --strict
+          sha256sum --check --strict SHA256SUMS.txt
+          printf '%s  %s\n' "$SHA256" "gettomo-${VERSION}.tgz" | sha256sum --check --strict
+
+          release_args=()
+          if [[ "$PRERELEASE" == true ]]; then
+            release_args+=(--prerelease)
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "GetTomo $TAG" --notes-file release-notes.md "${release_args[@]}" \
+            "gettomo-${VERSION}.tgz" "gettomo-${VERSION}.json" release-notes.md SHA256SUMS.txt
+
+  publish-npm:
+    needs: [verify, github-release]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && vars.NPM_PUBLISH_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm
+    concurrency:
+      group: publish-npm-${{ needs.verify.outputs.prerelease == 'true' && 'next' || 'latest' }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-assets
+          path: release-assets
+      - name: Verify assets and publish to npm
+        working-directory: release-assets
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          SHA256: ${{ needs.verify.outputs.sha256 }}
+          SUMS_SHA256: ${{ needs.verify.outputs.sums_sha256 }}
+        run: |
+          if [[ "$TAG" != "v$VERSION" ]]; then
+            echo "Release tag does not match verified version" >&2
+            exit 1
+          fi
+          printf '%s  SHA256SUMS.txt\n' "$SUMS_SHA256" | sha256sum --check --strict
+          sha256sum --check --strict SHA256SUMS.txt
+          printf '%s  %s\n' "$SHA256" "gettomo-${VERSION}.tgz" | sha256sum --check --strict
+
+          DIST_TAG=latest
+          publish_args=()
+          if [[ "$PRERELEASE" == true ]]; then
+            DIST_TAG=next
+            publish_args=(--tag next)
+          fi
+
+          dist_tags_file=$(mktemp)
+          trap 'rm -f -- "$dist_tags_file"' EXIT
+          registry_status=0
+          # Select the target channel for the lookup, including packages with only a next tag.
+          npm_config_tag="$DIST_TAG" npm view gettomo dist-tags --json --prefer-online > "$dist_tags_file" || registry_status=$?
+          node --input-type=module - "$dist_tags_file" "$registry_status" "$DIST_TAG" "$VERSION" <<'NODE'
+          import { readFileSync } from "node:fs";
+
+          const [file, status, tag, version] = process.argv.slice(2);
+          const response = readFileSync(file, "utf8").trim();
+          // npm view succeeds without JSON when the default latest tag is absent.
+          if (status === "0" && tag === "latest" && response === "") process.exit(0);
+          const tags = JSON.parse(response);
+          if (status === "1" && tags?.error?.code === "E404") process.exit(0);
+          if (status !== "0" || !tags || typeof tags !== "object" || Array.isArray(tags) || Object.hasOwn(tags, "error")) {
+            throw new Error("Could not read gettomo dist-tags from npm");
+          }
+          if (!Object.hasOwn(tags, tag)) process.exit(0);
+
+          const numeric = /^[0-9]+$/;
+          const leadingZero = /^0[0-9]+$/;
+          function parseVersion(value) {
+            const match = typeof value === "string" && /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?![\s\S])/.exec(value);
+            if (!match) throw new Error(`Invalid SemVer: ${JSON.stringify(value)}`);
+            const prerelease = match[4]?.split(".") ?? [];
+            if (prerelease.some((id) => leadingZero.test(id))) throw new Error(`Invalid SemVer: ${value}`);
+            return { core: match.slice(1, 4), prerelease };
+          }
+
+          function compareIdentifiers(left, right) {
+            for (let index = 0; index < Math.min(left.length, right.length); index++) {
+              const a = left[index];
+              const b = right[index];
+              if (a === b) continue;
+              const aNumeric = numeric.test(a);
+              const bNumeric = numeric.test(b);
+              if (aNumeric && bNumeric) return BigInt(a) < BigInt(b) ? -1 : 1;
+              if (aNumeric !== bNumeric) return aNumeric ? -1 : 1;
+              return a < b ? -1 : 1;
+            }
+            return left.length - right.length;
+          }
+
+          const candidate = parseVersion(version);
+          const current = parseVersion(tags[tag]);
+          const precedence = compareIdentifiers(candidate.core, current.core) ||
+            (candidate.prerelease.length && current.prerelease.length
+              ? compareIdentifiers(candidate.prerelease, current.prerelease)
+              : Number(!candidate.prerelease.length) - Number(!current.prerelease.length));
+          if (precedence <= 0) {
+            throw new Error(`Refusing to publish ${version} to ${tag}, which already points to ${tags[tag]}`);
+          }
+          NODE
+
+          npm publish "gettomo-${VERSION}.tgz" --provenance --access public "${publish_args[@]}"
