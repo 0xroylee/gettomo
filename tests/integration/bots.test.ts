@@ -4,6 +4,13 @@ import { join } from "node:path";
 import { existsSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
+import {
+  cliScenarios,
+  slackOnlyRefusals,
+  telegramShareRefusal,
+  trackScenario,
+} from "../../packages/channels/test/channel-test-plan.ts";
+
 const repo = join(import.meta.dir, "../..");
 const bin = join(repo, "apps/cli/dist/gettomo.js");
 beforeAll(async () => {
@@ -22,6 +29,7 @@ const plan = (label: string) =>
   "\n```";
 for (const network of ["telegram", "discord"] as const) {
   test(network + " owner DMs, reply recovery, duplicate delivery and group privacy", async () => {
+    const coverage = trackScenario(cliScenarios[network]);
     const tg = network === "telegram";
     const dir = mkdtempSync(join(tmpdir(), "friends-bot-"));
     const scenario = join(dir, "scenario.json");
@@ -213,10 +221,18 @@ for (const network of ["telegram", "discord"] as const) {
       expect(out + err).not.toContain("fake-test-token");
       expect(out + err).not.toContain("fake.discord.token");
       expect(out + err).not.toContain(friendToken);
-      expect(await p.exited, err + out).toBe(0);
+      const code = await p.exited;
+      coverage.command(args, code);
+      expect(code, err + out).toBe(0);
       return JSON.parse(out);
     };
     const run = (...args: string[]) => runWith(env.DISCORD_BOT_TOKEN, ...args);
+    const refuse = async (step: typeof telegramShareRefusal) => {
+      const args = [network, ...step.args];
+      const code = await spawn(args).exited;
+      coverage.command(args, code, "refusal");
+      expect(code).toBe(step.error);
+    };
     const until = async (fn: () => boolean) => {
       for (let i = 0; i < 200; i++) {
         if (fn()) return;
@@ -422,8 +438,7 @@ for (const network of ["telegram", "discord"] as const) {
       expect(posts.some((p) => p["text"].startsWith("Runs ("))).toBe(false);
       expect((await run("task", String(4 + replayed))).task.prompt).toBe("runs");
       if (tg) {
-        const unsupported = spawn([network, "bind", "-222", "max", "--share-results"]);
-        expect(await unsupported.exited).not.toBe(0);
+        await refuse(telegramShareRefusal);
         expect((await run(network, "status")).bindings[0].share).toBe(0);
       } else {
         const textIn = (channel: string) =>
@@ -1160,6 +1175,14 @@ for (const network of ["telegram", "discord"] as const) {
         expect(stateOf(125)).toBeUndefined();
         expect((await run("discord", "status")).friends).toEqual([]);
       }
+      const destination = tg ? "-222" : "333";
+      await run(network, "bind", destination, "max");
+      const unbound = await run(network, "unbind", destination);
+      expect(
+        unbound.bindings.some((binding: Data) => binding["channel"] === "C" + destination),
+      ).toBe(false);
+      await run(network, "suggestions", "off");
+      for (const step of slackOnlyRefusals) await refuse(step);
       await run(network, "disconnect");
       const disconnected = await run(network, "status");
       expect(disconnected.configured).toBe(false);
@@ -1179,5 +1202,6 @@ for (const network of ["telegram", "discord"] as const) {
       await stop();
       server.stop(true);
     }
+    expect(coverage.problems("full")).toEqual([]);
   }, 90000);
 }

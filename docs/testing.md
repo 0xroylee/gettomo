@@ -15,15 +15,35 @@ The regular test suites use `bun test` and run without credentials or access to 
 
 Unit tests import a workspace through its public entry point (`src/index.ts`). Core tests provide fake implementations of the ports as Effect layers.
 
-## Discord
+## Channels
 
-- `bun run test:discord` runs the existing fast offline Discord safety tests.
-- `bun run test:discord:e2e` selects the Discord case in `tests/integration/bots.test.ts`. It runs the built CLI and background daemon against loopback Discord Gateway and REST fixtures with a scripted runtime. It covers simulated owner DMs, reply recovery, duplicate delivery and group privacy. No Discord account or bot setup is needed.
-- `bun run test:discord:live` contacts the official Discord bot REST API. For an intentional run, export `GETTOMO_DISCORD_LIVE_TEST=1`, `DISCORD_BOT_TOKEN` for an existing dedicated bot, `GETTOMO_DISCORD_LIVE_GUILD_ID` and `GETTOMO_DISCORD_LIVE_CHANNEL_ID` for a dedicated server text channel. Keep the token out of shell history and the checkout. To disable Bun's automatic dotenv loading on the outer command, use `bun --no-env-file run test:discord:live`.
+`bun run test:channels:plan` checks the offline coverage plan against the CLI's canonical commands and options. It lists simulated E2E and live-smoke coverage, expected refusals and explicit skips. `bun run test:channels:e2e` runs all three channel CLI suites with loopback fixtures and a scripted runtime.
 
-Grant the bot **View Channel**, **Send Messages**, **Create Public Threads**, **Send Messages in Threads** and **Read Message History** in the target channel, including applicable channel overrides. The smoke verifies the authenticated bot and channel before posting a uniquely marked starter. It opens a public thread from that starter, posts one message in the thread and reads it back to verify delivery. Both messages suppress mentions and notifications. The starter, thread and thread message are left in Discord for inspection. If the run fails after attempting a write, search for the marker in the error before running again. The smoke makes at most six requests and does not retry writes.
+The mocked smoke tests run offline in regular checks. Live smokes are separate commands. Use the `bun --no-env-file run` invocations below to disable dotenv loading in both the outer command and smoke runner. Provide credentials through the environment for dedicated bots and test destinations. Each live smoke pins its service origins, bounds requests and handshakes, and attempts each write once. A successful run prints the unique marker. Failures during network requests, transport handshakes or response verification include a redacted timing trace without response bodies. Preflight environment validation fails immediately before any requests. If a write was attempted, search the destination for the marker before rerunning. Cleanup is off by default and runs only after delivery verification when the corresponding flag is set to `1`. Cleanup failures produce a sanitized warning. The live smokes cannot prove that an actual human owner mention will reach and authorize in GetTomo or that a Slack approval button click will deliver a `block_actions` event. The loopback suites cover simulated versions of these events.
 
-The live smoke has no Gateway connection, pairing or owner interaction. It cannot establish whether an actual owner mention will reach the bot, whether Discord's Gateway intents deliver the expected payload, or whether a real owner's mention will pass GetTomo authorization. The simulated suite checks owner handling for fixture events. The smoke's failure paths use mocked API responses in the regular offline channel tests. Neither `bun run test:live` nor the regular checks invoke the Discord live smoke.
+### Slack
+
+- `bun run test:slack` runs mocked live-smoke tests.
+- `bun run test:slack:e2e` runs the built CLI with loopback Slack REST and Socket Mode, including owner commands, approval buttons and group run controls.
+- `bun --no-env-file run test:slack:live` requires `GETTOMO_SLACK_LIVE_TEST=1`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` and `GETTOMO_SLACK_LIVE_CHANNEL_ID`. Set `GETTOMO_SLACK_LIVE_CLEANUP=1` to delete the reply and starter.
+
+Enable Socket Mode and give the app-level token `connections:write`. The bot needs `chat:write` to post and edit its messages and the destination's corresponding read and history scopes (`channels:read` and `channels:history` for public channels, `groups:read` and `groups:history` for private channels). Invite it to a dedicated, active, unshared channel. Slack restricts bot-token thread history in public and private channels, so `conversations.replies` can refuse readback even when writes succeed. The smoke reports that refusal and preserves the marker for inspection.
+
+### Telegram
+
+- `bun run test:telegram` runs mocked live-smoke tests.
+- `bun run test:telegram:e2e` runs the built CLI and daemon against loopback Bot API polling and reply fixtures.
+- `bun --no-env-file run test:telegram:live` requires `GETTOMO_TELEGRAM_LIVE_TEST=1`, `TELEGRAM_BOT_TOKEN` and `GETTOMO_TELEGRAM_LIVE_CHAT_ID`. Set `GETTOMO_TELEGRAM_LIVE_TEST_ENV=1` to select the official `/test/` Bot API with a bot and chat from Telegram's test environment. Set `GETTOMO_TELEGRAM_LIVE_CLEANUP=1` to delete the reply and starter.
+
+Use a bot with an empty webhook URL and permission to send messages to the dedicated chat. Start the bot in a private chat or add it to an eligible group. The smoke checks the bot and chat, posts two silent messages and verifies the second references the first. Cleanup requires permission to delete those messages.
+
+### Discord
+
+- `bun run test:discord` runs offline Discord safety and mocked live-smoke tests.
+- `bun run test:discord:e2e` runs the built CLI and daemon against loopback Discord REST and Gateway fixtures.
+- `bun --no-env-file run test:discord:live` requires `GETTOMO_DISCORD_LIVE_TEST=1`, `DISCORD_BOT_TOKEN`, `GETTOMO_DISCORD_LIVE_GUILD_ID` and `GETTOMO_DISCORD_LIVE_CHANNEL_ID`. Optionally export `GETTOMO_DISCORD_LIVE_FRIEND_BOT_TOKEN` to verify a distinct Friend bot's Gateway identity. Set `GETTOMO_DISCORD_LIVE_CLEANUP=1` to delete the reply, thread and starter.
+
+Use a dedicated server text channel. Grant the primary bot **View Channel**, **Send Messages**, **Create Public Threads**, **Send Messages in Threads** and **Read Message History**, including channel overrides. Cleanup also requires permission to delete the thread (**Manage Threads**). The smoke verifies Gateway identify, heartbeat and resume before posting a quiet starter, creating a public thread and posting and reading back a reply. The optional Friend bot only authenticates and connects to the Gateway.
 
 ## Terminal hosts
 
@@ -57,8 +77,8 @@ Use `bun run test:integration` for a 30-second default per test. One queue scena
 
 `tests/integration/cli-e2e.test.ts` builds the CLI and drives `apps/cli/dist/gettomo.js` in fresh temporary data and working directories. Setting `GETTOMO_RUNTIME=scripted` explicitly selects the local scripted runtime from `packages/runtimes`, which exists for tests and never contacts an agent. It reads a scenario file that sets the provider catalog, replies, existing sessions, host ID and faults, and it records every session and message in SQLite so tests can check what each agent received. The suite covers:
 
-- Telegram long polling and Discord Gateway events using disposable bundles with loopback endpoints. Exercise owner checks, duplicate delivery, native reply IDs, restart, cross-channel links and group privacy. The panel CLI test checks host and directory isolation, request identity and the safe response shape.
-- Slack pairing, owner and bot authorization, duplicate events, scope changes, expired and replayed approval buttons, changed tool arguments, recovery before a first scan, stall notices across restarts, notification privacy, owner DM commands, read-only routing suggestions, private briefings across restart and disable, CLI-to-thread continuity and recovery after delivery but before Slack records the new turn. A disposable copy of the bundle redirects the Slack SDK to a loopback Web API and WebSocket server.
+- `bots.test.ts` covers Telegram long polling and Discord Gateway events using disposable bundles with loopback endpoints. Exercise owner checks, duplicate delivery, native reply IDs, restart, cross-channel links and group privacy. The panel CLI test checks host and directory isolation, request identity and the safe response shape.
+- `slack.test.ts` covers Slack pairing, owner and bot authorization, duplicate events, scope changes, expired and replayed approval buttons, changed tool arguments, recovery before a first scan, stall notices across restarts, notification privacy, owner DM commands, read-only routing suggestions, private briefings across restart and disable, CLI-to-thread continuity and recovery after delivery but before Slack records the new turn. A disposable copy of the bundle redirects the Slack SDK to a loopback Web API and WebSocket server.
 - the demo commands with two friends on different models, delegation, `resume` and follow-ups on task #1
 - memory isolation: the lead's memory is left out of its group prompt and never reaches the worker; a direct ask still includes the friend's own memory
 - assignment validation: self, non-member, group and duplicate assignments are rejected, and worker replies are never parsed
@@ -74,7 +94,7 @@ Use `bun run test:integration` for a 30-second default per test. One queue scena
 - queued group runs: limit validation, a repeated request ID, a run pinned to another host stays queued and unsent, capability routing, a definite worker failure blocks its dependent, idempotent retry and reassignment, repeated steps send nothing, a queued run is cancelled unsent, and a changed group or lead stops a run before its first send. The scripted runtime's `rejectWorkers` makes one worker's start fail definitely
 - group run limits and races: `--limit 1` holds while a turn outlives `run step` and through `gettomo resume` on the lead; cancelling one of two assignments with identical instructions; a second step during a held start does not fail the run, and a plan without `synthesize` still ends with one final report; a retry `--request-id` returns the same attempt after the replacement fails; a claimed assignment keeps its member after the step is killed and the roster changes. `holdWorkers` and `holdStart` pause the scripted runtime at a claimed start
 - project notes: a credential-free label that keeps a non-default port, a linked worktree shares notes, an unrelated checkout and a directory outside Git do not, a Friend's memory never reaches another Friend, and an unreadable note is kept byte-for-byte and blocks only its project
-- Slack group run controls over the loopback transport: `runs`, `run #N` with one final reply, cancel, reassignment with `to`, inert thread replies, and a final reply retried after Slack refused it but never after a cut-off post. The Telegram and Discord test checks that the same text is an ordinary prompt there
+- `slack.test.ts` also covers Slack group run controls over the loopback transport: `runs`, `run #N` with one final reply, cancel, reassignment with `to`, inert thread replies, and a final reply retried after Slack refused it but never after a cut-off post. The Telegram and Discord test checks that the same text is an ordinary prompt there
 
 `tests/integration/terminal-runtimes.test.ts` also covers `gettomo deliver` with a real repository, real worktrees and a local bare repository. A `git` shim on `PATH` maps only the `ls-remote`, `fetch` and `push` transports of `https://github.com/acme/app.git` to the bare repository, so URL resolution stays real. A `gh` fixture records pull requests in a file. Cases include exact preview contents and exclusions, a failing check, a lost `gh` reply, a different check set, a moved base, changed work, a closed pull request with a deleted branch, a branch deleted after GetTomo pushed it, a base that moves while a check runs, a stale remote-tracking branch left untouched by preview, check commands kept out of the commit and pull request, unreadable `gh` output and redirected or unsupported remotes. Nothing leaves the machine.
 
