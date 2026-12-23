@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.3.1-beta.2] - 2026-12-23
+
+### Fixed
+
+- Fixed `settings.interactivity.is_enabled` in `docs/slack-manifest.yaml` and `SLACK_APP_MANIFEST_YAML`, and added Slack manifest schema key and scope validation tests. (#67)
+- Updated `gettomo slack setup` to copy the Slack manifest YAML directly to the clipboard with a terminal print fallback and open `https://api.slack.com/apps?new_app=1` so Slack's workspace picker is never skipped. (#68)
+
+### Changed
+
+- Pinned global npm install examples in the READMEs, release guides, and packaged CLI README to `gettomo@latest`. (#66)
+
 ## [0.3.1-beta] - 2026-12-23
 
 ### Added
