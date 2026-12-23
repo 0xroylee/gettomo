@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-23
+
+### Added
+
+- Added guided `gettomo setup` with a 2-prompt provider and model picker when Paseo is running locally, runtime probing across Paseo, Orca, Herdr, and Rex, starter `@engineering` team creation, and `0600` atomic `config.yaml` persistence with exit-4 protection on damaged stores. (#65, #71)
+- Added guided `gettomo <slack|discord|telegram> setup` wizards with automatic Slack app creation via `SLACK_CONFIG_TOKEN` and `apps.manifest.create`, clipboard manifest fallback, Telegram `/start` owner discovery, channel status bindings, best-effort welcome DMs, and opt-in background daemon startup. (#65, #68, #71)
+- Added the version-pinned AI onboarding prompt in `README.md` and `README.zh-CN.md` backed by `docs/agent-setup.md` for consent-gated installation, existing-team preservation, Git-conditional project notes, and JSON-verified test turns. (#71, #72)
+
+### Changed
+
+- Parallelized `Release E2E` integration tests across four balanced matrix shards via `scripts/integration-shards.ts` and pinned global npm install examples to `gettomo@latest`. (#66, #70)
+
+### Fixed
+
+- Fixed `settings.interactivity.is_enabled` in `docs/slack-manifest.yaml` and `SLACK_APP_MANIFEST_YAML` with manifest schema validation tests, redacted local paths from `gettomo panel --json` config errors, enforced Socket Mode host verification, and kept Telegram group bindings status-only. (#65, #67)
+
 ## [0.3.1-beta.3] - 2026-12-23
 
 ### Added
