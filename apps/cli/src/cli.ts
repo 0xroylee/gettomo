@@ -89,6 +89,7 @@ export interface CliIo {
   readonly writeError?: (text: string) => void;
   readonly prompts?: PromptDriver;
   readonly openUrl?: (url: string) => Promise<boolean>;
+  readonly copyText?: (text: string) => Promise<boolean>;
   /** Opens a file in an interactive editor and resolves with its exit status. */
   readonly publish?: (snapshot: string) => void;
   readonly openEditor?: (editor: string, path: string) => Promise<number>;

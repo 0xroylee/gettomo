@@ -124,9 +124,10 @@ test("the bundled Slack manifest matches docs/slack-manifest.yaml and Slack's sc
     readFileSync(new URL("../../../docs/slack-manifest.yaml", import.meta.url), "utf8"),
   );
   validateSlackManifestYaml(SLACK_APP_MANIFEST_YAML);
-  expect(new URL(slackManifestCreateUrl()).searchParams.get("manifest_yaml")).toBe(
-    SLACK_APP_MANIFEST_YAML,
-  );
+  const url = new URL(slackManifestCreateUrl());
+  expect(slackManifestCreateUrl()).toBe("https://api.slack.com/apps?new_app=1");
+  expect(url.searchParams.has("manifest_yaml")).toBe(false);
+  expect(url.searchParams.has("manifest_json")).toBe(false);
 });
 
 test("rejects the invalid settings.interactivity.enabled key and unknown manifest fields", () => {

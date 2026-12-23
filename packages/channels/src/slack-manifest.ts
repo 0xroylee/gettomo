@@ -30,6 +30,6 @@ settings:
       - message.im
 `;
 
-export const slackManifestCreateUrl = (): string =>
-  "https://api.slack.com/apps?new_app=1&manifest_yaml=" +
-  encodeURIComponent(SLACK_APP_MANIFEST_YAML);
+export const SLACK_NEW_APP_URL = "https://api.slack.com/apps?new_app=1";
+
+export const slackManifestCreateUrl = (): string => SLACK_NEW_APP_URL;

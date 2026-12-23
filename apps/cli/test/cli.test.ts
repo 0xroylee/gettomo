@@ -4,7 +4,13 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import packageJson from "../package.json" with { type: "json" };
 import { commands } from "../src/help.ts";
-import { parseArgs, resolvePaseoUrl, run, type PromptDriver } from "../src/index.ts";
+import {
+  parseArgs,
+  resolvePaseoUrl,
+  run,
+  SetupCancelledError,
+  type PromptDriver,
+} from "../src/index.ts";
 
 describe("cli", () => {
   test.each([[[]], [["--help"]], [["-h"]], [["help"]]])("%p prints help", async (argv) => {
@@ -307,6 +313,74 @@ test("interactive setup can select Paseo over a saved terminal runtime with a UR
     expect(screen).toContain("FRIENDS_PASEO_URL overrides");
     expect(destructive).toBe(true);
     expect(readFileSync(path, "utf8")).toContain("runtime: paseo");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("interactive slack setup copies the manifest, opens new_app=1 without manifest_yaml, and falls back to printing", async () => {
+  const home = mkdtempSync(join(tmpdir(), "gettomo-slack-manifest-flow-"));
+  const scenario = join(home, "scenario.json");
+  writeFileSync(scenario, "{}");
+  try {
+    const manifest = readFileSync(
+      join(import.meta.dir, "../../../docs/slack-manifest.yaml"),
+      "utf8",
+    );
+    for (const clipboardAvailable of [true, false]) {
+      let copiedText: string | undefined;
+      const openedUrls: string[] = [];
+      let screen = "";
+      const prompts: PromptDriver = {
+        async select() {
+          throw new Error("Unexpected select");
+        },
+        async multiSelect() {
+          return [];
+        },
+        async text() {
+          throw new Error("Unexpected text");
+        },
+        async secret() {
+          throw new SetupCancelledError();
+        },
+        async confirm() {
+          return true;
+        },
+      };
+      const result = await run(["slack", "setup"], {
+        cwd: home,
+        env: {
+          GETTOMO_HOME: home,
+          GETTOMO_RUNTIME: "scripted",
+          GETTOMO_SCRIPTED_SCENARIO: scenario,
+        },
+        prompts,
+        copyText: async (text) => {
+          copiedText = text;
+          return clipboardAvailable;
+        },
+        openUrl: async (url) => {
+          openedUrls.push(url);
+          return true;
+        },
+        write: (text) => {
+          screen += text;
+        },
+      });
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("Setup cancelled.");
+      expect(copiedText).toBe(manifest);
+      expect(openedUrls).toEqual(["https://api.slack.com/apps?new_app=1"]);
+      if (clipboardAvailable) {
+        expect(screen).toContain("Copied the GetTomo Slack manifest YAML to your clipboard.");
+        expect(screen).not.toContain("socket_mode_enabled: true");
+      } else {
+        expect(screen).toContain("Copy this Slack app manifest YAML:");
+        expect(screen).toContain("socket_mode_enabled: true");
+      }
+      expect(screen).toContain("From a manifest");
+    }
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
