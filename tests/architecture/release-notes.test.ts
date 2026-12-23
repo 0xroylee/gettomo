@@ -48,6 +48,20 @@ test("the repository manifest has a release section and a matching tag", async (
   expect(() => validateReleaseTag(`v${currentVersion}`, currentVersion)).not.toThrow();
 });
 
+test("README onboarding prompts pin agent-setup.md to the current release tag", async () => {
+  const expectedUrl = `https://raw.githubusercontent.com/0xroylee/gettomo/v${cli.version}/docs/agent-setup.md`;
+  const mutableUrl =
+    "https://raw.githubusercontent.com/0xroylee/gettomo/develop/docs/agent-setup.md";
+  for (const file of ["README.md", "README.zh-CN.md"]) {
+    const markdown = await Bun.file(join(root, file)).text();
+    const promptFence = /```text\r?\n([\s\S]*?)```/.exec(markdown)?.[1] ?? "";
+    expect(promptFence).toContain(expectedUrl);
+    expect(markdown).not.toContain(mutableUrl);
+  }
+  const runbook = await Bun.file(join(root, "docs/agent-setup.md")).text();
+  expect(runbook).not.toContain(mutableUrl);
+});
+
 test.each([
   "0.3",
   "01.0.0",

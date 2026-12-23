@@ -53,7 +53,7 @@ try {
     repository: { type: "git", url: "git+" + repository + ".git" },
   };
   await Bun.write(join(stage, "package.json"), JSON.stringify(manifest, null, 2) + "\n");
-  const docs = (path: string) => `${repository}/blob/develop/${path}`;
+  const docs = (path: string) => `${repository}/blob/v${version}/${path}`;
   await Bun.write(
     join(stage, "README.md"),
     [
