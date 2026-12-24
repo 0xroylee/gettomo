@@ -61,6 +61,17 @@ export const chatRole = (name: string, target: string) =>
     ),
   );
 
+function projectName(cwd: string | undefined): string | null {
+  const path = cwd?.replace(/[/\\]+$/u, "");
+  if (!path || /^[A-Za-z]:$/u.test(path)) return null;
+  return (
+    path
+      .split(/[/\\]/u)
+      .at(-1)
+      ?.replace(/\p{Cc}/gu, "") || null
+  );
+}
+
 export const renderInstantView = ({
   view,
   includeDetails,
@@ -96,7 +107,9 @@ export const renderInstantView = ({
     if (view === "team") return ["Team", ...friends.map((f) => teammate(f.name))].join("\n");
     const entries = yield* (yield* Ledger).listTasks();
     const runtime = yield* AgentRuntime;
-    const now = Date.parse((yield* HostEnv).now());
+    const env = yield* HostEnv;
+    const now = Date.parse(env.now());
+    const project = view === "whats-going-on" && includeDetails ? projectName(env.cwd) : null;
     const sessions =
       view === "whats-going-on"
         ? Option.getOrElse(
@@ -139,6 +152,7 @@ export const renderInstantView = ({
     });
     return [
       view === "tasks" ? "Tasks" : view === "daily-review" ? "Daily review" : "What's going on",
+      ...(project ? ["Project: " + project] : []),
       ...lines.slice(0, 15),
       ...(lines.length ? [] : ["No matching tasks."]),
     ].join("\n");

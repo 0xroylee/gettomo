@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import {
+  AVATAR_FILE_REQUIREMENT,
   type CommandConfig,
   type CommandEntry,
   STARTER_COMMANDS,
@@ -22,6 +23,7 @@ import {
   FriendsError,
   type GroupConfig,
   type GroupEntry,
+  isValidAvatar,
   memoryHeader,
   nameProblem,
   parseModelRef,
@@ -122,7 +124,20 @@ function parseCommands(source: string): CommandEntry[] {
 
 const parseFriendConfig = (text: string, name: string): FriendConfig => {
   const label = "friend.yaml";
+  try {
+    rejectDuplicateKeys(text);
+  } catch {
+    throw new Damaged(`${label} has duplicate or invalid mapping keys`);
+  }
   const data = parseYaml(text, label);
+  const allowed = ["name", "preset", "model", "description", "avatar", "createdAt"];
+  if (Object.keys(data).some((key) => !allowed.includes(key))) {
+    throw new Damaged(`${label} has an unknown key`);
+  }
+  const avatar = data["avatar"];
+  if (avatar !== undefined && (typeof avatar !== "string" || !isValidAvatar(avatar))) {
+    throw new Damaged(`${label} has an invalid avatar. ${AVATAR_FILE_REQUIREMENT}`);
+  }
   const configName = field(data, "name", label);
   if (configName !== name) {
     throw new Damaged(`${label} names "${configName}" but lives in the "${name}" directory`);
@@ -137,7 +152,14 @@ const parseFriendConfig = (text: string, name: string): FriendConfig => {
   }
   const description = data["description"] ?? "";
   if (typeof description !== "string") throw new Damaged(`${label} description must be a string`);
-  return { name, preset, model, description, createdAt: field(data, "createdAt", label) };
+  return {
+    name,
+    preset,
+    model,
+    description,
+    ...(avatar !== undefined ? { avatar } : {}),
+    createdAt: field(data, "createdAt", label),
+  };
 };
 
 const parseGroupConfig = (text: string, name: string): GroupConfig => {
@@ -183,6 +205,7 @@ const friendYaml = (config: FriendConfig): string =>
       preset: config.preset,
       model: config.model,
       description: config.description,
+      ...(config.avatar !== undefined ? { avatar: config.avatar } : {}),
       createdAt: config.createdAt,
     },
     null,

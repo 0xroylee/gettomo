@@ -26,6 +26,9 @@ export const socket = async (tokens: Tokens): Promise<Transport> =>
 
 interface Options {
   network: Network;
+  transport?: Transport | undefined;
+  expectedRevision?: string | undefined;
+  chat?: { pairing: string; authorized: () => boolean } | undefined;
   inspect?: boolean | undefined;
   replace?: { owner: string; bot: string } | undefined;
   args: readonly string[];
@@ -292,12 +295,24 @@ async function configure(options: Options, execute: Execute) {
         : action === "unbind" && /^[CG][A-Z0-9]+$/.test(channel)
           ? channel
           : await remote(async () => {
-              const client = await socket(p);
+              const client = options.transport ?? (await socket(p));
               return client.channel(channel);
             });
     if (!id) return invalid("Invite the bot to a non-shared channel and use its '#name' or ID.");
     db.transaction(() => {
-      const existing = action === "bind" ? store.binding(id) : undefined;
+      const existing =
+        action === "bind" || options.chat || options.expectedRevision !== undefined
+          ? store.binding(id)
+          : undefined;
+      if (options.expectedRevision !== undefined && existing?.revision !== options.expectedRevision)
+        return invalid("Channel binding changed. Try again.");
+      if (options.chat) {
+        if (existing && !readableBinding(existing, network))
+          return invalid("Repair this channel's unreadable binding locally.");
+        if (store.damagedPairing()) throw damaged(network);
+        if (p.id !== options.chat.pairing || !options.chat.authorized())
+          return invalid("Pairing changed. Try again.");
+      }
       if (existing && !readableBinding(existing, network)) throw unreadableBindings(network);
       if (action === "bind" && !reductionOnly && store.damagedPairing()) throw damaged(network);
       const pairing = reductionOnly ? store.routingPairing() : current();

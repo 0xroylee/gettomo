@@ -1,3 +1,16 @@
+import {
+  discordControlContext,
+  chatThreadRefusal,
+  claimControlStamp,
+  configureChannelFailure,
+  executeChatControl,
+  ingressControl,
+  makeControlQueue,
+  type ControlQueue,
+  parseChatControl,
+  unboundChannelHint,
+  type ChatControl,
+} from "./control.ts";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isPairingCodeDmText, isStandaloneDiscordDm } from "./pairing-code.ts";
 import { formatChat, splitChat } from "./format.ts";
@@ -30,17 +43,19 @@ import {
   openStore,
   pathFor,
   readableThread,
+  readableBinding,
   type DiscordReplyRoute,
   type Store,
   type Pairing,
   type Network,
 } from "./state.ts";
-import { sendBriefing } from "./worker.ts";
+import { sendBriefing, within } from "./worker.ts";
 import { gateway } from "./gateway.ts";
 import type { DiscordDelivery } from "./socket.ts";
 
 import {
   identify,
+  inspectDiscordChannel,
   api,
   record,
   numeric,
@@ -60,7 +75,20 @@ function replyRoot(s: Store, p: Pairing, channel: string, stamp: string) {
     .get(p.id, channel, stamp, p.id, channel, stamp)?.root;
 }
 
-function receiveTelegram(s: Store, p: Pairing, username: string, msg: Data): boolean | undefined {
+type ControlHandler = (
+  channel: string,
+  control: ChatControl | null,
+  guild?: string,
+  channelType?: unknown,
+) => Promise<void>;
+
+function receiveTelegram(
+  s: Store,
+  p: Pairing,
+  username: string,
+  msg: Data,
+  handle: ControlHandler,
+): boolean | (() => Promise<void>) | undefined {
   const author = record(msg["from"]);
   const user = numeric(author["id"]);
   const text = msg["text"];
@@ -103,7 +131,14 @@ function receiveTelegram(s: Store, p: Pairing, username: string, msg: Data): boo
   const suffix = /^(\/[a-z0-9_-]+)@(\w+)(?=\s|$)/i.exec(prompt);
   if (suffix && suffix[2]!.toLowerCase() !== username.toLowerCase()) return;
   if (suffix) prompt = suffix[1]! + prompt.slice(suffix[0].length);
-  return enqueue(s, p, channel, stamp, root, prompt, mention.test(input) || prompt.startsWith("/"));
+  const addressed = mention.test(input);
+  if (reply === undefined) {
+    const control = ingressControl(s, p, channel, stamp, prompt, addressed, (action) =>
+      handle(channel, action),
+    );
+    if (control) return control;
+  }
+  return enqueue(s, p, channel, stamp, root, prompt, addressed || prompt.startsWith("/"));
 }
 
 function receiveDiscord(
@@ -111,7 +146,8 @@ function receiveDiscord(
   p: Pairing,
   msg: Data,
   verifiedDM: string | undefined,
-): boolean | undefined {
+  handle: ControlHandler,
+): boolean | (() => Promise<void>) | undefined {
   if (!s.paired(p)) return;
   const author = record(msg["author"]);
   const id = snowflake(msg["channel_id"]);
@@ -122,6 +158,7 @@ function receiveDiscord(
     snowflake(author["id"]) !== p.owner ||
     author["bot"] ||
     author["is_bot"] ||
+    author["system"] ||
     msg["webhook_id"] ||
     msg["application_id"] ||
     msg["message_snapshots"] ||
@@ -158,6 +195,12 @@ function receiveDiscord(
   const channel = (guild ? "C" : "D") + id;
   if (!guild && (s.binding("C" + id) || s.thread(id) || (verifiedDM && id !== verifiedDM))) return;
   const thread = guild ? s.thread(id) : null;
+  if (!thread && !reply && msg["message_reference"] === undefined) {
+    const control = ingressControl(s, p, channel, stamp, prompt, addressed, (action) =>
+      handle(channel, action, guild || undefined, record(msg["channel"])["type"]),
+    );
+    if (control) return control;
+  }
   const route = reply
     ? discordReplyRoot(s, p, channel, guild, reply, msg["referenced_message"], thread ?? undefined)
     : undefined;
@@ -261,6 +304,7 @@ async function poll(
   call: ReturnType<typeof api>,
   signal: AbortSignal,
   wake: () => void,
+  handle: ControlHandler,
 ) {
   let offset =
     s.db.query<{ offset: number }, [string]>("SELECT offset FROM polling WHERE bot=?").get(p.bot)
@@ -275,12 +319,13 @@ async function poll(
       if (typeof id !== "number" || !Number.isSafeInteger(id) || id < offset) continue;
       const queued = s.db
         .transaction(() => {
-          const accepted = receiveTelegram(s, p, username, record(update["message"]));
+          const accepted = receiveTelegram(s, p, username, record(update["message"]), handle);
           s.db.run("INSERT OR REPLACE INTO polling VALUES(?,?)", [p.bot, id + 1]);
           return accepted;
         })
         .immediate();
-      if (queued) wake();
+      if (typeof queued === "function") await queued().catch(() => undefined);
+      else if (queued) wake();
       offset = id + 1;
     }
   }
@@ -415,6 +460,15 @@ function output(
         );
       }
     },
+    sendOwnerDm: async (text: string) => {
+      try {
+        const id = tg ? p.owner : await dmChannel();
+        await post("D" + id, text, () => s.paired(p)?.id === p.id);
+      } catch (error) {
+        if (!(error instanceof DiscordDMUnavailable || error instanceof BotRequestError))
+          throw error;
+      }
+    },
     direct: async (owner: string, text: string) => {
       const id = tg ? owner : await dmChannel();
       await post("D" + id, text, () => {
@@ -434,6 +488,7 @@ export function startBot(
   let store: Store | undefined;
   let stopped = false;
   let retryStoreAt = 0;
+  const enqueueControl = makeControlQueue();
   const workers = new Map<string, BotWorker>();
   const pending = new Set<Promise<void>>();
   let wakeScheduled = false;
@@ -463,7 +518,7 @@ export function startBot(
       for (const p of pairings) {
         let worker = workers.get(p.id);
         if (!worker) {
-          worker = botWorker(s, p, execute, blockers, wake);
+          worker = botWorker(s, p, execute, blockers, wake, enqueueControl);
           workers.set(p.id, worker);
         }
         const task = worker.tick(p);
@@ -493,6 +548,12 @@ export function startBot(
 
 const umbrella = { name: "tomo", description: "Run a GetTomo command", kind: "prompt" };
 
+const interactionMessage = (text: string, flags: number) => ({
+  content: splitChat(formatChat(text, "discord"), 2000, 1)[0] ?? "",
+  flags,
+  allowed_mentions: { parse: [] },
+});
+
 async function discordInteraction(
   s: Store,
   p: Pairing,
@@ -502,6 +563,8 @@ async function discordInteraction(
   blockers: readonly Blocker[],
   connected: () => boolean,
   app: string,
+  dmChannel: () => Promise<string>,
+  enqueueControl: ControlQueue,
 ) {
   if (!connected() || !chatPairing(s, p)) return;
   const id = snowflake(d["id"]);
@@ -509,35 +572,27 @@ async function discordInteraction(
   if (!id || typeof token !== "string" || !/^[\w.-]+$/.test(token)) return;
   const callback = (type: number, data: Data) =>
     call("interactions/" + id + "/" + token + "/callback", { type, data });
-  const mentions = { parse: [] };
   const reply = async (text: string, share = false) => {
-    await callback(4, {
-      content: splitChat(formatChat(text, "discord"), 2000, 1)[0] ?? "",
-      flags: share ? 4 : 68,
-      allowed_mentions: mentions,
-    });
+    await callback(4, interactionMessage(text, share ? 4 : 68));
   };
+  const edit = (text: string) =>
+    call(
+      "webhooks/" + app + "/" + token + "/messages/@original",
+      interactionMessage(text, 4),
+      "PATCH",
+    );
   const member = record(d["member"]);
-  if (snowflake(record(member["user"] ?? d["user"])["id"]) !== p.owner)
+  const user = record(member["user"] ?? d["user"]);
+  if (snowflake(user["id"]) !== p.owner || user["bot"] === true || user["system"] === true)
     return reply("Only the paired owner can run GetTomo commands.");
-  const chat = snowflake(d["channel_id"] ?? record(d["channel"])["id"]);
+  const metadata = record(d["channel"]);
+  const chat = snowflake(d["channel_id"] ?? metadata["id"]);
   const guild = snowflake(d["guild_id"]);
   if (!chat || (d["guild_id"] !== undefined && !guild)) return;
   const dm = !guild && (d["context"] === undefined || d["context"] === 1);
   const privateContext = !guild && d["context"] === 2;
   const channel = "C" + chat;
   const destination = dm || privateContext ? "D" + chat : channel;
-  const access = chatAccess(s, p, destination);
-  if (guild && !access && s.binding(channel))
-    return reply("Repair this channel's unreadable binding locally.");
-  if ((dm || privateContext) && s.damagedDM(p))
-    return reply("Repair the damaged DM setting locally.");
-  const share = dm || (!privateContext && access?.share === true);
-  const authorized = () => {
-    if (!connected() || !access || ((dm || privateContext) && s.damagedDM(p))) return false;
-    const current = chatAccess(s, p, destination, access.revision);
-    return !!current && (!share || current.share);
-  };
   const data = record(d["data"]);
   const name = data["name"];
   if (typeof name !== "string") return;
@@ -549,6 +604,68 @@ async function discordInteraction(
     "/" + name + (name === "tomo" && typeof args === "string" ? " " + args : ""),
     true,
   );
+  const control = parseChatControl("/" + name + (typeof args === "string" ? " " + args : ""), {
+    dm: dm || privateContext,
+    addressed: true,
+    network: "discord",
+  });
+  if (control && p.friend === undefined) {
+    if (!claimControlStamp(s, p, destination, "native:" + id)) return;
+    const channelType = metadata["type"];
+    if (!guild && !dm) return reply(discordControlContext);
+    if (guild) {
+      if (
+        (metadata["id"] !== undefined || metadata["guild_id"] !== undefined) &&
+        (snowflake(metadata["id"]) !== chat ||
+          (metadata["guild_id"] !== undefined && snowflake(metadata["guild_id"]) !== guild))
+      )
+        return reply(discordControlContext);
+      if (s.thread(chat) || (channelType !== undefined && channelType !== 0))
+        return reply(chatThreadRefusal);
+    }
+    const operation = enqueueControl(async () => {
+      if (!connected() || !chatPairing(s, p)) return discordControlContext;
+      if (!guild) {
+        const verifiedDm = await dmChannel().catch(() => null);
+        if (verifiedDm === null || chat !== verifiedDm) return discordControlContext;
+      } else if (
+        channelType === undefined ||
+        control.action === "bind" ||
+        control.action === "unbind"
+      ) {
+        const kind = await inspectDiscordChannel(call, chat, guild);
+        if (kind === "non-text") return chatThreadRefusal;
+        if (kind === "error") {
+          const existing =
+            control.action === "unbind" && channelType === 0 ? s.binding(channel) : null;
+          if (!existing || !readableBinding(existing, "discord")) return configureChannelFailure;
+        }
+      }
+      return executeChatControl(s, p, destination, control, execute, undefined, connected);
+    }).catch(() => configureChannelFailure);
+    const text = await within(operation, 1500);
+    if (!connected() || !chatPairing(s, p)) return;
+    if (text !== undefined) return reply(text);
+    await callback(5, { flags: 64 });
+    const content = await operation;
+    if (!connected()) return;
+    const authorized = await Promise.resolve()
+      .then(() => !!chatPairing(s, p))
+      .catch(() => false);
+    await edit(authorized ? content : configureChannelFailure);
+    return;
+  }
+  const access = chatAccess(s, p, destination);
+  if (guild && !access && s.binding(channel))
+    return reply("Repair this channel's unreadable binding locally.");
+  if ((dm || privateContext) && s.damagedDM(p))
+    return reply("Repair the damaged DM setting locally.");
+  const share = dm || (!privateContext && access?.share === true);
+  const authorized = () => {
+    if (!connected() || !access || ((dm || privateContext) && s.damagedDM(p))) return false;
+    const current = chatAccess(s, p, destination, access.revision);
+    return !!current && (!share || current.share);
+  };
   if (!invocation) return reply("Unknown command. Try /tomo help.");
   const resolved = await resolveCommand(execute, invocation);
   if (!connected() || !chatPairing(s, p)) return;
@@ -576,15 +693,7 @@ async function discordInteraction(
     true,
   );
   if (!result || !authorized()) return;
-  await call(
-    "webhooks/" + app + "/" + token + "/messages/@original",
-    {
-      content: splitChat(formatChat(result, "discord"), 2000, 1)[0] ?? "",
-      flags: 4,
-      allowed_mentions: mentions,
-    },
-    "PATCH",
-  );
+  await edit(result);
 }
 
 type BotWorker = ReturnType<typeof botWorker>;
@@ -595,6 +704,7 @@ function botWorker(
   execute: Execute,
   blockers: () => readonly Blocker[] | null,
   wake: () => void,
+  enqueueControl: ControlQueue,
 ) {
   const network = s.network as Bot;
   const table = original.friend === undefined ? "pairing" : "identities";
@@ -704,10 +814,47 @@ function botWorker(
         const failed = () => {
           c.failed = true;
         };
+        const client = output(s, p, call, dm.resolve);
+        const handleControl: ControlHandler = (channel, control, guild, channelType) =>
+          enqueueControl(async () => {
+            if (!connected() || !chatPairing(s, p)) return;
+            if (network === "discord") {
+              const id = channel.slice(1);
+              if (!guild) {
+                if (id !== (await dm.resolve().catch(() => null))) return;
+              } else {
+                const kind =
+                  s.thread(id) || (channelType !== undefined && channelType !== 0)
+                    ? "non-text"
+                    : await inspectDiscordChannel(call, id, guild);
+                if (kind !== "text") {
+                  if (control && connected() && chatPairing(s, p))
+                    await client.sendOwnerDm(
+                      kind === "error" ? configureChannelFailure : chatThreadRefusal,
+                    );
+                  return;
+                }
+              }
+            }
+            if (!connected() || !chatPairing(s, p)) return;
+            const message = control
+              ? await executeChatControl(s, p, channel, control, execute, undefined, connected)
+              : await unboundChannelHint(
+                  s,
+                  p,
+                  channel,
+                  execute,
+                  network === "telegram" ? "@" + me.username : undefined,
+                );
+            if (connected() && chatPairing(s, p)) await client.sendOwnerDm(message);
+          });
         if (network === "telegram") {
           c.ready = true;
           void syncCommands(call, connected).catch(() => undefined);
-          void poll(s, p, me.username, call, abort.signal, kick).then(failed, failed);
+          void poll(s, p, me.username, call, abort.signal, kick, handleControl).then(
+            failed,
+            failed,
+          );
         } else
           gateway(
             p,
@@ -719,7 +866,10 @@ function botWorker(
                 void syncCommands(call, connected).catch(() => undefined);
             },
             (msg) => {
-              if (connected() && receiveDiscord(s, p, msg, dm.verified())) kick();
+              if (!connected()) return;
+              const accepted = receiveDiscord(s, p, msg, dm.verified(), handleControl);
+              if (typeof accepted === "function") void accepted().catch(() => undefined);
+              else if (accepted) kick();
             },
             failed,
             (d) => {
@@ -733,6 +883,8 @@ function botWorker(
                   blockers() ?? [],
                   connected,
                   application,
+                  dm.resolve,
+                  enqueueControl,
                 ).catch(() => undefined);
             },
           );

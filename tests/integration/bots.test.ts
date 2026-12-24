@@ -67,6 +67,10 @@ for (const network of ["telegram", "discord"] as const) {
       post["channel"] === "777" && post["text"].includes("task #" + id + ", reply to continue");
     const sockets = new Map<string, (x: string) => void>();
     const threads = new Map<string, Data>();
+    const channelFailures = new Map<string, number>();
+    let slowChannel: string | undefined;
+    const channelLookups: string[] = [];
+
     let beforeThread: ((id: string, create: () => Data) => Promise<Response>) | undefined;
     let beforeAck: ((content: string) => Promise<void>) | undefined;
     let dmLookupStatus = 200;
@@ -119,6 +123,27 @@ for (const network of ["telegram", "discord"] as const) {
           return beforeThread ? beforeThread(id, create) : json(create());
         }
         if (!tg && method && threads.has(method)) return json(threads.get(method));
+        if (!tg && req.method === "GET" && url.pathname.endsWith("/users/@me/guilds"))
+          return json([
+            { id: "555", name: "First server" },
+            { id: "556", name: "Second server" },
+          ]);
+        if (!tg && req.method === "GET" && url.pathname.endsWith("/guilds/555/channels"))
+          return json([{ id: "333", type: 0, name: "eng" }]);
+        if (!tg && req.method === "GET" && url.pathname.endsWith("/guilds/556/channels"))
+          return json([{ id: "444", type: 0, name: "eng" }]);
+        if (!tg && req.method === "GET" && url.pathname.endsWith("/channels/" + method)) {
+          channelLookups.push(method!);
+          if (method === slowChannel) await Bun.sleep(2100);
+          const failure = channelFailures.get(method!);
+          if (failure !== undefined) return new Response(null, { status: failure });
+          if (method === "777") return json({ id: method, type: 1 });
+          if (method === "888") return json({ id: method, type: 11, guild_id: "555" });
+          if (method === "889") return json({ id: method, type: 0, guild_id: "556" });
+          if (["222", "333", "444", "445", "446", "447"].includes(method ?? ""))
+            return json({ id: method, type: 0, guild_id: "555" });
+        }
+
         if (method === "getUpdates") {
           offset = body["offset"] ?? 0;
           connected = true;
@@ -282,9 +307,9 @@ for (const network of ["telegram", "discord"] as const) {
       coverage.command(args, code, "refusal");
       expect(code).toBe(step.error);
     };
-    const until = async (fn: () => boolean) => {
+    const until = async (fn: () => boolean | Promise<boolean>) => {
       for (let i = 0; i < 200; i++) {
-        if (fn()) return;
+        if (await fn()) return;
         await Bun.sleep(60);
       }
       throw new Error(
@@ -789,6 +814,9 @@ for (const network of ["telegram", "discord"] as const) {
         expect(threads.size).toBe(1);
         expect(followed).toHaveLength(15 + replayed);
         for (const id of [97, 98, 99]) expect(stateOf(id)).toBeUndefined();
+        event(177, "101", "<@123456> channels");
+        await until(() => stateOf(177) === "done");
+        expect(taskWith(await allTasks(), "channels")).toMatchObject({ agentId: lead.agentId });
 
         // Mix completed turns with two pending turns. Kill the daemon both before
         // the thread effect and after Discord accepts it but before it replies.
@@ -1491,6 +1519,378 @@ for (const network of ["telegram", "discord"] as const) {
       expect(
         unbound.bindings.some((binding: Data) => binding["channel"] === "C" + destination),
       ).toBe(false);
+      const firstControlPost = posts.length;
+      const mention = tg ? "@FriendsBot" : "<@123456>";
+      const groupControl = (id: number, text: string) =>
+        emit(id, text, undefined, 777, true, "333");
+      const dmReply = (text: string) =>
+        posts
+          .slice(firstControlPost)
+          .some((post) => post["channel"] === "777" && post["text"].includes(text));
+      const saved = () => {
+        const db = new Database(join(env.GETTOMO_HOME, network + ".db"), { readonly: true });
+        try {
+          db.run("PRAGMA busy_timeout=3000");
+          return db
+            .query<Data, [string]>("SELECT * FROM bindings WHERE channel=?")
+            .get("C" + destination);
+        } finally {
+          db.close();
+        }
+      };
+      const damagedBefore = (await run(network, "status")).damagedReplies;
+      groupControl(4001, mention + " hello");
+      groupControl(4001, mention + " hello");
+      await until(() => dmReply("not connected yet"));
+      await stop();
+      await start();
+      groupControl(4001, mention + " hello");
+      groupControl(4002, mention + " bind");
+      await until(() => dmReply("Bound " + destination));
+      expect(
+        posts.slice(firstControlPost).filter((post) => post["text"].includes("not connected yet")),
+      ).toHaveLength(1);
+      const prior = saved();
+      expect(prior).toMatchObject({ target: "max", share: tg ? 0 : 1 });
+      groupControl(4003, mention + " bind status");
+      await until(
+        () =>
+          posts
+            .slice(firstControlPost)
+            .filter((post) => post["text"].includes("Bound " + destination)).length === 2,
+      );
+      expect(saved()).toMatchObject({
+        target: "max",
+        share: 0,
+        revision: tg ? prior?.["revision"] : expect.any(String),
+      });
+      if (!tg) expect(saved()?.["revision"]).not.toEqual(prior?.["revision"]);
+      groupControl(4004, mention + " unbind");
+      await until(() => dmReply("Unbound " + destination));
+      expect(saved()).toBeNull();
+      if (tg) {
+        groupControl(4005, "/bind@OtherBot");
+        groupControl(4006, "/tomo@FriendsBot bind");
+        await until(() => !!saved());
+        expect(saved()).toMatchObject({ share: 0 });
+        groupControl(4007, "/tomo bind share");
+        await until(() => dmReply("Telegram groups support status-only bindings."));
+      } else {
+        send!(
+          JSON.stringify({
+            op: 0,
+            s: seq++,
+            t: "INTERACTION_CREATE",
+            d: {
+              type: 2,
+              id: "4006",
+              token: "control-token",
+              channel_id: "333",
+              guild_id: "555",
+              member: { user: { id: "777" } },
+              data: { name: "tomo", options: [{ name: "args", value: "bind" }] },
+            },
+          }),
+        );
+        await until(() => interactions.has("4006"));
+        expect(interactions.get("4006")).toMatchObject({
+          data: { flags: 68, content: expect.stringContaining("sharing replies") },
+        });
+        expect(saved()).toMatchObject({ share: 1 });
+        emit(4007, "bind #ENG");
+        await until(() => dmReply("Multiple servers have #ENG"));
+        send!(
+          JSON.stringify({
+            op: 0,
+            s: seq++,
+            t: "MESSAGE_CREATE",
+            d: {
+              id: "4008",
+              channel_id: "448",
+              type: 0,
+              author: { id: "777" },
+              content: "unbind <#333>",
+            },
+          }),
+        );
+      }
+      emit(4009, "channels");
+      await until(() => dmReply("Channels"));
+      expect(saved()).not.toBeNull();
+      expect(posts.slice(firstControlPost).every((post) => post["channel"] === "777")).toBe(true);
+      emit(4010, "unbind " + (tg ? destination : "<#333>"));
+      await until(() => saved() === null);
+      emit(4011, "bind " + (tg ? destination : "<#333>") + " max status");
+      await until(() => !!saved());
+      expect(saved()).toMatchObject({ share: 0, target: "max" });
+      const viewStart = posts.length;
+      emit(4012, "/whats-going-on");
+      await until(() =>
+        posts
+          .slice(viewStart)
+          .some((post) => post["channel"] === "777" && post["text"].includes("Project:")),
+      );
+      groupControl(4013, mention + " /whats-going-on");
+      await until(() => posts.slice(viewStart).some((post) => post["channel"] === destination));
+      expect(
+        posts.slice(viewStart).find((post) => post["channel"] === destination)?.["text"],
+      ).not.toContain("Project:");
+      expect((await run(network, "status")).damagedReplies).toEqual(damagedBefore);
+
+      writeFileSync(
+        join(env.GETTOMO_HOME, "commands.yaml"),
+        "bind: {description: Run custom bind, target: max, prompt: 'Run the custom bind prompt'}\n",
+        { mode: 0o600 },
+      );
+      const customBefore = saved();
+      const nativeCommand = (id: string, name: string, args: string, context: Data = {}) =>
+        send!(
+          JSON.stringify({
+            op: 0,
+            s: seq++,
+            t: "INTERACTION_CREATE",
+            d: {
+              type: 2,
+              id,
+              token: "control-" + id,
+              channel_id: "333",
+              guild_id: "555",
+              member: { user: { id: "777" } },
+              data: { name, options: args ? [{ name: "args", value: args }] : [] },
+              ...context,
+            },
+          }),
+        );
+      const taskCount = (await run("tasks")).length;
+      if (tg) {
+        emit(4014, "/bind@FriendsBot");
+      } else {
+        nativeCommand("4014", "bind", "");
+      }
+      await until(async () => (await run("tasks")).length === taskCount + 1);
+      expect((await run("task", String(taskCount + 1))).task.prompt).toBe(
+        "Run the custom bind prompt",
+      );
+      expect(saved()).toEqual(customBefore);
+
+      if (!tg) {
+        const refused =
+          "Run this command in a server text channel or your direct message with GetTomo.";
+        nativeCommand("4015", "tomo", "unbind", { member: { user: { id: "777", bot: true } } });
+        nativeCommand("4016", "tomo", "unbind", { member: { user: { id: "777", system: true } } });
+        nativeCommand("4017", "tomo", "unbind <#333>", {
+          guild_id: undefined,
+          channel_id: "448",
+          context: 1,
+        });
+        nativeCommand("4018", "tomo", "channels", {
+          guild_id: undefined,
+          channel_id: "448",
+          context: 2,
+        });
+        nativeCommand("4019", "tomo", "channels", {
+          guild_id: undefined,
+          channel_id: "777",
+          context: 1,
+        });
+        for (const [i, action] of ["bind", "unbind", "channels"].entries())
+          nativeCommand(String(4020 + i), "tomo", action, {
+            channel_id: "888",
+            channel: { id: "888", type: 11 },
+          });
+        nativeCommand("4023", "tomo", "channels", { channel_id: "888" });
+        await until(() => interactions.has("4023") && interactions.has("4019"));
+        for (const id of ["4015", "4016"])
+          expect(interactions.get(id)?.["data"]["content"]).toContain("Only the paired owner");
+        for (const id of ["4017", "4018"])
+          expect(interactions.get(id)?.["data"]["content"]).toBe(refused);
+        expect(interactions.get("4019")?.["data"]["content"]).toContain("First server / #eng");
+        for (const id of ["4020", "4021", "4022", "4023"])
+          expect(interactions.get(id)?.["data"]["content"]).toContain("parent server text channel");
+
+        const hints = posts.filter((post) => post["text"].includes("not connected yet")).length;
+        emit(4024, "<@123456> hello thread", undefined, 777, true, "888");
+        emit(4025, "<@123456> hello mismatched guild", undefined, 777, true, "889");
+        emit(4026, "<@123456> unbind", undefined, 777, true, "888");
+        emit(4029, "<@123456> bind", undefined, 777, true, "888");
+        emit(4027, "bind <#888>");
+        emit(4028, "bind 888");
+        const rejected = (text: string) =>
+          posts.filter((post) => post["channel"] === "777" && post["text"] === text).length;
+        await until(() => rejected("Bind a server text channel instead of a thread.") === 2);
+        expect(
+          rejected("Run this command in the parent server text channel instead of a thread."),
+        ).toBe(2);
+        expect(posts.filter((post) => post["text"].includes("not connected yet"))).toHaveLength(
+          hints,
+        );
+        expect(
+          (await run("discord", "status")).bindings.some((row: Data) => row["channel"] === "C888"),
+        ).toBe(false);
+        expect(saved()).toEqual(customBefore);
+      } else {
+        const parent = (await run("task", String(taskCount + 1))).task;
+        await until(() => posts.some((post) => completeDM(post, parent.id)));
+        emit(4015, "channels", posts.find((post) => completeDM(post, parent.id))!["id"]);
+        await until(async () => (await run("tasks")).length === taskCount + 2);
+        expect((await run("task", String(taskCount + 2))).task).toMatchObject({
+          prompt: "channels",
+          parentId: parent.id,
+        });
+      }
+      groupControl(4030, mention + " unbind");
+      await until(() => saved() === null);
+      if (tg) groupControl(4031, "/tomo@FriendsBot bind");
+      else nativeCommand("4031", "tomo", "bind");
+      await until(() => !!saved());
+      expect(saved()).toMatchObject({ target: "max", share: tg ? 0 : 1 });
+
+      if (!tg) {
+        const failure =
+          "Could not configure this channel. Check the bot's connection and permissions.";
+        const threadRefusal =
+          "Run this command in the parent server text channel instead of a thread.";
+        const responses = (text: string) =>
+          posts.filter((post) => post["channel"] === "777" && post["text"] === text).length;
+
+        for (const [i, metadata] of [
+          { id: "444", type: 0, guild_id: "555" },
+          { id: "333", type: 0, guild_id: "556" },
+          { type: 0, guild_id: "555" },
+        ].entries()) {
+          nativeCommand(String(4100 + i), "tomo", "unbind", { channel: metadata });
+        }
+        await until(() => ["4100", "4101", "4102"].every((id) => interactions.has(id)));
+        for (const id of ["4100", "4101", "4102"])
+          expect(interactions.get(id)?.["data"]["content"]).toContain(
+            "server text channel or your direct message",
+          );
+        expect(saved()).not.toBeNull();
+
+        for (const [i, status] of [403, 404, 429, 503].entries()) {
+          const channelId = String(8801 + i);
+          channelFailures.set(channelId, status);
+          emit(4110 + i, "bind <#" + channelId + ">");
+          emit(4120 + i, "unbind " + channelId);
+          nativeCommand(String(4130 + i), "tomo", "bind", {
+            channel_id: channelId,
+            channel: { id: channelId, type: 0, guild_id: "555" },
+          });
+        }
+        await until(
+          () =>
+            responses(failure) === 8 &&
+            ["4130", "4131", "4132", "4133"].every((id) => interactions.has(id)),
+        );
+        for (const id of ["4130", "4131", "4132", "4133"])
+          expect(interactions.get(id)?.["data"]["content"]).toBe(failure);
+
+        const deferred = interactionResults.length;
+        slowChannel = "8801";
+        nativeCommand("4140", "tomo", "bind", {
+          channel_id: "8801",
+          channel: { id: "8801", type: 0 },
+        });
+        await until(() => interactions.has("4140"));
+        expect(interactions.get("4140")).toEqual({ type: 5, data: { flags: 64 } });
+        await until(() => interactionResults.length === deferred + 1);
+        expect(interactionResults[deferred]?.["content"]).toBe(failure);
+        slowChannel = undefined;
+
+        const beforeHint = posts.length;
+        emit(4141, "<@123456> no view", undefined, 777, true, "8801");
+        emit(4142, "unbind <#888>");
+        emit(4143, "unbind 777");
+        await until(() => responses("Unbind a server text channel instead of a thread.") === 2);
+        expect(
+          posts.slice(beforeHint).some((post) => post["text"].includes("not connected yet")),
+        ).toBe(false);
+
+        await run("discord", "bind", "888", "max");
+        const priorRefusals = responses(threadRefusal);
+        emit(4144, "<@123456> unbind", undefined, 777, true, "888");
+        await until(() => responses(threadRefusal) === priorRefusals + 1);
+        expect(
+          (await run("discord", "status")).bindings.some((row: Data) => row["channel"] === "C888"),
+        ).toBe(true);
+        emit(4145, "unbind <#888>");
+        await until(() => responses("Unbound 888.") === 1);
+
+        // A lookup failure in a guild never authorizes a change, but the owner
+        // can revoke a saved binding using trusted type-0 interaction metadata or DM.
+        channelFailures.set("333", 403);
+        for (const [i, action] of ["bind", "unbind", "channels"].entries())
+          groupControl(4150 + i, mention + " " + action);
+        await until(() => responses(failure) === 11);
+        expect(saved()).not.toBeNull();
+        nativeCommand("4153", "tomo", "unbind");
+        await until(() => interactions.has("4153"));
+        expect(interactions.get("4153")?.["data"]["content"]).toBe(failure);
+        nativeCommand("4154", "tomo", "unbind", {
+          channel: { id: "333", guild_id: "555", type: 0 },
+        });
+        await until(() => interactions.has("4154"));
+        expect(interactions.get("4154")?.["data"]["content"]).toBe("Unbound 333.");
+        expect(saved()).toBeNull();
+
+        await run("discord", "bind", "333", "max");
+        emit(4155, "unbind 333");
+        await until(() => saved() === null);
+        channelFailures.delete("333");
+        await run("discord", "bind", "333", "max", "--share-results");
+        const db = new Database(join(env.GETTOMO_HOME, "discord.db"));
+        try {
+          db.run("PRAGMA busy_timeout=3000");
+          db.run(`INSERT INTO bindings(channel,target,share,revision)
+            SELECT 'X333','PRIVATE CORRUPT TARGET',share,revision FROM bindings WHERE channel='C333'`);
+          const listingStart = posts.length;
+          const lookups = channelLookups.filter((id) => id === "333").length;
+          send!(
+            JSON.stringify({
+              op: 0,
+              s: seq++,
+              t: "MESSAGE_CREATE",
+              d: {
+                id: "4156",
+                channel_id: "333",
+                guild_id: "555",
+                type: 0,
+                author: { id: "777", system: true },
+                content: mention + " unbind",
+                mentions: [{ id: "123456" }],
+              },
+            }),
+          );
+          groupControl(4157, mention + " channels");
+          await until(() =>
+            posts.slice(listingStart).some((post) => post["text"].startsWith("Channels")),
+          );
+          const list = posts
+            .slice(listingStart)
+            .find((post) => post["text"].startsWith("Channels"));
+          expect(list?.["channel"]).toBe("777");
+          expect(list?.["text"]).toContain("#eng (333) -> max (sharing replies)");
+          expect(list?.["text"]).toContain("Unreadable bindings (");
+          expect(list?.["text"]).not.toContain("PRIVATE CORRUPT TARGET");
+          expect(saved()).not.toBeNull();
+          expect(channelLookups.filter((id) => id === "333")).toHaveLength(lookups + 1);
+          db.run("DELETE FROM bindings WHERE channel='X333'");
+        } finally {
+          db.close();
+        }
+      } else {
+        const listingStart = posts.length;
+        groupControl(4157, mention + " channels");
+        await until(() =>
+          posts.slice(listingStart).some((post) => post["text"].startsWith("Channels")),
+        );
+        expect(
+          posts.slice(listingStart).find((post) => post["text"].startsWith("Channels"))?.[
+            "channel"
+          ],
+        ).toBe("777");
+      }
+
       await run(network, "suggestions", "off");
       for (const step of slackOnlyRefusals) await refuse(step);
       await run(network, "disconnect");

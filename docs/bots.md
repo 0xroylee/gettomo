@@ -65,7 +65,7 @@ To share the team's final answer, add `--share-results` to the group binding. Ev
 
 ### Show answers in a trusted Discord channel
 
-Discord channels show task status by default. To include Max’s answers in a channel, replace the example ID with the channel ID and run the following command.
+Discord bindings created from the CLI show task status by default. To include Max’s answers in a channel, replace the example ID with the channel ID and run the following command.
 
 ```sh
 gettomo discord bind 234567890123456789 max --share-results
@@ -125,3 +125,11 @@ review-api:
 Run `/tomo review-api authentication` or select the custom entry. The full
 argument text replaces `$ARGUMENTS`. If the template has no placeholder,
 GetTomo appends any arguments. Repair invalid settings locally before setup.
+
+## Bind from chat
+
+Mention the primary bot with `bind` or use `/tomo bind` in the channel or group. GetTomo uses your DM default or the team's default target. Discord shares replies with everyone who can read the channel. Add `status` for status-only updates. Telegram group bindings always show status only. Use `unbind` after the mention to disconnect the channel or group. These confirmations go to the owner privately.
+
+Mention the primary bot with `channels` in a channel or group, or send `channels` in its DM, to see available channels and saved bindings privately. Send `bind <channel> [target] [status|share]` or `unbind <channel>`. Use a Discord channel mention, name or numeric ID, or a Telegram group's negative numeric ID.
+
+Chat `bind` and `unbind` run once on receipt, so send the command again if the daemon stops before confirming.

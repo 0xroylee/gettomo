@@ -59,6 +59,7 @@ export interface PanelAgents {
     readonly preset: FriendPreset;
     readonly model: string;
     readonly description: string;
+    readonly avatar?: string | undefined;
     readonly role: string;
     readonly readable: boolean;
   }>;
@@ -95,6 +96,7 @@ const loadAgents = Effect.gen(function* () {
         preset: profile.preset,
         model: profile.model,
         description: profile.description,
+        ...(profile.avatar !== undefined ? { avatar: profile.avatar } : {}),
         role: profile.role,
         readable: true,
       });

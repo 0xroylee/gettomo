@@ -129,7 +129,11 @@ The first valid click wins. Buttons expire after ten minutes. Run `gettomo slack
 
 The manifest requests channel and private-group read access for resolving names and checking membership. Message history scopes deliver unmentioned thread replies and DMs. Slack can send other channel messages to the app. The worker filters them before storage. It ignores other authors, bot messages, edits, external shared channels and unrelated threads. Only invite the app to channels where this access is appropriate.
 
-DMs include results. Bound channels get Friend names, task IDs and status by default. To publish replies to everyone in a trusted channel use `gettomo slack bind '#design' max --share-results`. Results can include code, private memory and secrets. Each update uses up to three posts in a DM or one post in a channel. Each post holds up to 3,500 characters before escaping. If the reply is longer, use the listed `gettomo task <id>` commands to read it locally. The optional notification channel gets status metadata for Slack turns and watched sessions, including work started locally. A session marked idle may still need collection.
+The `chat:write.customize` bot scope lets Slack show a Friend's name and avatar on their replies and status updates. Update the manifest and reinstall an existing Slack app in the workspace to grant the scope. GetTomo automatically uses its app name and icon when the scope is missing. Use `gettomo set <name> avatar <https-url|:emoji:|off>` to customize a Friend's avatar. Use `off` to return to the built-in image or preset emoji.
+
+DMs include results. Channels bound from the CLI get Friend names, task IDs and status by default. To publish replies to everyone in a trusted channel use `gettomo slack bind '#design' max --share-results`. Results can include code, private memory and secrets. Each update uses up to three posts in a DM or one post in a channel. Each post holds up to 3,500 characters before escaping. If the reply is longer, use the listed `gettomo task <id>` commands to read it locally. The optional notification channel gets status metadata for Slack turns and watched sessions, including work started locally. A session marked idle may still need collection.
+
+On completion in a status-only channel, GetTomo shows the command to read the result locally with `gettomo task <id>` and suggests `/tomo bind share` if you want future replies posted in the channel. For a group with a final synthesis, the command points to the synthesis task.
 
 ## Recovery and removal
 
@@ -159,3 +163,11 @@ Run a custom command with `/tomo <command> [args]` or type `/<command> [args]`
 in a DM. Start a new DM with `engineering:` or `@engineering:` to address a team,
 or `max:` to address a teammate. GetTomo updates your DM status message when the
 answer is ready. Reply in the same thread to continue.
+
+## Bind from Slack
+
+In a trusted channel, send `@GetTomo bind` or `/tomo bind` to connect it to your DM default or the team's default target. Everyone in that channel can read agent replies. Use `@GetTomo bind status` for status-only updates, `@GetTomo bind max status` to choose a teammate, or `@GetTomo unbind` to disconnect it. GetTomo confirms these changes privately.
+
+Send `@GetTomo channels` in a channel or `channels` in your GetTomo DM to see available channels and bindings privately. Use `bind #engineering [target] [status|share]` or `unbind #engineering`. A channel mention or ID also works.
+
+Chat `bind` and `unbind` run once on receipt, so send the command again if the daemon stops before confirming.

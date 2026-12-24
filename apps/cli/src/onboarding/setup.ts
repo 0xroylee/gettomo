@@ -223,9 +223,7 @@ export async function setupHome(
   );
   const team = await readSetupTeam(execute);
 
-  let daemonStatus = await daemon("status");
-  if (!daemonStatus.running && parsed.booleans.has("start-daemon"))
-    daemonStatus = await daemon("start");
+  const daemonStatus = await daemon(parsed.booleans.has("start-daemon") ? "start" : "status");
 
   const channels = configuredChannels.filter(({ status }) => status.configured);
   const exampleTarget = team.groups[0] ? "@" + team.groups[0].name : team.friends[0]?.name;

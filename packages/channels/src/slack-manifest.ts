@@ -40,6 +40,7 @@ export const SLACK_APP_MANIFEST = {
         "channels:history",
         "channels:read",
         "chat:write",
+        "chat:write.customize",
         "commands",
         "groups:history",
         "groups:read",
@@ -95,6 +96,7 @@ oauth_config:
       - channels:history
       - channels:read
       - chat:write
+      - chat:write.customize
       - commands
       - groups:history
       - groups:read

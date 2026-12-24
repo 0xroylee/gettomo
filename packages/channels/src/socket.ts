@@ -27,7 +27,32 @@ export interface PostedMessage {
   stamp: string;
 }
 
+export type SlackIdentity =
+  | { readonly username: string; readonly iconUrl: string; readonly iconEmoji?: never }
+  | { readonly username: string; readonly iconEmoji: string; readonly iconUrl?: never };
+
+const authorship = (identity?: SlackIdentity) =>
+  !identity
+    ? {}
+    : typeof identity.iconUrl === "string"
+      ? { username: identity.username, icon_url: identity.iconUrl }
+      : { username: identity.username, icon_emoji: identity.iconEmoji };
+
+function missingCustomizeScope(error: unknown): "confirmed" | "ambiguous" | false {
+  const detail = record(error);
+  const data = record(detail["data"]);
+  if (detail["code"] !== "slack_webapi_platform_error" || data["error"] !== "missing_scope")
+    return false;
+  const needed = data["needed"];
+  if (needed === undefined || needed === "") return "ambiguous";
+  return typeof needed === "string" &&
+    needed.split(",").some((scope) => scope.trim() === "chat:write.customize")
+    ? "confirmed"
+    : false;
+}
+
 export interface Transport {
+  listChannels?(): Promise<readonly { id: string; name: string }[]>;
   identity(): Promise<{ team: string; bot: string }>;
   verifyApp(token: string): Promise<void>;
   channel(name: string): Promise<string | null>;
@@ -50,6 +75,7 @@ export interface Transport {
     thread?: string,
     discordDelivery?: DiscordDelivery,
     formatted?: boolean,
+    identity?: SlackIdentity,
   ): Promise<void | PostedMessage>;
   edit?(
     channel: string,
@@ -65,6 +91,7 @@ export interface Transport {
     authorized: () => boolean,
     thread?: string,
     formatted?: boolean,
+    identity?: SlackIdentity,
   ): Promise<void>;
   channelPrivate?(channel: string): Promise<boolean>;
   ownerDmChannel?(owner: string): Promise<string | null>;
@@ -77,6 +104,7 @@ export class SlackSocket extends SlackAdapter implements Transport {
   private receive?: (body: Record<string, unknown>) => void;
   private slash?: SlashListener | undefined;
   private action?: (body: Record<string, unknown>) => void;
+  private customizeUnsupported = false;
   constructor(tokens: Tokens) {
     super({
       appToken: tokens.appToken,
@@ -278,6 +306,24 @@ export class SlackSocket extends SlackAdapter implements Transport {
     const { channel: info } = await this.webClient.conversations.info({ channel });
     return info?.is_member === true && !info.is_archived && !info.is_shared && !info.is_ext_shared;
   }
+  private async sendWithIdentity<A>(
+    send: (identity?: SlackIdentity) => Promise<A>,
+    authorized: () => boolean,
+    identity?: SlackIdentity,
+  ) {
+    if (!identity || this.customizeUnsupported) return send();
+    try {
+      return await send(identity);
+    } catch (error) {
+      const missing = missingCustomizeScope(error);
+      if (!missing) throw error;
+      if (missing === "confirmed") this.customizeUnsupported = true;
+      if (!authorized()) return undefined;
+      const result = await send();
+      this.customizeUnsupported = true;
+      return result;
+    }
+  }
   async post(
     channel: string,
     text: string,
@@ -285,20 +331,26 @@ export class SlackSocket extends SlackAdapter implements Transport {
     thread?: string,
     _delivery?: DiscordDelivery,
     formatted = false,
+    identity?: SlackIdentity,
   ) {
     if (!(await this.channelPrivate(channel)))
       throw new Error("Channel no longer private to workspace");
     // The owner may have revoked sharing while Slack checked membership.
     if (!authorized()) return undefined;
     const { postMessage: send } = this.webClient.chat;
-    const result = await send({
+    const payload = {
       channel,
       ...(thread ? { thread_ts: thread } : {}),
       text: formatted ? text : formatChat(text, "slack"),
       unfurl_links: false,
       unfurl_media: false,
-    });
-    return result.channel && result.ts ? { channel: result.channel, stamp: result.ts } : undefined;
+    };
+    const result = await this.sendWithIdentity(
+      (author) => send({ ...payload, ...authorship(author) }),
+      authorized,
+      identity,
+    );
+    return result?.channel && result.ts ? { channel: result.channel, stamp: result.ts } : undefined;
   }
   async edit(
     channel: string,
@@ -323,15 +375,21 @@ export class SlackSocket extends SlackAdapter implements Transport {
     authorized: () => boolean,
     thread?: string,
     formatted = false,
+    identity?: SlackIdentity,
   ) {
     if (!(await this.channelPrivate(channel))) return;
-    if (authorized())
-      await this.webClient.chat.postEphemeral({
-        channel,
-        user,
-        text: formatted ? text : formatChat(text, "slack"),
-        ...(thread ? { thread_ts: thread } : {}),
-      });
+    if (!authorized()) return;
+    const payload = {
+      channel,
+      user,
+      text: formatted ? text : formatChat(text, "slack"),
+      ...(thread ? { thread_ts: thread } : {}),
+    };
+    await this.sendWithIdentity(
+      (author) => this.webClient.chat.postEphemeral({ ...payload, ...authorship(author) }),
+      authorized,
+      identity,
+    );
   }
 }
 

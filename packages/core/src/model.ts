@@ -20,12 +20,57 @@ export const presetIds = ["manager", "engineer"] as const;
 export type PresetId = (typeof presetIds)[number];
 export type FriendPreset = PresetId | "custom";
 
+export const AVATAR_REQUIREMENT =
+  "Avatar must be an https:// URL without credentials or whitespace, a :emoji: shortcode, or off.";
+export const AVATAR_FILE_REQUIREMENT =
+  "Avatar must be an https:// URL without credentials or whitespace or a :emoji: shortcode. Remove the avatar key to use the default.";
+
+export const BUILTIN_FRIEND_AVATARS = {
+  alex: "https://raw.githubusercontent.com/0xroylee/gettomo/v0.3.2/brand/characters/alex-128.png",
+  max: "https://raw.githubusercontent.com/0xroylee/gettomo/v0.3.2/brand/characters/max-128.png",
+  luna: "https://raw.githubusercontent.com/0xroylee/gettomo/v0.3.2/brand/characters/luna-128.png",
+} as const;
+
+const DNS_LABEL = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/;
+const DNS_TLD = /^(?:[a-zA-Z]{2,63}|xn--[a-zA-Z0-9-]{2,59})$/;
+
+export function isValidAvatar(value: string): boolean {
+  if (/^:[a-z0-9][a-z0-9_+-]{0,62}:$/.test(value)) return true;
+  if (value.length > 512 || /[^\x21-\x7e]|["'<>\\]/.test(value)) return false;
+
+  // Match the authority only. Paths and queries can contain @ and colons.
+  const authority = /^https:\/\/([a-zA-Z0-9.-]+)(?::([0-9]+))?(?=[/?#]|$)/.exec(value);
+  if (!authority) return false;
+  const hostname = authority[1]!;
+  const port = authority[2];
+  if (port !== undefined && (Number(port) < 1 || Number(port) > 65535)) return false;
+
+  const labels = hostname.split(".");
+  return (
+    hostname.length <= 253 &&
+    labels.length >= 2 &&
+    labels.every((label) => DNS_LABEL.test(label)) &&
+    DNS_TLD.test(labels.at(-1)!)
+  );
+}
+
+export function resolveFriendAvatar(name: string, preset?: FriendPreset, avatar?: string): string {
+  if (avatar !== undefined && isValidAvatar(avatar)) return avatar;
+  if (Object.hasOwn(BUILTIN_FRIEND_AVATARS, name)) {
+    return BUILTIN_FRIEND_AVATARS[name as keyof typeof BUILTIN_FRIEND_AVATARS];
+  }
+  if (preset === "manager") return ":compass:";
+  if (preset === "engineer") return ":hammer_and_wrench:";
+  return ":robot_face:";
+}
+
 export interface FriendConfig {
   readonly name: string;
   readonly preset: FriendPreset;
   /** `provider/model`, for example `claude/claude-opus-5-5`. Applies to new sessions only. */
   readonly model: string;
   readonly description: string;
+  readonly avatar?: string | undefined;
   readonly createdAt: string;
 }
 

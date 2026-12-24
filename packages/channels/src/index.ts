@@ -16,8 +16,12 @@ export {
   discoverPairedChannels,
 } from "./config.ts";
 export { startSlack } from "./worker.ts";
+export { SlackSocket, type SlackIdentity } from "./socket.ts";
+export { summarize } from "./commands.ts";
 export * from "./discover.ts";
 export { generatePairingCode, matchesPairingCode, isPairingCodeDmText } from "./pairing-code.ts";
 export * from "./slack-manifest.ts";
 
 export { formatChat, splitChat } from "./format.ts";
+
+export { parseChatControl, executeChatControl, type ChatControl } from "./control.ts";

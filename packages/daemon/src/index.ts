@@ -11,7 +11,7 @@ import {
   runtimeLabel,
 } from "@gettomo/core";
 import { runCoordinator, type Execute, type StartChannels } from "./coordinator.ts";
-import { openState } from "./state.ts";
+import { canonicalCwd, openState, validCwd, type State } from "./state.ts";
 
 export interface CommandOptions {
   startChannels?: StartChannels;
@@ -33,6 +33,41 @@ const invalid = (message: string): never => {
 const conflict = (message: string): never => {
   throw new FriendsError({ code: "conflict", message });
 };
+const stopPending = "Stop is pending. The coordinator is finishing its current operation.";
+
+async function requestStop(state: State, instance: string) {
+  const deadline = Date.now() + 12_000;
+  let requested = false;
+  const capBusyTimeout = () => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    state.db.run("PRAGMA busy_timeout=" + Math.min(250, remaining));
+    return true;
+  };
+  try {
+    while (Date.now() < deadline) {
+      try {
+        if (!requested) {
+          if (!capBusyTimeout()) break;
+          state.db.run("UPDATE control SET stopped=1 WHERE instance=?", [instance]);
+          requested = true;
+        }
+        if (!capBusyTimeout()) break;
+        const latest = state.statusSnapshot();
+        if (Date.now() >= deadline) break;
+        if (latest.instance !== instance || !latest.status.running) return latest;
+      } catch (error) {
+        if (!(error as { code?: string }).code?.startsWith("SQLITE_BUSY")) throw error;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining > 0) await Bun.sleep(Math.min(100, remaining));
+    }
+    return conflict(stopPending);
+  } finally {
+    state.db.run("PRAGMA busy_timeout=3000");
+  }
+}
+
 const idOf = (id: string | undefined) => {
   if (!id || !/^\d+$/u.test(id) || !Number.isSafeInteger(Number(id)) || Number(id) < 1)
     invalid("Expected a positive task or job ID");
@@ -141,10 +176,22 @@ async function command(options: CommandOptions, execute: Execute) {
         return state.status();
       }
       case "start": {
-        const current = state.status();
-        if (current.running) return current;
+        const cwd = canonicalCwd((await execute(HostEnv.use(Effect.succeed))).cwd);
+        if (!validCwd(cwd))
+          return invalid("Choose a project directory without control characters.");
+        const { status: current, instance } = state.statusSnapshot();
+        if (current.running && (current.cwd === null || current.cwd === cwd)) return current;
         if (!options.entry) return invalid("Start the daemon through the gettomo executable.");
-        const { cwd } = await execute(HostEnv.use(Effect.succeed));
+        const switchedFrom = current.running ? current.cwd : null;
+        if (switchedFrom && instance) {
+          const { status: latest } = await requestStop(state, instance);
+          if (latest.running) {
+            if (latest.cwd === cwd) return { ...latest, switchedFrom };
+            return conflict(
+              "Another GetTomo daemon started in " + (latest.cwd ?? "another directory") + ".",
+            );
+          }
+        }
         const child = spawn(
           process.execPath,
           [
@@ -176,7 +223,11 @@ async function command(options: CommandOptions, execute: Execute) {
         for (let attempt = 0; attempt < 80; attempt++) {
           await Bun.sleep(75);
           const info = state.status();
-          if (info.running) return info;
+          if (info.running) {
+            if (info.cwd !== null && info.cwd !== cwd)
+              return conflict("Another GetTomo daemon started in " + info.cwd + ".");
+            return switchedFrom ? { ...info, switchedFrom } : info;
+          }
           if (failed || child.exitCode !== null) break;
         }
         return conflict(
@@ -184,15 +235,9 @@ async function command(options: CommandOptions, execute: Execute) {
         );
       }
       case "stop": {
-        const current = state.control();
-        if (!current.instance || !state.status().running) return state.status();
-        state.db.run("UPDATE control SET stopped=1 WHERE instance=?", [current.instance]);
-        for (let attempt = 0; attempt < 120; attempt++) {
-          if (state.control().instance !== current.instance || !state.status().running)
-            return state.status();
-          await Bun.sleep(100);
-        }
-        return conflict("Stop is pending. The coordinator is finishing its current operation.");
+        const current = state.statusSnapshot();
+        if (!current.instance || !current.status.running) return current.status;
+        return (await requestStop(state, current.instance)).status;
       }
       default: {
         const prompt = words.join(" ").trim();
@@ -250,4 +295,5 @@ export const coordinator = (options: CommandOptions, execute: Execute) =>
           }),
   });
 
+export { canonicalCwd } from "./state.ts";
 export type { Execute } from "./coordinator.ts";

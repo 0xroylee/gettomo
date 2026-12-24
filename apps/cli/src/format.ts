@@ -664,9 +664,15 @@ export function formatCoordinator(data: unknown, theme: Theme = plainTheme): str
     if ("running" in row) {
       lines.push(
         row["running"]
-          ? "GetTomo daemon running (PID " + String(row["pid"]) + ")"
+          ? (row["switchedFrom"]
+              ? "Switched GetTomo daemon to " + String(row["cwd"])
+              : "GetTomo daemon running") +
+              " (PID " +
+              String(row["pid"]) +
+              ")"
           : "GetTomo daemon stopped",
       );
+      if (row["running"] && typeof row["cwd"] === "string") lines.push("Project: " + row["cwd"]);
       lines.push("Watching " + (row["group"] ? "@" + String(row["group"]) : "all linked Friends"));
     }
     lines.push(totals(row), "Last scan: " + stamp(row["lastScan"]));

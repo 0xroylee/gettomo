@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
 import {
   AgentRuntime,
+  AVATAR_REQUIREMENT,
+  BUILTIN_FRIEND_AVATARS,
   expandCommandPrompt,
   FriendRegistry,
   HostEnv,
@@ -15,14 +17,18 @@ import {
   delegatedPrompt,
   directPrompt,
   exitCodeFor,
+  type FriendConfig,
+  type FriendPreset,
   type FriendProfile,
   Friends,
   type FriendsError,
+  isValidAvatar,
   memoryEntries,
   nameProblem,
   parseAssignments,
   parseModelRef,
   presets,
+  resolveFriendAvatar,
   runtimeLabel,
 } from "../src/index.ts";
 
@@ -34,6 +40,144 @@ const friend = (name: string, memory: string): FriendProfile => ({
   createdAt: "2026-01-01T00:00:00Z",
   role: presets.engineer.role,
   memory: `# Memory: ${name}\n\n${memory}`,
+});
+
+describe("friend avatars", () => {
+  const longestUrl = "https://example.com/" + "a".repeat(492);
+
+  test.each([
+    ":rocket:",
+    ":a_0+-:",
+    `:${"a".repeat(63)}:`,
+    "https://cdn.example.com:1/max.png",
+    "https://CDN.example.com:65535/npm/@scope/pkg/icon.png?size=128#preview",
+    "https://example.xn--p1ai/",
+    longestUrl,
+  ])("accepts %j", (avatar) => {
+    expect(isValidAvatar(avatar)).toBe(true);
+  });
+
+  test.each([
+    "",
+    "off",
+    ":Smile:",
+    ":rocket:\n",
+    `:${"a".repeat(64)}:`,
+    "http://example.com/a.png",
+    "HTTPS://example.com/a.png",
+    "javascript:alert(1)",
+    "file:///a.png",
+    "data:image/png;base64,abc",
+    "https:///a.png",
+    "https://user:secret@example.com/a.png",
+    "https://user:pass/a.png",
+    "https://example.com:0/a.png",
+    "https://example.com:00/a.png",
+    "https://example.com:65536/a.png",
+    "https://example.com:/a.png",
+    "https://localhost/a.png",
+    "https://example/a.png",
+    "https://127.0.0.1/a.png",
+    "https://[::1]/a.png",
+    "https://example..com/a.png",
+    "https://example.c/a.png",
+    "https://-example.com/a.png",
+    `https://${"a".repeat(64)}.com/a.png`,
+    `https://${("a".repeat(63) + ".").repeat(3)}${"b".repeat(62)}/a.png`,
+    "https://example.com/a b.png",
+    "https://example.com/a.png\t",
+    "https://example.com/a.png\u007f",
+    "https://example.com/é.png",
+    ...['"', "'", "<", ">", "\\"].map((char) => `https://example.com/a${char}.png`),
+    longestUrl + "a",
+  ])("rejects %j", (avatar) => {
+    expect(isValidAvatar(avatar)).toBe(false);
+  });
+
+  test.each<[string, FriendPreset | undefined, string | undefined, string]>([
+    ["alex", "manager", ":rocket:", ":rocket:"],
+    ["max", "engineer", "https://example.com/a.png", "https://example.com/a.png"],
+    ["alex", "engineer", undefined, BUILTIN_FRIEND_AVATARS.alex],
+    ["max", "manager", "off", BUILTIN_FRIEND_AVATARS.max],
+    ["luna", undefined, undefined, BUILTIN_FRIEND_AVATARS.luna],
+    ["nova", "manager", undefined, ":compass:"],
+    ["nova", "engineer", undefined, ":hammer_and_wrench:"],
+    ["nova", "custom", undefined, ":robot_face:"],
+    ["nova", undefined, undefined, ":robot_face:"],
+    ["__proto__", undefined, undefined, ":robot_face:"],
+    ["toString", "manager", undefined, ":compass:"],
+  ])("resolves %s with preset %s and override %s", (name, preset, avatar, expected) => {
+    expect(resolveFriendAvatar(name, preset, avatar)).toBe(expected);
+  });
+
+  test("set and update preserve overrides until off clears the key", async () => {
+    const { role, memory, ...initial } = friend("max", "");
+    let config: FriendConfig = initial;
+    const registry = FriendRegistry.of({
+      ...({} as (typeof FriendRegistry)["Service"]),
+      readFriend: () => Effect.sync(() => ({ ...config, role, memory })),
+      writeConfig: (next) =>
+        Effect.sync(() => {
+          config = next;
+        }),
+      paths: (name) => ({ dir: name, config: "friend.yaml", role: "ROLE.md", memory: "MEMORY.md" }),
+    });
+    const runtime = AgentRuntime.of({
+      ...({} as (typeof AgentRuntime)["Service"]),
+      providers: () =>
+        Effect.succeed([
+          {
+            id: "codex",
+            label: "Codex",
+            status: "ready",
+            enabled: true,
+            models: [{ id: "new-model", label: "New model", isDefault: true, aliases: [] }],
+          },
+        ]),
+    });
+    const run = <A, E>(effect: Effect.Effect<A, E, FriendRegistry | AgentRuntime>) =>
+      Effect.runPromise(
+        effect.pipe(
+          Effect.provideService(FriendRegistry, registry),
+          Effect.provideService(AgentRuntime, runtime),
+        ),
+      );
+    const set = (key: string, value: string) => Friends.setFriend(initial.name, key, value);
+    expect(await run(set("avatar", ":rocket:"))).toEqual({
+      key: "avatar",
+      previous: "off",
+      value: ":rocket:",
+    });
+    expect(config.avatar).toBe(":rocket:");
+
+    const model = "codex/new-model";
+    await run(set("model", model));
+    expect(config).toMatchObject({ model, avatar: ":rocket:" });
+    await run(set("description", "Renamed"));
+    expect(config).toMatchObject({ description: "Renamed", avatar: ":rocket:" });
+    await run(Friends.updateFriend({ name: "max", model, description: "Updated" }));
+    expect(config).toMatchObject({ description: "Updated", avatar: ":rocket:" });
+
+    const before = config;
+    const error = await run(Effect.flip(set("avatar", "https://user:secret@example.com/a.png")));
+    expect(error.code).toBe("invalid");
+    expect(error.message).toBe(AVATAR_REQUIREMENT);
+    expect(config).toBe(before);
+    expect(await run(set("avatar", "off"))).toEqual({
+      key: "avatar",
+      previous: ":rocket:",
+      value: "off",
+    });
+    expect(config).toEqual({ ...initial, model, description: "Updated" });
+    expect(config).not.toHaveProperty("avatar");
+    expect(await run(set("avatar", "off"))).toEqual({
+      key: "avatar",
+      previous: "off",
+      value: "off",
+    });
+    expect(config).toEqual({ ...initial, model, description: "Updated" });
+    expect(config).not.toHaveProperty("avatar");
+  });
 });
 
 describe("domain rules", () => {
@@ -297,6 +441,7 @@ test("instant views fall back to recorded work and redact private content", asyn
     view: "whats-going-on" | "tasks" | "daily-review",
     includeDetails: boolean,
     prompt = task.prompt,
+    cwd?: string,
   ) =>
     Effect.runPromise(
       renderInstantView({ view, includeDetails }).pipe(
@@ -319,6 +464,7 @@ test("instant views fall back to recorded work and redact private content", asyn
           HostEnv,
           HostEnv.of({
             ...({} as (typeof HostEnv)["Service"]),
+            ...(cwd === undefined ? {} : { cwd }),
             now: () => "2026-01-01T00:00:00Z",
           }),
         ),
@@ -328,6 +474,21 @@ test("instant views fall back to recorded work and redact private content", asyn
   expect(detailed).toContain("#29 Alex (@engineering lead) · running · Private topic");
   expect(detailed).not.toContain("Second line");
   expect(await render("whats-going-on", false)).not.toContain("Private topic");
+  for (const cwd of [
+    "/work/project",
+    "/work/project///",
+    "C:\\work\\project\\",
+    "/work/pro\x00ject",
+  ]) {
+    expect(await render("whats-going-on", true, task.prompt, cwd)).toStartWith(
+      "What's going on\nProject: project\n",
+    );
+    for (const view of ["tasks", "daily-review"] as const)
+      expect(await render(view, true, task.prompt, cwd)).not.toContain("Project:");
+    expect(await render("whats-going-on", false, task.prompt, cwd)).not.toContain("Project:");
+  }
+  for (const cwd of [undefined, "", "/", "C:", "C:\\"])
+    expect(await render("whats-going-on", true, task.prompt, cwd)).not.toContain("Project:");
   expect(await render("tasks", true)).not.toContain("Private topic");
   for (const separator of ["\r", "\r\n", "\n", "\u0085", "\u2028", "\u2029"]) {
     const detail = await render(

@@ -15,7 +15,7 @@ import {
   isGroupTarget,
   runtimeLabel,
 } from "@gettomo/core";
-import { acquire, type Job, type State } from "./state.ts";
+import { acquire, canonicalCwd, validCwd, type Job, type State } from "./state.ts";
 
 type Services = AgentRuntime | HostEnv | FriendRegistry | Ledger | RunQueue;
 export type Execute = <A>(effect: Effect.Effect<A, FriendsError, Services>) => Promise<A>;
@@ -290,6 +290,8 @@ export async function runCoordinator(
   startChannels?: StartChannels,
 ) {
   const { db } = state;
+  const cwd = canonicalCwd((await execute(HostEnv.use(Effect.succeed))).cwd);
+  if (!validCwd(cwd)) throw new Error("invalid coordinator project directory");
   const instance = crypto.randomUUID();
   // Serialize lock acquisition and owner publication with status probes. A
   // replacement must never appear under the previous process's instance ID.
@@ -303,8 +305,8 @@ export async function runCoordinator(
         });
       try {
         db.run(
-          "UPDATE control SET instance=?, pid=?,started=?,checked=NULL,problem=NULL,stopped=0",
-          [instance, process.pid, Date.now()],
+          "UPDATE control SET instance=?, pid=?,cwd=?,started=?,checked=NULL,problem=NULL,stopped=0",
+          [instance, process.pid, cwd, Date.now()],
         );
         return unlock;
       } catch (error) {
@@ -430,12 +432,19 @@ export async function runCoordinator(
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
+    let released = false;
     try {
       await closeChannels?.().catch(() => undefined);
       await disconnect();
-      db.run("UPDATE control SET instance=NULL,pid=NULL,stopped=0 WHERE instance=?", [instance]);
+      db.transaction(() => {
+        db.run("UPDATE control SET instance=NULL,pid=NULL,cwd=NULL,stopped=0 WHERE instance=?", [
+          instance,
+        ]);
+        release();
+        released = true;
+      }).immediate();
     } finally {
-      release();
+      if (!released) release();
     }
   }
 }

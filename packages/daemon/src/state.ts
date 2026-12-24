@@ -1,7 +1,19 @@
 import { Database } from "bun:sqlite";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { FriendsError, type Blocker, type SessionSummary } from "@gettomo/core";
+import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
+import { FriendsError, nameProblem, type Blocker, type SessionSummary } from "@gettomo/core";
+
+export function canonicalCwd(cwd: string): string {
+  const absolute = resolve(cwd);
+  try {
+    return realpathSync(absolute);
+  } catch {
+    return absolute;
+  }
+}
+
+export const validCwd = (cwd: unknown) =>
+  cwd === null || (typeof cwd === "string" && isAbsolute(cwd) && !/\p{Cc}/u.test(cwd));
 
 export function privateDatabase(file: string) {
   try {
@@ -16,10 +28,10 @@ export function privateDatabase(file: string) {
 
 // SQLite releases an uncommitted write lock on process death. The leader holds
 // this lock on its own file so status and queue writes never wait for a scan.
-export function acquire(home: string) {
+export function acquire(home: string, busyTimeoutMs = 100) {
   const db = privateDatabase(join(home, "coordinator.lock"));
   try {
-    db.run("PRAGMA busy_timeout=100");
+    db.run("PRAGMA busy_timeout=" + busyTimeoutMs);
     db.run("BEGIN IMMEDIATE");
     return () => db.close();
   } catch (e) {
@@ -46,8 +58,10 @@ export interface Job {
 }
 
 interface Control {
+  id: number;
   instance: string | null;
   pid: number | null;
+  cwd: string | null;
   groupName: string | null;
   stopped: number;
   started: number | null;
@@ -77,9 +91,92 @@ CREATE INDEX due_jobs ON jobs(state,due);
 CREATE TABLE daily(day TEXT PRIMARY KEY, summary TEXT NOT NULL) STRICT;
 PRAGMA user_version=1;`;
 
+const requiredColumns = {
+  control: [
+    "id",
+    "instance",
+    "pid",
+    "groupName",
+    "stopped",
+    "started",
+    "checked",
+    "problem",
+    "cwd",
+  ],
+  snapshot: [
+    "agent",
+    "host",
+    "friend",
+    "task",
+    "kind",
+    "action",
+    "progress",
+    "quietSince",
+    "changed",
+  ],
+  events: ["id", "at", "kind", "friend", "task", "message"],
+  jobs: [
+    "id",
+    "token",
+    "target",
+    "host",
+    "cwd",
+    "prompt",
+    "agent",
+    "source",
+    "period",
+    "due",
+    "state",
+    "lastTask",
+    "note",
+  ],
+  daily: ["day", "summary"],
+};
+
+function validateSchema(db: Database) {
+  const tables = new Set(
+    db
+      .query<{ name: string }, []>("SELECT name FROM sqlite_schema WHERE type='table'")
+      .all()
+      .map(({ name }) => name),
+  );
+  const tableInfo = db.query<{ name: string }, [string]>("SELECT name FROM pragma_table_info(?)");
+  for (const [table, required] of Object.entries(requiredColumns)) {
+    const columns = new Set(tableInfo.all(table).map(({ name }) => name));
+    if (!tables.has(table) || required.some((name) => !columns.has(name)))
+      throw new Error("invalid coordinator table: " + table);
+  }
+}
+
+const nullableTime = (value: unknown) =>
+  value === null || (typeof value === "number" && Number.isFinite(value));
+
 export const openState = (home: string) => {
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const db = privateDatabase(join(home, "coordinator.db"));
+  const control = () => {
+    const row = db
+      .query<Control, []>("SELECT * FROM control WHERE id=1 AND (SELECT COUNT(*) FROM control)=1")
+      .get();
+    if (!row) throw new Error("expected one coordinator control row");
+    if (
+      row.id !== 1 ||
+      (row.instance !== null && (typeof row.instance !== "string" || !row.instance.trim())) ||
+      (row.pid !== null &&
+        (typeof row.pid !== "number" || !Number.isInteger(row.pid) || row.pid <= 0)) ||
+      (row.groupName !== null &&
+        (typeof row.groupName !== "string" || nameProblem("group", row.groupName))) ||
+      (row.stopped !== 0 && row.stopped !== 1) ||
+      !nullableTime(row.started) ||
+      !nullableTime(row.checked) ||
+      (row.problem !== null && typeof row.problem !== "string") ||
+      !validCwd(row.cwd) ||
+      (row.instance === null) !== (row.pid === null) ||
+      (row.instance === null && row.cwd !== null)
+    )
+      throw new Error("invalid coordinator control row");
+    return row;
+  };
   try {
     db.transaction(() => {
       const version = db
@@ -87,22 +184,25 @@ export const openState = (home: string) => {
         .get()?.user_version;
       if (version === 0 && !db.query("SELECT name FROM sqlite_master WHERE type='table'").get())
         db.exec(schema);
-      else if (version !== 1 && version !== 2) throw new Error("invalid coordinator database");
-      if (version !== 2)
+      else if (version !== 1 && version !== 2 && version !== 3)
+        throw new Error("invalid coordinator database");
+      if (!db.query("SELECT id FROM control WHERE id=1").get())
+        throw new Error("missing coordinator state");
+      if (version === 0 || version === 1)
         db.exec(`
         ALTER TABLE snapshot ADD COLUMN progress TEXT;
         ALTER TABLE snapshot ADD COLUMN quietSince INTEGER;
         ALTER TABLE snapshot ADD COLUMN changed INTEGER;
         PRAGMA user_version=2;`);
-      if (!db.query("SELECT id FROM control WHERE id=1").get())
-        throw new Error("missing coordinator state");
+      if (version !== 3) db.exec("ALTER TABLE control ADD COLUMN cwd TEXT; PRAGMA user_version=3;");
+      validateSchema(db);
+      control();
     }).immediate();
   } catch (e) {
     db.close();
     throw e;
   }
 
-  const control = () => db.query<Control, []>("SELECT * FROM control WHERE id=1").get()!;
   const event = (
     kind: string,
     message: string,
@@ -244,21 +344,26 @@ export const openState = (home: string) => {
       })
       .immediate();
 
-  const status = () =>
+  const statusSnapshot = () =>
     db
       .transaction(() => {
         const state = control();
-        const probe = state.instance ? acquire(home) : null;
+        // The control transaction already serializes publication and release.
+        const probe = state.instance ? acquire(home, 0) : null;
         const running = state.instance !== null && !probe;
         probe?.();
         return {
-          running,
-          pid: running ? state.pid : null,
-          group: state.groupName,
-          started: running ? state.started : null,
-          lastScan: state.checked,
-          problem: state.problem,
-          ...digest(),
+          instance: state.instance,
+          status: {
+            running,
+            cwd: running ? state.cwd : null,
+            pid: running ? state.pid : null,
+            group: state.groupName,
+            started: running ? state.started : null,
+            lastScan: state.checked,
+            problem: state.problem,
+            ...digest(),
+          },
         };
       })
       .immediate();
@@ -313,7 +418,8 @@ export const openState = (home: string) => {
     digest,
     refresh,
     blockers,
-    status,
+    status: () => statusSnapshot().status,
+    statusSnapshot,
     watch,
     enqueue,
     cancel,
