@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-24
+
+### Added
+
+- Added Slack per-Friend avatars and display names via `chat:write.customize` in `docs/slack-manifest.yaml`, pinned `128x128` PNG defaults for `alex`, `max`, and `luna`, preset emoji fallbacks, `gettomo set <name> avatar <https-url|:emoji:|off>` in `friend.yaml`, and automatic plain `GetTomo` fallback on `missing_scope` for older Slack installs. (#78)
+- Added two-word in-chat channel binding (`@GetTomo bind`, `/tomo bind`, `bind status`, `unbind`, and `channels`) across Slack, Discord, and Telegram with arrival-order serialization, private unbound channel hints, and shared replies by default on Slack and Discord while keeping Telegram status-only. (#78)
+- Added automatic project-folder switching on `gettomo daemon start` with active `Project:` visibility in `daemon status` and DM `/whats-going-on`. (#78)
+- Added one-time `pair <CODE>` live DM owner detection on Slack Socket Mode and Discord Gateway during guided `Step 1/4` to `Step 4/4` channel setup. (#78)
+- Added Claude-style TTY formatting, `--color auto|always|never`, and the Dango terminal color theme with control-sequence sanitization. (#78)
+
+### Changed
+
+- Added plain-language descriptions across interactive setup prompts and DM default options, split Slack setup into three paths, and appended a one-line status-only completion hint with the final task ID on Slack channels with `share = 0`. (#78)
+
 ## [0.3.2] - 2026-12-23
 
 ### Added
