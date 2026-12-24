@@ -2,6 +2,7 @@
   "name": "@gettomo/cli",
   "version": "0.3.3",
   "private": true,
+  "license": "MIT",
   "description": "Headless CLI for coordinating local coding agents across Paseo, Orca, Herdr, and Rex from the terminal, Slack, Telegram, and Discord.",
   "type": "module",
   "bin": {
