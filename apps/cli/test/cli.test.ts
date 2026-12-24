@@ -319,7 +319,11 @@ test("interactive setup can select Paseo over a saved terminal runtime with a UR
   }
 });
 
-test("interactive slack setup offers automatic config-token creation and manual clipboard fallback", async () => {
+const unexpectedSetupSideEffect = () => {
+  throw new Error("Unexpected setup side effect");
+};
+
+test("interactive Slack setup orders all three app methods and limits clipboard and browser use", async () => {
   const home = mkdtempSync(join(tmpdir(), "gettomo-slack-manifest-flow-"));
   const scenario = join(home, "scenario.json");
   writeFileSync(scenario, "{}");
@@ -328,7 +332,7 @@ test("interactive slack setup offers automatic config-token creation and manual 
       join(import.meta.dir, "../../../docs/slack-manifest.yaml"),
       "utf8",
     );
-    // 1. Default row 0 selects automatic CLI app creation via SLACK_CONFIG_TOKEN.
+    // 1. An environment config token puts automatic CLI creation first.
     {
       const openedUrls: string[] = [];
       const secretNames: string[] = [];
@@ -339,9 +343,16 @@ test("interactive slack setup offers automatic config-token creation and manual 
           GETTOMO_HOME: home,
           GETTOMO_RUNTIME: "scripted",
           GETTOMO_SCRIPTED_SCENARIO: scenario,
+          SLACK_CONFIG_TOKEN: "xoxp-fixture",
         },
         prompts: {
-          async select(_label, options) {
+          async select(label, options) {
+            expect(label).toBe("Step 1/4 · Bot credentials");
+            expect(options.map(({ value }) => String(value))).toEqual([
+              "config-token",
+              "browser",
+              "existing",
+            ]);
             return options[0]!.value;
           },
           async multiSelect() {
@@ -379,8 +390,13 @@ test("interactive slack setup offers automatic config-token creation and manual 
       let screen = "";
       const prompts: PromptDriver = {
         async select(label, options) {
-          expect(label).toBe("Slack app setup");
-          return options.find(({ value }) => value === false)!.value;
+          expect(label).toBe("Step 1/4 · Bot credentials");
+          expect(options.map(({ value }) => String(value))).toEqual([
+            "browser",
+            "existing",
+            "config-token",
+          ]);
+          return options[0]!.value;
         },
         async multiSelect() {
           return [];
@@ -427,6 +443,61 @@ test("interactive slack setup offers automatic config-token creation and manual 
         expect(screen).toContain("socket_mode_enabled: true");
       }
       expect(screen).toContain("From a manifest");
+    }
+    for (const [extraArgs, tokens] of [
+      [["--replace"], { SLACK_CONFIG_TOKEN: "xoxp-fixture" }],
+      [[], { SLACK_APP_TOKEN: "xapp-fixture" }],
+      [[], { SLACK_BOT_TOKEN: "xoxb-fixture" }],
+    ] as const) {
+      const secrets: string[] = [];
+      let screen = "";
+      const result = await run(["slack", "setup", ...extraArgs], {
+        cwd: home,
+        env: {
+          GETTOMO_HOME: home,
+          GETTOMO_RUNTIME: "scripted",
+          GETTOMO_SCRIPTED_SCENARIO: scenario,
+          ...tokens,
+        },
+        prompts: {
+          async select(label, choices) {
+            expect(label).toBe("Step 1/4 · Bot credentials");
+            expect(choices.map(({ value }) => String(value))).toEqual([
+              "existing",
+              "browser",
+              "config-token",
+            ]);
+            return choices[0]!.value;
+          },
+          async multiSelect() {
+            return unexpectedSetupSideEffect();
+          },
+          async text() {
+            return unexpectedSetupSideEffect();
+          },
+          async confirm() {
+            return unexpectedSetupSideEffect();
+          },
+          async secret(name, options) {
+            secrets.push(name);
+            expect(options?.label).toBe("Step 1/4 · Bot credentials");
+            expect(options?.description).toBeTruthy();
+            if (name === "SLACK_APP_TOKEN") return "xapp-fixture";
+            throw new SetupCancelledError();
+          },
+        },
+        copyText: unexpectedSetupSideEffect,
+        openUrl: unexpectedSetupSideEffect,
+        write: (text) => {
+          screen += text;
+        },
+      });
+      expect(result.exitCode).toBe(1);
+      expect(result.stderr).toContain("Setup cancelled.");
+      expect(secrets).toEqual(["SLACK_APP_TOKEN", "SLACK_BOT_TOKEN"]);
+      expect(screen).toContain("1. Open your Slack app at https://api.slack.com/apps.");
+      expect(screen).toContain("2. Basic Information");
+      expect(screen).toContain("3. OAuth & Permissions");
     }
   } finally {
     rmSync(home, { recursive: true, force: true });

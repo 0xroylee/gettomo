@@ -22,7 +22,7 @@ export const stepLabel = (step: number, total: number, label: string) =>
 export const summary = (lines: readonly string[]) =>
   [
     paint("signal", "╭─ GetTomo setup"),
-    ...lines.map((line) => "│  " + inline(line)),
+    ...lines.map((line) => (line ? "│  " + inline(line) : "│")),
     paint("signal", "╰─"),
     "",
   ].join("\n");

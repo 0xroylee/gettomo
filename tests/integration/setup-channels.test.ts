@@ -88,9 +88,19 @@ for (const network of ["slack", "discord", "telegram"] as const) {
       const binding =
         network === "slack" ? "#engineering" : network === "discord" ? "567" : "-1001234567890";
       try {
+        if (network === "discord") {
+          const missing = s.run(["discord", "connect", "--owner", "234", "--dm", "off"], {
+            DISCORD_BOT_TOKEN: "fixture.bot",
+          });
+          expect(missing.status).toBe(3);
+          expect(missing.stderr).toContain("Choose an existing Friend or @group for --dm.");
+          expect(missing.stderr).not.toContain("or off");
+        }
         if (network === "slack") {
-          socketUrl = "wss://unused.invalid/socket";
-          expect((await invoke("--owner", owner)).status).toBe(6);
+          for (const invalid of ["wss://unused.invalid/socket", "wss://slack.com/socket"]) {
+            socketUrl = invalid;
+            expect((await invoke("--owner", owner)).status).toBe(6);
+          }
           expect(sent).toBe(0);
           socketUrl = "wss://wss-primary.slack.com/link/?ticket=1";
         }
@@ -323,9 +333,21 @@ test("interactive 2-prompt setup creates the starter team, and channel setup aut
           marker +
             `
   prompts: {
-    async select(label, options) {
+    async select(label, options, prompt) {
+      if (label.includes("DM default")) {
+        const fallback = options.find(({ label }) => label === "Automatic fallback");
+        if (prompt.description !== "Who handles plain 1-on-1 DMs without a name: prefix. Change via --dm." || !fallback.description.includes("your sole team or teammate"))
+          throw new Error("Missing DM routing guidance");
+      }
       process.stdout.write("SELECT:" + label + "\\n");
       if (label.includes("Runtime")) return options.find((row) => row.value === "rex").value;
+      if (options.some(({ value }) => value === "dm")) throw new Error("A driver without wait must go straight to manual entry");
+      if (label.includes("Existing bot pairing") && process.env.FIXTURE_DECLINE_REPLACE && !this.declined) {
+        this.declined = true;
+        return true;
+      }
+      if (label.includes("DM default") && process.env.FIXTURE_DM_FRIEND)
+        return options.find(({ label }) => label === process.env.FIXTURE_DM_FRIEND).value;
       return options[0].value;
     },
     async multiSelect(label, options) {
@@ -342,7 +364,8 @@ test("interactive 2-prompt setup creates the starter team, and channel setup aut
   },`,
         ),
     );
-    const runInteractive = async (...args: string[]) => {
+    const runInteractive = (...args: string[]) => runWithFixtureEnv({}, args);
+    const runWithFixtureEnv = async (extra: Record<string, string>, args: string[]) => {
       const child = Bun.spawn(["bun", fixture, ...args], {
         cwd: s.dir,
         stdout: "pipe",
@@ -359,6 +382,7 @@ test("interactive 2-prompt setup creates the starter team, and channel setup aut
           SLACK_BOT_TOKEN: "xoxb-fixture-bot",
           DISCORD_BOT_TOKEN: "fixture.bot",
           TELEGRAM_BOT_TOKEN: "901:fixture",
+          ...extra,
         }),
       });
       const [status, stdout, stderr] = await Promise.all([
@@ -385,7 +409,7 @@ test("interactive 2-prompt setup creates the starter team, and channel setup aut
     expect(slackOut.stderr).toBe("");
     expect(slackOut.status).toBe(0);
     expect(slackOut.stdout).toContain("Created Slack app A09CREATED");
-    expect(slackOut.stdout).toContain("Detected Slack owner · U09AUTO");
+    expect(slackOut.stdout).toContain("Step 2/4 · Verify owner · U09AUTO");
     expect(slackOut.stdout).toContain("Tip: invite the app to a channel later");
     expect(slackOut.stdout).not.toContain("Channel bindings (status only) =>");
     expect(s.json(["slack", "status"])).toMatchObject({
@@ -400,6 +424,57 @@ test("interactive 2-prompt setup creates the starter team, and channel setup aut
     expect(discordOut.status).toBe(0);
     expect(discordOut.stdout).toContain("Fixture Guild / #engineering, Fixture Guild / #testing");
     expect(discordOut.stdout).not.toContain("#forum");
+
+    expect(discordOut.stdout).not.toContain("SELECT:Step 2/4");
+    const discordStatus = () => s.json(["discord", "status"]);
+    const before = discordStatus();
+    const declined = await runInteractive(
+      "discord",
+      "setup",
+      "--replace",
+      "--owner",
+      "888",
+      "--dm",
+      "off",
+    );
+    expect(declined.status).toBe(1);
+    expect(declined.stderr).toContain("Setup cancelled.");
+    expect(discordStatus()).toEqual(before);
+
+    const invalidDm = await runInteractive(
+      "discord",
+      "setup",
+      "--dm",
+      "https://example.invalid/?token=fixture-secret",
+    );
+    expect(invalidDm.status).toBe(2);
+    expect(invalidDm.stdout + invalidDm.stderr).not.toContain("fixture-secret");
+    expect(invalidDm.stdout).not.toContain("✓  Step 3/4");
+    expect(invalidDm.stderr).toContain("Choose an existing Friend, @group, or off for --dm.");
+    expect(discordStatus()).toEqual(before);
+
+    const back = await runWithFixtureEnv({ FIXTURE_DECLINE_REPLACE: "1" }, ["discord", "setup"]);
+    expect(back.status).toBe(0);
+    expect(back.stdout.match(/SELECT:Step 1\/4 · Existing bot pairing/g)).toHaveLength(2);
+    expect(discordStatus().dm).toBe(before.dm);
+
+    expect(
+      s.run(["create", "off", "--preset", "engineer", "--model", "codex/gpt-6.2-sol"]).status,
+    ).toBe(0);
+    const friend = await runWithFixtureEnv({ FIXTURE_DM_FRIEND: "off" }, ["discord", "setup"]);
+    expect(friend.status).toBe(0);
+    expect(discordStatus().dm).toBe("off");
+    const fallback = await runWithFixtureEnv({ FIXTURE_DM_FRIEND: "Automatic fallback" }, [
+      "discord",
+      "setup",
+    ]);
+    expect(fallback.status).toBe(0);
+    expect(discordStatus().dm).toBeNull();
+    expect(
+      (await runWithFixtureEnv({ FIXTURE_DM_FRIEND: "off" }, ["discord", "setup"])).status,
+    ).toBe(0);
+    expect((await runInteractive("discord", "setup", "--dm", "off")).status).toBe(0);
+    expect(discordStatus().dm).toBeNull();
 
     const telegramOut = await runInteractive("telegram", "setup");
     expect(telegramOut.stderr).toBe("");
@@ -419,3 +494,311 @@ test("interactive 2-prompt setup creates the starter team, and channel setup aut
     rmSync(s.dir, { recursive: true, force: true });
   }
 });
+
+for (const [network, manual] of [
+  ["slack", false],
+  ["discord", false],
+  ["slack", true],
+] as const) {
+  test(network +
+    (manual
+      ? " carries manual ID input across the live pairing prompt"
+      : " replaces a running pairing without acknowledging or queuing the code in its worker"), async () => {
+    const s = sandbox();
+    const owner = manual ? "UMANUAL" : network === "slack" ? "UOWNER" : "234";
+    const wideBotName = "界".repeat(32);
+    const outbound: unknown[] = [];
+    const acknowledgements: { envelope_id: string; role: string }[] = [];
+    let readyListener: (() => void) | undefined;
+    let sendDm: ((text: string, owner: boolean) => void) | undefined;
+    let disconnect: (() => void) | undefined;
+    let deliverToWorker: ((text: string) => void) | undefined;
+    let captureWorker = false;
+    let workerHeartbeat: number | null = null;
+    let workerSequence = 1;
+    let closed = 0;
+    const slackEvent = (text: string, envelopeId: string, user = owner, stamp = "100.001") => ({
+      type: "events_api",
+      envelope_id: envelopeId,
+      payload: {
+        type: "event_callback",
+        team_id: "T1",
+        authorizations: [{ team_id: "T1", user_id: "UBOT", is_bot: true }],
+        event: { type: "message", channel: "D1", user, text, ts: stamp },
+      },
+    });
+    const discordEvent = (content: string, user: string, seq: number) => ({
+      op: 0,
+      t: "MESSAGE_CREATE",
+      s: seq,
+      d: {
+        id: "1001",
+        channel_id: "789",
+        type: 0,
+        content,
+        author: { id: user, username: user === owner ? "Owner" : "Coworker" },
+      },
+    });
+    const server = Bun.serve<{ role: "worker" | "pairing" }>({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req, listener) {
+        const path = new URL(req.url).pathname;
+        if (path === "/gateway/" || path === "/socket") {
+          if (listener.upgrade(req, { data: { role: captureWorker ? "worker" : "pairing" } }))
+            return;
+          return new Response(null, { status: 400 });
+        }
+        if (path.endsWith("/auth.test"))
+          return Response.json({ ok: true, team_id: "T1", user_id: "UBOT", bot_id: "B1" });
+        if (path.endsWith("/apps.connections.open"))
+          return Response.json({ ok: true, url: "ws://127.0.0.1:" + listener.port + "/socket" });
+        if (path.endsWith("/conversations.list")) return Response.json({ ok: true, channels: [] });
+        if (path.endsWith("/users/@me"))
+          return Response.json({ id: "123", username: wideBotName, bot: true });
+        if (path.endsWith("/applications/@me")) return Response.json({ id: "456" });
+        if (path.endsWith("/users/@me/guilds") || path.endsWith("/456/commands"))
+          return Response.json([]);
+        if (path.endsWith("/users/@me/channels")) return Response.json({ id: "789" });
+        if (path.endsWith("/chat.postMessage") || path.endsWith("/messages")) {
+          return req.text().then((body) => {
+            outbound.push(
+              path.endsWith("/chat.postMessage")
+                ? new URLSearchParams(body).get("channel")
+                : JSON.parse(body).content,
+            );
+            return Response.json({ ok: true, channel: "D1", ts: "1.0" });
+          });
+        }
+        return new Response(null, { status: 404 });
+      },
+      websocket: {
+        open(ws) {
+          if (network === "discord") {
+            ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 200 } }));
+          } else if (ws.data.role === "worker") {
+            ws.send(JSON.stringify({ type: "hello" }));
+            deliverToWorker = (text) => {
+              ws.send(JSON.stringify(slackEvent(text, "owner")));
+              ws.send(JSON.stringify(slackEvent("ignored", "barrier", "UCOWORKER", "100.002")));
+            };
+          } else {
+            readyListener = () => ws.send(JSON.stringify({ type: "hello" }));
+            disconnect = () => ws.send(JSON.stringify({ type: "disconnect" }));
+            sendDm = (text, matched) =>
+              ws.send(
+                JSON.stringify(
+                  slackEvent(text, matched ? "owner" : "coworker", matched ? owner : "UCOWORKER"),
+                ),
+              );
+          }
+        },
+        message(ws, text) {
+          const message = JSON.parse(String(text));
+          if (network === "slack") {
+            const { envelope_id } = message;
+            acknowledgements.push({ envelope_id, role: ws.data.role });
+          } else if (message.op === 2 && message.d.token === "fixture.bot") {
+            const ready = () =>
+              ws.send(
+                JSON.stringify({
+                  op: 0,
+                  t: "READY",
+                  s: 1,
+                  d: { user: { id: "123" }, session_id: "fixture-session" },
+                }),
+              );
+            if (ws.data.role === "worker") {
+              if (message.d.intents !== 4608) return;
+              ready();
+              deliverToWorker = (content) => {
+                ws.send(JSON.stringify(discordEvent(content, owner, ++workerSequence)));
+                ws.send(JSON.stringify({ op: 1 }));
+              };
+            } else {
+              if (message.d.intents !== 4096) return;
+              readyListener = ready;
+              sendDm = (content, matched) =>
+                ws.send(
+                  JSON.stringify(discordEvent(content, matched ? owner : "345", matched ? 3 : 2)),
+                );
+            }
+          } else if (message.op === 1) {
+            if (ws.data.role === "worker") workerHeartbeat = message.d;
+            ws.send(JSON.stringify({ op: 11 }));
+          }
+        },
+        close(ws) {
+          if (ws.data.role === "pairing") closed++;
+        },
+      },
+    });
+    const fixture = join(s.dir, "live-owner.js");
+    writeFileSync(
+      fixture,
+      readFileSync(bin, "utf8")
+        .replaceAll("https://slack.com/api/", server.url.href + "api/")
+        .replaceAll("https://discord.com/api/v10", server.url.origin)
+        .replaceAll("wss://gateway.discord.gg", "ws://127.0.0.1:" + server.port + "/gateway"),
+    );
+    const env = s.env({
+      SLACK_APP_TOKEN: "xapp-fixture",
+      SLACK_BOT_TOKEN: "xoxb-fixture",
+      DISCORD_BOT_TOKEN: "fixture.bot",
+    });
+    const command = (...args: string[]) =>
+      Bun.spawn(["bun", fixture, ...args], {
+        cwd: s.dir,
+        env,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+    let screen = "";
+    const decoder = new TextDecoder();
+    await using terminal = new Bun.Terminal({
+      cols: 80,
+      data(_terminal, data) {
+        screen += decoder.decode(data, { stream: true });
+      },
+    });
+    let worker: ReturnType<typeof command> | undefined;
+    let child: ReturnType<typeof Bun.spawn> | undefined;
+    const waitFor = async (ready: () => boolean) => {
+      const deadline = Date.now() + 5000;
+      while (!ready()) {
+        if ((child && child.exitCode !== null) || Date.now() >= deadline)
+          throw new Error("Pairing did not reach expected state:\n" + screen);
+        await Bun.sleep(10);
+      }
+    };
+    const database = (sql: string) => {
+      const db = new Database(join(s.home, network + ".db"), { readonly: true });
+      try {
+        return db.query(sql).all();
+      } finally {
+        db.close();
+      }
+    };
+    let offset = 0;
+    const answer = async (label: string, input: string) => {
+      await waitFor(() => {
+        const start = screen.indexOf("◆  " + label, offset);
+        if (start < 0) return false;
+        const raw = screen.indexOf("\x1b[?2004h", start);
+        if (raw < 0) return false;
+        offset = raw + "\x1b[?2004h".length;
+        return true;
+      });
+      terminal.write(input);
+    };
+    try {
+      let previous: unknown[] | undefined;
+      if (!manual) {
+        s.setup();
+        const seed = command(network, "connect", "--owner", owner, "--dm", "max");
+        expect(await seed.exited, await new Response(seed.stderr).text()).toBe(0);
+        previous = database("SELECT id FROM pairing");
+        captureWorker = true;
+        worker = command("daemon", "run", "--interval", "1");
+        await waitFor(() => Boolean(deliverToWorker));
+        captureWorker = false;
+      }
+      child = Bun.spawn(
+        ["bun", fixture, network, "setup", "--dm", "off", ...(manual ? [] : ["--replace"])],
+        {
+          cwd: s.dir,
+          terminal,
+          env,
+        },
+      );
+      if (!manual) await answer("Step 1/4 · Existing bot pairing", "y");
+      if (network === "slack") {
+        await answer("Step 1/4 · Bot credentials", "\r");
+        await answer("Step 1/4 · Bot credentials", "\r");
+        await answer("Step 1/4 · Bot credentials", "\r");
+      } else {
+        await answer("Step 1/4 · Bot credentials", "\r");
+        await answer("Open Discord bot invite link in browser?", "n\r");
+      }
+      await answer("Step 2/4 · Verify owner", "\r");
+      const codes = () => [...screen.matchAll(/Send "pair ([A-Z0-9]{6})"/g)];
+      await waitFor(() => Boolean(readyListener && screen.includes("Connecting to ")));
+      expect(codes()).toHaveLength(0);
+      if (network === "discord") {
+        deliverToWorker!("pair A2B3C4");
+        await waitFor(() => workerHeartbeat === 2);
+        expect(database("SELECT stamp FROM messages WHERE stamp = '1001'")).toEqual([]);
+        expect(s.json(["tasks"])).toEqual([]);
+      }
+      readyListener!();
+      await waitFor(() => codes().length === 1);
+      if (manual) {
+        await answer("Step 2/4 · Verify owner", "\rUMANUAL\r");
+      } else {
+        if (network === "slack") {
+          readyListener = undefined;
+          disconnect!();
+          await answer("No pairing DM received yet", "\r");
+          await waitFor(() => Boolean(readyListener));
+          expect(codes()).toHaveLength(1);
+          readyListener!();
+          await waitFor(() => codes().length === 2);
+        } else {
+          const description = screen.match(/Send "pair .+? now\./)?.[0];
+          expect(description).toContain("界".repeat(8) + "...");
+          expect(
+            Array.from(description ?? "").reduce(
+              (width, char) => width + (char === "界" ? 2 : 1),
+              0,
+            ),
+          ).toBeLessThanOrEqual(72);
+        }
+        const currentCode = codes().at(-1)![1]!;
+        const pair = "pair " + currentCode.toLowerCase();
+        if (network === "slack") {
+          deliverToWorker!(pair);
+          await waitFor(() =>
+            acknowledgements.some(({ envelope_id }) => envelope_id === "barrier"),
+          );
+          expect(database("SELECT stamp FROM messages WHERE stamp = '100.001'")).toEqual([]);
+          expect(s.json(["tasks"])).toEqual([]);
+          expect(acknowledgements).not.toContainEqual({ envelope_id: "owner", role: "worker" });
+        }
+        // Simulate Slack redelivery or Discord broadcasting to both listeners.
+        if (network === "discord") deliverToWorker!(pair);
+        sendDm!("pair " + (currentCode === "A2B3C4" ? "D5E6F7" : "A2B3C4"), false);
+        sendDm!(pair, true);
+      }
+      if (manual) {
+        await answer("Step 4/4 · Background daemon", "n");
+        expect(screen).not.toContain("No pairing DM received yet");
+      } else {
+        await waitFor(() => screen.includes("Step 4/4 · Background daemon · running (PID "));
+      }
+      expect(await child.exited).toBe(0);
+      await waitFor(() => closed === (network === "slack" && !manual ? 2 : 1));
+      expect(s.json([network, "status"])).toMatchObject({ owner, dm: null });
+      expect(screen).toContain(
+        "Step 2/4 · Verify owner · " + (network === "discord" ? "Owner (234)" : owner),
+      );
+      expect(acknowledgements).toEqual(
+        network === "slack" && !manual
+          ? [
+              { envelope_id: "barrier", role: "worker" },
+              { envelope_id: "owner", role: "pairing" },
+            ]
+          : [],
+      );
+      if (previous) expect(database("SELECT id FROM pairing")).not.toEqual(previous);
+      expect(outbound).toHaveLength(1);
+      if (network === "slack") expect(outbound).toEqual([owner]);
+      expect(s.json(["tasks"])).toEqual([]);
+    } finally {
+      if (child && child.exitCode === null) child.kill();
+      if (worker && worker.exitCode === null) worker.kill();
+      await Promise.all([child?.exited, worker?.exited]);
+      server.stop(true);
+      rmSync(s.dir, { recursive: true, force: true });
+    }
+  }, 20000);
+}

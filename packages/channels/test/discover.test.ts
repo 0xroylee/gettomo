@@ -2,15 +2,20 @@ import { expect, spyOn, test } from "bun:test";
 import {
   createSlackAppFromManifest,
   DISCORD_PRIMARY_PERMISSIONS,
+  generatePairingCode,
   inspectTelegramUpdates,
+  isPairingCodeDmText,
   listDiscordChannels,
   listSlackChannels,
+  matchesPairingCode,
   sendWelcomeDm,
   SLACK_APP_MANIFEST_JSON,
   verifyDiscordCredentials,
   verifySlackCredentials,
   verifyTelegramCredentials,
   WELCOME_DM,
+  waitForDiscordOwnerDm,
+  waitForSlackOwnerDm,
 } from "../src/index.ts";
 
 const mockFetch = (handler: (...args: Parameters<typeof fetch>) => Promise<Response>) =>
@@ -243,4 +248,291 @@ test("Slack manifest app creation mints Socket Mode app tokens, discovers owner 
   } finally {
     requests.mockRestore();
   }
+});
+
+const pairingCode = "A2B3C4";
+const slackPairing = {
+  appToken: "xapp-fixture",
+  botToken: "xoxb-fixture",
+  team: "T1",
+  bot: "UBOT",
+  code: pairingCode,
+};
+const discordPairing = { botToken: "fixture.bot", botId: "123", code: pairingCode };
+
+test("pairing codes use a 32-character alphabet and match only a complete pair command", () => {
+  const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+  expect(new Set(alphabet).size).toBe(32);
+  for (let i = 0; i < 64; i++) {
+    const code = generatePairingCode();
+    expect(code).toHaveLength(6);
+    expect([...code].every((char) => alphabet.includes(char))).toBe(true);
+    expect(code).toMatch(/[2-9]/);
+    expect(code).toMatch(/[A-HJ-NP-Z]/);
+    expect(matchesPairingCode("  PaIr\t" + code.toLowerCase() + "  ", code)).toBe(true);
+    expect(isPairingCodeDmText("  PaIr\t" + code.toLowerCase() + "  ")).toBe(true);
+  }
+  for (const text of [
+    "pair A2B3C5",
+    "pair A2B3C",
+    "pair A2B3C4 more",
+    "re: pair A2B3C4",
+    "pair-A2B3C4",
+  ])
+    expect(matchesPairingCode(text, pairingCode)).toBe(false);
+  expect(matchesPairingCode("pair A2B3C4", "")).toBe(false);
+  expect(matchesPairingCode("pair A2B3C4", " a2b3c4 ")).toBe(true);
+});
+
+test.each([
+  "pair A0B3C4",
+  "pair A1B3C4",
+  "pair AOB3C4",
+  "pair values",
+  "pair 234567",
+  "pair ABCDEF",
+  "pair AIB3C4",
+  "pair A2B3C4 extra",
+  "alex: pair A2B3C4",
+])("only a standalone command from the pairing alphabet is reserved: %s", (text) =>
+  expect(isPairingCodeDmText(text)).toBe(false),
+);
+
+test("Slack acknowledges only the pairing message from a human in the verified workspace", async () => {
+  const closed = Promise.withResolvers<void>();
+  const acknowledgements: unknown[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, listener) {
+      if (listener.upgrade(req)) return;
+      return new Response(null, { status: 400 });
+    },
+    websocket: {
+      open(ws) {
+        ws.send(JSON.stringify({ type: "hello" }));
+        const payload = {
+          team_id: "T1",
+          authorizations: [{ team_id: "T1", user_id: "UBOT", is_bot: true }],
+          event: { type: "message", channel: "D1", user: "UOWNER", text: "pair " + pairingCode },
+        };
+        const invalid = [
+          { ...payload, team_id: "T2" },
+          { ...payload, authorizations: undefined },
+          { ...payload, authorizations: [{ team_id: "T1", user_id: "UBOT" }] },
+          { ...payload, authorizations: [{ team_id: "T2", user_id: "UBOT", is_bot: true }] },
+          { ...payload, is_ext_shared_channel: true },
+          { ...payload, authorizations: [{ user_id: "UOTHER", is_bot: true }] },
+          { ...payload, authorizations: [{ user_id: "UBOT", is_bot: false }] },
+          ...[
+            { user: "UCOWORKER", text: "pair ZZZZZZ" },
+            { user: "UBOT" },
+            { bot_id: "B1" },
+            { app_id: "A1" },
+            { subtype: "message_changed" },
+            { channel: "C1" },
+            { thread_ts: "100.001" },
+          ].map((event) => ({ ...payload, event: { ...payload.event, ...event } })),
+        ];
+        for (const [i, value] of invalid.entries())
+          ws.send(JSON.stringify({ type: "events_api", envelope_id: String(i), payload: value }));
+        for (const envelope_id of [undefined, "", "  "])
+          ws.send(JSON.stringify({ type: "events_api", envelope_id, payload }));
+        ws.send(JSON.stringify({ type: "events_api", envelope_id: "matched", payload }));
+      },
+      message(_ws, text) {
+        acknowledgements.push(JSON.parse(String(text)));
+      },
+      close() {
+        closed.resolve();
+      },
+    },
+  });
+  try {
+    const result = await waitForSlackOwnerDm(
+      { ...slackPairing, timeoutMs: 1000 },
+      async (token) => {
+        expect(token).toBe(slackPairing.appToken);
+        return "ws://127.0.0.1:" + server.port;
+      },
+    );
+    expect(result).toEqual({ ownerId: "UOWNER" });
+    await closed.promise;
+    expect(acknowledgements).toEqual([{ envelope_id: "matched" }]);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test.each([
+  "ws://example.invalid",
+  "wss://evil.example",
+  "wss://user:pass@gateway.discord.gg",
+  "ws://127.0.0.1",
+  "wss://gateway.discord.gg/?token=fixture-secret",
+  "wss://gateway.discord.gg/#fragment",
+  "wss://gateway.discord.gg:8443",
+])("Discord rejects untrusted Gateway URL %s before opening a socket", async (gatewayUrl) => {
+  const socket = spyOn(globalThis, "WebSocket");
+  try {
+    await expect(
+      waitForDiscordOwnerDm({ ...discordPairing, gatewayUrl, timeoutMs: 50 }),
+    ).rejects.toMatchObject({
+      code: "unavailable",
+      message: "Expected Discord Gateway URL.",
+    });
+    expect(socket).not.toHaveBeenCalled();
+  } finally {
+    socket.mockRestore();
+  }
+});
+
+test("Discord verifies READY, ignores non-owner candidates, and handles heartbeat requests", async () => {
+  const closed = Promise.withResolvers<void>();
+  const outgoing: unknown[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, listener) {
+      if (listener.upgrade(req)) return;
+      return new Response(null, { status: 400 });
+    },
+    websocket: {
+      open(ws) {
+        ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 100 } }));
+      },
+      message(ws, text) {
+        const packet = JSON.parse(String(text));
+        outgoing.push(packet);
+        const valid = { content: "pair " + pairingCode, author: { id: "234", username: "Owner" } };
+        const dispatch = (t: string, d: unknown, s = 1) =>
+          ws.send(JSON.stringify({ op: 0, t, s, d }));
+        if (packet.op === 2) {
+          dispatch("MESSAGE_CREATE", valid);
+          dispatch("READY", { user: { id: "123" } }, 2);
+          dispatch("MESSAGE_CREATE", { ...valid, guild_id: "456" });
+          dispatch("MESSAGE_CREATE", {
+            ...valid,
+            type: 19,
+            message_reference: { message_id: "456" },
+          });
+          dispatch("MESSAGE_CREATE", {
+            ...valid,
+            type: 0,
+            message_reference: { message_id: "456" },
+          });
+          dispatch("MESSAGE_CREATE", { ...valid, type: 0, referenced_message: { id: "456" } });
+          dispatch("MESSAGE_CREATE", { ...valid, application_id: "456" });
+          dispatch("MESSAGE_CREATE", { ...valid, webhook_id: "456" });
+          dispatch("MESSAGE_CREATE", { ...valid, author: { id: "123" } });
+          dispatch("MESSAGE_CREATE", { ...valid, author: { id: "456", bot: true } });
+          dispatch("MESSAGE_CREATE", { ...valid, author: { id: "456", system: true } });
+          dispatch(
+            "MESSAGE_CREATE",
+            { ...valid, author: { id: "456" }, content: "pair ZZZZZZ" },
+            9,
+          );
+          ws.send(JSON.stringify({ op: 1 }));
+        } else if (packet.op === 1) {
+          ws.send(JSON.stringify({ op: 11 }));
+          dispatch(
+            "MESSAGE_CREATE",
+            { ...valid, type: 0, message_reference: null, referenced_message: null },
+            10,
+          );
+        }
+      },
+      close() {
+        closed.resolve();
+      },
+    },
+  });
+  try {
+    expect(
+      await waitForDiscordOwnerDm({
+        ...discordPairing,
+        timeoutMs: 1000,
+        gatewayUrl: "ws://127.0.0.1:" + server.port,
+      }),
+    ).toEqual({ ownerId: "234", username: "Owner" });
+    await closed.promise;
+    expect(outgoing).toEqual([
+      {
+        op: 2,
+        d: {
+          token: "fixture.bot",
+          intents: 4096,
+          properties: { os: process.platform, browser: "gettomo", device: "gettomo" },
+        },
+      },
+      { op: 1, d: 9 },
+    ]);
+  } finally {
+    server.stop(true);
+  }
+});
+
+test.each(["abort", "timeout", "fatal close", "invalid session"])(
+  "Discord pairing closes and stops heartbeats on %s",
+  async (why) => {
+    const abort = new AbortController();
+    const closed = Promise.withResolvers<void>();
+    let requests = 0;
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(req, listener) {
+        if (listener.upgrade(req)) return;
+        return new Response(null, { status: 400 });
+      },
+      websocket: {
+        open(ws) {
+          ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 200 } }));
+        },
+        message(ws, text) {
+          requests++;
+          if (JSON.parse(String(text)).op !== 2) return;
+          if (why === "abort") abort.abort();
+          if (why === "fatal close") ws.close(4014);
+          if (why === "invalid session") ws.send(JSON.stringify({ op: 9 }));
+        },
+        close() {
+          closed.resolve();
+        },
+      },
+    });
+    try {
+      expect(
+        await waitForDiscordOwnerDm({
+          ...discordPairing,
+          timeoutMs: why === "timeout" ? 100 : 1000,
+          gatewayUrl: "ws://127.0.0.1:" + server.port,
+          signal: abort.signal,
+        }),
+      ).toBeNull();
+      await closed.promise;
+      await Bun.sleep(210);
+      expect(requests).toBe(1);
+    } finally {
+      server.stop(true);
+    }
+  },
+);
+
+test("Slack cancellation also aborts URL acquisition and prevents a late connection", async () => {
+  const abort = new AbortController();
+  const acquiring = Promise.withResolvers<AbortSignal>();
+  const wait = waitForSlackOwnerDm(
+    { ...slackPairing, signal: abort.signal },
+    async (_token, signal) => {
+      const stopped = Promise.withResolvers<string>();
+      signal.addEventListener("abort", () => stopped.reject(signal.reason), { once: true });
+      acquiring.resolve(signal);
+      return stopped.promise;
+    },
+  );
+  const signal = await acquiring.promise;
+  abort.abort();
+  expect(await wait).toBeNull();
+  expect(signal.aborted).toBe(true);
 });

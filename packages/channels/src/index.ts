@@ -17,6 +17,7 @@ export {
 } from "./config.ts";
 export { startSlack } from "./worker.ts";
 export * from "./discover.ts";
+export { generatePairingCode, matchesPairingCode, isPairingCodeDmText } from "./pairing-code.ts";
 export * from "./slack-manifest.ts";
 
 export { formatChat, splitChat } from "./format.ts";

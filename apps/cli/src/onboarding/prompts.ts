@@ -4,22 +4,39 @@ import { badge, inline, paint } from "./theme.ts";
 export interface Choice<T> {
   readonly label: string;
   readonly value: T;
-  readonly status?: { label: string; available: boolean };
+  readonly description?: string | undefined;
+  readonly status?: { label: string; available: boolean } | undefined;
 }
-interface TextOptions {
+export interface PromptOptions {
+  readonly description?: string | undefined;
+}
+export interface TextOptions extends PromptOptions {
+  readonly label?: string | undefined;
   readonly defaultValue?: string | undefined;
-  readonly validate?: (value: string) => string | undefined;
+  readonly validate?: ((value: string) => string | undefined) | undefined;
+}
+export interface ConfirmOptions extends PromptOptions {
+  readonly destructive?: boolean | undefined;
+}
+interface WaitOptions extends PromptOptions {
+  readonly hint?: string | undefined;
+  readonly readyDescription?: string | undefined;
 }
 export interface PromptDriver {
-  select<T>(label: string, choices: readonly Choice<T>[]): Promise<T>;
-  multiSelect<T>(label: string, choices: readonly Choice<T>[]): Promise<T[]>;
+  select<T>(label: string, choices: readonly Choice<T>[], options?: PromptOptions): Promise<T>;
+  multiSelect<T>(
+    label: string,
+    choices: readonly Choice<T>[],
+    options?: PromptOptions,
+  ): Promise<T[]>;
   text(label: string, options?: TextOptions): Promise<string>;
   secret(variable: string, options?: TextOptions): Promise<string>;
-  confirm(
+  confirm(label: string, defaultValue: boolean, options?: ConfirmOptions): Promise<boolean>;
+  wait?<T>(
     label: string,
-    defaultValue: boolean,
-    options?: { destructive?: boolean },
-  ): Promise<boolean>;
+    task: (signal: AbortSignal, ready: () => void) => Promise<T | null>,
+    options?: WaitOptions,
+  ): Promise<T | null>;
 }
 
 export class SetupCancelledError extends Error {}
@@ -36,13 +53,23 @@ interface RawInput {
 }
 
 type Input = { readonly key: string; readonly pasted?: boolean };
-const controls = ["\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D", "\x1b[200~", "\x1b[201~"];
+const inputBuffer = () => ({ pending: "", pasted: false, decoder: new StringDecoder("utf8") });
+// CSI includes arrows, modified arrows, and bracketed paste markers.
+// oxlint-disable-next-line no-control-regex -- Parse terminal control sequences.
+const csi = /^\x1b\[[0-?]*[ -/]*[@-~]/;
+// oxlint-disable-next-line no-control-regex -- Keep split CSI sequences until their final byte.
+const partialCsi = /^\x1b\[[0-?]*[ -/]*$/;
+// oxlint-disable-next-line no-control-regex -- Recognize application-cursor keys.
+const ss3Cursor = /^\x1bO([ABCD])/;
 
-export async function withRawStdin<T>(
+async function withRawStdin<T>(
   stdin: RawInput,
   write: (text: string) => void,
+  carry: ReturnType<typeof inputBuffer>,
   handle: (input: Input, done: (value: T) => void) => void,
+  signal?: AbortSignal,
 ): Promise<T> {
+  signal?.throwIfAborted();
   const wasRaw = stdin.isRaw ?? false;
   const restore = () => {
     try {
@@ -52,46 +79,68 @@ export async function withRawStdin<T>(
       write("\x1b[?2004l\x1b[?25h");
     }
   };
-  const decoder = new StringDecoder("utf8");
-  let pending = "";
-  let pasted = false;
   let active = true;
   let listener: ((data: Buffer | string) => void) | undefined;
+  let escapeTimer: ReturnType<typeof setTimeout> | undefined;
+  let abort: (() => void) | undefined;
   let end: (() => void) | undefined;
   process.on("exit", restore);
   try {
     stdin.setRawMode(true);
     write("\x1b[?25l\x1b[?2004h");
     return await new Promise<T>((resolve, reject) => {
-      end = () => reject(new SetupCancelledError());
+      const fail = (error: unknown) => {
+        active = false;
+        if (error instanceof SetupCancelledError) Object.assign(carry, inputBuffer());
+        reject(error);
+      };
+      end = () => fail(new SetupCancelledError());
+      abort = () => fail(signal?.reason);
+      signal?.addEventListener("abort", abort, { once: true });
       const done = (value: T) => {
         active = false;
         resolve(value);
       };
       listener = (data) => {
-        pending += typeof data === "string" ? data : decoder.write(data);
+        clearTimeout(escapeTimer);
+        carry.pending += typeof data === "string" ? data : carry.decoder.write(data);
         try {
-          while (pending.length) {
+          while (carry.pending.length) {
             if (!active) break;
+            const { pending, pasted } = carry;
             if (pending.startsWith("\x03")) throw new SetupCancelledError();
-            const control = controls.find((key) => pending.startsWith(key));
-            if (!control && controls.some((key) => key.startsWith(pending))) return;
-            const key = control ?? String.fromCodePoint(pending.codePointAt(0)!);
-            pending = pending.slice(key.length);
-            if (key === "\x1b[200~") pasted = true;
-            else if (key === "\x1b[201~") pasted = false;
+            // Esc alone is ambiguous until a possible split sequence has had time to arrive.
+            if (pending === "\x1b") {
+              escapeTimer = setTimeout(() => {
+                carry.pending = "";
+                if (active) handle({ key: "\x1b", pasted }, done);
+              }, 35);
+              return;
+            }
+            if (pending === "\x1bO" || partialCsi.test(pending)) return;
+            const applicationCursor = ss3Cursor.exec(pending);
+            const sequence =
+              applicationCursor?.[0] ??
+              csi.exec(pending)?.[0] ??
+              String.fromCodePoint(pending.codePointAt(0)!);
+            const key = applicationCursor ? "\x1b[" + applicationCursor[1] : sequence;
+            carry.pending = pending.slice(sequence.length);
+            if (key === "\x1b[200~") carry.pasted = true;
+            else if (key === "\x1b[201~") carry.pasted = false;
             else handle({ key, pasted }, done);
           }
         } catch (error) {
-          active = false;
-          reject(error);
+          fail(error);
         }
       };
       stdin.on("data", listener);
       stdin.on("end", end);
-      stdin.resume();
+      listener("");
+      if (active) stdin.resume();
     });
   } finally {
+    clearTimeout(escapeTimer);
+    if (abort) signal?.removeEventListener("abort", abort);
     if (listener) stdin.off("data", listener);
     if (end) stdin.off("end", end);
     process.off("exit", restore);
@@ -104,12 +153,16 @@ export function createPromptDriver(
   write: (text: string) => void,
   env: Readonly<Record<string, string | undefined>>,
 ): PromptDriver {
+  let waitCarry: ReturnType<typeof inputBuffer> | undefined;
   async function widget<T>(
     label: string,
     body: () => string[],
     input: (input: Input) => { value: T; display?: string } | undefined,
-    destructive = false,
+    options: ConfirmOptions = {},
+    useWaitCarry = false,
   ): Promise<T> {
+    const carry = (useWaitCarry ? waitCarry : undefined) ?? inputBuffer();
+    waitCarry = undefined;
     let rows = 0;
     const clear = () => {
       if (rows) write(`\x1b[${rows}A\r\x1b[J`);
@@ -117,7 +170,8 @@ export function createPromptDriver(
     const render = () => {
       clear();
       const lines = [
-        paint(destructive ? "forge" : "signal", "◆  " + inline(label)),
+        paint(options.destructive ? "forge" : "signal", "◆  " + inline(label)),
+        ...(options.description ? ["│  " + paint("dim", inline(options.description))] : []),
         ...body().map((line) => "│  " + line),
       ];
       rows = lines.length;
@@ -128,6 +182,7 @@ export function createPromptDriver(
       const result = await withRawStdin<NonNullable<ReturnType<typeof input>>>(
         stdin,
         write,
+        carry,
         (key, done) => {
           const answer = input(key);
           if (answer) done(answer);
@@ -149,20 +204,32 @@ export function createPromptDriver(
     }
   }
 
-  function menu<T>(label: string, choices: readonly Choice<T>[], multiple: true): Promise<T[]>;
-  function menu<T>(label: string, choices: readonly Choice<T>[], multiple: false): Promise<T>;
+  function menu<T>(
+    label: string,
+    choices: readonly Choice<T>[],
+    multiple: true,
+    options?: PromptOptions,
+  ): Promise<T[]>;
+  function menu<T>(
+    label: string,
+    choices: readonly Choice<T>[],
+    multiple: false,
+    options?: PromptOptions,
+  ): Promise<T>;
   function menu<T>(
     label: string,
     choices: readonly Choice<T>[],
     multiple: boolean,
+    options?: PromptOptions,
   ): Promise<T | T[]> {
     if (!choices.length) {
+      waitCarry = undefined;
       if (multiple) return Promise.resolve([]);
       throw new Error("A selection needs at least one option.");
     }
     let index = 0;
     const checked = new Set<number>();
-    const pageSize = 10;
+    const pageSize = choices.some((c) => Boolean(c.description)) ? 6 : 10;
     return widget<T | T[]>(
       label,
       () => {
@@ -175,13 +242,15 @@ export function createPromptDriver(
           ...(start > 0 ? [paint("dim", "  ↑ " + start + " more above")] : []),
           ...choices
             .slice(start, end)
-            .map(
-              (choice, offset) =>
-                (index === start + offset ? paint("iris", "› ") : "  ") +
+            .flatMap((choice, offset) => [
+              (index === start + offset ? paint("iris", "› ") : "  ") +
                 (multiple ? (checked.has(start + offset) ? "◼ " : "◻ ") : "") +
                 inline(choice.label) +
                 (choice.status ? " " + badge(choice.status.label, choice.status.available) : ""),
-            ),
+              ...(choice.description
+                ? ["  " + (multiple ? "  " : "") + paint("dim", inline(choice.description))]
+                : []),
+            ]),
           ...(end < choices.length
             ? [paint("dim", "  ↓ " + (choices.length - end) + " more below")]
             : []),
@@ -207,6 +276,7 @@ export function createPromptDriver(
         }
         return undefined;
       },
+      options,
     );
   }
 
@@ -234,31 +304,36 @@ export function createPromptDriver(
         }
         return undefined;
       },
+      options,
+      !secret && label === "Owner ID",
     );
   }
 
   return {
-    select: (label, choices) => menu(label, choices, false),
-    multiSelect: (label, choices) => menu(label, choices, true),
+    select: (label, choices, options) => menu(label, choices, false, options),
+    multiSelect: (label, choices, options) => menu(label, choices, true, options),
     text: (label, options = {}) => entry(label, options, false),
     secret: async (variable, options = {}) => {
+      waitCarry = undefined;
+      const label = options.label ?? variable;
       const existing = env[variable];
       if (
         existing &&
         !options.validate?.(existing) &&
         (await menu(
-          variable,
+          label,
           [
             { label: "Reuse " + variable + " from environment", value: true },
             { label: "Enter a new token", value: false },
           ],
           false,
+          options,
         ))
       )
         return existing;
-      return entry(variable, options, true);
+      return entry(label, options, true);
     },
-    confirm: (label, defaultValue, { destructive = false } = {}) => {
+    confirm: (label, defaultValue, options) => {
       let selected = defaultValue;
       return widget(
         label + (defaultValue ? " [Y/n]" : " [y/N]"),
@@ -273,8 +348,61 @@ export function createPromptDriver(
           }
           return undefined;
         },
-        destructive,
+        options,
       );
+    },
+    async wait(label, task, options = {}) {
+      waitCarry = undefined;
+      const carry = inputBuffer();
+      const skipped = Symbol("manual owner entry");
+      const controller = new AbortController();
+      let rows = 0;
+      const clear = () => {
+        if (rows) write(`\x1b[${rows}A\r\x1b[J`);
+      };
+      const render = (description: string | undefined) => {
+        clear();
+        const lines = [
+          paint("signal", "◆  " + inline(label)),
+          ...(description ? ["│  " + paint("dim", inline(description))] : []),
+          "│  " +
+            paint(
+              "dim",
+              inline(options.hint ?? "Press Enter or Esc to enter ID manually · Ctrl+C cancels"),
+            ),
+        ];
+        rows = lines.length;
+        write(lines.join("\n") + "\n");
+      };
+      render(options.description);
+      const input = withRawStdin<typeof skipped>(
+        stdin,
+        write,
+        carry,
+        ({ key, pasted }, done) => {
+          if (pasted || !["\r", "\n", "\x1b"].includes(key)) return;
+          if (key === "\r" && carry.pending.startsWith("\n"))
+            carry.pending = carry.pending.slice(1);
+          done(skipped);
+        },
+        controller.signal,
+      );
+      try {
+        const result = await Promise.race([
+          input,
+          task(controller.signal, () => {
+            if (!controller.signal.aborted && options.readyDescription)
+              render(options.readyDescription);
+          }),
+        ]);
+        if (result !== skipped) return result;
+        waitCarry = carry;
+        return null;
+      } finally {
+        controller.abort();
+        await input.catch(() => {});
+        clear();
+      }
     },
   };
 }

@@ -137,6 +137,7 @@ export async function setupHome(
             },
           };
         }),
+        { description: "Where GetTomo launches and supervises your coding agents." },
       );
     }
   }
@@ -154,6 +155,7 @@ export async function setupHome(
       saved?.herdrSession;
     if (prompts && !parsed.values.has("herdr-session"))
       herdrSession = await prompts.text("Herdr session", {
+        description: "Named Herdr multiplexer session that hosts agent panes.",
         defaultValue: herdrSession,
         validate: (value) =>
           isValidHerdrSession(value) ? undefined : "Enter a valid named Herdr session.",
@@ -235,6 +237,7 @@ export async function setupHome(
         ? ["Chat apps: " + channels.map(({ network }) => networkLabels[network]).join(", ")]
         : []),
       ...(daemonStatus.running ? ["Daemon: running (PID " + daemonStatus.pid + ")"] : []),
+      ...(prompts ? ["", "Next steps:"] : []),
       ...(exampleTarget
         ? ["gettomo ask " + exampleTarget + ' "Summarize this project. Read only."']
         : ["gettomo models"]),
@@ -285,6 +288,10 @@ async function setupTeam(
         message: "No ready models found on the selected runtime.",
       });
     if (!prompts) return fallback.id;
+    const options =
+      label === step(3, "Starter team model")
+        ? { description: "Creates @engineering with Alex as lead and Max as engineer." }
+        : undefined;
     const provider =
       usableProviders.length > 1
         ? await prompts.select(
@@ -298,6 +305,7 @@ async function setupTeam(
                 entry.models.length +
                 (entry.models.length === 1 ? " model)" : " models)"),
             })),
+            options,
           )
         : usableProviders[0]!;
     const models = provider.models.toSorted((a, b) => Number(b.isDefault) - Number(a.isDefault));
@@ -307,6 +315,7 @@ async function setupTeam(
         label: provider.id + "/" + model.id + (model.isDefault ? " *" : ""),
         value: provider.id + "/" + model.id,
       })),
+      options,
     );
   };
 
@@ -330,10 +339,22 @@ async function setupTeam(
     if (!prompts) return { action: "kept", path: await persist() };
     write("Friends: " + inline(friendNames.join(", ") || "none") + "\n");
     write("Groups: " + inline(groupNames.map((name) => "@" + name).join(", ") || "none") + "\n");
-    const choice = await prompts.select(step(3, "Team"), [
-      { label: "Keep existing team", value: "keep" as const },
-      { label: "Add a Friend or group", value: "custom" as const },
-    ]);
+    const choice = await prompts.select(
+      step(3, "Team"),
+      [
+        {
+          label: "Keep existing team",
+          description: "Use the Friends and groups already in this home.",
+          value: "keep" as const,
+        },
+        {
+          label: "Add a Friend or group",
+          description: "Set up another teammate or organize Friends into a group.",
+          value: "custom" as const,
+        },
+      ],
+      { description: "Choose who you can ask to work on this project." },
+    );
     if (choice === "keep") return { action: "kept", path: await persist() };
     if (
       friends.length &&

@@ -1476,6 +1476,15 @@ for (const network of ["telegram", "discord"] as const) {
           )?.["task"],
         ).toMatchObject({ prompt: "Check $& $$", target: "max" });
       }
+      const prompts = tg ? ["pair values", "pair A2B3C4"] : ["pair values"];
+      for (const [i, prompt] of prompts.entries()) {
+        const before = (await run("tasks")).length;
+        const firstPost = posts.length;
+        emit(3001 + i, prompt);
+        await until(() => posts.slice(firstPost).some((post) => completeDM(post, before + 1)));
+        expect(await run("tasks")).toHaveLength(before + 1);
+        expect((await run("task", String(before + 1))).task.prompt).toBe(prompt);
+      }
       const destination = tg ? "-222" : "333";
       await run(network, "bind", destination, "max");
       const unbound = await run(network, "unbind", destination);
