@@ -10,7 +10,7 @@ The default runtime is Paseo at `ws://127.0.0.1:6767/ws`. Use `--paseo-url` or `
 
 ## How it works
 
-- **Friends** live in `friends/<name>/`: `friend.yaml` (preset, model, description), `ROLE.md` and `MEMORY.md`. Use `gettomo edit`, `gettomo set` and `gettomo remember`, or edit the files directly. A model change applies to new sessions only.
+- **Friends** live in `friends/<name>/`: `friend.yaml` (preset, model, description and optional avatar), `ROLE.md` and `MEMORY.md`. Use `gettomo edit`, `gettomo set` and `gettomo remember`, or edit the files directly. A model change applies to new sessions only. Use `gettomo set <name> avatar` with an HTTPS image URL, a Slack `:emoji:` shortcode or `off` to clear the override.
 - **Models** depend on the active runtime. By default, `gettomo models` lists the providers Paseo reports. See [terminal model selection](terminal-runtimes.md#models-and-permissions) for Orca, Herdr and Rex.
 - **Asking** starts a new session on the selected runtime unless you request [session reuse](sessions.md#from-a-terminal). For a direct ask the opening prompt holds the friend's role and its own `MEMORY.md`; the CLI never puts one friend's memory file into another friend's prompt. A group lead's prompt leaves out the lead's memory, because the lead's reply becomes instructions for other members.
 - **Groups** (`groups/<name>.yaml`) send the request to the lead with the list of members. Assignments in the lead's reply become subtasks for valid members only. The CLI rejects and records an assignment to the lead itself, to a non-member, to a group or to the same member twice. Workers cannot delegate further.

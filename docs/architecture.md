@@ -91,7 +91,7 @@ Jobs use the original host, directory and target. The job token and occurrence d
 
 ## Channels
 
-The coordinator owns one worker per paired service. [Telegram and Discord](bots.md) authenticate native events before the shared queue. Namespace receipts by service and bot, and resolve reply IDs only inside the same pairing and chat. Message IDs from different chats can collide. The provider databases own reply mappings, while task IDs and session history remain shared. A direct chat is private to the owner. Telegram groups and Discord channels show status by default. A Discord owner can [enable answers for a specific channel](bots.md#show-answers-in-a-trusted-discord-channel). Every post, including each part of a long answer, checks the pairing and binding revision. Changing that revision retires earlier reply chains.
+The coordinator owns one worker per paired service. [Telegram and Discord](bots.md) authenticate native events before the shared queue. Namespace receipts by service and bot, and resolve reply IDs only inside the same pairing and chat. Message IDs from different chats can collide. The provider databases own reply mappings, while task IDs and session history remain shared. A direct chat is private to the owner. Telegram groups show status only. CLI bindings on Slack and Discord default to status only, while chat `bind` shares answers unless you specify `status`. Every post, including each part of a long answer, checks the pairing and binding revision. Changing that revision retires earlier reply chains.
 
 ### Slack
 

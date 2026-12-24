@@ -233,6 +233,49 @@ describe("file registry", () => {
     expect(await code(registry.readFriend("nobody"))).toBe("not-found");
   });
 
+  test("avatar round-trips as an optional friend setting", async () => {
+    const registry = makeFileRegistry(temp());
+    await run(registry.createFriend(profile));
+    const path = registry.paths("max").config;
+    expect(readFileSync(path, "utf8")).not.toMatch(/^avatar:/m);
+    expect(await run(registry.readFriend("max"))).not.toHaveProperty("avatar");
+    for (const avatar of ["https://cdn.example.com/max.png", ":rocket:"]) {
+      await run(registry.writeConfig({ ...profile, avatar }));
+      expect(await run(registry.readFriend("max"))).toHaveProperty("avatar", avatar);
+    }
+    await run(registry.writeConfig(profile));
+    expect(readFileSync(path, "utf8")).not.toMatch(/^avatar:/m);
+    expect(await run(registry.readFriend("max"))).not.toHaveProperty("avatar");
+  });
+
+  test.each([
+    'avatar: "https://user:avatar-test-secret@example.com/a.png"',
+    "avatar: off",
+    'avatar: ""',
+    "avatar: null",
+    "avatar: 42",
+    'avatar: ["avatar-test-secret"]',
+    'unknown: "avatar-test-secret"',
+    'avatar: "https://user:avatar-test-secret@example.com/a.png"\navatar: ":rocket:"',
+  ])("blocks damaged avatar configuration %j", async (setting) => {
+    const registry = makeFileRegistry(temp());
+    await run(registry.createFriend(profile));
+    const path = registry.paths("max").config;
+    const damaged = Buffer.concat([readFileSync(path), Buffer.from(setting + "\n")]);
+    writeFileSync(path, damaged);
+    const error = await Effect.runPromise(Effect.flip(registry.readFriend("max")));
+    expect(error.code).toBe("blocked");
+    expect(error.message).not.toContain("avatar-test-secret");
+    if (setting.startsWith("avatar:") && !setting.includes("\navatar:")) {
+      expect(error.message).toContain("Remove the avatar key to use the default.");
+      expect(error.message).not.toContain("or off");
+    }
+    const [entry] = await run(registry.listFriends());
+    expect(entry?._tag).toBe("Unreadable");
+    expect(JSON.stringify(entry)).not.toContain("avatar-test-secret");
+    expect(readFileSync(path)).toEqual(damaged);
+  });
+
   test("damaged files are flagged, refused and never rewritten", async () => {
     const registry = makeFileRegistry(temp());
     await run(registry.createFriend(profile));

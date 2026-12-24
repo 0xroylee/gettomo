@@ -26,6 +26,7 @@ import { Effect } from "effect";
 import type { Execute } from "./config.ts";
 import type { Message, Network, Pairing, Store } from "./state.ts";
 import { discordTaskEvidence } from "./discord-evidence.ts";
+import { formatChat } from "./format.ts";
 
 export function chatInvocation(text: string, dm: boolean) {
   const match = /^(\/?[a-z][a-z0-9_-]*)(?:\s+([\s\S]*))?$/i.exec(text.trim());
@@ -478,7 +479,32 @@ export async function continueCommand(
     ),
   };
 }
-export function summarize(report: TurnReport, share: boolean, label: string) {
+const STATUS_ONLY_SLACK_BUDGET = 3200;
+const omittedTasks = (count: number) => "… (+" + count + " more tasks)";
+
+function slackStatusOnly(lines: readonly string[], finalTaskId: number, hasSynthesis: boolean) {
+  const hint =
+    "Status-only channel. Read locally with gettomo task " +
+    finalTaskId +
+    ", or send /tomo bind share to post replies here.";
+  const full = [...lines, hint].join("\n");
+  if (formatChat(full, "slack").length <= STATUS_ONLY_SLACK_BUDGET) return full;
+
+  const kept = [lines[0]!];
+  const tail = hasSynthesis ? [lines.at(-1)!, hint] : [hint];
+  const workers = lines.slice(1, hasSynthesis ? -1 : undefined);
+  let used = formatChat([...kept, ...tail].join("\n"), "slack").length;
+  for (const [index, worker] of workers.entries()) {
+    const next = used + formatChat(worker, "slack").length + 1;
+    if (next + omittedTasks(workers.length - index - 1).length + 1 > STATUS_ONLY_SLACK_BUDGET)
+      break;
+    kept.push(worker);
+    used = next;
+  }
+  return [...kept, omittedTasks(workers.length - kept.length + 1), ...tail].join("\n");
+}
+
+export function summarize(report: TurnReport, share: boolean, label: string, network?: Network) {
   const tasks = [
     report.task,
     ...report.assignments.flatMap((a) => (a.child ? [a.child.task] : [])),
@@ -528,5 +554,9 @@ export function summarize(report: TurnReport, share: boolean, label: string) {
   }
   if (state === "attention") lines.push("Answer in " + label + " to continue.");
   if (blocked) lines.push("Check this task locally with gettomo task " + report.task.id + ".");
-  return { state, text: lines.join("\n"), tasks };
+  const text =
+    state === "done" && !share && network === "slack"
+      ? slackStatusOnly(lines, (report.synthesis?.task ?? report.task).id, !!report.synthesis)
+      : lines.join("\n");
+  return { state, text, tasks };
 }

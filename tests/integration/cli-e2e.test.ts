@@ -1,7 +1,14 @@
 import { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,6 +22,65 @@ import {
 } from "./cli-sandbox.ts";
 
 beforeAll(buildCli);
+
+test("friend avatars are editable, visible and safely rejected when invalid", () => {
+  const s = sandbox();
+  s.setup();
+  const config = join(s.home, "friends", "max", "friend.yaml");
+  const avatar = "https://cdn.example.com/max.png";
+  const show = () => s.json<{ friend: { avatar?: string } }>(["show", "max"]).friend;
+  const panelFriend = (...args: string[]) => {
+    const result = s.run(["panel", "--json", ...args]);
+    expect(result.status).toBe(0);
+    const snapshot = JSON.parse(result.stdout) as {
+      agents: { friends: Array<{ name: string; avatar?: string }> };
+    };
+    return snapshot.agents.friends.find((friend) => friend.name === "max");
+  };
+
+  expect(s.json(["set", "max", "avatar", avatar])).toEqual({
+    friend: "max",
+    key: "avatar",
+    previous: "off",
+    value: avatar,
+  });
+  const output = s.run(["show", "max"]);
+  expect(output.status).toBe(0);
+  expect(output.stdout).toContain(`  Avatar:      ${avatar}`);
+  expect(show().avatar).toBe(avatar);
+  expect(panelFriend("--agents")).toHaveProperty("avatar", avatar);
+  expect(
+    panelFriend("--update-friend", "max", "--model", "codex/gpt-6.2-sol", "--", "Updated", "Role"),
+  ).toHaveProperty("avatar", avatar);
+  expect(show().avatar).toBe(avatar);
+
+  expect(s.run(["set", "max", "avatar", ":rocket:"]).status).toBe(0);
+  expect(show().avatar).toBe(":rocket:");
+  expect(s.run(["set", "max", "avatar", "off"]).status).toBe(0);
+  expect(readFileSync(config, "utf8")).not.toMatch(/^avatar:/m);
+  expect(show()).not.toHaveProperty("avatar");
+  expect(panelFriend("--agents")).not.toHaveProperty("avatar");
+
+  const secret = "avatar-test-secret";
+  const invalid = `https://user:${secret}@example.com/a.png`;
+  const clean = readFileSync(config);
+  const rejected = s.run(["set", "max", "avatar", invalid]);
+  expect(rejected.status).toBe(2);
+  expect(rejected.stderr).toContain("or off");
+  expect(rejected.stdout + rejected.stderr).not.toContain(secret);
+  expect(readFileSync(config)).toEqual(clean);
+
+  for (const value of [`"${invalid}"`, "off"]) {
+    const damaged = Buffer.concat([clean, Buffer.from(`avatar: ${value}\n`)]);
+    writeFileSync(config, damaged);
+    const blocked = s.run(["set", "max", "avatar", "off"]);
+    expect(blocked.status).toBe(4);
+    expect(blocked.stderr).toContain("Remove the avatar key to use the default.");
+    expect(blocked.stderr).not.toContain("or off");
+    expect(blocked.stdout + blocked.stderr).not.toContain(secret);
+    expect(readFileSync(config)).toEqual(damaged);
+  }
+});
 
 describe("coordinated group work", () => {
   const plan = assignmentPlan([
@@ -2711,6 +2777,144 @@ describe("queued runs own their conversation", () => {
     expect(attempts()).toBe(3);
   });
 });
+
+test("daemon start switches canonical project directories and is idempotent", async () => {
+  const s = sandbox();
+  s.setup();
+  const secondDir = realpathSync(mkdtempSync(join(s.dir, "second-")));
+  const runInSecond = (...args: string[]) =>
+    spawnSync(bin, ["daemon", ...args], { cwd: secondDir, env: s.env({}), encoding: "utf8" });
+  try {
+    const first = s.json(["daemon", "start"]);
+    expect(s.json(["daemon", "status"])).toMatchObject({
+      cwd: realpathSync(s.dir),
+      pid: first.pid,
+    });
+    const switchRun = runInSecond("start", "--json");
+    expect(switchRun.status, switchRun.stderr).toBe(0);
+    const second = JSON.parse(switchRun.stdout);
+    expect(second).toMatchObject({
+      running: true,
+      cwd: secondDir,
+      switchedFrom: realpathSync(s.dir),
+    });
+    expect(second.pid).not.toBe(first.pid);
+    await eventually(() => {
+      try {
+        process.kill(first.pid, 0);
+        return false;
+      } catch (error) {
+        return (error as NodeJS.ErrnoException).code === "ESRCH";
+      }
+    });
+    const repeat = JSON.parse(runInSecond("start", "--json").stdout);
+    expect(repeat).toMatchObject({ cwd: secondDir, pid: second.pid });
+    expect(repeat.switchedFrom).toBeUndefined();
+    const back = s.run(["daemon", "start"]);
+    expect(back.status, back.stderr).toBe(0);
+    expect(back.stdout).toStartWith("Switched GetTomo daemon to " + s.dir + " (PID ");
+    expect(back.stdout).toContain("\nProject: " + s.dir);
+  } finally {
+    s.run(["daemon", "stop"]);
+  }
+  expect(s.json(["daemon", "status"])).toMatchObject({ running: false, cwd: null, pid: null });
+  const file = join(s.home, "coordinator.db");
+  const db = new Database(file);
+  db.run("UPDATE control SET cwd=?", [s.dir + "\ninvalid"]);
+  db.close();
+  const before = readFileSync(file);
+  expect(s.run(["daemon", "start"]).status).toBe(4);
+  expect(readFileSync(file)).toEqual(before);
+});
+
+function coordinatorLockFixture() {
+  const s = sandbox();
+  expect(s.json(["daemon", "status"]).running).toBe(false);
+  const db = new Database(join(s.home, "coordinator.db"));
+  db.run("PRAGMA busy_timeout=1000");
+  const lock = new Database(join(s.home, "coordinator.lock"));
+  const oldCwd = join(s.dir, "old-project");
+  db.run("UPDATE control SET instance='held', pid=123, cwd=?", [oldCwd]);
+  lock.run("BEGIN IMMEDIATE");
+  const stopRequested = () =>
+    db.query<{ stopped: number }, []>("SELECT stopped FROM control").get()?.stopped === 1;
+  const close = () => {
+    lock.close();
+    db.close();
+  };
+  return { s, db, oldCwd, stopRequested, close };
+}
+
+test("daemon stop and folder switches expire under coordinator database contention", async () => {
+  await Promise.all(
+    ["start", "stop"].map(async (action) => {
+      const { s, db, stopRequested, close } = coordinatorLockFixture();
+      const start = performance.now();
+      const result = s.runAsync(["daemon", action]);
+      try {
+        await eventually(stopRequested);
+        db.run("BEGIN IMMEDIATE");
+        const done = await result;
+        const elapsed = performance.now() - start;
+        expect(done.status).toBe(5);
+        expect(done.stderr).toContain("Stop is pending");
+        expect(elapsed).toBeGreaterThanOrEqual(12_000);
+        expect(elapsed).toBeLessThan(15_000);
+        expect(db.query("SELECT instance, stopped FROM control").get()).toEqual({
+          instance: "held",
+          stopped: 1,
+        });
+      } finally {
+        close();
+        await result;
+      }
+    }),
+  );
+});
+
+test.each(["same", "third", "legacy"])(
+  "daemon start detects a concurrent %s directory after lock contention",
+  async (winner) => {
+    const { s, db, oldCwd, stopRequested, close } = coordinatorLockFixture();
+    const cwd =
+      winner === "same" ? s.dir : winner === "third" ? join(s.dir, "third-project") : null;
+    const started = performance.now();
+    const run = s.runAsync(["daemon", "start", "--json"]);
+    try {
+      await eventually(stopRequested);
+      db.run("BEGIN IMMEDIATE");
+      try {
+        db.run("UPDATE control SET instance='replacement', pid=456, cwd=?, stopped=0", [cwd]);
+        await Bun.sleep(650);
+      } finally {
+        db.run("COMMIT");
+      }
+      const result = await run;
+      expect(performance.now() - started).toBeLessThan(6000);
+      if (winner === "same") {
+        expect(result.status, result.stderr).toBe(0);
+        expect(JSON.parse(result.stdout)).toMatchObject({
+          running: true,
+          cwd,
+          pid: 456,
+          switchedFrom: oldCwd,
+        });
+      } else {
+        expect(result.status).toBe(5);
+        expect(result.stderr + result.stdout).toContain(
+          "Another GetTomo daemon started in " + (cwd ?? "another directory"),
+        );
+      }
+      expect(db.query("SELECT instance, stopped FROM control").get()).toEqual({
+        instance: "replacement",
+        stopped: 0,
+      });
+    } finally {
+      close();
+      await run;
+    }
+  },
+);
 
 describe("built CLI --color and rich format modes", () => {
   test("preserves piped plain parity and honors --color always/never/auto, COLORTERM, NO_COLOR, --version, and panel --json sanitization", () => {

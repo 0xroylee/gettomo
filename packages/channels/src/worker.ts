@@ -1,4 +1,14 @@
 import {
+  chatDmRequired,
+  claimControlStamp,
+  executeChatControl,
+  ingressControl,
+  makeControlQueue,
+  type ControlQueue,
+  parseChatControl,
+  unboundChannelHint,
+} from "./control.ts";
+import {
   AgentRuntime,
   type Blocker,
   dailyBriefing,
@@ -20,6 +30,7 @@ import {
   announceStall,
   nextChatMessage,
   privateSlackSlash,
+  resolveSlackIdentity,
   type LiveStatuses,
 } from "./bridge.ts";
 import { type Execute, socket } from "./config.ts";
@@ -33,7 +44,14 @@ type NextEvent = (
   since: number,
 ) => { id: number; friend: string; task: number; kind: string } | null;
 
-async function notify(s: Store, p: Pairing, client: Transport, next: NextEvent, label: string) {
+async function notify(
+  s: Store,
+  p: Pairing,
+  client: Transport,
+  execute: Execute,
+  next: NextEvent,
+  label: string,
+) {
   if (!p.notify) return;
   const event = next(p.cursor, p.since);
   if (!event) return;
@@ -68,10 +86,22 @@ async function notify(s: Store, p: Pairing, client: Transport, next: NextEvent, 
         : event.kind === "idle"
           ? "is idle. Check the reply locally"
           : "needs attention in " + label;
-  await client.post(p.notify, "[" + event.friend + "] #" + event.task + " " + detail + ".", () => {
-    const now = s.current();
-    return now?.id === p.id && now.notify === p.notify && now.since === p.since;
-  });
+  const identity =
+    event.kind === "error" || event.kind === "unavailable" || event.kind === "blocked"
+      ? undefined
+      : await resolveSlackIdentity(execute, event.friend);
+  await client.post(
+    p.notify,
+    "[" + event.friend + "] #" + event.task + " " + detail + ".",
+    () => {
+      const now = s.current();
+      return now?.id === p.id && now.notify === p.notify && now.since === p.since;
+    },
+    undefined,
+    undefined,
+    false,
+    identity,
+  );
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -102,7 +132,11 @@ export async function sendBriefing(
   if (claimed.changes) await client.direct(p.owner, briefingText(report));
 }
 
-async function within<T>(operation: Promise<T>, milliseconds: number) {
+function formatSlackControl(p: Pairing, text: string) {
+  return formatChat(text, "slack").replaceAll("&lt;@" + p.bot + "&gt;", "<@" + p.bot + ">");
+}
+
+export async function within<T>(operation: Promise<T>, milliseconds: number) {
   let clear: (() => void) | undefined;
   try {
     return await Promise.race([
@@ -127,6 +161,7 @@ async function slashCommand(
   ack: SlashAck,
   connected: () => boolean,
   wake: () => void,
+  enqueueControl: ControlQueue,
 ) {
   const {
     team_id: team,
@@ -150,6 +185,55 @@ async function slashCommand(
   const ephemeral = (message: string) =>
     ack({ response_type: "ephemeral", text: formatChat(message, "slack") });
   const dm = channel.startsWith("D");
+  const args = typeof text === "string" ? text : "";
+  const control =
+    p.friend === undefined
+      ? parseChatControl(command + " " + args, { dm, addressed: true, network: "slack" })
+      : null;
+  if (control) {
+    if (body["is_ext_shared_channel"]) return ack();
+    const authorized = () => connected() && !!chatPairing(s, p);
+    if (typeof trigger !== "string" || !trigger)
+      return ephemeral("Could not identify this command. Please retry.");
+    const stamp = "native:" + createHash("sha256").update(trigger).digest("hex");
+    if (!claimControlStamp(s, p, channel, stamp)) return ack();
+    let verifiedDm = false;
+    const operation = enqueueControl(async () => {
+      if (!authorized()) return null;
+      if (dm) {
+        verifiedDm = (await client.ownerDmChannel?.(p.owner).catch(() => null)) === channel;
+        if (!verifiedDm) return chatDmRequired;
+      } else if (!(await client.channelPrivate?.(channel).catch(() => false))) return null;
+      return executeChatControl(s, p, channel, control, execute, client, authorized);
+    }).catch(() => "Could not run this command. Check the bot's connection and permissions.");
+    const result = await within(operation, 1500);
+    if (result !== undefined)
+      return result && authorized()
+        ? ack({ response_type: "ephemeral", text: formatSlackControl(p, result) })
+        : ack();
+    await ack();
+    const message = await operation;
+    if (!message || !authorized()) return;
+    if (verifiedDm)
+      await client.post(
+        channel,
+        formatSlackControl(p, message),
+        authorized,
+        undefined,
+        undefined,
+        true,
+      );
+    else
+      await client.ephemeral?.(
+        channel,
+        p.owner,
+        formatSlackControl(p, message),
+        authorized,
+        undefined,
+        true,
+      );
+    return;
+  }
   if (dm && s.damagedDM(p)) return ephemeral("Repair the damaged DM setting locally.");
   const access = chatAccess(s, p, channel);
   const share = access?.share === true;
@@ -160,7 +244,6 @@ async function slashCommand(
   };
   if (!dm && !access && s.binding(channel))
     return ephemeral("Repair this channel's unreadable binding locally.");
-  const args = typeof text === "string" ? text : "";
   const invocation = chatInvocation(command === "/tomo" ? command + " " + args : command, true);
   if (!invocation) return ephemeral("Unknown command. Try /tomo help.");
   const resolved = await resolveCommand(execute, invocation);
@@ -195,7 +278,7 @@ async function slashCommand(
       1500,
     )) !== channel
   )
-    return ephemeral("Run this command in your direct message with GetTomo or a bound channel.");
+    return ephemeral(chatDmRequired);
   if (!authorized()) return ack();
   const promptArgs = command === "/tomo" ? resolved.args : args;
   if (!expandCommandPrompt(resolved.command.prompt, promptArgs).trim())
@@ -218,6 +301,7 @@ export function startSlack(
   next: NextEvent,
   blockers: () => readonly Blocker[] | null,
 ) {
+  const enqueueControl = makeControlQueue();
   const statuses: LiveStatuses = new Map();
   const approvals = approvalLoop(() => (stopped ? [] : blockers()));
   let store: Store | undefined;
@@ -251,9 +335,70 @@ export function startSlack(
           throw new Error("Unexpected Slack identity");
         if (stopped || s.current()?.id !== p.id) return;
         const onEnqueue = () => wake({ store: s, pairing: p, client: transport });
+        const connected = () => !stopped && client === transport;
+        const authorized = () => connected() && !!chatPairing(s, p);
         await transport.listen(
           (body) => {
-            if (!stopped && client === transport && receive(s, p, body)) onEnqueue();
+            if (!connected()) return;
+            if (
+              receive(s, p, body, (channel, stamp, prompt, addressed) => {
+                const pendingControl = ingressControl(
+                  s,
+                  p,
+                  channel,
+                  stamp,
+                  prompt,
+                  addressed,
+                  (control) =>
+                    enqueueControl(async () => {
+                      if (!authorized()) return;
+                      const dm = channel.startsWith("D");
+                      if (dm) {
+                        const verified = await transport
+                          .ownerDmChannel?.(p.owner)
+                          .catch(() => null);
+                        if (verified !== channel) {
+                          await transport.ephemeral?.(channel, p.owner, chatDmRequired, authorized);
+                          return;
+                        }
+                      } else if (!(await transport.channelPrivate?.(channel))) return;
+                      if (!authorized()) return;
+                      const message = control
+                        ? await executeChatControl(
+                            s,
+                            p,
+                            channel,
+                            control,
+                            execute,
+                            transport,
+                            authorized,
+                          )
+                        : await unboundChannelHint(s, p, channel, execute);
+                      if (dm)
+                        await transport.post(
+                          channel,
+                          formatSlackControl(p, message),
+                          authorized,
+                          undefined,
+                          undefined,
+                          true,
+                        );
+                      else
+                        await transport.ephemeral?.(
+                          channel,
+                          p.owner,
+                          formatSlackControl(p, message),
+                          authorized,
+                          undefined,
+                          true,
+                        );
+                    }),
+                );
+                if (pendingControl) void pendingControl().catch(() => undefined);
+                return !!pendingControl;
+              })
+            )
+              onEnqueue();
           },
           (body) => {
             if (!stopped && client === transport) acceptAction(s, p, body);
@@ -276,6 +421,7 @@ export function startSlack(
               once,
               () => !stopped && client === transport,
               onEnqueue,
+              enqueueControl,
             ).catch(() => undefined);
             return Promise.resolve();
           },
@@ -295,7 +441,7 @@ export function startSlack(
           if (alert.kind === "stalled") await announceStall(s, p, client, execute, alert);
         }
       }
-      if (!stopped) await notify(s, p, client, next, label);
+      if (!stopped) await notify(s, p, client, execute, next, label);
       if (!stopped) await sendBriefing(s, p, client, execute, () => stopped);
     } catch {
       retry = Date.now() + 10000;

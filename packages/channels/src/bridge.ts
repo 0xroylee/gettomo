@@ -7,10 +7,12 @@ import {
   chatCommands,
   chatRole,
   ASSIGNMENT_FENCE,
+  FriendRegistry,
   Friends,
   FriendsError,
   Ledger,
   nameProblem,
+  resolveFriendAvatar,
   runtimeLabel,
   type TurnReport,
   type Task,
@@ -42,7 +44,7 @@ import {
 } from "./commands.ts";
 import { chatAccess, chatPairing } from "./chat-access.ts";
 import type { Execute } from "./config.ts";
-import type { Transport } from "./socket.ts";
+import type { SlackIdentity, Transport } from "./socket.ts";
 import type { DiscordReplyRoute, Message, Pairing, Store } from "./state.ts";
 import {
   discordId,
@@ -63,6 +65,19 @@ const stampPattern = /^\d{1,16}\.\d{1,9}$/;
 const key = (s: Store, p: Pairing, m: Message) =>
   [s.network, p.team, p.bot, p.owner, m.channel, m.stamp].join(":");
 const active = (s: Store, p: Pairing, m: Message) => !!chatAccess(s, p, m.channel, m.revision);
+
+export async function resolveSlackIdentity(
+  execute: Execute,
+  friend: string,
+): Promise<SlackIdentity | undefined> {
+  if (nameProblem("friend", friend) !== null) return undefined;
+  const profile = await execute(FriendRegistry.use((reg) => reg.readFriend(friend))).catch(
+    () => null,
+  );
+  const icon = resolveFriendAvatar(friend, profile?.preset, profile?.avatar);
+  const username = chatName(friend);
+  return icon.startsWith(":") ? { username, iconEmoji: icon } : { username, iconUrl: icon };
+}
 
 const ownsDiscordTask = (p: Pairing, task: Task, target: string, requestId: string) =>
   Number.isSafeInteger(task.id) &&
@@ -182,6 +197,8 @@ export async function announceStall(
     ".";
   const authorized = () =>
     s.network === "discord" ? s.discordRoute(p, m).state === "active" : active(s, p, m);
+  const identity =
+    s.network === "slack" ? await resolveSlackIdentity(execute, alert.friend) : undefined;
   if (privateSlackSlash(s, p, m)) {
     await client.ephemeral?.(
       m.channel,
@@ -189,6 +206,8 @@ export async function announceStall(
       text,
       authorized,
       m.command?.startsWith("native-prompt:") ? undefined : m.root,
+      false,
+      identity,
     );
   } else {
     await client.post(
@@ -196,11 +215,19 @@ export async function announceStall(
       text,
       authorized,
       m.command?.startsWith("native-prompt:") ? (m.anchor ?? undefined) : m.root,
+      undefined,
+      false,
+      identity,
     );
   }
 }
 
-export function receive(s: Store, p: Pairing, body: Record<string, unknown>) {
+export function receive(
+  s: Store,
+  p: Pairing,
+  body: Record<string, unknown>,
+  control: (channel: string, stamp: string, prompt: string, addressed: boolean) => boolean,
+) {
   const event = body["event"];
   if (
     body["type"] !== "event_callback" ||
@@ -247,15 +274,9 @@ export function receive(s: Store, p: Pairing, body: Record<string, unknown>) {
           )
           .get(p.id, channel, thread)?.root ?? thread)
       : (thread ?? ts);
-  return enqueue(
-    s,
-    p,
-    channel,
-    ts,
-    root,
-    addressed ? trimmed.slice(mention.length) : trimmed,
-    addressed,
-  );
+  const prompt = addressed ? trimmed.slice(mention.length) : trimmed;
+  if (thread === undefined && control(channel, ts, prompt, addressed)) return;
+  return enqueue(s, p, channel, ts, root, prompt, addressed);
 }
 
 // Every transport authenticates its own envelope before entering the shared queue.
@@ -630,6 +651,7 @@ export async function drain(
     commands = "",
     sharesResult = false,
     verifyCompleted?: () => Promise<boolean>,
+    identity?: SlackIdentity,
   ) => {
     if (discord && !s.paired(p)) return;
     if (discord && route().state === "damaged") return damaged();
@@ -648,7 +670,9 @@ export async function drain(
           dm || privateSlash ? 3 : 1,
           "… Full output locally: " + commands.slice(0, 500),
         );
-    const status = dm ? statuses?.get(requestId) : undefined;
+    // A Slack edit retains the original message's author. Post a fresh blocked reply.
+    const status =
+      dm && !(s.network === "slack" && state === "blocked") ? statuses?.get(requestId) : undefined;
     const updating = state === "waiting" || state === "attention";
     if (!updating) statuses?.delete(requestId);
     const allowed = () => live() && (!sharesResult || sharing() || privateSlash);
@@ -669,7 +693,15 @@ export async function drain(
           statuses?.delete(requestId);
         }
         if (privateSlash) {
-          await client.ephemeral?.(m.channel, p.owner, part, allowed, threadStamp(), true);
+          await client.ephemeral?.(
+            m.channel,
+            p.owner,
+            part,
+            allowed,
+            threadStamp(),
+            true,
+            identity,
+          );
           continue;
         }
         const reference = threadStamp();
@@ -680,6 +712,7 @@ export async function drain(
           reference,
           verifyCompleted ? { verify: verifyCompleted } : undefined,
           !fullDiscord,
+          identity,
         );
         if (i === 0 && dm && posted?.channel === m.channel) {
           if (updating) statuses?.set(requestId, { ...posted, text: part });
@@ -1122,7 +1155,12 @@ export async function drain(
   }
   const team = !!discord && report.task.target.startsWith("@");
   const share = sharing() || privateSlash;
-  const { state, text, tasks } = summarize(report, share && !team, label);
+  const { state, text, tasks } = summarize(
+    report,
+    share && !team,
+    label,
+    !dm ? s.network : undefined,
+  );
   const completed = discord ? tasks.filter((task) => task.status === "completed") : [];
   const verifyCompleted = completed.length
     ? async () => {
@@ -1156,6 +1194,15 @@ export async function drain(
         .filter(Boolean)
         .join("\n")
     : text;
+  const identity =
+    s.network === "slack" && state !== "blocked"
+      ? await resolveSlackIdentity(execute, report.task.friend)
+      : undefined;
+  const finalTask = report.synthesis?.task ?? report.task;
+  const localTaskIds = [
+    finalTask.id,
+    ...tasks.filter((task) => task.id !== finalTask.id).map((task) => task.id),
+  ];
   await finish(
     state,
     m.channel.startsWith("D") && statuses
@@ -1166,9 +1213,10 @@ export async function drain(
           ? promptReport(report, share)
           : teamText,
     report.task.id,
-    tasks.map((t) => "gettomo task " + t.id).join(", "),
+    localTaskIds.map((id) => "gettomo task " + id).join(", "),
     share,
     verifyCompleted,
+    identity,
   );
   const destination = s.network === "slack" && !privateSlash ? s.current()?.notify : undefined;
   if (
@@ -1188,6 +1236,10 @@ export async function drain(
       destination,
       "[" + report.task.friend + "] #" + report.task.id + " " + status + ".",
       () => active(s, p, m) && s.current()?.notify === destination,
+      undefined,
+      undefined,
+      false,
+      identity,
     );
   }
 }

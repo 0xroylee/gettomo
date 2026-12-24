@@ -2,6 +2,7 @@ import { Effect, Option, Semaphore } from "effect";
 import { delivered as receiptDelivered, planRoute, routingMembers } from "./directory.ts";
 import { FriendsError, failWith } from "./errors.ts";
 import {
+  AVATAR_REQUIREMENT,
   type Decision,
   type DeliveryReceipt,
   type FriendConfig,
@@ -10,6 +11,7 @@ import {
   type GroupConfig,
   type GroupRun,
   formatModelRef,
+  isValidAvatar,
   isGroupTarget,
   nameProblem,
   parseModelRef,
@@ -55,6 +57,7 @@ const configOf = (profile: FriendProfile): FriendConfig => ({
   preset: profile.preset,
   model: profile.model,
   description: profile.description,
+  ...(profile.avatar !== undefined ? { avatar: profile.avatar } : {}),
   createdAt: profile.createdAt,
 });
 
@@ -182,7 +185,7 @@ export const showFriend = (name: string) =>
     return { profile, paths: registry.paths(name), sessions };
   });
 
-export const friendSettings = ["model", "description"] as const;
+export const friendSettings = ["model", "description", "avatar"] as const;
 
 export const setFriend = (name: string, key: string, value: string) =>
   Effect.gen(function* () {
@@ -199,6 +202,18 @@ export const setFriend = (name: string, key: string, value: string) =>
       case "description":
         yield* registry.writeConfig({ ...config, description: value });
         return { key, previous: config.description, value };
+      case "avatar": {
+        const previous = config.avatar ?? "off";
+        if (value === "off") {
+          const { avatar: omitted, ...rest } = config;
+          void omitted;
+          yield* registry.writeConfig(rest);
+          return { key, previous, value: "off" };
+        }
+        if (!isValidAvatar(value)) return yield* failWith("invalid", AVATAR_REQUIREMENT);
+        yield* registry.writeConfig({ ...config, avatar: value });
+        return { key, previous, value };
+      }
       default:
         return yield* failWith(
           "invalid",

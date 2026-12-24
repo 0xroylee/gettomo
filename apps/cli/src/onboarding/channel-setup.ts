@@ -22,7 +22,7 @@ import {
   waitForSlackOwnerDm,
 } from "@gettomo/channels";
 import { FriendsError } from "@gettomo/core";
-import { coordinator, type Execute } from "@gettomo/daemon";
+import { canonicalCwd, coordinator, type Execute } from "@gettomo/daemon";
 import type { Parsed } from "../args.ts";
 import { UsageError } from "../args.ts";
 import type { CliIo } from "../cli.ts";
@@ -58,7 +58,12 @@ export async function runSetupDaemon(
   daemonCommand: "status" | "start",
   io: CliIo,
   execute: Execute,
-): Promise<{ running: boolean; pid: number | null }> {
+): Promise<{
+  running: boolean;
+  pid: number | null;
+  cwd?: string | null | undefined;
+  switchedFrom?: string | null | undefined;
+}> {
   const info = await execute(
     coordinator(
       {
@@ -80,7 +85,12 @@ export async function runSetupDaemon(
   );
   if (!("running" in info) || !("pid" in info))
     throw new FriendsError({ code: "failed", message: "Unexpected daemon status." });
-  return info as { running: boolean; pid: number | null };
+  return info as {
+    running: boolean;
+    pid: number | null;
+    cwd?: string | null | undefined;
+    switchedFrom?: string | null | undefined;
+  };
 }
 
 export async function channelStatus(network: Network, execute: Execute, env: CliIo["env"]) {
@@ -609,11 +619,14 @@ export async function setupChannel(
   let daemonStatus: Awaited<ReturnType<typeof runSetupDaemon>> | undefined;
   if (prompts) {
     daemonStatus = await runSetupDaemon("status", io, execute);
-    if (daemonStatus.running) settle(daemonStep, "running (PID " + daemonStatus.pid + ")");
+    const targetCwd = canonicalCwd(io.cwd);
+    if (daemonStatus.running && (!daemonStatus.cwd || daemonStatus.cwd === targetCwd))
+      settle(daemonStep, "running (PID " + daemonStatus.pid + ")");
     else if (
       await prompts.confirm(daemonStep, true, {
-        description:
-          "Starts a worker in this directory so " + networkLabels[network] + " can reply.",
+        description: daemonStatus.running
+          ? "Switch running worker to this directory so " + networkLabels[network] + " works here."
+          : "Starts a worker in this directory so " + networkLabels[network] + " can reply.",
       })
     ) {
       daemonStatus = await runSetupDaemon("start", io, execute);

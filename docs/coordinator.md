@@ -11,6 +11,8 @@ gettomo daemon blockers
 gettomo daemon digest
 ```
 
+Run `gettomo daemon start` from a different project directory to switch the running daemon to that project. It waits for the previous worker to stop and starts the replacement in the new directory. Running it again from the same directory keeps the current worker. `gettomo daemon status` shows the active project folder, and private `/whats-going-on` views show its name.
+
 The daemon watches linked Friends across directories on the selected Paseo host. `gettomo watch @engineering` limits notifications to that group's members. Use `gettomo watch --all` to clear the filter. This setting persists and only affects monitoring. Jobs keep their own targets.
 
 Check `events` for status changes and actions such as collecting a reply or answering a permission in Paseo. `digest` reports the current counts and up to seven daily snapshots taken at the first successful scan of each UTC day. Use `gettomo daemon blockers` to see permissions, failed or uncertain idle work, errors, unavailable sessions and stalls from the last successful scan. Check `gettomo daemon status` for scan freshness.

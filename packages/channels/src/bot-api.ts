@@ -55,6 +55,22 @@ export function api(network: Bot, token: string, signal?: AbortSignal) {
     return result["result"];
   };
 }
+export async function inspectDiscordChannel(
+  call: ReturnType<typeof api>,
+  id: string,
+  expectedGuild?: string,
+): Promise<"text" | "non-text" | "error"> {
+  try {
+    const channel = record(await call("channels/" + id));
+    if (snowflake(channel["id"]) !== id) return "error";
+    const guild = snowflake(channel["guild_id"]);
+    if (expectedGuild !== undefined && guild !== expectedGuild) return "non-text";
+    return channel["type"] === 0 && guild ? "text" : "non-text";
+  } catch {
+    return "error";
+  }
+}
+
 export async function identify(network: Bot, token: string, signal?: AbortSignal) {
   const send = api(network, token, signal);
   if (network === "telegram") {

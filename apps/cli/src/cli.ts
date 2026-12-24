@@ -800,6 +800,7 @@ const commandTable: Record<string, Command> = {
               `  Preset:      ${config.preset}`,
               `  Model:       ${config.model} (new sessions)`,
               `  Description: ${config.description || "-"}`,
+              ...(config.avatar !== undefined ? [`  Avatar:      ${config.avatar}`] : []),
               `  Created:     ${config.createdAt}`,
               `  Files:       ${paths.dir}`,
               `  Memory:      ${entries} entr${entries === 1 ? "y" : "ies"}`,
