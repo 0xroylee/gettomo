@@ -46,7 +46,7 @@
 点击下方代码块右上角的复制按钮，粘贴到你项目里的 Claude Code、Codex、Cursor、Windsurf 或 Paseo：
 
 ```text
-请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.3.2/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。
+请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.3.3/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。
 ```
 
 ### 或在终端手动安装
