@@ -1,3 +1,5 @@
+import type { Theme } from "./theme.ts";
+
 export const NAME = "gettomo";
 
 const GLOBAL = [
@@ -5,6 +7,7 @@ const GLOBAL = [
   "  --home <dir>        Data directory (default: $GETTOMO_HOME or ~/.gettomo, reuses ~/.agent-friends)",
   "  --runtime <name>    paseo, orca, herdr or rex. Flags override environment and config.yaml.",
   "  --paseo-url <url>   Paseo daemon (default: $GETTOMO_PASEO_URL or ws://127.0.0.1:6767/ws)",
+  "  --color <mode>      Color output: auto, always or never",
   "  --json              Print machine-readable JSON on stdout",
   "  -h, --help          Show help",
 ];
@@ -377,6 +380,27 @@ commandHelp["help"] = [`Usage: ${NAME} help [command]`];
 export const helpFor = (command: string): string | undefined => {
   const lines = commandHelp[command];
   return lines === undefined ? undefined : [...lines, "", ...GLOBAL, ""].join("\n");
+};
+
+export const styleHelp = (text: string, theme: Theme): string => {
+  if (!theme.color) return text;
+  return text
+    .split("\n")
+    .map((line) => {
+      if (/^[A-Z][^\n]*:$/.test(line)) return theme.paint("signal", line);
+      const optionMatch = /^(  -[^\n]*?)(\s{2,})(.+)$/.exec(line);
+      if (optionMatch)
+        return theme.paint("dim", optionMatch[1]!) + optionMatch[2]! + optionMatch[3]!;
+      if (/^  -[^\n]+$/.test(line)) return theme.paint("dim", line);
+      if (/^  gettomo\b/.test(line)) return theme.paint("dim", line);
+      const spacedRow = /^(  \S[^\n]*?)(\s{2,})(.+)$/.exec(line);
+      if (spacedRow) return theme.paint("bold", spacedRow[1]!) + spacedRow[2]! + spacedRow[3]!;
+      const tightRow = /^(  \S.{36,}?)( )([A-Z][a-z]+ .+)$/.exec(line);
+      if (tightRow) return theme.paint("bold", tightRow[1]!) + tightRow[2]! + tightRow[3]!;
+      if (/^  \S/.test(line)) return theme.paint("bold", line);
+      return line;
+    })
+    .join("\n");
 };
 
 export const commands = Object.keys(commandHelp);

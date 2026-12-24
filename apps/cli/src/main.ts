@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
-import { runTerminalWorker } from "@gettomo/runtimes";
 import { spawn } from "node:child_process";
+import { runTerminalWorker } from "@gettomo/runtimes";
 import { run } from "./cli.ts";
 
 /** Runs the editor through the shell so values such as "code --wait" work. */
@@ -68,6 +68,8 @@ const result = await run(process.argv.slice(2), {
   openUrl,
   copyText,
   isTTY: Boolean(process.stdin.isTTY && process.stdout.isTTY),
+  stdoutTTY: Boolean(process.stdout.isTTY),
+  stderrTTY: Boolean(process.stderr.isTTY),
   write: (text) => process.stdout.write(text),
   writeError: (text) => process.stderr.write(text),
   entry: import.meta.path,

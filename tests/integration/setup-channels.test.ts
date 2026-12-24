@@ -721,7 +721,7 @@ for (const [network, manual] of [
         await answer("Open Discord bot invite link in browser?", "n\r");
       }
       await answer("Step 2/4 · Verify owner", "\r");
-      const codes = () => [...screen.matchAll(/Send "pair ([A-Z0-9]{6})"/g)];
+      const codes = () => [...Bun.stripANSI(screen).matchAll(/Send "pair ([A-Z0-9]{6})"/g)];
       await waitFor(() => Boolean(readyListener && screen.includes("Connecting to ")));
       expect(codes()).toHaveLength(0);
       if (network === "discord") {
@@ -744,16 +744,12 @@ for (const [network, manual] of [
           readyListener!();
           await waitFor(() => codes().length === 2);
         } else {
-          const description = screen.match(/Send "pair .+? now\./)?.[0];
+          const description = Bun.stripANSI(screen).match(/Send "pair .+? now\./)?.[0];
           expect(description).toContain("界".repeat(8) + "...");
-          expect(
-            Array.from(description ?? "").reduce(
-              (width, char) => width + (char === "界" ? 2 : 1),
-              0,
-            ),
-          ).toBeLessThanOrEqual(72);
+          expect(Bun.stringWidth(description ?? "")).toBeLessThanOrEqual(72);
         }
         const currentCode = codes().at(-1)![1]!;
+        expect(screen).toContain("\x1b[1m\x1b[35mpair " + currentCode + "\x1b[0m");
         const pair = "pair " + currentCode.toLowerCase();
         if (network === "slack") {
           deliverToWorker!(pair);

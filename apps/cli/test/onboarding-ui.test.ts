@@ -1,8 +1,13 @@
 import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { createPromptDriver, SetupCancelledError } from "../src/index.ts";
+import type { ColorFlag } from "../src/theme.ts";
 
-function terminal(raw = false, env = {}) {
+function terminal(
+  raw = false,
+  env: Readonly<Record<string, string | undefined>> = {},
+  colorFlag?: ColorFlag,
+) {
   const stdin = Object.assign(new EventEmitter(), {
     isRaw: raw,
     paused: true,
@@ -25,6 +30,7 @@ function terminal(raw = false, env = {}) {
         output += text;
       },
       env,
+      colorFlag,
     ),
     output: () => output,
     send: (input: string) => stdin.emit("data", Buffer.from(input)),
@@ -59,16 +65,18 @@ test("multiSelect supports zero and multiple checked rows", async () => {
   expect(await empty).toEqual([]);
 });
 
-test("text retries validation and supports backspace, Ctrl+U and a default", async () => {
-  const t = terminal();
+test("text retries validation with ▲/└ forge cap and supports backspace, Ctrl+U and a default", async () => {
+  const t = terminal(false, { COLORTERM: "truecolor" });
   const answer = t.prompts.text("Name", {
     defaultValue: "valid",
     validate: (value) => (value === "valid" ? undefined : "Try again"),
   });
+  expect(t.output()).toContain("Enter confirms · Ctrl+U clears · Ctrl+C cancels");
   t.send("bad\r");
   t.send("\x15validx\x7f\r");
   expect(await answer).toBe("valid");
-  expect(t.output()).toContain("\x1b[38;2;255;106;68mTry again");
+  expect(t.output()).toContain("\x1b[38;2;255;106;68m▲  Name\x1b[0m");
+  expect(t.output()).toContain("\x1b[38;2;255;106;68m└  Try again\x1b[0m");
   const fallback = t.prompts.text("Name", { defaultValue: "alex" });
   t.send("\r");
   expect(await fallback).toBe("alex");
@@ -131,8 +139,8 @@ test("long menus render a bounded 10-row sliding viewport window", async () => {
   expect(t.output()).toContain("Model · Item 13");
 });
 
-test("described menus show six choices and clear all physical rows on settle", async () => {
-  const t = terminal();
+test("described menus show six choices, dimmed │ rail, shortcut footer, and clear all 16 physical rows on settle", async () => {
+  const t = terminal(false, { COLORTERM: "truecolor" });
   const items = Array.from({ length: 25 }, (_, i) => ({
     label: "Item " + (i + 1),
     description: "Details " + (i + 1),
@@ -140,13 +148,14 @@ test("described menus show six choices and clear all physical rows on settle", a
   }));
   const answer = t.prompts.select("Choose", items, { description: "Prompt details" });
   const output = t.output();
-  expect(output).toContain("│  \x1b[2mPrompt details");
-  expect(output).toContain("│    \x1b[2mDetails 6");
+  expect(output).toContain("\x1b[2m│\x1b[0m  \x1b[2mPrompt details\x1b[0m");
+  expect(output).toContain("\x1b[2m│\x1b[0m    \x1b[2mDetails 6\x1b[0m");
   expect(output).toContain("↓ 19 more below");
+  expect(output).toContain("↑/↓ move · Enter selects");
   expect(output).not.toContain("Item 7");
   t.send("\r");
   expect(await answer).toBe(0);
-  expect(t.output().split("\x1b[15A\r\x1b[J")[1]).toBe(
+  expect(t.output().split("\x1b[16A\r\x1b[J")[1]).toBe(
     "\x1b[38;2;117;226;193m✓\x1b[0m  Choose · Item 1\n",
   );
 });
@@ -213,8 +222,8 @@ test.each([
   expect(await owner).toBe(expected);
 });
 
-test("waiting updates its description only at readiness and keeps input active", async () => {
-  const t = terminal();
+test("waiting updates its description only at readiness, highlights pair code in bold iris, and keeps input active", async () => {
+  const t = terminal(false, { COLORTERM: "truecolor" });
   const result = Promise.withResolvers<string>();
   let onReady: (() => void) | undefined;
   const waiting = t.prompts.wait!(
@@ -223,15 +232,44 @@ test("waiting updates its description only at readiness and keeps input active",
       onReady = ready;
       return result.promise;
     },
-    { description: "Connecting", readyDescription: "Send pair A2B3C4" },
+    { description: "Connecting", readyDescription: 'Send "pair A2B3C4" now.' },
   );
   expect(t.output()).toContain("Connecting");
-  expect(t.output()).not.toContain("Send pair");
+  expect(t.output()).not.toContain("pair A2B3C4");
   onReady!();
   expect(t.output()).toContain("\x1b[3A\r\x1b[J");
-  expect(t.output()).toContain("Send pair A2B3C4");
+  expect(t.output()).toContain("\x1b[1m\x1b[38;2;183;152;255mpair A2B3C4\x1b[0m");
+  expect(Bun.stripANSI(t.output())).toContain('Send "pair A2B3C4" now.');
   t.send("\r");
   expect(await waiting).toBeNull();
+});
+
+test("prompt driver respects ANSI-16 default, TrueColor COLORTERM, NO_COLOR, and --color never", async () => {
+  const ansi = terminal();
+  const a1 = ansi.prompts.confirm("Confirm?", true);
+  expect(ansi.output()).toContain("\x1b[33m◆  Confirm? [Y/n]\x1b[0m");
+  expect(ansi.output()).toContain("←/→ or y/n · Enter confirms");
+  ansi.send("y");
+  expect(await a1).toBe(true);
+  expect(ansi.output()).toContain("\x1b[32m✓\x1b[0m  Confirm? [Y/n] · Yes");
+
+  const noColor = terminal(false, { NO_COLOR: "1", COLORTERM: "truecolor" });
+  const a2 = noColor.prompts.select("Pick", choices);
+  // oxlint-disable-next-line no-control-regex -- Assert zero ANSI SGR color sequences.
+  const sgrPattern = /\x1b\[\d+(?:;\d+)*m/;
+  expect(noColor.output()).not.toMatch(sgrPattern);
+  expect(noColor.output()).toContain("◆  Pick\n│  › First");
+  noColor.send("\r");
+  expect(await a2).toBe(1);
+  expect(noColor.output()).not.toMatch(sgrPattern);
+
+  const flagNever = terminal(false, { FORCE_COLOR: "3", COLORTERM: "truecolor" }, "never");
+  const a3 = flagNever.prompts.wait!("Verify owner", () => Promise.resolve("U1"), {
+    description: 'Send "pair ZX9876" now.',
+  });
+  expect(await a3).toBe("U1");
+  expect(flagNever.output()).not.toMatch(sgrPattern);
+  expect(flagNever.output()).toContain('│  Send "pair ZX9876" now.');
 });
 
 test("Ctrl+C clears buffered text before the next prompt", async () => {

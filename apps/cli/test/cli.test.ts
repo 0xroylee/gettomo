@@ -1,15 +1,15 @@
+import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, test } from "bun:test";
 import packageJson from "../package.json" with { type: "json" };
 import { commands } from "../src/help.ts";
 import {
+  type PromptDriver,
   parseArgs,
   resolvePaseoUrl,
   run,
   SetupCancelledError,
-  type PromptDriver,
 } from "../src/index.ts";
 
 describe("cli", () => {
@@ -76,6 +76,219 @@ describe("cli", () => {
     });
     expect(result.exitCode).toBe(2);
     expect(result.stderr).toContain("GETTOMO_RUNTIME");
+  });
+
+  test("styles help and stderr error prefixes according to stream theme and --color", async () => {
+    const plainHelp = await run(["--help"]);
+    expect(plainHelp.stdout).not.toContain("\x1b[");
+    expect(plainHelp.stdout).toContain("--color <mode>");
+
+    const ansiHelp = await run(["--help", "--color", "always"]);
+    expect(ansiHelp.exitCode).toBe(0);
+    expect(ansiHelp.stdout).toContain("\x1b[33mSetup:\x1b[0m");
+    expect(ansiHelp.stdout).toContain("Usage: gettomo <command>");
+    expect(ansiHelp.stdout).toContain("Exit status:");
+    expect(Bun.stripANSI(ansiHelp.stdout)).toBe(plainHelp.stdout);
+
+    const tcHelp = await run(["help", "ask", "--color=always"], {
+      env: { COLORTERM: "truecolor" },
+      cwd: ".",
+    });
+    expect(tcHelp.exitCode).toBe(0);
+    expect(tcHelp.stdout).toContain("\x1b[38;2;255;204;55mGlobal options:\x1b[0m");
+    expect(Bun.stripANSI(tcHelp.stdout)).toBe((await run(["help", "ask"])).stdout);
+
+    // --version stays free of ANSI escapes even with --color always or FORCE_COLOR, while validating --color
+    for (const argv of [
+      ["--version", "--color", "always"],
+      ["-v", "--color=always"],
+      ["--color", "always", "--version"],
+    ]) {
+      const ver = await run(argv, {
+        env: { FORCE_COLOR: "3", COLORTERM: "truecolor" },
+        cwd: ".",
+        stdoutTTY: true,
+        stderrTTY: true,
+      });
+      expect(ver).toEqual({ exitCode: 0, stdout: `${packageJson.version}\n`, stderr: "" });
+    }
+    const badVerColor = await run(["--version", "--color", "rainbow"]);
+    expect(badVerColor.exitCode).toBe(2);
+    expect(badVerColor.stderr).toContain("option --color must be auto, always or never");
+
+    // Stream-aware stderr prefix tinting: usage -> signal, failure -> forge
+    const ttyUsage = await run(["list", "--color", "rainbow"], {
+      env: { COLORTERM: "truecolor" },
+      cwd: ".",
+      stdoutTTY: false,
+      stderrTTY: true,
+    });
+    expect(ttyUsage.exitCode).toBe(2);
+    expect(ttyUsage.stderr).toStartWith(
+      "\x1b[38;2;255;204;55mgettomo:\x1b[0m option --color must be auto, always or never\n",
+    );
+
+    // Early usage-error paths honor trailing --color never on TTY and --color always when piped
+    const unknownCmdNever = await run(["unknown-cmd", "--color", "never"], {
+      env: { COLORTERM: "truecolor", FORCE_COLOR: "3" },
+      cwd: ".",
+      stdoutTTY: true,
+      stderrTTY: true,
+    });
+    expect(unknownCmdNever.exitCode).toBe(2);
+    expect(unknownCmdNever.stderr).not.toContain("\x1b[");
+    expect(unknownCmdNever.stderr).toStartWith("gettomo: unknown command: unknown-cmd\n");
+
+    const unknownFlagAlways = await run(["list", "--unknown", "--color", "always"], {
+      env: { COLORTERM: "truecolor" },
+      cwd: ".",
+      stdoutTTY: false,
+      stderrTTY: false,
+    });
+    expect(unknownFlagAlways.exitCode).toBe(2);
+    expect(unknownFlagAlways.stderr).toStartWith(
+      "\x1b[38;2;255;204;55mgettomo:\x1b[0m unknown option: --unknown\n",
+    );
+
+    const unknownFlagNever = await run(["list", "--unknown", "--color=never"], {
+      env: { COLORTERM: "truecolor", FORCE_COLOR: "3" },
+      cwd: ".",
+      stdoutTTY: true,
+      stderrTTY: true,
+    });
+    expect(unknownFlagNever.exitCode).toBe(2);
+    expect(unknownFlagNever.stderr).not.toContain("\x1b[");
+    expect(unknownFlagNever.stderr).toStartWith("gettomo: unknown option: --unknown\n");
+
+    const home = mkdtempSync(join(tmpdir(), "gettomo-color-err-"));
+    try {
+      writeFileSync(join(home, "config.yaml"), "runtime: [");
+      const ttyBlocked = await run(["setup", "--yes"], {
+        env: { GETTOMO_HOME: home, COLORTERM: "truecolor" },
+        cwd: home,
+        stdoutTTY: false,
+        stderrTTY: true,
+      });
+      expect(ttyBlocked.exitCode).toBe(4);
+      expect(ttyBlocked.stderr).toStartWith("\x1b[38;2;255;106;68mgettomo:\x1b[0m ");
+
+      const neverBlocked = await run(["setup", "--yes", "--color", "never"], {
+        env: { GETTOMO_HOME: home, COLORTERM: "truecolor" },
+        cwd: home,
+        stdoutTTY: true,
+        stderrTTY: true,
+      });
+      expect(neverBlocked.exitCode).toBe(4);
+      expect(neverBlocked.stderr).not.toContain("\x1b[");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+
+    // Headless panel --json sanitizes invalid --color values with zero ANSI escapes
+    const panelBadColor = await run(["panel", "--json", "--color", "secret-rainbow-value"], {
+      env: { COLORTERM: "truecolor", FORCE_COLOR: "3" },
+      cwd: ".",
+      stdoutTTY: true,
+      stderrTTY: true,
+    });
+    expect(panelBadColor.exitCode).toBe(2);
+    expect(JSON.parse(panelBadColor.stdout)).toEqual({
+      error: { code: "usage", message: "Invalid panel arguments." },
+    });
+    expect(panelBadColor.stdout + panelBadColor.stderr).not.toContain("secret-rainbow-value");
+    expect(panelBadColor.stdout + panelBadColor.stderr).not.toContain("\x1b[");
+  });
+
+  test("stderr wait spinner runs only on motion-capable stderr TTY and always clears on success or failure", async () => {
+    const home = mkdtempSync(join(tmpdir(), "gettomo-spinner-"));
+    const scenario = join(home, "scenario.json");
+    writeFileSync(
+      scenario,
+      JSON.stringify({
+        delayMs: 140,
+        replies: [{ match: "", text: "pong" }],
+      }),
+    );
+    const baseEnv = {
+      GETTOMO_HOME: home,
+      GETTOMO_RUNTIME: "scripted",
+      GETTOMO_SCRIPTED_SCENARIO: scenario,
+      COLORTERM: "truecolor",
+    };
+    try {
+      await run(["init"], { env: baseEnv, cwd: home });
+      await run(["create", "max", "--preset", "engineer", "--model", "codex/gpt-6.2-sol"], {
+        env: baseEnv,
+        cwd: home,
+      });
+
+      // 1. Piped with --color always: rich stdout, ZERO spinner output on stderr
+      const pipedAlways = await run(["ask", "max", "ping", "--color", "always"], {
+        env: baseEnv,
+        cwd: home,
+        stdoutTTY: false,
+        stderrTTY: false,
+      });
+      expect(pipedAlways.exitCode).toBe(0);
+      expect(pipedAlways.stdout).toContain("⏺");
+      expect(pipedAlways.stderr).toBe("");
+
+      // 2. Interactive stderr TTY (even when stdout is piped!): spinner ticks and cleans up with \r\x1b[2K
+      const errChunks: string[] = [];
+      const ttyAsk = await run(["ask", "max", "ping"], {
+        env: baseEnv,
+        cwd: home,
+        stdoutTTY: false,
+        stderrTTY: true,
+        writeError: (chunk) => {
+          errChunks.push(chunk);
+        },
+      });
+      expect(ttyAsk.exitCode).toBe(0);
+      expect(ttyAsk.stdout).toStartWith("Task #2 → max: completed\n");
+      expect(errChunks.length).toBeGreaterThanOrEqual(2);
+      expect(errChunks[0]).toContain("Waiting for \x1b[1mmax\x1b[0m");
+      expect(errChunks.at(-1)).toBe("\r\x1b[2K");
+
+      // 3. Failure path still runs release finalizer \r\x1b[2K before reporting error
+      const failChunks: string[] = [];
+      const ttyFail = await run(["ask", "nobody", "ping"], {
+        env: baseEnv,
+        cwd: home,
+        stdoutTTY: true,
+        stderrTTY: true,
+        writeError: (chunk) => {
+          failChunks.push(chunk);
+        },
+      });
+      expect(ttyFail.exitCode).toBe(3);
+      expect(failChunks.at(-1)).toBe("\r\x1b[2K");
+      expect(ttyFail.stderr).toStartWith("\x1b[38;2;255;106;68mgettomo:\x1b[0m ");
+
+      // 4. --no-wait and NO_COLOR=1 never emit spinner frames
+      const silentChunks: string[] = [];
+      await run(["ask", "max", "ping", "--no-wait"], {
+        env: baseEnv,
+        cwd: home,
+        stdoutTTY: true,
+        stderrTTY: true,
+        writeError: (chunk) => {
+          silentChunks.push(chunk);
+        },
+      });
+      await run(["resume", "3"], {
+        env: { ...baseEnv, NO_COLOR: "1" },
+        cwd: home,
+        stdoutTTY: true,
+        stderrTTY: true,
+        writeError: (chunk) => {
+          silentChunks.push(chunk);
+        },
+      });
+      expect(silentChunks).toEqual([]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 

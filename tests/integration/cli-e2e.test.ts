@@ -2711,3 +2711,82 @@ describe("queued runs own their conversation", () => {
     expect(attempts()).toBe(3);
   });
 });
+
+describe("built CLI --color and rich format modes", () => {
+  test("preserves piped plain parity and honors --color always/never/auto, COLORTERM, NO_COLOR, --version, and panel --json sanitization", () => {
+    const s = sandbox({ replies: [{ match: "", text: "Fixed **login** redirect." }] });
+    s.setup();
+
+    // 1. Piped plain output has zero ANSI escapes and preserves classic Turn format
+    const plainAsk = s.run(["ask", "max", "Check redirect"]);
+    expect(plainAsk.status).toBe(0);
+    expect(plainAsk.stdout).not.toContain("\x1b");
+    expect(plainAsk.stdout).toBe("Task #1 → max: completed\n    Fixed **login** redirect.\n");
+
+    const plainTasks = s.run(["tasks"]);
+    expect(plainTasks.status).toBe(0);
+    expect(plainTasks.stdout).not.toContain("\x1b");
+
+    // 2. --color always enables rich ⏺ hierarchy and ANSI-16 by default, TrueColor with COLORTERM=truecolor
+    const ansiAsk = s.run(["ask", "max", "Check redirect again", "--color", "always"]);
+    expect(ansiAsk.status).toBe(0);
+    expect(ansiAsk.stdout).toContain("\x1b[32m⏺\x1b[0m");
+    expect(Bun.stripANSI(ansiAsk.stdout)).toBe(
+      "⏺ max #2 · completed\n  Fixed **login** redirect.\n",
+    );
+    expect(ansiAsk.stderr).toBe("");
+
+    const tcTasks = s.run(["tasks", "--color=always"], { COLORTERM: "truecolor" });
+    expect(tcTasks.status).toBe(0);
+    expect(tcTasks.stdout).toContain("\x1b[38;2;117;226;193mcompleted\x1b[0m");
+
+    const tcTaskDetail = s.run(["task", "1", "--color", "always"], { COLORTERM: "truecolor" });
+    expect(tcTaskDetail.status).toBe(0);
+    expect(Bun.stripANSI(tcTaskDetail.stdout)).toContain("⏺ max #1 · completed\n  ⎿  Kind:");
+
+    // 3. --color never and NO_COLOR=1 with --color auto suppress all ANSI escapes even under FORCE_COLOR
+    const neverList = s.run(["list", "--color", "never"], {
+      FORCE_COLOR: "3",
+      COLORTERM: "truecolor",
+    });
+    expect(neverList.status).toBe(0);
+    expect(neverList.stdout).not.toContain("\x1b");
+
+    const noColorAuto = s.run(["--help", "--color", "auto"], {
+      NO_COLOR: "1",
+      FORCE_COLOR: "3",
+      COLORTERM: "truecolor",
+    });
+    expect(noColorAuto.status).toBe(0);
+    expect(noColorAuto.stdout).not.toContain("\x1b");
+
+    // 4. --version always emits bare version text with zero ANSI bytes while still validating --color
+    const verAlways = s.run(["--version", "--color", "always"], {
+      FORCE_COLOR: "3",
+      COLORTERM: "truecolor",
+    });
+    expect(verAlways.status).toBe(0);
+    expect(verAlways.stdout).not.toContain("\x1b");
+    expect(verAlways.stdout.trim()).toMatch(/^\d+\.\d+\.\d+/);
+
+    // 5. Invalid --color value exits 2; panel --json sanitizes the error without echoing flag value or ANSI bytes
+    const rainbow = s.run(["tasks", "--color", "rainbow"]);
+    expect(rainbow.status).toBe(2);
+    expect(rainbow.stderr).toContain("option --color must be auto, always or never");
+
+    const rainbowVersion = s.run(["--version", "--color", "rainbow"]);
+    expect(rainbowVersion.status).toBe(2);
+    expect(rainbowVersion.stderr).toContain("option --color must be auto, always or never");
+
+    const panelRainbow = s.run(["panel", "--json", "--color", "rainbow-secret"], {
+      FORCE_COLOR: "3",
+      COLORTERM: "truecolor",
+    });
+    expect(panelRainbow.status).toBe(2);
+    expect(JSON.parse(panelRainbow.stdout)).toEqual({
+      error: { code: "usage", message: "Invalid panel arguments." },
+    });
+    expect(panelRainbow.stdout + panelRainbow.stderr).not.toContain("rainbow-secret");
+    expect(panelRainbow.stdout + panelRainbow.stderr).not.toContain("\x1b");
+  });
+});

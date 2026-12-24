@@ -1,5 +1,5 @@
 import { StringDecoder } from "node:string_decoder";
-import { badge, inline, paint } from "./theme.ts";
+import { badge, type ColorFlag, inline, rail, resolveTheme, type Theme } from "./theme.ts";
 
 export interface Choice<T> {
   readonly label: string;
@@ -61,6 +61,23 @@ const csi = /^\x1b\[[0-?]*[ -/]*[@-~]/;
 const partialCsi = /^\x1b\[[0-?]*[ -/]*$/;
 // oxlint-disable-next-line no-control-regex -- Recognize application-cursor keys.
 const ss3Cursor = /^\x1bO([ABCD])/;
+
+const pairCodeRx = /\bpair [A-Z0-9]{6}\b/g;
+
+const formatWaitDescription = (theme: Theme, description: string): string => {
+  const clean = inline(description);
+  let cursor = 0;
+  let result = "";
+  for (const match of clean.matchAll(pairCodeRx)) {
+    const start = match.index ?? 0;
+    if (start > cursor) result += theme.paint("dim", clean.slice(cursor, start));
+    result += theme.paintMany(["bold", "iris"], match[0]);
+    cursor = start + match[0].length;
+  }
+  if (cursor === 0) return theme.paint("dim", clean);
+  if (cursor < clean.length) result += theme.paint("dim", clean.slice(cursor));
+  return result;
+};
 
 async function withRawStdin<T>(
   stdin: RawInput,
@@ -148,17 +165,25 @@ async function withRawStdin<T>(
   }
 }
 
+interface WidgetChrome extends ConfirmOptions {
+  readonly error?: (() => string | undefined) | undefined;
+}
+
 export function createPromptDriver(
   stdin: RawInput,
   write: (text: string) => void,
   env: Readonly<Record<string, string | undefined>>,
+  colorFlag?: ColorFlag,
 ): PromptDriver {
+  const theme = resolveTheme({ env, isTTY: true, flag: colorFlag });
+  const bar = rail(theme);
   let waitCarry: ReturnType<typeof inputBuffer> | undefined;
+
   async function widget<T>(
     label: string,
     body: () => string[],
     input: (input: Input) => { value: T; display?: string } | undefined,
-    options: ConfirmOptions = {},
+    options: WidgetChrome = {},
     useWaitCarry = false,
   ): Promise<T> {
     const carry = (useWaitCarry ? waitCarry : undefined) ?? inputBuffer();
@@ -169,10 +194,17 @@ export function createPromptDriver(
     };
     const render = () => {
       clear();
+      const validationError = options.error?.();
+      const header = validationError
+        ? theme.paint("forge", "▲  " + inline(label))
+        : theme.paint(options.destructive ? "forge" : "signal", "◆  " + inline(label));
       const lines = [
-        paint(options.destructive ? "forge" : "signal", "◆  " + inline(label)),
-        ...(options.description ? ["│  " + paint("dim", inline(options.description))] : []),
-        ...body().map((line) => "│  " + line),
+        header,
+        ...(options.description
+          ? [`${bar}  ${theme.paint("dim", inline(options.description))}`]
+          : []),
+        ...body().map((line) => `${bar}  ${line}`),
+        ...(validationError ? [theme.paint("forge", "└  " + inline(validationError))] : []),
       ];
       rows = lines.length;
       write(lines.join("\n") + "\n");
@@ -191,7 +223,7 @@ export function createPromptDriver(
       );
       clear();
       write(
-        paint("lens", "✓") +
+        theme.paint("lens", "✓") +
           "  " +
           inline(label) +
           (result.display ? " · " + inline(result.display) : "") +
@@ -239,22 +271,27 @@ export function createPromptDriver(
             : Math.max(0, Math.min(index - Math.floor(pageSize / 2), choices.length - pageSize));
         const end = Math.min(choices.length, start + pageSize);
         return [
-          ...(start > 0 ? [paint("dim", "  ↑ " + start + " more above")] : []),
+          ...(start > 0 ? [theme.paint("dim", "  ↑ " + start + " more above")] : []),
           ...choices
             .slice(start, end)
             .flatMap((choice, offset) => [
-              (index === start + offset ? paint("iris", "› ") : "  ") +
+              (index === start + offset ? theme.paint("iris", "› ") : "  ") +
                 (multiple ? (checked.has(start + offset) ? "◼ " : "◻ ") : "") +
                 inline(choice.label) +
-                (choice.status ? " " + badge(choice.status.label, choice.status.available) : ""),
+                (choice.status
+                  ? " " + badge(choice.status.label, choice.status.available, theme)
+                  : ""),
               ...(choice.description
-                ? ["  " + (multiple ? "  " : "") + paint("dim", inline(choice.description))]
+                ? ["  " + (multiple ? "  " : "") + theme.paint("dim", inline(choice.description))]
                 : []),
             ]),
           ...(end < choices.length
-            ? [paint("dim", "  ↓ " + (choices.length - end) + " more below")]
+            ? [theme.paint("dim", "  ↓ " + (choices.length - end) + " more below")]
             : []),
-          ...(multiple ? [paint("dim", "Space toggles · Enter confirms")] : []),
+          theme.paint(
+            "dim",
+            multiple ? "Space toggles · Enter confirms" : "↑/↓ move · Enter selects",
+          ),
         ];
       },
       ({ key, pasted }) => {
@@ -287,8 +324,8 @@ export function createPromptDriver(
     return widget(
       label,
       () => [
-        secret ? masked() : value || paint("dim", inline(options.defaultValue ?? "")),
-        ...(error ? [paint("forge", inline(error))] : []),
+        secret ? masked() : value || theme.paint("dim", inline(options.defaultValue ?? "")),
+        theme.paint("dim", "Enter confirms · Ctrl+U clears · Ctrl+C cancels"),
       ],
       ({ key, pasted }) => {
         if (!pasted && (key === "\r" || key === "\n")) {
@@ -304,7 +341,7 @@ export function createPromptDriver(
         }
         return undefined;
       },
-      options,
+      { ...options, error: () => error },
       !secret && label === "Owner ID",
     );
   }
@@ -337,7 +374,10 @@ export function createPromptDriver(
       let selected = defaultValue;
       return widget(
         label + (defaultValue ? " [Y/n]" : " [y/N]"),
-        () => [selected ? "› Yes" : "› No"],
+        () => [
+          theme.paint("iris", "› ") + (selected ? "Yes" : "No"),
+          theme.paint("dim", "←/→ or y/n · Enter confirms"),
+        ],
         ({ key, pasted }) => {
           if (pasted) return undefined;
           if (key === "\x1b[D") selected = true;
@@ -363,13 +403,12 @@ export function createPromptDriver(
       const render = (description: string | undefined) => {
         clear();
         const lines = [
-          paint("signal", "◆  " + inline(label)),
-          ...(description ? ["│  " + paint("dim", inline(description))] : []),
-          "│  " +
-            paint(
-              "dim",
-              inline(options.hint ?? "Press Enter or Esc to enter ID manually · Ctrl+C cancels"),
-            ),
+          theme.paint("signal", "◆  " + inline(label)),
+          ...(description ? [`${bar}  ${formatWaitDescription(theme, description)}`] : []),
+          `${bar}  ${theme.paint(
+            "dim",
+            inline(options.hint ?? "Press Enter or Esc to enter ID manually · Ctrl+C cancels"),
+          )}`,
         ];
         rows = lines.length;
         write(lines.join("\n") + "\n");
