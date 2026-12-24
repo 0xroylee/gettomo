@@ -28,11 +28,11 @@
 
 **bridge your local coding agents to Slack, Discord, and Telegram.**
 
-- <a name="slack"></a><a name="telegram-and-discord"></a>**one chat headquarters with teammate avatars.** Pair [Slack](docs/slack.md), [Discord, or Telegram](docs/bots.md) with live `pair <CODE>` DM verification, bind any channel with `@GetTomo bind`, and read Slack replies under each teammate's name and avatar (`gettomo set <name> avatar`).
-- **native `/` commands and instant views.** Type `/` in Slack, Discord, or Telegram for zero-token `/whats-going-on`, `/daily-review`, `/team`, `/tasks`, and `/help`, or add custom read-only `$ARGUMENTS` templates in `commands.yaml`.
+- <a name="slack"></a><a name="telegram-and-discord"></a>**one chat headquarters with teammate avatars.** Pair [Slack](docs/slack.md) and [Discord](docs/bots.md#discord) with live `pair <CODE>` DM verification or [Telegram](docs/bots.md#telegram) with `/start`, bind channels with `@GetTomo bind`, and read Slack replies under each teammate's name and avatar (`gettomo set <name> avatar`).
+- **native `/` commands and instant views.** Type `/` in Slack, Discord, or Telegram for zero-token `/whats-going-on`, `/daily-review`, `/team`, `/tasks`, and `/tomo help` (underscores on Telegram), or add custom read-only `$ARGUMENTS` templates in `commands.yaml`.
 - <a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>**ask a `@team` or pick up an existing session.** Give `@engineering` one prompt so Alex delegates to Max and synthesizes one report, or DM `suggest <topic>`, `link #12`, and `resume #12` to move between terminal and chat. [groups →](docs/groups.md) · [sessions →](docs/sessions.md)
 - <a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>**switch projects and monitor stalls in the background.** Run `gettomo daemon start` in any project folder to switch active watching automatically, bound concurrent group runs, and catch stalled sessions or permission prompts. [coordinator →](docs/coordinator.md)
-- <a name="share-project-notes"></a><a name="how-it-works"></a><a name="other-execution-hosts"></a>**local roles, memory, and isolated worktree delivery.** Give each teammate a model, role, and memory, keep chat turns read-only by default, and run local `--edit` work inside isolated Git worktrees with previewed PR delivery on Orca, Herdr, or Rex. [local data →](docs/configuration.md) · [terminal runtimes →](docs/terminal-runtimes.md)
+- <a name="share-project-notes"></a><a name="how-it-works"></a><a name="other-execution-hosts"></a>**local roles, memory, and isolated worktree delivery.** Give each teammate a model, role, and memory locally. Paseo follows its own tool permission mode; on terminal runtimes (Orca, Herdr, and Rex), sessions stay read-only unless you pass local `--edit` for an isolated Git worktree and previewed PR delivery. [local data →](docs/configuration.md) · [terminal runtimes →](docs/terminal-runtimes.md)
 
 ---
 
@@ -64,7 +64,7 @@ when Paseo is running locally, `gettomo setup` selects it automatically, asks on
 
 **why a bridge instead of another agent CLI?** GetTomo bridges Slack, Discord, or Telegram to your local agent host so chat becomes your command headquarters. Paseo manages agent sessions natively, while Orca, Herdr, and Rex host the terminals where GetTomo runs Claude Code or Codex. Start work in chat or link an existing task on that host, then follow up with the same teammate or `@team` lead in one thread.
 
-**where does my data go?** GetTomo runs no hosted backend or relay of its own and writes local state as POSIX `0600` files, including SQLite databases holding plaintext bot tokens. Only the services you connect see traffic: your model provider receives prompts and local context, your chat app sees posted messages unless a channel stays status-only, and `gettomo deliver` talks to GitHub. GetTomo adds no filesystem sandbox of its own. See [permissions and privacy](docs/configuration.md#what-is-not-protected).
+**where does my data go?** GetTomo runs no hosted backend or relay of its own and writes local state as POSIX `0600` files, including SQLite databases holding plaintext bot tokens. Only the services you connect see traffic: your model provider receives prompts and local context, your chat app sees prompts, status updates, and replies in DMs or shared channels (status-only channels omit agent replies), and `gettomo deliver` talks to GitHub. GetTomo adds no filesystem sandbox of its own. See [permissions and privacy](docs/configuration.md#what-is-not-protected).
 
 ## docs
 

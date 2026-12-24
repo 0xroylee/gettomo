@@ -28,11 +28,11 @@
 
 **把本地编程智能体桥接到 Slack、Discord 和 Telegram，把聊天窗口变成你的指挥部。**
 
-- **统一聊天入口与成员头像。** 通过私信发送一次性配对码 `pair <CODE>` 连接 [Slack](docs/slack.md)、[Discord 或 Telegram](docs/bots.md)，在频道里发 `@GetTomo bind` 即可绑定，Slack 回复会直接以对应成员的名字和头像发出，并支持 `gettomo set <name> avatar` 自定义。
-- **原生 `/` 斜杠命令与零 token 视图。** 在 Slack、Discord 和 Telegram 中输入 `/` 即可调出 `/whats-going-on`、`/daily-review`、`/team`、`/tasks` 和 `/help`，还可以在 `commands.yaml` 中扩展只读 `$ARGUMENTS` 模板命令。
+- **统一聊天入口与成员头像。** 通过一次性配对码 `pair <CODE>` 连接 [Slack](docs/slack.md) 和 [Discord](docs/bots.md#discord)，或通过 `/start` 连接 [Telegram](docs/bots.md#telegram)，在频道里发 `@GetTomo bind` 即可绑定，Slack 回复会直接以对应成员的名字和头像发出，并支持 `gettomo set <name> avatar` 自定义。
+- **原生 `/` 斜杠命令与零 token 视图。** 在 Slack、Discord 和 Telegram 中输入 `/` 即可调出 `/whats-going-on`、`/daily-review`、`/team`、`/tasks` 和 `/tomo help`（Telegram 使用下划线格式），还可以在 `commands.yaml` 中扩展只读 `$ARGUMENTS` 模板命令。
 - **团队协作与会话接力。** 向 `@engineering` 发送任务，由 Alex 分派给 Max 并汇总最终报告；也可以通过 `suggest <主题>`、`link #12` 和 `resume #12` 在终端和聊天之间无缝接力。[团队协作 →](docs/groups.md) · [会话管理 →](docs/sessions.md)
 - **自动切换项目与后台卡顿监控。** 在任意项目目录运行 `gettomo daemon start` 即可自动切换当前项目，限制团队并发数，并在终端关闭后继续跟踪卡顿与权限请求。[后台运行 →](docs/coordinator.md)
-- **本地角色、记忆与隔离工作树交付。** 为每个成员配置模型、角色和记忆，聊天会话默认只读，本地 `--edit` 改动则在独立 Git 工作树中完成并在创建 PR 前预览校验。[本地数据 →](docs/configuration.md) · [终端运行环境 →](docs/terminal-runtimes.md)
+- **本地角色、记忆与隔离工作树交付。** 为每个成员在本地配置模型、角色和记忆。Paseo 遵循其自身的工具权限模式；在终端运行环境（Orca、Herdr 和 Rex）中，会话默认只读，仅在本地显式传入 `--edit` 时于独立 Git 工作树中修改代码并在创建 PR 前预览校验。[本地数据 →](docs/configuration.md) · [终端运行环境 →](docs/terminal-runtimes.md)
 
 ---
 
@@ -64,7 +64,7 @@ gettomo ask @engineering "Have max inspect the repository root and summarize the
 
 **为什么做桥接，而不是再造一个智能体 CLI？** GetTomo 把 Slack、Discord 或 Telegram 桥接到你本机的智能体宿主，让聊天工具成为指挥中心。Paseo 原生管理智能体会话，Orca、Herdr 和 Rex 则提供终端宿主，让 GetTomo 在其中运行 Claude Code 或 Codex。你可以在聊天里发起任务或关联宿主上已有的任务，然后在同一条线程里持续跟进同一位成员或 `@team` 负责人。
 
-**我的数据会流向哪里？** GetTomo 本身没有托管后端或云端中继，新建的本地状态文件在 POSIX 上默认使用 `0600` 权限，其中包括保存明文机器人令牌的 SQLite 数据库。外部流量只流向你自己接入的服务：模型服务商会收到提示词和本地上下文，聊天平台会看到已发送的消息（除非频道保持 status-only 模式），`gettomo deliver` 会与 GitHub 通信。GetTomo 自身不额外提供文件系统沙箱，详情见[权限与隐私](docs/configuration.md#what-is-not-protected)。
+**我的数据会流向哪里？** GetTomo 本身没有托管后端或云端中继，新建的本地状态文件在 POSIX 上默认使用 `0600` 权限，其中包括保存明文机器人令牌的 SQLite 数据库。外部流量只流向你自己接入的服务：模型服务商会收到提示词和本地上下文，聊天平台会看到你发出的提示词、状态更新，以及私信或共享频道中的回复（status-only 频道不包含智能体回复内容），`gettomo deliver` 会与 GitHub 通信。GetTomo 自身不额外提供文件系统沙箱，详情见[权限与隐私](docs/configuration.md#what-is-not-protected)。
 
 ## 文档
 
