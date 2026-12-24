@@ -15,7 +15,15 @@ const binPath = join(cliDir, manifest.bin.gettomo ?? "missing-bin");
 
 /** Every call is bounded so a hung process fails the test instead of stalling CI. */
 const exec = (cmd: string, args: string[], cwd = repo) => {
-  const result = spawnSync(cmd, args, { cwd, encoding: "utf8", timeout: 20_000 });
+  const cleanEnv = { ...process.env };
+  delete cleanEnv["FORCE_COLOR"];
+  delete cleanEnv["NO_COLOR"];
+  const result = spawnSync(cmd, args, {
+    cwd,
+    env: cleanEnv,
+    encoding: "utf8",
+    timeout: 20_000,
+  });
   return {
     status: result.status,
     stdout: result.stdout,

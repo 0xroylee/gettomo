@@ -3,6 +3,7 @@ import {
   configureChannel,
   createSlackAppFromManifest,
   discoverPairedChannels,
+  generatePairingCode,
   inspectTelegramUpdates,
   isSlackConfigToken,
   listDiscordChannels,
@@ -17,14 +18,27 @@ import {
   verifySlackCredentials,
   verifyTelegramCredentials,
   WELCOME_DM,
+  waitForDiscordOwnerDm,
+  waitForSlackOwnerDm,
 } from "@gettomo/channels";
 import { FriendsError } from "@gettomo/core";
 import { coordinator, type Execute } from "@gettomo/daemon";
 import type { Parsed } from "../args.ts";
 import { UsageError } from "../args.ts";
 import type { CliIo } from "../cli.ts";
-import type { Choice, PromptDriver } from "./prompts.ts";
-import { heading, inline, paint, summary } from "./theme.ts";
+import { SetupCancelledError, type Choice, type PromptDriver } from "./prompts.ts";
+import {
+  heading,
+  inline,
+  parseColorFlag,
+  rail,
+  railBlock,
+  railLine,
+  resolveTheme,
+  stepLabel,
+  summary,
+  type Theme,
+} from "./theme.ts";
 
 export const networks = ["slack", "discord", "telegram"] as const;
 export type Network = (typeof networks)[number];
@@ -120,13 +134,30 @@ const channelSettings =
       ),
     );
 
+const descriptionWidth = (char: string) => (char.codePointAt(0)! <= 0x7f ? 1 : 2);
+
+function descriptionName(name: string): string {
+  const characters = Array.from(inline(name));
+  if (characters.reduce((columns, char) => columns + descriptionWidth(char), 0) <= 20)
+    return characters.join("");
+  let columns = 0;
+  let abbreviated = "";
+  for (const char of characters) {
+    columns += descriptionWidth(char);
+    if (columns > 17) break;
+    abbreviated += char;
+  }
+  return abbreviated + "...";
+}
+
+type DmChoice = { kind: "keep" } | { kind: "auto" } | { kind: "target"; target: string };
+
 export async function setupChannel(
   network: Network,
   parsed: Parsed,
   io: CliIo,
   execute: Execute,
   prompts?: PromptDriver,
-  nested = false,
 ) {
   const bindPattern =
     network === "slack"
@@ -151,26 +182,47 @@ export async function setupChannel(
   const team = await readSetupTeam(execute);
   const saved = status.configured ? status : null;
   let owner = parsed.values.get("owner");
-  let dm = parsed.values.get("dm");
+  const dm = parsed.values.get("dm");
+  const theme = resolveTheme({
+    env: io.env,
+    isTTY: io.stdoutTTY ?? io.isTTY ?? Boolean(prompts),
+    flag: parseColorFlag(parsed.values.get("color")),
+  });
   const write = (message: string) => {
     if (prompts) io.write?.(message);
   };
-  if (!nested) write(heading("GetTomo " + networkLabels[network] + " setup"));
-  let replace = parsed.booleans.has("replace");
+  const credentialsStep = stepLabel(1, 4, "Bot credentials");
+  const ownerStep = stepLabel(2, 4, "Verify owner");
+  const dmStep = stepLabel(3, 4, "DM default");
+  const daemonStep = stepLabel(4, 4, "Background daemon");
+  const settle = (label: string, display: string) =>
+    write(`${theme.paint("lens", "✓")}  ${label} · ${inline(display)}\n${rail(theme)}\n`);
+  write(heading("GetTomo " + networkLabels[network] + " setup", theme));
+  const replaceRequested = parsed.booleans.has("replace");
+  let replace = replaceRequested;
   if (saved && prompts) {
-    replace =
-      replace ||
-      (await prompts.select("Existing bot pairing", [
-        { label: "Keep existing bot pairing (update DM default / channel bindings)", value: false },
-        { label: "Replace bot pairing", value: true },
-      ]));
-    if (
-      replace &&
-      !(await prompts.confirm("Replace the pairing and remove its channel bindings?", false, {
-        destructive: true,
-      }))
-    )
-      replace = false;
+    const existingStep = stepLabel(1, 4, "Existing bot pairing");
+    for (;;) {
+      replace =
+        replaceRequested ||
+        (await prompts.select(existingStep, [
+          {
+            label: "Keep existing bot pairing",
+            description: "Update the DM default and channel bindings.",
+            value: false,
+          },
+          { label: "Replace bot pairing", value: true },
+        ]));
+      if (
+        !replace ||
+        (await prompts.confirm(existingStep, false, {
+          destructive: true,
+          description: "Replace bot credentials and owner, and remove channel bindings?",
+        }))
+      )
+        break;
+      if (replaceRequested) throw new SetupCancelledError();
+    }
   } else if (
     saved &&
     !replace &&
@@ -188,11 +240,46 @@ export async function setupChannel(
     ...team.friends.map(({ name }) => ({ label: name, value: name })),
   ];
   const chooseDm = () =>
-    prompts?.select("DM default", [
-      ...(saved && !replace ? [{ label: "Keep current default", value: undefined }] : []),
-      ...targets,
-      { label: "None", value: "off" },
-    ]);
+    prompts?.select<DmChoice>(
+      dmStep,
+      [
+        ...(saved && !replace
+          ? [
+              {
+                label: "Keep current default",
+                description: saved.dm
+                  ? "Currently routes plain DMs to " + descriptionName(saved.dm)
+                  : "Currently uses automatic fallback",
+                value: { kind: "keep" as const },
+              },
+            ]
+          : []),
+        ...team.groups.map(({ name }) => ({
+          label: "@" + name,
+          description: "Team lead coordinates teammates on plain DMs",
+          value: { kind: "target" as const, target: "@" + name },
+        })),
+        ...team.friends.map(({ name }) => ({
+          label: name,
+          description: "Routes every plain DM straight to " + descriptionName(name),
+          value: { kind: "target" as const, target: name },
+        })),
+        {
+          label: "Automatic fallback",
+          description: "Uses @engineering, your sole team or teammate, else asks who to use",
+          value: { kind: "auto" as const },
+        },
+      ],
+      { description: "Who handles plain 1-on-1 DMs without a name: prefix. Change via --dm." },
+    );
+  const saveDm = (choice: Exclude<DmChoice, { kind: "keep" }>) =>
+    execute(
+      setChannelDmDefault(
+        network,
+        choice.kind === "auto" ? null : { target: choice.target },
+        execute,
+      ),
+    );
   const updating = saved !== null && !replace;
   let inviteUrl: string | null = null;
   let warning: string | null = null;
@@ -200,8 +287,14 @@ export async function setupChannel(
   let telegramChats: { id: string; label: string }[] | undefined;
   const action = updating ? "updated" : saved ? "replaced" : "connected";
   if (updating) {
-    dm ??= await chooseDm();
-    if (dm !== undefined) status = await execute(setChannelDmDefault(network, dm, execute));
+    settle(ownerStep, saved.owner);
+    if (dm === undefined) {
+      const choice = await chooseDm();
+      if (choice && choice.kind !== "keep") status = await saveDm(choice);
+    } else {
+      status = await execute(setChannelDmDefault(network, dm, execute));
+      settle(dmStep, dm === "off" ? "Automatic fallback" : dm);
+    }
   } else {
     const ownerPattern = network === "slack" ? /^U[A-Z0-9]+$/ : /^[1-9]\d{0,19}$/;
     const ownerHint =
@@ -213,103 +306,170 @@ export async function setupChannel(
     if (!prompts && owner === undefined) throw new UsageError("--owner is required to pair a bot.");
 
     const openLink = async (url: string, question: string) => {
-      write(inline(url) + "\n");
+      write(railLine(theme, theme.paint("dim", inline(url))) + "\n");
       if (await prompts?.confirm(question, true)) await io.openUrl?.(url);
     };
-    const readToken = async (name: string, valid: (value: string) => boolean) => {
+    const readToken = async (
+      name: string,
+      description: string,
+      valid: (value: string) => boolean,
+    ) => {
       const error = (value: string) => (valid(value) ? undefined : "Enter a valid " + name + ".");
-      return prompts ? prompts.secret(name, { validate: error }) : (io.env[name] ?? "");
+      return prompts
+        ? prompts.secret(name, { label: credentialsStep, description, validate: error })
+        : (io.env[name] ?? "");
     };
 
     let appToken = "";
     let botToken: string;
     let botId: string;
+    let botDisplayName = "GetTomo";
+    let slackTeam = "";
     if (network === "slack") {
       if (prompts) {
-        const hasExistingEnvTokens =
-          Boolean(io.env["SLACK_APP_TOKEN"] && io.env["SLACK_BOT_TOKEN"]) &&
-          !io.env["SLACK_CONFIG_TOKEN"];
-        const methods: Choice<boolean>[] = [
-          {
-            label: "Auto-create GetTomo app from CLI (paste 1 Slack Config Token)",
-            value: true,
+        const methods = {
+          browser: {
+            label: "Create a new Slack app in browser",
+            description: "Copies manifest YAML to clipboard and opens Slack app setup",
+            value: "browser",
           },
-          {
-            label: "Use existing app tokens or create manually in browser",
-            value: false,
+          existing: {
+            label: "I already have a Slack app",
+            description: "Paste xapp- and xoxb- tokens without touching your clipboard",
+            value: "existing",
           },
-        ];
-        const autoCreate = await prompts.select(
-          "Slack app setup",
-          hasExistingEnvTokens ? methods.toReversed() : methods,
+          "config-token": {
+            label: "Auto-create via Slack Config Token",
+            description: "CLI creates the Slack app for you from 1 config token",
+            value: "config-token",
+          },
+        } as const;
+        const order: (keyof typeof methods)[] =
+          io.env["SLACK_CONFIG_TOKEN"] && !replace
+            ? ["config-token", "browser", "existing"]
+            : replace || io.env["SLACK_APP_TOKEN"] || io.env["SLACK_BOT_TOKEN"]
+              ? ["existing", "browser", "config-token"]
+              : ["browser", "existing", "config-token"];
+        const method = await prompts.select(
+          credentialsStep,
+          order.map((key) => methods[key]),
         );
-        if (autoCreate) {
-          await openLink(SLACK_APPS_URL, "Open Slack apps page to click 'Generate Token'?");
-          write(
-            "Scroll to 'Your App Configuration Tokens' → Generate Token → pick your workspace → Copy Token.\n",
+        const readAppToken = () =>
+          readToken("SLACK_APP_TOKEN", "Paste the xapp- token with connections:write.", (v) =>
+            /^xapp-.+/.test(v),
           );
-          const configToken = await readToken("SLACK_CONFIG_TOKEN", isSlackConfigToken);
+        const readBotToken = () =>
+          readToken(
+            "SLACK_BOT_TOKEN",
+            "Paste the Bot User OAuth Token beginning with xoxb-.",
+            (v) => /^xoxb-.+/.test(v),
+          );
+        if (method === "config-token") {
+          write(
+            railBlock(
+              theme,
+              "1. In Slack apps, find Your App Configuration Tokens.\n" +
+                "2. Click Generate Token, pick your workspace, and copy the token.",
+            ),
+          );
+          await openLink(SLACK_APPS_URL, "Open Slack apps page to click 'Generate Token'?");
+          const configToken = await readToken(
+            "SLACK_CONFIG_TOKEN",
+            "Paste your Slack app configuration token.",
+            isSlackConfigToken,
+          );
           const created = await createSlackAppFromManifest(configToken);
           write(
-            paint("lens", "✓") +
+            theme.paint("lens", "✓") +
               "  Created Slack app " +
               inline(created.appId) +
               (created.appToken ? " and generated Socket Mode token" : "") +
+              "\n" +
+              rail(theme) +
               "\n",
           );
-          if (!owner && created.ownerId) {
-            owner = created.ownerId;
-            write(paint("lens", "✓") + "  Detected Slack owner · " + inline(owner) + "\n");
-          }
+          owner ??= created.ownerId ?? undefined;
+          write(
+            railLine(
+              theme,
+              "3. In OAuth & Permissions, install to your workspace and copy xoxb-.",
+            ) + "\n",
+          );
           await openLink(
             created.oauthSettingsUrl,
             "Open OAuth & Permissions to install the app and copy xoxb- token?",
           );
-          write("Click 'Install to Workspace' → Allow → copy Bot User OAuth Token (xoxb-...).\n");
-          appToken =
-            created.appToken ?? (await readToken("SLACK_APP_TOKEN", (v) => /^xapp-.+/.test(v)));
-          botToken = await readToken("SLACK_BOT_TOKEN", (v) => /^xoxb-.+/.test(v));
+          appToken = created.appToken ?? (await readAppToken());
+          botToken = await readBotToken();
         } else {
-          const copied = (await io.copyText?.(SLACK_APP_MANIFEST_YAML)) ?? false;
+          if (method === "browser") {
+            const copied = (await io.copyText?.(SLACK_APP_MANIFEST_YAML)) ?? false;
+            write(
+              copied
+                ? railLine(theme, "Copied the GetTomo Slack manifest YAML to your clipboard.") +
+                    "\n"
+                : railLine(theme, "Copy this Slack app manifest YAML:") +
+                    "\n\n" +
+                    SLACK_APP_MANIFEST_YAML +
+                    "\n",
+            );
+            await openLink(slackManifestCreateUrl(), "Open Slack app creation page in browser?");
+            write(
+              railLine(theme, "1. From a manifest → choose workspace → paste YAML → Create.") +
+                "\n",
+            );
+          }
+          if (method === "existing")
+            write(railLine(theme, "1. Open your Slack app at " + SLACK_APPS_URL + ".") + "\n");
           write(
-            copied
-              ? "Copied the GetTomo Slack manifest YAML to your clipboard.\n"
-              : "Copy this Slack app manifest YAML:\n\n" + SLACK_APP_MANIFEST_YAML + "\n",
+            railBlock(
+              theme,
+              "2. Basic Information → App-Level Tokens → copy the xapp- token with connections:write.\n" +
+                (method === "browser"
+                  ? "3. OAuth & Permissions → Install to Workspace → copy Bot User OAuth Token."
+                  : "3. OAuth & Permissions → copy Bot User OAuth Token (xoxb-)."),
+            ),
           );
-          await openLink(slackManifestCreateUrl(), "Open Slack app creation page in browser?");
-          write(
-            "In Slack: From a manifest → pick your workspace → YAML tab → paste the manifest → Create.\n" +
-              "Then Basic Information → App-Level Tokens → create token with connections:write (xapp-...),\n" +
-              "and OAuth & Permissions → Install to Workspace → copy Bot User OAuth Token (xoxb-...).\n",
-          );
-          appToken = await readToken("SLACK_APP_TOKEN", (v) => /^xapp-.+/.test(v));
-          botToken = await readToken("SLACK_BOT_TOKEN", (v) => /^xoxb-.+/.test(v));
+          appToken = await readAppToken();
+          botToken = await readBotToken();
         }
       } else {
         appToken = io.env["SLACK_APP_TOKEN"] ?? "";
         botToken = io.env["SLACK_BOT_TOKEN"] ?? "";
       }
-      botId = (await verifySlackCredentials({ appToken, botToken })).bot;
-      if (!owner)
-        write(
-          "In Slack: click your profile picture → Profile → ⋮ → Copy member ID (starts with U).\n",
-        );
+      const bot = await verifySlackCredentials({ appToken, botToken });
+      botId = bot.bot;
+      slackTeam = bot.team;
     } else if (network === "discord") {
       write(
-        "In Discord Developer Portal (https://discord.com/developers/applications): create an app → Bot → Reset/Copy Token.\n",
+        railBlock(
+          theme,
+          "1. Create an app at https://discord.com/developers/applications.\n" +
+            "2. Open Bot → Reset Token → Copy.",
+        ),
       );
-      botToken = await readToken("DISCORD_BOT_TOKEN", (v) => /^[A-Za-z0-9_.-]+$/.test(v));
+      botToken = await readToken(
+        "DISCORD_BOT_TOKEN",
+        "Paste the bot token from the Discord Developer Portal.",
+        (v) => /^[A-Za-z0-9_.-]+$/.test(v),
+      );
       const bot = await verifyDiscordCredentials(botToken);
       botId = bot.botId;
+      botDisplayName = bot.username;
       inviteUrl = bot.inviteUrl;
       if (prompts) await openLink(inviteUrl, "Open Discord bot invite link in browser?");
-      if (!owner)
-        write(
-          "In Discord: User Settings → Advanced → Developer Mode, then right-click your profile → Copy User ID.\n",
-        );
     } else {
-      write("Message @BotFather → /newbot to get a token.\n");
-      botToken = await readToken("TELEGRAM_BOT_TOKEN", (v) => /^\d+:[A-Za-z0-9_-]+$/.test(v));
+      write(
+        railBlock(
+          theme,
+          "1. Message @BotFather and send /newbot.\n2. Name the bot and copy its token.",
+        ),
+      );
+      botToken = await readToken(
+        "TELEGRAM_BOT_TOKEN",
+        "Paste the bot token from @BotFather.",
+        (v) => /^\d+:[A-Za-z0-9_-]+$/.test(v),
+      );
       const bot = await verifyTelegramCredentials(botToken);
       botId = bot.botId;
       if (prompts) {
@@ -319,27 +479,70 @@ export async function setupChannel(
           while (
             !updates.owners.length &&
             !updates.conflict &&
-            (await prompts.select("Telegram owner discovery", [
+            (await prompts.select(ownerStep, [
               { label: "Check again after sending /start", value: true },
               { label: "Enter numeric ID manually", value: false },
             ]))
           )
             updates = await inspectTelegramUpdates(botToken);
         if (!owner && updates.owners.length)
-          owner = await prompts.select("Telegram owner", [
+          owner = await prompts.select(ownerStep, [
             ...updates.owners.map(({ id, label }) => ({
               label: label + " (" + id + ")",
               value: id,
             })),
             { label: "Enter numeric ID manually", value: undefined },
           ]);
-        if (!owner) write("Tip: press Start in @" + bot.username + " first.\n");
+        if (!owner)
+          write(
+            railLine(
+              theme,
+              theme.paint("dim", "Tip: press Start in @" + bot.username + " first."),
+            ) + "\n",
+          );
         telegramChats = updates.chats.map(({ id, title }) => ({ id, label: title }));
       }
     }
-    owner ??= await prompts?.text("Owner ID", { validate: verifyOwner });
+    let ownerDisplay: string | undefined;
+    if (!owner && prompts && network !== "telegram") {
+      const detected = await pairOwner(
+        prompts,
+        ownerStep,
+        network,
+        descriptionName(botDisplayName),
+        (code, signal, onReady) =>
+          network === "slack"
+            ? waitForSlackOwnerDm({
+                appToken,
+                botToken,
+                team: slackTeam,
+                bot: botId,
+                code,
+                signal,
+                onReady,
+              })
+            : waitForDiscordOwnerDm({ botToken, botId, code, signal, onReady }),
+      );
+      if (detected) {
+        owner = detected.ownerId;
+        ownerDisplay = detected.username ? detected.username + " (" + owner + ")" : owner;
+      }
+    }
+    if (!owner && prompts) {
+      if (network === "slack")
+        write(railLine(theme, "In Slack: open your profile → ⋮ → Copy member ID.") + "\n");
+      if (network === "discord")
+        write(
+          railLine(
+            theme,
+            "In Discord: enable Developer Mode under Advanced, then copy your User ID from your profile.",
+          ) + "\n",
+        );
+      owner = await prompts.text("Owner ID", { description: ownerHint, validate: verifyOwner });
+    }
     if (!owner || verifyOwner(owner) || owner === botId)
       throw new UsageError("Choose a valid human owner ID.");
+    settle(ownerStep, ownerDisplay ?? owner);
     status = await configure(["connect"], {
       owner,
       dm: dm === "off" ? undefined : dm,
@@ -354,12 +557,13 @@ export async function setupChannel(
     welcomeDmSent = welcome.sent;
     if (!welcome.sent) {
       warning = welcome.reason;
-      if (prompts) write(paint("forge", warning) + "\n");
+      if (prompts) write(railLine(theme, theme.paint("forge", inline(warning))) + "\n");
       else io.writeError?.(warning + "\n");
     }
-    if (prompts && dm === undefined) {
-      dm = await chooseDm();
-      if (dm && dm !== "off") status = await execute(setChannelDmDefault(network, dm, execute));
+    if (dm !== undefined) settle(dmStep, dm === "off" ? "Automatic fallback" : dm);
+    else {
+      const choice = await chooseDm();
+      if (choice?.kind === "target") status = await saveDm(choice);
     }
     if (prompts && network !== "telegram" && targets.length && !bindings.length) {
       const discover =
@@ -374,13 +578,23 @@ export async function setupChannel(
                 id,
                 label: guildName + " / #" + name,
               }));
-      await chooseBindings(prompts, write, targets, bindings, discover, network, bindPattern);
+      await chooseBindings(
+        prompts,
+        theme,
+        write,
+        targets,
+        bindings,
+        discover,
+        network,
+        bindPattern,
+      );
     }
   }
 
   if (prompts && targets.length && !bindings.length && (updating || network === "telegram")) {
     await chooseBindings(
       prompts,
+      theme,
       write,
       targets,
       bindings,
@@ -392,40 +606,95 @@ export async function setupChannel(
   }
   for (const { channel, target } of bindings) status = await configure(["bind", channel, target]);
 
-  let daemonLine = "gettomo daemon start";
-  if (prompts && !nested) {
-    let daemonStatus = await runSetupDaemon("status", io, execute);
-    if (
-      !daemonStatus.running &&
-      (await prompts.confirm(
-        "Start background daemon in " +
-          io.cwd +
-          " now so " +
-          networkLabels[network] +
-          " can reply?",
-        true,
-      ))
+  let daemonStatus: Awaited<ReturnType<typeof runSetupDaemon>> | undefined;
+  if (prompts) {
+    daemonStatus = await runSetupDaemon("status", io, execute);
+    if (daemonStatus.running) settle(daemonStep, "running (PID " + daemonStatus.pid + ")");
+    else if (
+      await prompts.confirm(daemonStep, true, {
+        description:
+          "Starts a worker in this directory so " + networkLabels[network] + " can reply.",
+      })
     ) {
       daemonStatus = await runSetupDaemon("start", io, execute);
     }
-    if (daemonStatus.running) daemonLine = "Daemon: running (PID " + daemonStatus.pid + ")";
   }
 
   return {
     data: { network, action, welcomeDmSent, warning, inviteUrl, status },
-    text:
-      prompts && !nested
-        ? summary([
+    text: prompts
+      ? summary(
+          [
             networkLabels[network] + " pairing " + action + ".",
+            ...(daemonStatus?.running ? ["Daemon: running (PID " + daemonStatus.pid + ")"] : []),
+            "",
+            "Next steps:",
             "gettomo " + network + " status",
-            daemonLine,
-          ])
-        : networkLabels[network] + " pairing " + action + ".\n",
+            ...(daemonStatus?.running ? [] : ["gettomo daemon start"]),
+          ],
+          theme,
+        )
+      : networkLabels[network] + " pairing " + action + ".\n",
   };
+}
+
+async function pairOwner(
+  prompts: PromptDriver,
+  label: string,
+  network: "slack" | "discord",
+  botName: string,
+  listen: (
+    code: string,
+    signal: AbortSignal,
+    onReady: () => void,
+  ) => Promise<{ ownerId: string; username?: string | undefined } | null>,
+) {
+  if (!prompts.wait) return null;
+  const manual = {
+    label: "Enter my user ID manually",
+    description:
+      network === "slack"
+        ? "Paste your Slack member ID starting with U"
+        : "Paste your numeric Discord user ID",
+    value: "manual",
+  } as const;
+  let mode = await prompts.select(
+    label,
+    [
+      {
+        label: "Send a pairing DM to the bot now",
+        description: "Detects your account automatically from a one-time pair code",
+        value: "dm",
+      },
+      manual,
+    ],
+    { description: "Only messages from your verified owner account can run tasks." },
+  );
+  while (mode === "dm") {
+    const code = generatePairingCode();
+    const readyDescription = 'Send "pair ' + code + '" in a DM to ' + botName + " now.";
+    let missed = false;
+    const task = async (signal: AbortSignal, onReady: () => void) => {
+      const result = await listen(code, signal, onReady);
+      missed = !result && !signal.aborted;
+      return result;
+    };
+    const result = await prompts.wait(label, task, {
+      description: "Connecting to " + networkLabels[network] + " to listen for your pairing DM...",
+      readyDescription,
+    });
+    if (result || !missed) return result;
+    mode = await prompts.select("No pairing DM received yet", [
+      { label: "Try waiting with a new pairing code", value: "dm" },
+      manual,
+    ]);
+  }
+  return null;
 }
 
 async function chooseBindings(
   prompts: PromptDriver,
+  theme: Theme,
   write: (text: string) => void,
   targets: Choice<string>[],
   bindings: { channel: string; target: string }[],
@@ -443,14 +712,18 @@ async function chooseBindings(
         : network === "discord"
           ? "Tip: after inviting the bot to a server, run 'gettomo discord setup' to pick channels."
           : "Tip: add the bot to a group and send a message there, then run 'gettomo telegram setup' to bind it.";
-    write(hint + "\n");
+    write(railLine(theme, theme.paint("dim", hint)) + "\n");
     return;
   }
   const manual = "manual";
-  const selected = await prompts.multiSelect("Channel bindings (status only)", [
-    ...channels.map(({ id, label }) => ({ label, value: id })),
-    { label: "Enter a channel ID" + (network === "slack" ? " or #channel" : ""), value: manual },
-  ]);
+  const selected = await prompts.multiSelect(
+    "Channel bindings (status only)",
+    [
+      ...channels.map(({ id, label }) => ({ label, value: id })),
+      { label: "Enter a channel ID" + (network === "slack" ? " or #channel" : ""), value: manual },
+    ],
+    { description: "Channels where @mentions work. Posts status only unless shared." },
+  );
   for (const id of selected) {
     const channel =
       id === manual

@@ -18,7 +18,7 @@ export class UsageError extends Error {}
 
 /** Flags accepted by every command. */
 export const globalFlags: Required<Omit<FlagSpec, "lists">> = {
-  values: ["home", "paseo-url", "runtime"],
+  values: ["home", "paseo-url", "runtime", "color"],
   booleans: ["json", "help"],
 };
 

@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from "node:timers/promises";
+import { isPairingCodeDmText, isStandaloneDiscordDm } from "./pairing-code.ts";
 import { formatChat, splitChat } from "./format.ts";
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -131,6 +132,7 @@ function receiveDiscord(
     typeof content !== "string"
   )
     return;
+  if (isStandaloneDiscordDm(msg) && isPairingCodeDmText(content)) return;
   const input = content.trim();
   const mention = /^<@!?([1-9]\d{0,19})>/.exec(input);
   if (mention && mention[1] !== p.bot) return;

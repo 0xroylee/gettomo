@@ -27,7 +27,17 @@ import { UsageError, type Parsed } from "../args.ts";
 import type { CliExecute, CliIo } from "../cli.ts";
 import { channelStatus, networkLabels, networks, runSetupDaemon } from "./channel-setup.ts";
 import type { PromptDriver } from "./prompts.ts";
-import { heading, inline, paint, stepLabel, summary } from "./theme.ts";
+import {
+  heading,
+  inline,
+  parseColorFlag,
+  rail,
+  railLine,
+  resolveTheme,
+  stepLabel,
+  summary,
+  type Theme,
+} from "./theme.ts";
 
 export const resolveRuntime = (parsed: Parsed, io: CliIo, config: HomeConfig | null) =>
   parsed.values.get("runtime") ??
@@ -67,12 +77,17 @@ export async function setupHome(
   switchRuntime: (config: HomeConfig) => Promise<CliExecute>,
   prompts?: PromptDriver,
 ) {
+  const theme = resolveTheme({
+    env: io.env,
+    isTTY: io.stdoutTTY ?? io.isTTY ?? Boolean(prompts),
+    flag: parseColorFlag(parsed.values.get("color")),
+  });
   const write = (text: string) => {
     if (prompts) io.write?.(text);
   };
   const settled = (n: number, label: string) =>
-    write(paint("lens", "✓") + "  " + inline(step(n, label)) + "\n│\n");
-  write(heading());
+    write(`${theme.paint("lens", "✓")}  ${inline(step(n, label))}\n${rail(theme)}\n`);
+  write(heading("GetTomo setup", theme));
   const { home, created } = await execute(Friends.initHome);
   const saved = readHomeConfigSync(home);
   const existing = await readSetupTeam(execute);
@@ -137,6 +152,7 @@ export async function setupHome(
             },
           };
         }),
+        { description: "Where GetTomo launches and supervises your coding agents." },
       );
     }
   }
@@ -154,6 +170,7 @@ export async function setupHome(
       saved?.herdrSession;
     if (prompts && !parsed.values.has("herdr-session"))
       herdrSession = await prompts.text("Herdr session", {
+        description: "Named Herdr multiplexer session that hosts agent panes.",
         defaultValue: herdrSession,
         validate: (value) =>
           isValidHerdrSession(value) ? undefined : "Enter a valid named Herdr session.",
@@ -163,7 +180,8 @@ export async function setupHome(
         "Herdr requires --herdr-session or GETTOMO_HERDR_SESSION with a valid named session.",
       );
   }
-  if (runtime === "orca") write("Orca needs the current project registered as a worktree.\n");
+  if (runtime === "orca")
+    write(railLine(theme, "Orca needs the current project registered as a worktree.") + "\n");
   if (runtime === "paseo" && !isValidPaseoUrl(paseoUrl))
     throw new UsageError(PASEO_URL_REQUIREMENT);
   const config: HomeConfig = {
@@ -185,7 +203,8 @@ export async function setupHome(
   warnOverride("RUNTIME", runtime);
   if (runtime === "paseo") warnOverride("PASEO_URL", config.paseoUrl ?? DEFAULT_PASEO_URL);
   if (runtime === "herdr") warnOverride("HERDR_SESSION", herdrSession);
-  for (const warning of warnings) write(paint("forge", inline(warning)) + "\n");
+  for (const warning of warnings)
+    write(railLine(theme, theme.paint("forge", inline(warning))) + "\n");
   execute = await switchRuntime(config);
   if (runtimeSettled) settled(2, "Runtime · " + runtimeLabel(runtime));
 
@@ -195,6 +214,7 @@ export async function setupHome(
     execute,
     existing,
     prompts,
+    theme,
     write,
     settled,
     runtime,
@@ -225,7 +245,9 @@ export async function setupHome(
       channels,
       daemon: daemonStatus,
     },
-    text: (prompts ? summary : (lines: string[]) => lines.join("\n") + "\n")([
+    text: (prompts
+      ? (lines: readonly string[]) => summary(lines, theme)
+      : (lines: string[]) => lines.join("\n") + "\n")([
       "Home: " + home,
       "Config: " + path,
       "Runtime: " + runtimeLabel(runtime),
@@ -235,6 +257,7 @@ export async function setupHome(
         ? ["Chat apps: " + channels.map(({ network }) => networkLabels[network]).join(", ")]
         : []),
       ...(daemonStatus.running ? ["Daemon: running (PID " + daemonStatus.pid + ")"] : []),
+      ...(prompts ? ["", "Next steps:"] : []),
       ...(exampleTarget
         ? ["gettomo ask " + exampleTarget + ' "Summarize this project. Read only."']
         : ["gettomo models"]),
@@ -250,6 +273,7 @@ async function setupTeam(
   execute: CliExecute,
   existing: Awaited<ReturnType<typeof readSetupTeam>>,
   prompts: PromptDriver | undefined,
+  theme: Theme,
   write: (text: string) => void,
   settled: (n: number, label: string) => void,
   runtime: HomeConfig["runtime"],
@@ -285,6 +309,10 @@ async function setupTeam(
         message: "No ready models found on the selected runtime.",
       });
     if (!prompts) return fallback.id;
+    const options =
+      label === step(3, "Starter team model")
+        ? { description: "Creates @engineering with Alex as lead and Max as engineer." }
+        : undefined;
     const provider =
       usableProviders.length > 1
         ? await prompts.select(
@@ -298,6 +326,7 @@ async function setupTeam(
                 entry.models.length +
                 (entry.models.length === 1 ? " model)" : " models)"),
             })),
+            options,
           )
         : usableProviders[0]!;
     const models = provider.models.toSorted((a, b) => Number(b.isDefault) - Number(a.isDefault));
@@ -307,6 +336,7 @@ async function setupTeam(
         label: provider.id + "/" + model.id + (model.isDefault ? " *" : ""),
         value: provider.id + "/" + model.id,
       })),
+      options,
     );
   };
 
@@ -328,12 +358,29 @@ async function setupTeam(
 
   if (hasTeam) {
     if (!prompts) return { action: "kept", path: await persist() };
-    write("Friends: " + inline(friendNames.join(", ") || "none") + "\n");
-    write("Groups: " + inline(groupNames.map((name) => "@" + name).join(", ") || "none") + "\n");
-    const choice = await prompts.select(step(3, "Team"), [
-      { label: "Keep existing team", value: "keep" as const },
-      { label: "Add a Friend or group", value: "custom" as const },
-    ]);
+    write(railLine(theme, "Friends: " + inline(friendNames.join(", ") || "none")) + "\n");
+    write(
+      railLine(
+        theme,
+        "Groups: " + inline(groupNames.map((name) => "@" + name).join(", ") || "none"),
+      ) + "\n",
+    );
+    const choice = await prompts.select(
+      step(3, "Team"),
+      [
+        {
+          label: "Keep existing team",
+          description: "Use the Friends and groups already in this home.",
+          value: "keep" as const,
+        },
+        {
+          label: "Add a Friend or group",
+          description: "Set up another teammate or organize Friends into a group.",
+          value: "custom" as const,
+        },
+      ],
+      { description: "Choose who you can ask to work on this project." },
+    );
     if (choice === "keep") return { action: "kept", path: await persist() };
     if (
       friends.length &&
@@ -386,7 +433,7 @@ async function setupTeam(
       runtimeLabel(runtime) +
       ". Start the runtime and re-run 'gettomo setup'.";
     warnings.push(message);
-    write(paint("forge", inline(message)) + "\n");
+    write(railLine(theme, theme.paint("forge", inline(message))) + "\n");
     return { action: "skipped", path };
   }
 

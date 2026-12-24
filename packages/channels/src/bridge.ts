@@ -17,6 +17,7 @@ import {
   type Blocker,
 } from "@gettomo/core";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isPairingCodeDmText } from "./pairing-code.ts";
 import { formatChat, splitChat } from "./format.ts";
 import { Effect } from "effect";
 import {
@@ -234,6 +235,7 @@ export function receive(s: Store, p: Pairing, body: Record<string, unknown>) {
     (thread !== undefined && (typeof thread !== "string" || !stampPattern.test(thread)))
   )
     return;
+  if (channel.startsWith("D") && thread === undefined && isPairingCodeDmText(text)) return;
   const mention = "<@" + p.bot + ">";
   const trimmed = text.trim();
   const addressed = trimmed.startsWith(mention);

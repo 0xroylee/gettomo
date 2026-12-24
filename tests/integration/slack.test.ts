@@ -333,6 +333,29 @@ const slackTest = (
 
 describe("Slack CLI", () => {
   slackTest(
+    "Slack reserves standalone pairing codes and delivers ordinary DMs and threaded replies",
+    async ({ s, start, emit, acks, posts, until }) => {
+      await start();
+      const root = "100.001";
+      const top = emit({ channel: "D11", ts: root, text: "pair values" });
+      await until(() => acks.includes(top) && posts.some((post) => settled(post, 1)));
+      const reserved = emit({ channel: "D11", ts: "100.002", text: "pair A2B3C4" });
+      const reply = emit({
+        channel: "D11",
+        ts: "100.003",
+        thread_ts: root,
+        text: "pair A2B3C4",
+      });
+      await until(() => acks.includes(reply) && posts.some((post) => settled(post, 2)));
+      expect(acks).not.toContain(reserved);
+      expect(s.json(["task", "1"]).task.prompt).toBe("pair values");
+      expect(s.json(["task", "2"]).task).toMatchObject({ prompt: "pair A2B3C4", parentId: 1 });
+      expect(s.state().messages).toHaveLength(2);
+      expect(new Set(s.state().messages.map(({ agent_id }) => agent_id)).size).toBe(1);
+    },
+  );
+
+  slackTest(
     "Slack native slash commands enforce ownership and private channel replies",
     async ({
       s,
@@ -1301,7 +1324,9 @@ describe("Slack CLI", () => {
       await start();
       const db = new Database(join(s.home, "slack.db"));
       try {
-        db.run("UPDATE pairing SET lastBriefing='2000-02-31',briefing='00:00'");
+        db.exec(
+          "PRAGMA busy_timeout=3000; UPDATE pairing SET lastBriefing='2000-02-31',briefing='00:00'",
+        );
         await until(() => disconnected() || posts.length > 0);
         expect(posts).toHaveLength(0);
         expect(s.run(["slack", "status"]).status).toBe(4);

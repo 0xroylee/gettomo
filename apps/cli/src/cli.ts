@@ -1,74 +1,85 @@
-import { panel, sanitizePanelError, type PanelAction } from "./panel.ts";
-import { coordinator } from "@gettomo/daemon";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { configureChannel, startSlack, startBot, descriptor as channels } from "@gettomo/channels";
+import { descriptor as channels, configureChannel, startBot, startSlack } from "@gettomo/channels";
 import {
   type AdapterDescriptor,
   AgentRuntime,
-  exitCodeFor,
-  discoverSessions,
-  planRoute,
-  suggestWork,
-  dailyBriefing,
   briefingText,
+  dailyBriefing,
+  discoverSessions,
+  exitCodeFor,
   FriendRegistry,
   Friends,
   FriendsError,
+  type HomeConfig,
   HostEnv,
   Ledger,
   Notes,
+  PASEO_URL_REQUIREMENT,
   ProjectNotes,
+  planRoute,
   RunQueue,
   Runs,
+  suggestWork,
   type TurnReport,
-  type HomeConfig,
-  PASEO_URL_REQUIREMENT,
 } from "@gettomo/core";
+import { coordinator } from "@gettomo/daemon";
 import {
-  makePaseoRuntime,
-  isValidPaseoUrl,
-  makeTerminalRuntime,
-  isTerminalHost,
-  makeScriptedRuntime,
   type DeliveryPreview,
+  isTerminalHost,
+  isValidPaseoUrl,
+  makePaseoRuntime,
+  makeScriptedRuntime,
+  makeTerminalRuntime,
   previewDelivery,
   publishDelivery,
   descriptor as runtimes,
 } from "@gettomo/runtimes";
 import {
   makeFileRegistry,
-  readHomeConfigSync,
   makeProjectNotes,
   makeRunQueue,
   makeSqliteLedger,
+  readHomeConfigSync,
   descriptor as storage,
 } from "@gettomo/storage";
 import { Effect, Layer } from "effect";
 import packageJson from "../package.json" with { type: "json" };
 import { type FlagSpec, type Parsed, parseArgs, UsageError } from "./args.ts";
 import {
-  formatFriends,
   formatCoordinator,
   formatDirectory,
+  formatFriends,
+  formatGroups,
+  formatModels,
   formatRoute,
   formatRun,
   formatRuns,
-  formatGroups,
-  formatModels,
   formatSessions,
   formatTaskDetail,
   formatTasks,
   formatTurn,
 } from "./format.ts";
-import { helpFor, mainHelp, NAME } from "./help.ts";
-import { setupHome, resolveRuntime, resolvePaseoUrl } from "./onboarding/setup.ts";
+import { helpFor, mainHelp, NAME, styleHelp } from "./help.ts";
 import { networks, nonInteractiveSetup, setupChannel } from "./onboarding/channel-setup.ts";
 import {
   createPromptDriver,
-  SetupCancelledError,
   type PromptDriver,
+  SetupCancelledError,
 } from "./onboarding/prompts.ts";
+import { resolvePaseoUrl, resolveRuntime, setupHome } from "./onboarding/setup.ts";
+import { type PanelAction, panel, sanitizePanelError } from "./panel.ts";
+import {
+  type ColorFlag,
+  ColorFlagError,
+  formatElapsed,
+  inline as inlineText,
+  parseColorFlag,
+  plainTheme,
+  resolveTheme,
+  sanitizeTerminalText,
+  type Theme,
+} from "./theme.ts";
 
 export const name = NAME;
 export const version: string = packageJson.version;
@@ -85,6 +96,8 @@ export interface CliIo {
   readonly cwd: string;
   readonly entry?: string;
   readonly isTTY?: boolean;
+  readonly stdoutTTY?: boolean;
+  readonly stderrTTY?: boolean;
   readonly write?: (text: string) => void;
   readonly writeError?: (text: string) => void;
   readonly prompts?: PromptDriver;
@@ -208,16 +221,26 @@ const jsonReplacer = (_key: string, value: unknown) =>
 
 const toJson = (data: unknown): string => `${JSON.stringify(data, jsonReplacer, 2)}\n`;
 
-const failure = (error: FriendsError, json: boolean): CliResult => ({
-  exitCode: exitCodeFor(error.code),
-  stdout: json ? toJson({ error: { code: error.code, message: error.message } }) : "",
-  stderr: `${NAME}: ${error.message}\n`,
-});
+const failure = (
+  error: FriendsError,
+  json: boolean,
+  stderrTheme: Theme = plainTheme,
+): CliResult => {
+  const prefix = stderrTheme.paint(error.code === "uncertain" ? "signal" : "forge", `${NAME}:`);
+  const message = stderrTheme.rich ? sanitizeTerminalText(error.message) : error.message;
+  return {
+    exitCode: exitCodeFor(error.code),
+    stdout: json ? toJson({ error: { code: error.code, message: error.message } }) : "",
+    stderr: `${prefix} ${message}\n`,
+  };
+};
 
-const usageError = (message: string, json = false): CliResult => ({
+const usageError = (message: string, json = false, stderrTheme: Theme = plainTheme): CliResult => ({
   exitCode: 2,
   stdout: json ? toJson({ error: { code: "usage", message } }) : "",
-  stderr: `${NAME}: ${message}\nRun '${NAME} --help' for usage.\n`,
+  stderr: `${stderrTheme.paint("signal", `${NAME}:`)} ${
+    stderrTheme.rich ? sanitizeTerminalText(message) : message
+  }\nRun '${NAME} --help' for usage.\n`,
 });
 
 const positiveId = (value: string | undefined, what: string): number => {
@@ -267,17 +290,77 @@ const turnExitCode = (report: TurnReport): number => {
   return failed ? 1 : 0;
 };
 
-const turnOutput = (report: TurnReport): Output => {
+const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"] as const;
+
+const withSpinner = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  target: string,
+  enabled: boolean,
+  io: CliIo,
+  stderrTheme: Theme,
+): Effect.Effect<A, E, R> => {
+  const writeError = io.writeError;
+  if (!enabled || !stderrTheme.motion || writeError === undefined) return effect;
+  const safeTarget = inlineText(target);
+  const styledTarget = safeTarget.startsWith("@")
+    ? stderrTheme.paint("iris", safeTarget)
+    : stderrTheme.paint("bold", safeTarget);
+  return Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const startedAt = Date.now();
+      let step = 0;
+      const draw = () => {
+        const frame = SPINNER_FRAMES[step % SPINNER_FRAMES.length]!;
+        step++;
+        const elapsed = stderrTheme.paint("dim", `· ${formatElapsed(Date.now() - startedAt)}`);
+        writeError(
+          `\r\x1b[2K${stderrTheme.paint("signal", frame)} Waiting for ${styledTarget} ${elapsed}`,
+        );
+      };
+      draw();
+      const timer = setInterval(draw, 100);
+      timer.unref?.();
+      return timer;
+    }),
+    () => effect,
+    (timer) =>
+      Effect.sync(() => {
+        clearInterval(timer);
+        writeError("\r\x1b[2K");
+      }),
+  );
+};
+
+const turnOutput = (
+  report: TurnReport,
+  stdoutTheme: Theme = plainTheme,
+  stderrTheme: Theme = plainTheme,
+): Output => {
   const errors = [
     report.error,
     report.synthesis?.error ?? null,
     ...report.assignments.map((a) => a.child?.error ?? null),
   ]
     .filter((e): e is FriendsError => e !== null)
-    .map((e) => `${NAME}: ${e.message}\n`)
+    .map(
+      (e) =>
+        `${stderrTheme.paint(e.code === "uncertain" ? "signal" : "forge", `${NAME}:`)} ${
+          stderrTheme.rich ? sanitizeTerminalText(e.message) : e.message
+        }\n`,
+    )
     .join("");
-  return { exitCode: turnExitCode(report), data: report, text: formatTurn(report), stderr: errors };
+  return {
+    exitCode: turnExitCode(report),
+    data: report,
+    text: formatTurn(report, stdoutTheme),
+    stderr: errors,
+  };
 };
+
+interface CommandThemes {
+  readonly stdout: Theme;
+  readonly stderr: Theme;
+}
 
 interface Command {
   readonly flags: FlagSpec;
@@ -287,13 +370,14 @@ interface Command {
     io: CliIo,
     exec: <A>(program: Effect.Effect<A, FriendsError, Services>) => Effect.Effect<A, FriendsError>,
     reset: () => Promise<void>,
+    themes: CommandThemes,
   ) => Effect.Effect<Output, FriendsError>;
 }
 
 const directoryCommand = (inbox: boolean): Command => ({
   flags: { booleans: ["live", "all", "watch"], values: ["search"] },
   help: inbox ? "inbox" : "sessions",
-  run: (parsed, _io, exec) => {
+  run: (parsed, _io, exec, _reset, themes) => {
     exactly(parsed, 0, inbox ? "inbox" : "sessions");
     const all = parsed.booleans.has("all");
     const search = parsed.values.get("search");
@@ -305,7 +389,10 @@ const directoryCommand = (inbox: boolean): Command => ({
       !parsed.booleans.has("watch")
     ) {
       return exec(Friends.listSessions).pipe(
-        Effect.map((sessions) => ({ data: sessions, text: formatSessions(sessions) })),
+        Effect.map((sessions) => ({
+          data: sessions,
+          text: formatSessions(sessions, themes.stdout),
+        })),
       );
     }
     return exec(
@@ -316,7 +403,7 @@ const directoryCommand = (inbox: boolean): Command => ({
     ).pipe(
       Effect.map(({ rows, runtime }) => ({
         data: rows,
-        text: formatDirectory(rows, inbox, runtime.name),
+        text: formatDirectory(rows, inbox, runtime.name, themes.stdout),
       })),
     );
   },
@@ -338,7 +425,7 @@ const daemonCommand = (first: "watch" | "daemon"): Command => ({
       ? { booleans: ["all"] }
       : { values: ["every", "after", "interval", "stall-after"] },
   help: first,
-  run: (parsed, io, exec, reset) => {
+  run: (parsed, io, exec, reset, themes) => {
     if (first === "watch" && parsed.booleans.has("all") && parsed.positionals.length)
       throw new UsageError("Use a group name or --all.");
     const args =
@@ -372,7 +459,7 @@ const daemonCommand = (first: "watch" | "daemon"): Command => ({
         reset,
       },
       execute,
-    ).pipe(Effect.map((data) => ({ data, text: formatCoordinator(data) })));
+    ).pipe(Effect.map((data) => ({ data, text: formatCoordinator(data, themes.stdout) })));
   },
 });
 const channelCommand = (network: "slack" | "telegram" | "discord"): Command => ({
@@ -648,13 +735,13 @@ const commandTable: Record<string, Command> = {
   models: {
     flags: { values: ["provider"], booleans: ["all"] },
     help: "models",
-    run: (parsed, _io, exec) => {
+    run: (parsed, _io, exec, _reset, themes) => {
       exactly(parsed, 0, "models [--provider <id>] [--all]");
       const all = parsed.booleans.has("all");
       return exec(Friends.listModels(parsed.values.get("provider"))).pipe(
         Effect.map((providers) => ({
           data: all ? providers : providers.filter(Friends.isUsable),
-          text: formatModels(providers, all),
+          text: formatModels(providers, all, themes.stdout),
         })),
       );
     },
@@ -690,10 +777,10 @@ const commandTable: Record<string, Command> = {
   list: {
     flags: {},
     help: "list",
-    run: (parsed, _io, exec) => {
+    run: (parsed, _io, exec, _reset, themes) => {
       exactly(parsed, 0, "list");
       return exec(Friends.listFriends).pipe(
-        Effect.map((entries) => ({ data: entries, text: formatFriends(entries) })),
+        Effect.map((entries) => ({ data: entries, text: formatFriends(entries, themes.stdout) })),
       );
     },
   },
@@ -839,11 +926,11 @@ const commandTable: Record<string, Command> = {
   group: {
     flags: { values: ["lead", "members"] },
     help: "group",
-    run: (parsed, _io, exec) => {
+    run: (parsed, _io, exec, _reset, themes) => {
       const [sub, groupName, ...extra] = parsed.positionals;
       if (sub === "list" && groupName === undefined) {
         return exec(Friends.listGroups).pipe(
-          Effect.map((entries) => ({ data: entries, text: formatGroups(entries) })),
+          Effect.map((entries) => ({ data: entries, text: formatGroups(entries, themes.stdout) })),
         );
       }
       if (sub === "show" && groupName !== undefined && extra.length === 0) {
@@ -994,7 +1081,7 @@ const commandTable: Record<string, Command> = {
   run: {
     flags: { values: ["limit", "request-id", "to"] },
     help: "run",
-    run: (parsed, _io, exec) => {
+    run: (parsed, _io, exec, _reset, themes) => {
       const [sub, first, ...rest] = parsed.positionals;
       const extra = (allowed: string[]) => {
         for (const flag of ["limit", "request-id", "to"])
@@ -1002,7 +1089,9 @@ const commandTable: Record<string, Command> = {
             throw new UsageError(`--${flag} does not apply to run ${sub}`);
       };
       const show = (id: number) =>
-        exec(Runs.runView(id)).pipe(Effect.map((view) => ({ data: view, text: formatRun(view) })));
+        exec(Runs.runView(id)).pipe(
+          Effect.map((view) => ({ data: view, text: formatRun(view, themes.stdout) })),
+        );
       switch (sub) {
         case "add": {
           extra(["limit", "request-id"]);
@@ -1029,7 +1118,7 @@ const commandTable: Record<string, Command> = {
           extra([]);
           if (first !== undefined) throw new UsageError(`usage: ${NAME} run list`);
           return exec(Runs.listRuns).pipe(
-            Effect.map((entries) => ({ data: entries, text: formatRuns(entries) })),
+            Effect.map((entries) => ({ data: entries, text: formatRuns(entries, themes.stdout) })),
           );
         case "show":
         case "step": {
@@ -1077,7 +1166,16 @@ const commandTable: Record<string, Command> = {
               exitCode: result.result.error ? exitCodeFor(result.result.error.code) : 0,
               data: result,
               text: `Run #${id}: retried task #${result.retried} as task #${result.result.task.id} → ${result.member} (${result.result.task.status}).\n`,
-              stderr: result.result.error ? `${NAME}: ${result.result.error.message}\n` : "",
+              stderr: result.result.error
+                ? `${themes.stderr.paint(
+                    result.result.error.code === "uncertain" ? "signal" : "forge",
+                    `${NAME}:`,
+                  )} ${
+                    themes.stderr.rich
+                      ? sanitizeTerminalText(result.result.error.message)
+                      : result.result.error.message
+                  }\n`
+                : "",
             })),
           );
         }
@@ -1092,40 +1190,47 @@ const commandTable: Record<string, Command> = {
       booleans: ["no-wait", "reuse", "edit"],
     },
     help: "ask",
-    run: (parsed, _io, exec) => {
+    run: (parsed, io, exec, _reset, themes) => {
       const [target, ...words] = parsed.positionals;
       if (target === undefined || words.length === 0) {
         throw new UsageError(`usage: ${NAME} ask <friend|@group> <prompt>`);
       }
-      return exec(
-        Friends.ask({
-          reuse: parsed.booleans.has("reuse"),
-          edit: parsed.booleans.has("edit"),
-          target,
-          prompt: words.join(" "),
-          requestId: parsed.values.get("request-id"),
-          ...waitOptions(parsed),
-        }),
-      ).pipe(Effect.map(turnOutput));
+      const options = waitOptions(parsed);
+      return withSpinner(
+        exec(
+          Friends.ask({
+            reuse: parsed.booleans.has("reuse"),
+            edit: parsed.booleans.has("edit"),
+            target,
+            prompt: words.join(" "),
+            requestId: parsed.values.get("request-id"),
+            ...options,
+          }),
+        ),
+        target,
+        options.wait,
+        io,
+        themes.stderr,
+      ).pipe(Effect.map((report) => turnOutput(report, themes.stdout, themes.stderr)));
     },
   },
   tasks: {
     flags: {},
     help: "tasks",
-    run: (parsed, _io, exec) => {
+    run: (parsed, _io, exec, _reset, themes) => {
       exactly(parsed, 0, "tasks");
       return exec(Friends.listTasks).pipe(
-        Effect.map((entries) => ({ data: entries, text: formatTasks(entries) })),
+        Effect.map((entries) => ({ data: entries, text: formatTasks(entries, themes.stdout) })),
       );
     },
   },
   task: {
     flags: {},
     help: "task",
-    run: (parsed, _io, exec) => {
+    run: (parsed, _io, exec, _reset, themes) => {
       const [id] = exactly(parsed, 1, "task <id>");
       return exec(Friends.taskDetail(positiveId(id, "<id>"))).pipe(
-        Effect.map((detail) => ({ data: detail, text: formatTaskDetail(detail) })),
+        Effect.map((detail) => ({ data: detail, text: formatTaskDetail(detail, themes.stdout) })),
       );
     },
   },
@@ -1171,20 +1276,28 @@ const commandTable: Record<string, Command> = {
   route: {
     flags: { values: ["request-id", "timeout"], booleans: ["send", "no-wait"] },
     help: "route",
-    run: (parsed, _io, exec) => {
+    run: (parsed, io, exec, _reset, themes) => {
       const [target, ...words] = parsed.positionals;
       const prompt = words.join(" ");
       if (!target || !prompt.trim())
         throw new UsageError("usage: gettomo route <friend|@group> <prompt> [--send]");
-      if (parsed.booleans.has("send"))
-        return exec(
-          Friends.route({
-            target,
-            prompt,
-            requestId: parsed.values.get("request-id"),
-            ...waitOptions(parsed),
-          }),
-        ).pipe(Effect.map(turnOutput));
+      if (parsed.booleans.has("send")) {
+        const options = waitOptions(parsed);
+        return withSpinner(
+          exec(
+            Friends.route({
+              target,
+              prompt,
+              requestId: parsed.values.get("request-id"),
+              ...options,
+            }),
+          ),
+          target,
+          options.wait,
+          io,
+          themes.stderr,
+        ).pipe(Effect.map((report) => turnOutput(report, themes.stdout, themes.stderr)));
+      }
       if (
         parsed.values.has("request-id") ||
         parsed.values.has("timeout") ||
@@ -1199,17 +1312,25 @@ const commandTable: Record<string, Command> = {
   resume: {
     flags: { values: ["request-id", "timeout", "limit"], booleans: ["no-wait", "edit"] },
     help: "resume",
-    run: (parsed, _io, exec) => {
+    run: (parsed, io, exec, _reset, themes) => {
       const [id, ...words] = parsed.positionals;
-      return exec(
-        Friends.resume({
-          taskId: positiveId(id, "<id>"),
-          prompt: words.length === 0 ? undefined : words.join(" "),
-          edit: parsed.booleans.has("edit"),
-          requestId: parsed.values.get("request-id"),
-          ...waitOptions(parsed),
-        }),
-      ).pipe(Effect.map(turnOutput));
+      const taskId = positiveId(id, "<id>");
+      const options = waitOptions(parsed);
+      return withSpinner(
+        exec(
+          Friends.resume({
+            taskId,
+            prompt: words.length === 0 ? undefined : words.join(" "),
+            edit: parsed.booleans.has("edit"),
+            requestId: parsed.values.get("request-id"),
+            ...options,
+          }),
+        ),
+        `#${taskId}`,
+        options.wait,
+        io,
+        themes.stderr,
+      ).pipe(Effect.map((report) => turnOutput(report, themes.stdout, themes.stderr)));
     },
   },
   link: {
@@ -1292,51 +1413,201 @@ const readRoleFile = (io: CliIo, path: string): string => {
   }
 };
 
+const parseSpecialArgs = (
+  tokens: ReadonlyArray<string>,
+): {
+  readonly positionals: ReadonlyArray<string>;
+  readonly colorFlag: ColorFlag | undefined;
+} => {
+  const positionals: Array<string> = [];
+  let rawColor: string | undefined;
+  let flagsDone = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (flagsDone || !token.startsWith("-") || token === "-") {
+      positionals.push(token);
+      continue;
+    }
+    if (token === "--") {
+      flagsDone = true;
+      continue;
+    }
+    if (!token.startsWith("--")) throw new UsageError(`unknown option: ${token}`);
+    const eq = token.indexOf("=");
+    const flagName = token.slice(2, eq === -1 ? undefined : eq);
+    if (flagName !== "color") throw new UsageError(`unknown option: --${flagName}`);
+    const value = eq === -1 ? tokens[++i] : token.slice(eq + 1);
+    if (value === undefined) throw new UsageError("option --color needs a value");
+    if (rawColor !== undefined) throw new UsageError("option --color was given twice");
+    rawColor = value;
+  }
+  return { positionals, colorFlag: parseColorFlag(rawColor) };
+};
+
+const hasJsonBeforeDoubleDash = (tokens: ReadonlyArray<string>): boolean => {
+  const end = tokens.indexOf("--");
+  return (end === -1 ? tokens : tokens.slice(0, end)).includes("--json");
+};
+
+const peekColorFlag = (tokens: ReadonlyArray<string>): ColorFlag | undefined => {
+  const end = tokens.indexOf("--");
+  const slice = end === -1 ? tokens : tokens.slice(0, end);
+  let found: ColorFlag | undefined;
+  for (let i = 0; i < slice.length; i++) {
+    const token = slice[i]!;
+    let candidate: string | undefined;
+    if (token === "--color") {
+      candidate = slice[++i];
+    } else if (token.startsWith("--color=")) {
+      candidate = token.slice("--color=".length);
+    } else {
+      continue;
+    }
+    if (candidate === "auto" || candidate === "always" || candidate === "never") {
+      found = candidate;
+    }
+  }
+  return found;
+};
+
 /** Parses arguments and returns output without writing to the process, so tests can call it. */
 const runCommand = async (
   argv: ReadonlyArray<string>,
   io: CliIo = { env: {}, cwd: "." },
 ): Promise<CliResult> => {
-  const [first, ...rest] = argv;
-  if (first === undefined || first === "-h" || first === "--help") {
-    return rest.length === 0
-      ? { exitCode: 0, stdout: helpText(), stderr: "" }
-      : usageError(`unexpected argument: ${rest[0]}`);
+  const stdoutTTY = io.stdoutTTY ?? io.isTTY ?? false;
+  const stderrTTY = io.stderrTTY ?? io.isTTY ?? false;
+  const defaultStderrTheme = resolveTheme({
+    env: io.env,
+    isTTY: stderrTTY,
+    flag: peekColorFlag(argv),
+    json: hasJsonBeforeDoubleDash(argv),
+  });
+
+  let normalizedArgv = argv;
+  if (argv[0] === "--color" && argv.length >= 3) {
+    normalizedArgv = [argv[2]!, "--color", argv[1]!, ...argv.slice(3)];
+  } else if (argv[0]?.startsWith("--color=") && argv.length >= 2) {
+    normalizedArgv = [argv[1]!, argv[0], ...argv.slice(2)];
+  }
+
+  const [first, ...rest] = normalizedArgv;
+  if (
+    first === undefined ||
+    first === "-h" ||
+    first === "--help" ||
+    first === "--color" ||
+    first?.startsWith("--color=")
+  ) {
+    try {
+      const special = parseSpecialArgs(
+        first === undefined || first === "-h" || first === "--help" ? rest : normalizedArgv,
+      );
+      const stdoutTheme = resolveTheme({
+        env: io.env,
+        isTTY: stdoutTTY,
+        flag: special.colorFlag,
+      });
+      const stderrTheme = resolveTheme({
+        env: io.env,
+        isTTY: stderrTTY,
+        flag: special.colorFlag,
+      });
+      return special.positionals.length === 0
+        ? { exitCode: 0, stdout: styleHelp(helpText(), stdoutTheme), stderr: "" }
+        : usageError(`unexpected argument: ${special.positionals[0]}`, false, stderrTheme);
+    } catch (error) {
+      if (error instanceof UsageError || error instanceof ColorFlagError) {
+        return usageError(error.message, false, defaultStderrTheme);
+      }
+      throw error;
+    }
   }
   if (first === "-v" || first === "--version") {
-    return rest.length === 0
-      ? { exitCode: 0, stdout: `${version}\n`, stderr: "" }
-      : usageError(`unexpected argument: ${rest[0]}`);
+    try {
+      const special = parseSpecialArgs(rest);
+      const stderrTheme = resolveTheme({
+        env: io.env,
+        isTTY: stderrTTY,
+        flag: special.colorFlag,
+      });
+      return special.positionals.length === 0
+        ? { exitCode: 0, stdout: `${version}\n`, stderr: "" }
+        : usageError(`unexpected argument: ${special.positionals[0]}`, false, stderrTheme);
+    } catch (error) {
+      if (error instanceof UsageError || error instanceof ColorFlagError) {
+        return usageError(error.message, false, defaultStderrTheme);
+      }
+      throw error;
+    }
   }
   if (first === "help") {
-    if (rest.length === 0) return { exitCode: 0, stdout: helpText(), stderr: "" };
-    const text = rest.length === 1 ? helpFor(rest[0] as string) : undefined;
-    return text === undefined
-      ? usageError(`no help for: ${rest.join(" ")}`)
-      : { exitCode: 0, stdout: text, stderr: "" };
+    try {
+      const special = parseSpecialArgs(rest);
+      const stdoutTheme = resolveTheme({
+        env: io.env,
+        isTTY: stdoutTTY,
+        flag: special.colorFlag,
+      });
+      const stderrTheme = resolveTheme({
+        env: io.env,
+        isTTY: stderrTTY,
+        flag: special.colorFlag,
+      });
+      if (special.positionals.length === 0) {
+        return { exitCode: 0, stdout: styleHelp(helpText(), stdoutTheme), stderr: "" };
+      }
+      const text =
+        special.positionals.length === 1 ? helpFor(special.positionals[0] as string) : undefined;
+      return text === undefined
+        ? usageError(`no help for: ${special.positionals.join(" ")}`, false, stderrTheme)
+        : { exitCode: 0, stdout: styleHelp(text, stdoutTheme), stderr: "" };
+    } catch (error) {
+      if (error instanceof UsageError || error instanceof ColorFlagError) {
+        return usageError(error.message, false, defaultStderrTheme);
+      }
+      throw error;
+    }
   }
   const command = commandTable[first];
   if (command === undefined && first !== "setup") {
     return usageError(
       first.startsWith("-") ? `unknown option: ${first}` : `unknown command: ${first}`,
+      false,
+      defaultStderrTheme,
     );
   }
   let parsed: Parsed;
+  let colorFlag: ColorFlag | undefined;
   try {
     parsed = parseArgs(rest, command?.flags ?? setupFlags);
+    colorFlag = parseColorFlag(parsed.values.get("color"));
   } catch (error) {
-    if (error instanceof UsageError) {
+    if (error instanceof UsageError || error instanceof ColorFlagError) {
+      const hasJson = hasJsonBeforeDoubleDash(rest);
+      const errTheme = resolveTheme({
+        env: io.env,
+        isTTY: stderrTTY,
+        flag: peekColorFlag(rest),
+        json: hasJson,
+      });
       const message =
         first === "panel"
           ? sanitizePanelError(new FriendsError({ code: "usage", message: error.message })).message
           : error.message;
-      return usageError(message, rest.includes("--json"));
+      return usageError(message, hasJson, errTheme);
     }
     throw error;
   }
   const json = parsed.booleans.has("json");
+  const stdoutTheme = resolveTheme({ env: io.env, isTTY: stdoutTTY, flag: colorFlag, json });
+  const stderrTheme = resolveTheme({ env: io.env, isTTY: stderrTTY, flag: colorFlag, json });
   if (parsed.booleans.has("help")) {
-    return { exitCode: 0, stdout: helpFor(command?.help ?? "setup") ?? helpText(), stderr: "" };
+    return {
+      exitCode: 0,
+      stdout: styleHelp(helpFor(command?.help ?? "setup") ?? helpText(), stdoutTheme),
+      stderr: "",
+    };
   }
   let context: Context | undefined;
   try {
@@ -1366,6 +1637,7 @@ const runCommand = async (
           process.stdin,
           io.write ?? ((text) => process.stdout.write(text)),
           io.env,
+          colorFlag,
         ))
       : undefined;
     context = makeContext(parsed, io, undefined, first === "setup");
@@ -1396,7 +1668,10 @@ const runCommand = async (
     }
     const program = Effect.suspend(() => {
       try {
-        return command!.run(parsed, io, exec, context!.reset);
+        return command!.run(parsed, io, exec, context!.reset, {
+          stdout: stdoutTheme,
+          stderr: stderrTheme,
+        });
       } catch (error) {
         if (error instanceof UsageError) {
           return Effect.fail(new FriendsError({ code: "usage", message: error.message }));
@@ -1409,7 +1684,7 @@ const runCommand = async (
       let previous = "";
       for (;;) {
         const sample = await Effect.runPromise(Effect.result(program));
-        if (sample._tag === "Failure") return failure(sample.failure, json);
+        if (sample._tag === "Failure") return failure(sample.failure, json, stderrTheme);
         const line = json ? JSON.stringify(sample.success.data) + "\n" : sample.success.text;
         if (line !== previous) io.publish(line);
         previous = line;
@@ -1419,7 +1694,9 @@ const runCommand = async (
     const result = await Effect.runPromise(Effect.result(program));
     if (result._tag === "Failure") {
       const error = first === "panel" ? sanitizePanelError(result.failure) : result.failure;
-      return error.code === "usage" ? usageError(error.message, json) : failure(error, json);
+      return error.code === "usage"
+        ? usageError(error.message, json, stderrTheme)
+        : failure(error, json, stderrTheme);
     }
     const output = result.success;
     return {
@@ -1429,16 +1706,20 @@ const runCommand = async (
     };
   } catch (error) {
     if (error instanceof SetupCancelledError)
-      return failure(new FriendsError({ code: "failed", message: "Setup cancelled." }), json);
+      return failure(
+        new FriendsError({ code: "failed", message: "Setup cancelled." }),
+        json,
+        stderrTheme,
+      );
     if (error instanceof UsageError || (error instanceof FriendsError && error.code === "usage")) {
       const message =
         first === "panel"
           ? sanitizePanelError(new FriendsError({ code: "usage", message: error.message })).message
           : error.message;
-      return usageError(message, json);
+      return usageError(message, json, stderrTheme);
     }
     if (error instanceof FriendsError)
-      return failure(first === "panel" ? sanitizePanelError(error) : error, json);
+      return failure(first === "panel" ? sanitizePanelError(error) : error, json, stderrTheme);
     throw error;
   } finally {
     await context?.close();

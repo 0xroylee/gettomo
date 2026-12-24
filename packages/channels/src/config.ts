@@ -60,6 +60,18 @@ async function checkTarget(execute: Execute, target: string) {
     await execute(FriendRegistry.use((reg) => reg.readFriend(target)));
   }
 }
+async function checkDmTarget(execute: Execute, target: string, allowClear = false) {
+  const message = allowClear
+    ? "Choose an existing Friend, @group, or off for --dm."
+    : "Choose an existing Friend or @group for --dm.";
+  try {
+    await checkTarget(execute, target);
+  } catch (error) {
+    if (error instanceof FriendsError && ["not-found", "invalid", "usage"].includes(error.code))
+      throw new FriendsError({ code: error.code, message });
+    throw error;
+  }
+}
 const commonCommands = {
   status: { argc: 1, options: [] },
   unbind: { argc: 2, options: [] },
@@ -191,7 +203,7 @@ async function configure(options: Options, execute: Execute) {
           !(network === "telegram" ? /^\d+:[A-Za-z0-9_-]+$/ : /^[A-Za-z0-9_.-]+$/).test(token)
         )
           return invalid("Set " + variable + " before connecting.");
-        if (dm !== undefined) await checkTarget(execute, dm);
+        if (dm !== undefined) await checkDmTarget(execute, dm);
         const me = await identify(network, token).catch(() => null);
         if (!me || me.id === owner)
           return invalid(
@@ -221,7 +233,7 @@ async function configure(options: Options, execute: Execute) {
         appToken = env["SLACK_APP_TOKEN"];
       if (!botToken?.startsWith("xoxb-") || !appToken?.startsWith("xapp-"))
         return invalid("Set SLACK_BOT_TOKEN and SLACK_APP_TOKEN in the environment.");
-      if (dm !== undefined) await checkTarget(execute, dm);
+      if (dm !== undefined) await checkDmTarget(execute, dm);
       const { team, bot } = await remote(async () => {
         const client = await socket({ botToken, appToken });
         const identity = await client.identity();
@@ -376,11 +388,15 @@ const unreadableBindings = (network: Network) =>
     message: "Unreadable " + network + " binding. Repair " + network + ".db.",
   });
 
-export const setChannelDmDefault = (network: Network, dm: string | null, execute: Execute) =>
+export const setChannelDmDefault = (
+  network: Network,
+  dm: string | null | { readonly target: string },
+  execute: Execute,
+) =>
   Effect.tryPromise({
     try: async () => {
-      const target = dm === "off" ? null : dm;
-      if (target !== null) await checkTarget(execute, target);
+      const target = dm === null || dm === "off" ? null : typeof dm === "string" ? dm : dm.target;
+      if (target !== null) await checkDmTarget(execute, target, true);
       return withStore(network, execute, (store) =>
         store.db
           .transaction(() => {

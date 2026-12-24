@@ -1,28 +1,50 @@
-export const colors = {
-  signal: "\x1b[38;2;255;204;55m",
-  forge: "\x1b[38;2;255;106;68m",
-  iris: "\x1b[38;2;183;152;255m",
-  lens: "\x1b[38;2;117;226;193m",
-  bold: "\x1b[1m",
-  dim: "\x1b[2m",
-  reset: "\x1b[0m",
-};
+import {
+  type ColorFlag,
+  inline,
+  parseColorFlag,
+  resolveTheme,
+  type Theme,
+  type Tone,
+  truecolorPalette,
+} from "../theme.ts";
 
-export const paint = (color: keyof typeof colors, text: string) =>
-  colors[color] + text + colors.reset;
+export { type ColorFlag, inline, parseColorFlag, resolveTheme, type Theme, type Tone };
 
-// Values received from the terminal or a remote API must remain on one display line.
-// oxlint-disable-next-line no-control-regex -- Keep control bytes out of terminal labels.
-export const inline = (text: string) => text.replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
-export const badge = (label: string, available: boolean) =>
-  paint(available ? "lens" : "dim", "[" + label + "]");
-export const heading = (label = "GetTomo setup") => paint("signal", "◆  " + label) + "\n│\n";
+export const colors = truecolorPalette;
+
+const defaultOnboardingTheme = resolveTheme({
+  env: { COLORTERM: "truecolor" },
+  isTTY: true,
+});
+
+export const paint = (color: Tone, text: string, theme: Theme = defaultOnboardingTheme) =>
+  theme.paint(color, text);
+
+export const rail = (theme: Theme = defaultOnboardingTheme) => theme.paint("dim", "│");
+
+export const railLine = (theme: Theme, content = "") =>
+  content ? `${rail(theme)}  ${content}` : rail(theme);
+
+export const railBlock = (theme: Theme, text: string) =>
+  text
+    .replace(/\n$/u, "")
+    .split("\n")
+    .map((line) => railLine(theme, line))
+    .join("\n") + "\n";
+
+export const badge = (label: string, available: boolean, theme: Theme = defaultOnboardingTheme) =>
+  theme.paint(available ? "lens" : "dim", `[${label}]`);
+
+export const heading = (label = "GetTomo setup", theme: Theme = defaultOnboardingTheme) =>
+  `${theme.paint("signal", `◆  ${label}`)}\n${rail(theme)}\n`;
+
 export const stepLabel = (step: number, total: number, label: string) =>
   `Step ${step}/${total} · ${label}`;
-export const summary = (lines: readonly string[]) =>
+
+export const summary = (lines: readonly string[], theme: Theme = defaultOnboardingTheme) =>
   [
-    paint("signal", "╭─ GetTomo setup"),
-    ...lines.map((line) => "│  " + inline(line)),
-    paint("signal", "╰─"),
+    theme.paint("signal", "╭─ GetTomo setup"),
+    ...lines.map((line) => (line ? `${rail(theme)}  ${inline(line)}` : rail(theme))),
+    theme.paint("signal", "╰─"),
     "",
   ].join("\n");

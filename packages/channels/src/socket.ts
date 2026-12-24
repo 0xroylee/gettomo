@@ -1,6 +1,8 @@
 import { SlackAdapter } from "@chat-adapter/slack";
 import { ConsoleLogger } from "chat";
 
+import { record } from "./bot-api.ts";
+import { isPairingCodeDmText } from "./pairing-code.ts";
 import { formatChat } from "./format.ts";
 
 const slackApiUrl = "https://slack.com/api/";
@@ -95,21 +97,37 @@ export class SlackSocket extends SlackAdapter implements Transport {
     return { team, bot };
   }
   async verifyApp(token: string) {
-    // Passing token as a method argument also serializes it in the form body.
-    // Slack accepts the app token in the Authorization header only.
-    const response = await this.withBotToken(token, () => this.webClient.apps.connections.open({}));
-    if (!response.ok || typeof response["url"] !== "string")
+    await this.openSocketUrl(token);
+  }
+  async openSocketUrl(token: string, signal?: AbortSignal): Promise<string> {
+    const deadline = AbortSignal.timeout(8000);
+    const response = await fetch((this.slackApiUrl ?? slackApiUrl) + "apps.connections.open", {
+      method: "POST",
+      headers: { Authorization: "Bearer " + token },
+      redirect: "error",
+      signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+    });
+    if (!response.ok) throw new Error("Expected Socket Mode URL");
+    const body = await response.json();
+    if (
+      !body ||
+      typeof body !== "object" ||
+      !("ok" in body) ||
+      body.ok !== true ||
+      !("url" in body) ||
+      typeof body.url !== "string"
+    )
       throw new Error("Expected Socket Mode URL");
     const apiOrigin = new URL(this.slackApiUrl ?? slackApiUrl);
-    const socketUrl = new URL(response["url"]);
-    const slackHost =
-      socketUrl.hostname === "slack.com" || socketUrl.hostname.endsWith(".slack.com");
+    const socketUrl = new URL(body.url);
+    const slackHost = socketUrl.hostname.endsWith(".slack.com");
     const loopback = apiOrigin.protocol === "http:" && apiOrigin.hostname === "127.0.0.1";
     const valid = loopback
       ? ["ws:", "wss:"].includes(socketUrl.protocol) &&
         (socketUrl.hostname === "127.0.0.1" || slackHost)
       : socketUrl.protocol === "wss:" && slackHost;
     if (!valid) throw new Error("Expected Slack Socket Mode URL");
+    return body.url;
   }
   private async *memberChannels() {
     let cursor = "";
@@ -162,7 +180,19 @@ export class SlackSocket extends SlackAdapter implements Transport {
     ack: SlashAck,
   ) {
     if (type === "slash_commands" && this.slash) return this.slash(body, ack);
-    if (type === "events_api") this.receive?.(body);
+    if (type === "events_api") {
+      const { channel, text, thread_ts } = record(body["event"]);
+      // Leave pairing envelopes for Socket Mode to redeliver to the setup listener.
+      if (
+        typeof channel === "string" &&
+        /^D[A-Z0-9]+$/.test(channel) &&
+        thread_ts === undefined &&
+        typeof text === "string" &&
+        isPairingCodeDmText(text)
+      )
+        return;
+      this.receive?.(body);
+    }
     if (type === "interactive") this.action?.(body);
     await ack();
   }

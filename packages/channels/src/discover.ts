@@ -1,6 +1,8 @@
+import { clearTimeout, setTimeout } from "node:timers";
 import { FriendsError } from "@gettomo/core";
 import { api, BotRequestError, numeric, record, snowflake } from "./bot-api.ts";
 import { SLACK_APP_MANIFEST_JSON, slackAppOauthUrl } from "./slack-manifest.ts";
+import { isStandaloneDiscordDm, matchesPairingCode } from "./pairing-code.ts";
 import { SlackSocket, type Tokens } from "./socket.ts";
 import type { Network } from "./state.ts";
 
@@ -303,4 +305,254 @@ export async function sendWelcomeDm(
         "Welcome DM could not be sent. Check that your account can receive messages from the bot.",
     };
   }
+}
+
+interface PairingWaitOptions {
+  readonly code: string;
+  readonly timeoutMs?: number | undefined;
+  readonly signal?: AbortSignal | undefined;
+  readonly onReady?: (() => void) | undefined;
+}
+
+interface SlackPairingWaitOptions extends PairingWaitOptions, Tokens {
+  readonly team: string;
+  readonly bot: string;
+}
+
+interface DiscordPairingWaitOptions extends PairingWaitOptions {
+  readonly botToken: string;
+  readonly botId: string;
+  readonly gatewayUrl?: string | undefined;
+}
+
+function waitForPairingSocket<T>(
+  { timeoutMs = 120000, signal }: PairingWaitOptions,
+  url: (signal: AbortSignal) => string | Promise<string>,
+  receive: (
+    socket: WebSocket,
+    message: Record<string, unknown>,
+    finish: (result: T | null) => void,
+  ) => void,
+  cleanup?: () => void,
+): Promise<T | null> {
+  if (signal?.aborted) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const connection = new AbortController();
+    let socket: WebSocket | undefined;
+    let finished = false;
+    const finish = (result: T | null) => {
+      if (finished) return;
+      finished = true;
+      connection.abort();
+      clearTimeout(timer);
+      cleanup?.();
+      signal?.removeEventListener("abort", stop);
+      if (socket) {
+        socket.removeEventListener("message", message);
+        socket.removeEventListener("close", stop);
+        socket.removeEventListener("error", stop);
+        socket.close();
+      }
+      resolve(result);
+    };
+    const stop = () => finish(null);
+    const message = (event: MessageEvent) => {
+      if (!socket || typeof event.data !== "string") return;
+      let body: unknown;
+      try {
+        body = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      try {
+        receive(socket, record(body), finish);
+      } catch {
+        stop();
+      }
+    };
+    const timer = setTimeout(stop, timeoutMs);
+    signal?.addEventListener("abort", stop, { once: true });
+    void Promise.resolve()
+      .then(() => (finished ? undefined : url(connection.signal)))
+      .then((endpoint) => {
+        if (finished || endpoint === undefined) return;
+        socket = new WebSocket(endpoint);
+        socket.addEventListener("message", message);
+        socket.addEventListener("close", stop);
+        socket.addEventListener("error", stop);
+      })
+      .catch(stop);
+  });
+}
+
+export function waitForSlackOwnerDm(
+  options: SlackPairingWaitOptions,
+  openSocketUrl = (token: string, signal: AbortSignal) =>
+    new SlackSocket(options).openSocketUrl(token, signal),
+): Promise<{ ownerId: string } | null> {
+  let ready = false;
+  return waitForPairingSocket(
+    options,
+    (signal) => openSocketUrl(options.appToken, signal),
+    (socket, body, finish) => {
+      if (body["type"] === "disconnect") return finish(null);
+      if (body["type"] === "hello" && !ready) {
+        ready = true;
+        options.onReady?.();
+      }
+      const envelopeId = body["envelope_id"];
+      if (
+        !ready ||
+        body["type"] !== "events_api" ||
+        typeof envelopeId !== "string" ||
+        !envelopeId.trim()
+      )
+        return;
+      const payload = record(body["payload"]);
+      if (payload["team_id"] !== options.team || payload["is_ext_shared_channel"]) return;
+      const authorizations = payload["authorizations"];
+      if (
+        !Array.isArray(authorizations) ||
+        !authorizations.some((entry) => {
+          const auth = record(entry);
+          return (
+            auth["user_id"] === options.bot &&
+            auth["is_bot"] === true &&
+            auth["team_id"] === options.team
+          );
+        })
+      )
+        return;
+      const { type, subtype, bot_id, app_id, channel, user, text, team, thread_ts } = record(
+        payload["event"],
+      );
+      if (
+        type !== "message" ||
+        subtype ||
+        bot_id ||
+        app_id ||
+        thread_ts !== undefined ||
+        (team !== undefined && team !== options.team) ||
+        typeof channel !== "string" ||
+        !/^D[A-Z0-9]+$/.test(channel) ||
+        typeof user !== "string" ||
+        !/^U[A-Z0-9]+$/.test(user) ||
+        user === options.bot ||
+        typeof text !== "string" ||
+        !matchesPairingCode(text, options.code)
+      )
+        return;
+      // Consume only the pairing command so the daemon cannot receive it as a task.
+      socket.send(JSON.stringify({ envelope_id: envelopeId }));
+      finish({ ownerId: user });
+    },
+  );
+}
+
+function discordPairingEndpoint(raw: string): string {
+  const url = URL.parse(raw);
+  if (url && !url.username && !url.password && !url.search && !url.hash) {
+    if (
+      url.protocol === "wss:" &&
+      !url.port &&
+      /^(?:gateway|gateway-[a-z0-9-]+)\.discord\.gg$/.test(url.hostname)
+    )
+      return url.origin + "/?v=10&encoding=json";
+    if (url.protocol === "ws:" && url.hostname === "127.0.0.1" && url.port)
+      return url.origin + url.pathname.replace(/\/$/, "") + "/?v=10&encoding=json";
+  }
+  throw new FriendsError({ code: "unavailable", message: "Expected Discord Gateway URL." });
+}
+
+export async function waitForDiscordOwnerDm(
+  options: DiscordPairingWaitOptions,
+): Promise<{ ownerId: string; username: string | undefined } | null> {
+  const endpoint = discordPairingEndpoint(options.gatewayUrl ?? "wss://gateway.discord.gg");
+  let heartbeat: ReturnType<typeof setTimeout> | undefined;
+  let lastSequence: number | null = null;
+  let awaitingAck = false;
+  let ready = false;
+  return waitForPairingSocket(
+    options,
+    () => endpoint,
+    (socket, { op, t, s, d }, finish) => {
+      const data = record(d);
+      const send = (opcode: number, payload: unknown) =>
+        socket.send(JSON.stringify({ op: opcode, d: payload }));
+      const beat = () => {
+        send(1, lastSequence);
+        awaitingAck = true;
+      };
+      switch (op) {
+        case 10: {
+          const interval = data["heartbeat_interval"];
+          if (
+            heartbeat ||
+            typeof interval !== "number" ||
+            !Number.isFinite(interval) ||
+            interval < 100 ||
+            interval > 2147483647
+          )
+            return finish(null);
+          const tick = () => {
+            if (awaitingAck || socket.readyState !== WebSocket.OPEN) return finish(null);
+            beat();
+            heartbeat = setTimeout(tick, interval);
+          };
+          heartbeat = setTimeout(tick, interval);
+          send(2, {
+            token: options.botToken,
+            intents: 4096,
+            properties: { os: process.platform, browser: "gettomo", device: "gettomo" },
+          });
+          return;
+        }
+        case 1:
+          beat();
+          return;
+        case 11:
+          awaitingAck = false;
+          return;
+        case 7:
+        case 9:
+          return finish(null);
+        case 0: {
+          if (typeof s === "number") lastSequence = s;
+          if (t === "READY") {
+            if (!heartbeat || record(data["user"])["id"] !== options.botId) return finish(null);
+            if (!ready) {
+              ready = true;
+              options.onReady?.();
+            }
+            return;
+          }
+          if (
+            t !== "MESSAGE_CREATE" ||
+            !ready ||
+            !isStandaloneDiscordDm(data) ||
+            data["webhook_id"] ||
+            data["application_id"]
+          )
+            return;
+          const author = record(data["author"]);
+          const ownerId = snowflake(author["id"]);
+          const content = data["content"];
+          if (
+            author["bot"] === true ||
+            author["system"] === true ||
+            !ownerId ||
+            ownerId === options.botId ||
+            typeof content !== "string" ||
+            !matchesPairingCode(content, options.code)
+          )
+            return;
+          finish({
+            ownerId,
+            username: typeof author["username"] === "string" ? author["username"] : undefined,
+          });
+        }
+      }
+    },
+    () => clearTimeout(heartbeat),
+  );
 }
