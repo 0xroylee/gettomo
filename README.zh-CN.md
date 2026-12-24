@@ -15,6 +15,7 @@
 <p align="center">
   <a href="https://www.npmjs.com/package/gettomo"><img src="https://img.shields.io/npm/v/gettomo?label=npm&labelColor=333333&color=666666" alt="npm 版本" /></a>
   <a href="https://bun.sh"><img src="https://img.shields.io/badge/bun-%E2%89%A51.4.4-666666?labelColor=333333" alt="Bun 1.4.4 或更高版本" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-666666?labelColor=333333" alt="MIT 许可证" /></a>
   <a href="https://github.com/0xroylee/gettomo/stargazers"><img src="https://img.shields.io/github/stars/0xroylee/gettomo?style=flat&labelColor=333333&color=666666&logo=github" alt="GitHub 星标" /></a>
   <a href="https://github.com/0xroylee/gettomo/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/0xroylee/gettomo/ci.yml?branch=develop&label=CI&labelColor=333333&color=666666" alt="develop 分支的构建状态" /></a>
 </p>
@@ -25,15 +26,13 @@
 
 [44 秒发布演示和字幕](brand/demo/README.md) · [当前支持的运行环境](docs/terminal-runtimes.md)
 
-**找到上次的编程会话，接着往下做。**
+**把本地编程智能体桥接到 Slack、Discord 和 Telegram，把聊天窗口变成你的指挥部。**
 
-- **找回上下文** — 给机器人发私信 `suggest login redirect`。如果 Max 在任务 #12 里排查过登录跳转问题，发 `resume #12 哪个测试失败了？` 就能在原会话里追问。[会话管理 →](docs/sessions.md)
-- **在终端和聊天工具之间切换** — 在命令行发起任务，再通过 [Slack](docs/slack.md)、[Telegram 或 Discord](docs/bots.md) 私信发送 `link #12`。关联时不会调用模型，回复确认消息才会继续会话。
-- **把任务交给团队** — 给 `@engineering` 发一个任务，Alex 可以分派给 Max 和 Luna，等两人完成后汇总结果。[团队协作 →](docs/groups.md)
-- **安排队列** — 限制并发数，取消尚未发出的任务，或把确定失败的任务交给另一位成员重试。[队列管理 →](docs/groups.md#queue-a-group-run)
-- **发现卡住的任务** — 关掉终端后，本地协调进程会继续监控进度和待处理的权限请求。[后台运行 →](docs/coordinator.md)
-- **定义每个智能体的角色** — 分别选择模型、编辑记忆，再用项目笔记共享背景信息。角色配置和任务记录保存在本机。[本地数据 →](docs/configuration.md)
-- **先检查改动，再提交 PR** — 通过 Orca、Herdr 或 Rex 让一个智能体在独立的 Git 工作树里修改代码。预览文件并确认后，GetTomo 执行检查并创建 PR。[终端运行环境 →](docs/terminal-runtimes.md)
+- **统一聊天入口与成员头像。** 通过私信发送一次性配对码 `pair <CODE>` 连接 [Slack](docs/slack.md)、[Discord 或 Telegram](docs/bots.md)，在频道里发 `@GetTomo bind` 即可绑定，Slack 回复会直接以对应成员的名字和头像发出，并支持 `gettomo set <name> avatar` 自定义。
+- **原生 `/` 斜杠命令与零 token 视图。** 在 Slack、Discord 和 Telegram 中输入 `/` 即可调出 `/whats-going-on`、`/daily-review`、`/team`、`/tasks` 和 `/help`，还可以在 `commands.yaml` 中扩展只读 `$ARGUMENTS` 模板命令。
+- **团队协作与会话接力。** 向 `@engineering` 发送任务，由 Alex 分派给 Max 并汇总最终报告；也可以通过 `suggest <主题>`、`link #12` 和 `resume #12` 在终端和聊天之间无缝接力。[团队协作 →](docs/groups.md) · [会话管理 →](docs/sessions.md)
+- **自动切换项目与后台卡顿监控。** 在任意项目目录运行 `gettomo daemon start` 即可自动切换当前项目，限制团队并发数，并在终端关闭后继续跟踪卡顿与权限请求。[后台运行 →](docs/coordinator.md)
+- **本地角色、记忆与隔离工作树交付。** 为每个成员配置模型、角色和记忆，聊天会话默认只读，本地 `--edit` 改动则在独立 Git 工作树中完成并在创建 PR 前预览校验。[本地数据 →](docs/configuration.md) · [终端运行环境 →](docs/terminal-runtimes.md)
 
 ---
 
@@ -59,7 +58,13 @@ gettomo setup
 gettomo ask @engineering "Have max inspect the repository root and summarize the stack and test commands. Inspect files only; do not run commands."
 ```
 
-本地运行 Paseo 时，`gettomo setup` 会自动选中它，只需选择服务商和模型，即可在全新环境中创建由 `alex` 与 `max` 组成的 `@engineering` 初始团队；已有环境会保留现有团队，请替换为 `setup` 输出的实际团队或成员名称，且每次 `ask` 都会消耗模型服务商额度。需要接入聊天工具时，再运行 `gettomo slack setup`、`gettomo telegram setup` 或 `gettomo discord setup`。[快速开始 →](docs/quick-start.md) · [AI 自动配置指南 →](docs/agent-setup.md)
+本地运行 Paseo 时，`gettomo setup` 会自动选中它，只需选择服务商和模型，即可在全新环境中创建由 `alex` 与 `max` 组成的 `@engineering` 初始团队；已有环境会保留现有团队，请替换为 `setup` 输出的实际团队或成员名称，且每次 `ask` 都会消耗模型服务商额度。需要接入聊天工具时，再运行 `gettomo slack setup`、`gettomo telegram setup` 或 `gettomo discord setup`。[快速开始 →](docs/quick-start.md) · [AI 自动配置指南 →](docs/agent-setup.md)
+
+## 工作方式与数据边界
+
+**为什么做桥接，而不是再造一个智能体 CLI？** GetTomo 把 Slack、Discord 或 Telegram 桥接到你本机的智能体宿主，让聊天工具成为指挥中心。Paseo 原生管理智能体会话，Orca、Herdr 和 Rex 则提供终端宿主，让 GetTomo 在其中运行 Claude Code 或 Codex。你可以在聊天里发起任务或关联宿主上已有的任务，然后在同一条线程里持续跟进同一位成员或 `@team` 负责人。
+
+**我的数据会流向哪里？** GetTomo 本身没有托管后端或云端中继，新建的本地状态文件在 POSIX 上默认使用 `0600` 权限，其中包括保存明文机器人令牌的 SQLite 数据库。外部流量只流向你自己接入的服务：模型服务商会收到提示词和本地上下文，聊天平台会看到已发送的消息（除非频道保持 status-only 模式），`gettomo deliver` 会与 GitHub 通信。GetTomo 自身不额外提供文件系统沙箱，详情见[权限与隐私](docs/configuration.md#what-is-not-protected)。
 
 ## 文档
 
@@ -77,7 +82,7 @@ gettomo ask @engineering "Have max inspect the repository root and summarize the
 
 ## 致谢
 
-感谢[贡献者](https://github.com/0xroylee/gettomo/graphs/contributors)和在自己的项目里试用 GetTomo 的开发者。[反馈问题 →](https://github.com/0xroylee/gettomo/issues/new/choose)
+感谢[贡献者](https://github.com/0xroylee/gettomo/graphs/contributors)和在自己的项目里试用 GetTomo 的开发者。[反馈问题 →](https://github.com/0xroylee/gettomo/issues/new/choose)
 
 ## 智能体须知
 
@@ -99,4 +104,4 @@ bun run check    # 快速本地检查（完整 e2e 使用 check:release）
 
 ## 许可证
 
-本仓库尚未指定项目许可证。
+采用 [MIT](LICENSE) 许可证。[brand/fonts](brand/fonts/) 目录下的随附字体继续遵循其各自的 SIL Open Font License 1.1 协议。

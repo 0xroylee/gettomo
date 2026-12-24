@@ -45,6 +45,7 @@ try {
   const manifest = {
     name: "gettomo",
     version,
+    license: "MIT",
     description: cli.description,
     type: "module",
     bin: { gettomo: "gettomo.js" },
