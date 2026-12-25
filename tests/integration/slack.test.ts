@@ -1651,15 +1651,13 @@ describe("Slack CLI", () => {
       await until(() => posts.some((post) => post["text"]?.includes("is looking into this")));
       expect(posts[0]).toMatchObject({ username: "Alex", icon_url: builtinIcon("alex") });
       s.setScenario({ faults: { await: "error" } });
-      await until(() =>
-        posts.some(
+      const findBlocked = () =>
+        posts.find(
           (post) =>
             post["channel"] === "D11" && post["text"]?.includes("needs attention in GetTomo"),
-        ),
-      );
-      const blocked = posts.find(
-        (post) => post["channel"] === "D11" && post["text"]?.includes("needs attention in GetTomo"),
-      );
+        );
+      await until(() => !!findBlocked());
+      const blocked = findBlocked();
       expectPlain(blocked);
       expect(edits.some((edit) => edit["text"] === blocked?.["text"])).toBe(false);
     },

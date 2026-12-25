@@ -479,6 +479,7 @@ for (const network of ["telegram", "discord"] as const) {
         webhook = false;
       }
       await run(network, "connect", "--owner", "777", "--dm", "max");
+      expect(await run(network, "status")).toHaveProperty("notify", null);
       await run(network, "bind", tg ? "-222" : "222", "max");
       writeFileSync(
         join(env.GETTOMO_HOME, "commands.yaml"),

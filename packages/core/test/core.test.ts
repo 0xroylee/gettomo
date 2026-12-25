@@ -5,6 +5,7 @@ import {
   AgentRuntime,
   AVATAR_REQUIREMENT,
   BUILTIN_FRIEND_AVATARS,
+  type Blocker,
   CANCELLED,
   expandCommandPrompt,
   FriendRegistry,
@@ -12,6 +13,7 @@ import {
   isAdapterRequestId,
   isCancelledAssignment,
   Ledger,
+  type LiveSession,
   type PlanView,
   renderInstantView,
   stripAssignmentBlocks,
@@ -30,7 +32,7 @@ import {
   type FriendPreset,
   type FriendProfile,
   Friends,
-  type FriendsError,
+  FriendsError,
   isValidAvatar,
   memoryEntries,
   nameProblem,
@@ -499,6 +501,7 @@ test("instant views fall back to recorded work and redact private content", asyn
     id: 29,
     target: "@engineering",
     friend: "alex",
+    agentId: "alex-session",
     status: "running",
     prompt: "Private topic\nSecond line",
     result: null,
@@ -524,23 +527,33 @@ test("instant views fall back to recorded work and redact private content", asyn
     includeDetails: boolean,
     prompt = task.prompt,
     cwd?: string,
+    {
+      status = task.status,
+      discover = () => Effect.never,
+      blockers = [],
+    }: {
+      status?: Task["status"];
+      discover?: (typeof AgentRuntime)["Service"]["discover"];
+      blockers?: readonly Blocker[];
+    } = {},
   ) =>
     Effect.runPromise(
-      renderInstantView({ view, includeDetails }).pipe(
+      renderInstantView({ view, includeDetails, blockers }).pipe(
         Effect.provideService(FriendRegistry, registry),
         Effect.provideService(
           AgentRuntime,
           AgentRuntime.of({
             ...({} as (typeof AgentRuntime)["Service"]),
-            discover: () => Effect.never,
+            discover,
           }),
         ),
         Effect.provideService(
           Ledger,
           Ledger.of({
             ...({} as (typeof Ledger)["Service"]),
-            listTasks: () => Effect.succeed([{ _tag: "Task", task: { ...task, prompt } }]),
-            recentTasks: () => Effect.succeed([{ _tag: "Task", task: { ...task, prompt } }]),
+            listTasks: () => Effect.succeed([{ _tag: "Task", task: { ...task, prompt, status } }]),
+            recentTasks: () =>
+              Effect.succeed([{ _tag: "Task", task: { ...task, prompt, status } }]),
           }),
         ),
         Effect.provideService(
@@ -573,6 +586,44 @@ test("instant views fall back to recorded work and redact private content", asyn
   for (const cwd of [undefined, "", "/", "C:", "C:\\"])
     expect(await render("whats-going-on", true, task.prompt, cwd)).not.toContain("Project:");
   expect(await render("tasks", true)).not.toContain("Private topic");
+  const blockers: Blocker[] = [
+    {
+      task: task.id,
+      agent: task.agentId,
+      host: "local",
+      friend: task.friend,
+      kind: "permission",
+      message: "Permission required",
+      at: 0,
+    },
+  ];
+  const live: LiveSession = {
+    agentId: task.agentId,
+    model: null,
+    title: "Work",
+    cwd: "/work/project",
+    status: "idle",
+    updatedAt: "2026-01-01T00:00:00Z",
+    attention: false,
+  };
+  for (const [status, discover, expected] of [
+    ["running", () => Effect.succeed([live]), "idle"],
+    ["uncertain", () => Effect.succeed([live]), "blocked"],
+    ["running", () => Effect.succeed([]), "running"],
+    [
+      "running",
+      () => Effect.fail(new FriendsError({ code: "blocked", message: "Unavailable" })),
+      "permission",
+    ],
+    ["running", () => Effect.never, "permission"],
+  ] as const) {
+    const text = await render("whats-going-on", false, task.prompt, undefined, {
+      status,
+      discover,
+      blockers,
+    });
+    expect(text).toBe("What's going on\n#29 Alex (@engineering lead) · " + expected);
+  }
   for (const separator of ["\r", "\r\n", "\n", "\u0085", "\u2028", "\u2029"]) {
     const detail = await render(
       "daily-review",

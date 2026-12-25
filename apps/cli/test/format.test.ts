@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Task, TurnReport } from "@gettomo/core";
 import {
-  formatCoordinator,
+  formatBridgeStatus,
   formatDirectory,
   formatFriends,
   formatGroups,
@@ -382,16 +382,18 @@ describe("formatTurn, formatTaskDetail, formatRun, and formatDirectory", () => {
     expect(dir).toContain(`${truecolorPalette.signal}1 running${truecolorPalette.reset}`);
     expect(dir).toContain(`${truecolorPalette.signal}1 needs attention${truecolorPalette.reset}`);
 
-    // Chat bridge daemon status prose remains identical even when passed tcTheme
-    const statusData = {
-      running: true,
-      pid: 42,
-      cwd: "/tmp/proj",
-      started: 1_700_000_000_000,
-      lastScan: 1_700_000_000_000,
-      problem: null,
-    };
-    expect(formatCoordinator(statusData, tcTheme)).toBe(formatCoordinator(statusData, plainTheme));
+    expect(
+      formatBridgeStatus({
+        running: true,
+        pid: 42,
+        cwd: "/tmp/proj",
+        started: 1_700_000_000_000,
+        lastScan: 1_700_000_000_000,
+        problem: null,
+      }),
+    ).toBe(
+      "GetTomo daemon running (PID 42)\nProject: /tmp/proj\nLast scan: 2023-11-14 22:13:20 UTC\n",
+    );
 
     // Table formatters preserve byte-exact plain text when !theme.rich
     expect(formatModels([], false, plainTheme)).toBe("No models available.\n");

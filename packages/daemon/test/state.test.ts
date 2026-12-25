@@ -44,7 +44,10 @@ test("daemon upgrades older v1 and v2 control tables and preserves unreadable cw
     try {
       await run("status");
       const seed = new Database(file);
-      seed.exec("ALTER TABLE control DROP COLUMN cwd; PRAGMA user_version=" + version);
+      seed.exec(
+        "ALTER TABLE control DROP COLUMN cwd; ALTER TABLE control ADD COLUMN groupName TEXT; PRAGMA user_version=" +
+          version,
+      );
       seed.run("UPDATE control SET instance='legacy', pid=123");
       seed.close();
       const lock = new Database(join(home, "coordinator.lock"));
@@ -69,7 +72,14 @@ test("daemon upgrades older v1 and v2 control tables and preserves unreadable cw
   }
 });
 
+const replaceControlWithView = `ALTER TABLE control RENAME TO original_control;
+  CREATE VIEW control AS SELECT * FROM original_control`;
+
 test.each([
+  [1, "ALTER TABLE control DROP COLUMN groupName"],
+  [2, "ALTER TABLE control DROP COLUMN groupName"],
+  [2, "ALTER TABLE control ADD COLUMN cwd TEXT; " + replaceControlWithView],
+  [3, replaceControlWithView],
   [1, "ALTER TABLE control DROP COLUMN stopped"],
   [2, "ALTER TABLE control DROP COLUMN stopped"],
   [3, "ALTER TABLE control DROP COLUMN stopped"],
@@ -98,7 +108,10 @@ test.each([
   try {
     const state = openState(home);
     try {
-      if (version < 3) state.db.exec("ALTER TABLE control DROP COLUMN cwd");
+      if (version < 3)
+        state.db.exec(
+          "ALTER TABLE control DROP COLUMN cwd; ALTER TABLE control ADD COLUMN groupName TEXT",
+        );
       state.db.exec("PRAGMA user_version=" + version);
       state.db.exec(corrupt);
     } finally {

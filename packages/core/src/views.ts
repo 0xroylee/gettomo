@@ -99,16 +99,13 @@ export const renderInstantView = ({
     const env = yield* HostEnv;
     const now = Date.parse(env.now());
     const project = view === "whats-going-on" && includeDetails ? projectName(env.cwd) : null;
-    const sessions =
+    const discovered =
       view === "whats-going-on"
-        ? Option.getOrElse(
-            yield* runtime.discover().pipe(
-              Effect.timeoutOption("60 millis"),
-              Effect.catch(() => Effect.succeed(Option.none())),
-            ),
-            () => [],
+        ? yield* runtime.discover().pipe(
+            Effect.timeoutOption("60 millis"),
+            Effect.catch(() => Effect.succeed(Option.none())),
           )
-        : [];
+        : Option.none();
     const lines = entries.flatMap((entry) => {
       if (entry._tag === "UnreadableTask") return ["#" + entry.id + " unreadable"];
       const task = entry.task;
@@ -117,10 +114,18 @@ export const renderInstantView = ({
       if (view === "whats-going-on" && settled) return [];
       if (view === "daily-review" && settled && now - Date.parse(task.updatedAt) >= 86400000)
         return [];
-      const status =
-        blockers.find((b) => b.task === task.id)?.kind ??
-        (!settled ? sessions.find((s) => s.agentId === task.agentId)?.status : undefined) ??
-        task.status;
+      let status: string = task.status;
+      if (Option.isSome(discovered)) {
+        const live = !settled
+          ? discovered.value.find((s) => s.agentId === task.agentId)?.status
+          : undefined;
+        status =
+          live === "idle" && (task.status === "uncertain" || task.status === "failed")
+            ? "blocked"
+            : (live ?? task.status);
+      } else {
+        status = blockers.find((b) => b.task === task.id)?.kind ?? task.status;
+      }
       const snippet =
         includeDetails && view !== "tasks"
           ? (task.result ?? task.prompt)

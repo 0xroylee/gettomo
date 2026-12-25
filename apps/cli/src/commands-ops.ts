@@ -3,7 +3,7 @@ import { AgentRuntime, discoverSessions, Friends } from "@gettomo/core";
 import { coordinator } from "@gettomo/daemon";
 import { Effect } from "effect";
 import { UsageError } from "./args.ts";
-import { formatCoordinator, formatDirectory, formatSessions } from "./format.ts";
+import { formatBridgeStatus, formatDirectory, formatSessions } from "./format.ts";
 import { type PanelAction, panel } from "./panel.ts";
 import { type Command, exactly, executor, positiveId } from "./cli-context.ts";
 
@@ -45,7 +45,7 @@ export const directoryCommand = (inbox: boolean): Command => ({
 export const bridgeCommand = (first: "bridge" | "daemon"): Command => ({
   flags: { values: ["interval"] },
   help: first,
-  run: (parsed, io, exec, reset, themes) => {
+  run: (parsed, io, exec, reset) => {
     const execute = executor(exec);
     return coordinator(
       {
@@ -68,7 +68,7 @@ export const bridgeCommand = (first: "bridge" | "daemon"): Command => ({
         reset,
       },
       execute,
-    ).pipe(Effect.map((data) => ({ data, text: formatCoordinator(data, themes.stdout) })));
+    ).pipe(Effect.map((data) => ({ data, text: formatBridgeStatus(data) })));
   },
 });
 export const channelCommand = (network: "slack" | "telegram" | "discord"): Command => ({

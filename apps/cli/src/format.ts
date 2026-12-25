@@ -622,7 +622,7 @@ const stamp = (time: unknown) =>
     : "—";
 type Fields = Record<string, unknown>;
 
-export function formatCoordinator(data: unknown, _theme: Theme = plainTheme): string {
+export function formatBridgeStatus(data: unknown): string {
   const row = data as Fields;
   const lines = [
     row["running"]

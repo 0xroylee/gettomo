@@ -782,6 +782,7 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
         bot: p.bot,
         owner: p.owner,
         dm: p.dm,
+        ...(network === "slack" ? {} : { notify: p.notify }),
         approvals: p.approvals === 1,
         suggestions: p.suggestions === 1,
         briefing: p.briefing,

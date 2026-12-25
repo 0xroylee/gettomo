@@ -82,6 +82,17 @@ export const mainHelp = (version: string): string =>
 const channelSetupUsage = (network: string) =>
   `Usage: gettomo ${network} setup [--yes | --non-interactive] [--owner <id>] [--dm <friend|@group|off>] [--bind <channel>=<target>] [--replace]`;
 
+const bridgeHelp = (cmd: "bridge" | "daemon", summary: string): ReadonlyArray<string> => [
+  `Usage: ${NAME} ${cmd} start|run [--interval <seconds>]`,
+  `       ${NAME} ${cmd} status | stop`,
+  "",
+  summary,
+  "Run stays in the foreground. Start detaches one local chat bridge per GetTomo home",
+  "and switches folders if already running elsewhere.",
+  "Holds paired Slack, Discord and Telegram connections open, refreshes live permission",
+  "blockers every 15s by default, and advances queued @team runs. Stop leaves agents running.",
+];
+
 const commandHelp: Record<string, ReadonlyArray<string>> = {
   setup: [
     "Usage: gettomo setup [--yes | --non-interactive] [--start-daemon] [--herdr-session <name>] [--model <provider/model>] [--avatar-style <style>]",
@@ -276,22 +287,8 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "Approvals are off by default. Enable Slack Interactivity to use owner-only tool buttons.",
     "Disconnect removes local Slack credentials, pending messages and thread links.",
   ],
-  bridge: [
-    "Usage: gettomo bridge start|run [--interval <seconds>]",
-    "       gettomo bridge status | stop",
-    "",
-    "Run stays in the foreground. Start detaches one local chat bridge per GetTomo home.",
-    "Start switches folders if already running elsewhere. Alias: gettomo daemon.",
-    "Holds paired Slack, Discord and Telegram connections open, refreshes live permission",
-    "blockers every 15s by default, and advances queued @team runs. Stop leaves agents running.",
-  ],
-  daemon: [
-    "Usage: gettomo daemon start|run [--interval <seconds>]",
-    "       gettomo daemon status | stop",
-    "",
-    "Compatibility alias for gettomo bridge. Run stays in the foreground; start detaches one",
-    "local chat bridge per GetTomo home and switches folders if already running elsewhere.",
-  ],
+  bridge: bridgeHelp("bridge", "Alias: gettomo daemon."),
+  daemon: bridgeHelp("daemon", "Compatibility alias for gettomo bridge."),
   sessions: [
     `Usage: ${NAME} sessions [--live] [--all] [--search <text>] [--watch]`,
     "",

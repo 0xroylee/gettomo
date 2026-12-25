@@ -60,14 +60,15 @@ PRAGMA user_version=3;`;
 
 const baseControlColumns = ["id", "instance", "pid", "stopped", "started", "checked", "problem"];
 
-function validateControlColumns(db: Database, requireCwd: boolean) {
+function validateControlColumns(db: Database, required: readonly string[]) {
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='control'").get())
+    throw new Error("invalid coordinator table: control");
   const columns = new Set(
     db
       .query<{ name: string }, []>("SELECT name FROM pragma_table_info('control')")
       .all()
       .map(({ name }) => name),
   );
-  const required = requireCwd ? [...baseControlColumns, "cwd"] : baseControlColumns;
   if (required.some((name) => !columns.has(name)))
     throw new Error("invalid coordinator table: control");
   return columns;
@@ -78,8 +79,7 @@ const nullableTime = (value: unknown) =>
 
 export const openState = (home: string) => {
   const db = privateDatabase(join(home, "coordinator.db"));
-  const validateControlRow = (requireCwd: boolean) => {
-    const columns = validateControlColumns(db, requireCwd);
+  const validateControlRow = (columns: ReadonlySet<string>) => {
     const row = db
       .query<Control, []>("SELECT * FROM control WHERE id=1 AND (SELECT COUNT(*) FROM control)=1")
       .get();
@@ -105,7 +105,8 @@ export const openState = (home: string) => {
       throw new Error("invalid coordinator control row");
     return { ...row, cwd };
   };
-  const control = () => validateControlRow(true);
+  const control = () =>
+    validateControlRow(validateControlColumns(db, [...baseControlColumns, "cwd"]));
   try {
     db.transaction(() => {
       const version = db
@@ -114,8 +115,8 @@ export const openState = (home: string) => {
       if (version === 0 && !db.query("SELECT name FROM sqlite_master WHERE type='table'").get()) {
         db.exec(schema);
       } else if (version === 1 || version === 2) {
-        const columns = validateControlColumns(db, false);
-        validateControlRow(false);
+        const columns = validateControlColumns(db, [...baseControlColumns, "groupName"]);
+        validateControlRow(columns);
         if (!columns.has("cwd")) db.exec("ALTER TABLE control ADD COLUMN cwd TEXT;");
         db.exec("PRAGMA user_version=3;");
       } else if (version !== 3) {
