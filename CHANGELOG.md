@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.3.6] - 2026-12-25
+
+### Added
+
+- Added optional `@winkfold/avatars` bot avatars and team-wide style selection via `avatarStyle` in `config.yaml`, `gettomo setup --avatar-style`, `gettomo create --avatar`, and `gettomo set <name> avatar winkfold[:<pack|pack/id>]`, while keeping built-in anime avatars as the default. (#93)
+- Extended `test:discord:live` and `test:telegram:live` to verify Turn UX Stop button cards, terminal card edits clearing Stop controls, and `👀` phase reactions with soft fallback when reaction permissions are restricted. (#94)
+
+### Changed
+
+- Documented Discord and Telegram anywhere-mentions, target overrides, status reactions, live checklists with **Stop**, prior-message context, the `Add Reactions` permission for bots invited before 0.3.5, and the automatic `discord.db` and `telegram.db` upgrade in `docs/bots.md`. (#88)
+- Upgraded GitHub Actions across `ci.yml`, `core-isolation.yml`, and `release-e2e.yml` to Node 24 releases and enforced minimum Node 24 action majors in architecture tests. (#92)
+
+### Fixed
+
+- Unified channel turn storage on `chat_turns` in `slack.db` v7, preserved stopped Slack thread reply links and checklist routing across upgrades and restarts, and preserved chat redaction in core prompts. (#90)
+
 ## [0.3.5] - 2026-12-25
 
 ### Added

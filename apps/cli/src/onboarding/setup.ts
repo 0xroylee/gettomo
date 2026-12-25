@@ -1,11 +1,14 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { readSetupTeam } from "./team-state.ts";
+import { WINKFOLD_STYLE_OPTIONS, resolveWinkfoldAvatarUrl } from "@gettomo/channels";
 import {
+  AVATAR_STYLE_REQUIREMENT,
   Friends,
   FriendsError,
   isRuntimeName,
   isValidHerdrSession,
+  normalizeAvatarStyle,
   PASEO_URL_REQUIREMENT,
   Notes,
   Runs,
@@ -13,6 +16,7 @@ import {
   presets,
   runtimeLabel,
   runtimeNames,
+  type AvatarStyle,
   type HomeConfig,
 } from "@gettomo/core";
 import {
@@ -21,6 +25,7 @@ import {
   makePaseoRuntime,
   probeTerminalHost,
 } from "@gettomo/runtimes";
+import { gettomoEnv } from "@gettomo/platform";
 import { readHomeConfigSync, inspectProjectNotes, writeHomeConfig } from "@gettomo/storage";
 import { Effect } from "effect";
 import { UsageError, type Parsed } from "../args.ts";
@@ -40,16 +45,11 @@ import {
 } from "./theme.ts";
 
 export const resolveRuntime = (parsed: Parsed, io: CliIo, config: HomeConfig | null) =>
-  parsed.values.get("runtime") ??
-  io.env["GETTOMO_RUNTIME"] ??
-  io.env["FRIENDS_RUNTIME"] ??
-  config?.runtime ??
-  "paseo";
+  parsed.values.get("runtime") ?? gettomoEnv(io.env, "RUNTIME") ?? config?.runtime ?? "paseo";
 
 export const resolvePaseoUrl = (parsed: Parsed, io: CliIo, config: HomeConfig | null) =>
   parsed.values.get("paseo-url") ??
-  io.env["GETTOMO_PASEO_URL"] ??
-  io.env["FRIENDS_PASEO_URL"] ??
+  gettomoEnv(io.env, "PASEO_URL") ??
   config?.paseoUrl ??
   DEFAULT_PASEO_URL;
 
@@ -165,8 +165,7 @@ export async function setupHome(
   if (runtime === "herdr") {
     herdrSession =
       parsed.values.get("herdr-session") ??
-      io.env["GETTOMO_HERDR_SESSION"] ??
-      io.env["FRIENDS_HERDR_SESSION"] ??
+      gettomoEnv(io.env, "HERDR_SESSION") ??
       saved?.herdrSession;
     if (prompts && !parsed.values.has("herdr-session"))
       herdrSession = await prompts.text("Herdr session", {
@@ -184,10 +183,18 @@ export async function setupHome(
     write(railLine(theme, "Orca needs the current project registered as a worktree.") + "\n");
   if (runtime === "paseo" && !isValidPaseoUrl(paseoUrl))
     throw new UsageError(PASEO_URL_REQUIREMENT);
+  const rawAvatarStyle = parsed.values.get("avatar-style");
+  let avatarStyle: AvatarStyle | undefined = saved?.avatarStyle;
+  if (rawAvatarStyle !== undefined) {
+    const normalized = normalizeAvatarStyle(rawAvatarStyle);
+    if (normalized === null) throw new UsageError(AVATAR_STYLE_REQUIREMENT);
+    avatarStyle = normalized === "builtin" ? undefined : normalized;
+  }
   const config: HomeConfig = {
     runtime,
     paseoUrl: runtime === "paseo" && paseoUrl !== DEFAULT_PASEO_URL ? paseoUrl : undefined,
     herdrSession,
+    avatarStyle,
   };
   const warnings: string[] = [];
   const warnOverride = (setting: string, savedValue: string | undefined) => {
@@ -208,7 +215,14 @@ export async function setupHome(
   execute = await switchRuntime(config);
   if (runtimeSettled) settled(2, "Runtime · " + runtimeLabel(runtime));
 
-  const persist = () => execute(writeHomeConfig(home, config));
+  let currentAvatarStyle: AvatarStyle | undefined = avatarStyle;
+  const persist = (nextAvatarStyle?: AvatarStyle | null) => {
+    if (nextAvatarStyle !== undefined) {
+      currentAvatarStyle =
+        nextAvatarStyle === null || nextAvatarStyle === "builtin" ? undefined : nextAvatarStyle;
+    }
+    return execute(writeHomeConfig(home, { ...config, avatarStyle: currentAvatarStyle }));
+  };
   const { action: teamAction, path } = await setupTeam(
     parsed,
     execute,
@@ -219,6 +233,7 @@ export async function setupHome(
     settled,
     runtime,
     warnings,
+    currentAvatarStyle,
     persist,
   );
   const team = await readSetupTeam(execute);
@@ -236,6 +251,7 @@ export async function setupHome(
         runtime,
         paseoUrl: config.paseoUrl ?? null,
         herdrSession: config.herdrSession ?? null,
+        avatarStyle: currentAvatarStyle ?? "builtin",
       },
       warnings,
       action: teamAction,
@@ -249,6 +265,9 @@ export async function setupHome(
       "Home: " + home,
       "Config: " + path,
       "Runtime: " + runtimeLabel(runtime),
+      ...(currentAvatarStyle && currentAvatarStyle !== "builtin"
+        ? ["Avatar style: " + currentAvatarStyle]
+        : []),
       "Friends: " + (team.friends.map(({ name }) => name).join(", ") || "none"),
       "Groups: " + (team.groups.map(({ name }) => "@" + name).join(", ") || "none"),
       ...(channels.length
@@ -276,7 +295,8 @@ async function setupTeam(
   settled: (n: number, label: string) => void,
   runtime: HomeConfig["runtime"],
   warnings: string[],
-  persist: () => Promise<string>,
+  currentAvatarStyle: AvatarStyle | undefined,
+  persist: (nextAvatarStyle?: AvatarStyle | null) => Promise<string>,
 ) {
   const { friends, groups } = existing;
   const hasTeam = friends.length > 0 || groups.length > 0;
@@ -376,10 +396,38 @@ async function setupTeam(
           description: "Set up another teammate or organize Friends into a group.",
           value: "custom" as const,
         },
+        {
+          label: "Change team avatar style",
+          description:
+            currentAvatarStyle && currentAvatarStyle !== "builtin"
+              ? "Currently " + currentAvatarStyle + " (Winkfold)"
+              : "Currently built-in (GetTomo anime for alex/max/luna, emoji for others)",
+          value: "avatar-style" as const,
+        },
       ],
       { description: "Choose who you can ask to work on this project." },
     );
     if (choice === "keep") return { action: "kept", path: await persist() };
+    if (choice === "avatar-style") {
+      const selectedStyle = await prompts.select<AvatarStyle>(
+        "Team avatar style",
+        [
+          {
+            label: "Built-in",
+            description: "GetTomo anime avatars for alex/max/luna, preset emoji for others",
+            value: "builtin",
+          },
+          ...WINKFOLD_STYLE_OPTIONS.map((option) => ({
+            label: option.label,
+            description: option.description,
+            value: option.value,
+          })),
+        ],
+        { description: "Default avatar style for teammates without a per-friend override." },
+      );
+      const path = await persist(selectedStyle);
+      return { action: "updated", path };
+    }
     if (
       friends.length &&
       (await prompts.select("Add to your team", [
@@ -414,11 +462,34 @@ async function setupTeam(
         });
     const name = await askName("Friend name", "friend", friendNames);
     const model = await pickModel("Model for " + name);
+    const selectedAvatar = await prompts.select<Exclude<AvatarStyle, "builtin"> | undefined>(
+      "Avatar for " + name,
+      [
+        {
+          label: "Default",
+          description:
+            currentAvatarStyle && currentAvatarStyle !== "builtin"
+              ? "Use team style (" + currentAvatarStyle + ")"
+              : "Use built-in anime avatar or preset emoji",
+          value: undefined,
+        },
+        ...WINKFOLD_STYLE_OPTIONS.map((option) => ({
+          label: option.label,
+          description: option.description,
+          value: option.value,
+        })),
+      ],
+      { description: "Optional Winkfold avatar pack for this teammate." },
+    );
+    const avatar =
+      selectedAvatar !== undefined
+        ? (resolveWinkfoldAvatarUrl(name, selectedAvatar, friends) ?? undefined)
+        : undefined;
     const group = (await prompts.confirm("Create a group led by " + name + "?", false))
       ? await askName("Group name", "group", groupNames)
       : undefined;
     const path = await persist();
-    await execute(Friends.createFriend({ name, model, preset, role }));
+    await execute(Friends.createFriend({ name, model, preset, role, avatar }));
     if (group) await execute(Friends.createGroup({ name: group, lead: name, members: [name] }));
     return { action: "created", path };
   }

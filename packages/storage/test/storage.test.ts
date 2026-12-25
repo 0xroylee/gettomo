@@ -192,6 +192,40 @@ describe("sqlite ledger", () => {
     }
   });
 
+  test("session and bounded recent reads retain unreadable rows and task-ID ordering", async () => {
+    const path = join(temp(), "friends.db");
+    const ledger = makeSqliteLedger(path);
+    const first = claimInput("panel:1");
+    await run(ledger.claim(first));
+    await run(ledger.claim(claimInput("unrelated")));
+    await run(ledger.claim({ ...claimInput("last"), task: first.task }));
+    ledger.close();
+    {
+      using raw = new Database(path);
+      raw.run("UPDATE tasks SET status='broken' WHERE id=3");
+      for (const [query, index] of [
+        ["SELECT * FROM tasks WHERE agent_id='test' ORDER BY id DESC", "tasks_agent"],
+        ["SELECT id FROM tasks WHERE updated_at >= '2026-01-01'", "tasks_updated"],
+        ["SELECT id FROM tasks WHERE retry_of_id=1", "tasks_retry"],
+      ] as const)
+        expect(JSON.stringify(raw.query("EXPLAIN QUERY PLAN " + query).all())).toContain(index);
+    }
+    try {
+      expect(await run(ledger.tasksForSession(first.task.agentId))).toMatchObject([
+        { _tag: "UnreadableTask", id: 3 },
+        { _tag: "Task", local: false, task: { id: 1 } },
+      ]);
+      expect(await code(ledger.recentTasks(-1))).toBe("invalid");
+      expect(await run(ledger.recentTasks(0))).toEqual([]);
+      expect(await run(ledger.recentTasks(2))).toMatchObject([
+        { _tag: "UnreadableTask", id: 3 },
+        { _tag: "Task", task: { id: 2 } },
+      ]);
+    } finally {
+      ledger.close();
+    }
+  });
+
   test("an invalid task row is flagged and blocks work on that task only", async () => {
     const path = join(temp(), "friends.db");
     const ledger = makeSqliteLedger(path);
@@ -424,6 +458,14 @@ test("home defaults round-trip with private mode and only the active runtime's s
     });
     await run(writeHomeConfig(home, { runtime: "orca" }));
     expect(await run(readHomeConfig(home))).toEqual({ runtime: "orca" });
+    await run(writeHomeConfig(home, { runtime: "rex", avatarStyle: "winkfold:doodles" }));
+    expect(await run(readHomeConfig(home))).toEqual({
+      runtime: "rex",
+      avatarStyle: "winkfold:doodles",
+    });
+    await run(writeHomeConfig(home, { runtime: "rex", avatarStyle: "builtin" }));
+    expect(readFileSync(path, "utf8")).not.toMatch(/^avatarStyle:/m);
+    expect(await run(readHomeConfig(home))).toEqual({ runtime: "rex" });
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -452,6 +494,9 @@ test.each([
   "runtime: herdr\nherdrSession: '-leading-dash'",
   "runtime: herdr\nherdrSession: 123",
   "runtime: herdr\nherdrSession: " + "a".repeat(65),
+  "runtime: rex\navatarStyle: invalid",
+  "runtime: rex\navatarStyle: winkfold:all",
+  "runtime: rex\navatarStyle: 42",
   Buffer.from([0xff, 0xfe]),
 ])("damaged defaults cannot be read or overwritten (%p)", async (bytes) => {
   const home = temp();

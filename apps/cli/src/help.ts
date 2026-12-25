@@ -87,9 +87,10 @@ const channelSetupUsage = (network: string) =>
 
 const commandHelp: Record<string, ReadonlyArray<string>> = {
   setup: [
-    "Usage: gettomo setup [--yes | --non-interactive] [--start-daemon] [--herdr-session <name>] [--model <provider/model>]",
+    "Usage: gettomo setup [--yes | --non-interactive] [--start-daemon] [--herdr-session <name>] [--model <provider/model>] [--avatar-style <style>]",
     "Save runtime defaults and create the alex + max (@engineering) starter team.",
     "Auto-selects Paseo when reachable and asks only for your provider and model.",
+    "Use --avatar-style builtin|winkfold|winkfold:<doodles|blocks|profiles|bloom|stamps|pixels|blots|bauhaus> to choose a team avatar style.",
     "Use -y or --yes to skip prompts, and --start-daemon to launch the background coordinator.",
     "Pair chat apps anytime with gettomo <slack|discord|telegram> setup.",
   ],
@@ -107,7 +108,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "  --all             Include providers that are not ready",
   ],
   create: [
-    `Usage: ${NAME} create <name> --model <provider/model> (--preset <id> | --role <text> | --role-file <path>)`,
+    `Usage: ${NAME} create <name> --model <provider/model> (--preset <id> | --role <text> | --role-file <path>) [--avatar <value>]`,
     "",
     "Creates friends/<name>/ with friend.yaml, ROLE.md and an empty MEMORY.md.",
     "The model is checked against the providers the selected runtime currently offers.",
@@ -115,6 +116,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "  --role <text>               Custom role text",
     "  --role-file <path>          Custom role from a file",
     "  --description <text>        One-line description shown to a group lead",
+    "  --avatar <value>            https:// URL, :emoji:, or winkfold[:<style|pack/character>]",
     "",
     "Examples:",
     `  ${NAME} create alex --preset manager --model claude/claude-opus-5-5`,
@@ -137,7 +139,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "",
     "The model is checked against the selected runtime and applies to new sessions only.",
     "Existing sessions keep the model they started with.",
-    "Set avatar to an https:// URL, :emoji:, or off to clear the override.",
+    "Set avatar to an https:// URL, :emoji:, winkfold[:<style|pack/character>], or off to clear the override.",
   ],
   remember: [
     `Usage: ${NAME} remember <name> <text>`,

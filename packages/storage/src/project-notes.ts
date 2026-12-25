@@ -1,6 +1,6 @@
-import { Database } from "bun:sqlite";
-import { existsSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, resolve } from "node:path";
+import type { Database } from "bun:sqlite";
+import { lstatSync, realpathSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
 import {
   FriendsError,
   type NoteEntry,
@@ -8,6 +8,16 @@ import {
   type ProjectNotes,
   type ProjectRef,
 } from "@gettomo/core";
+import {
+  createPrivateDatabaseFile,
+  enableSqliteWal,
+  findExecutable,
+  gitLine,
+  isSqliteBusy,
+  openExistingDatabase,
+  runGit,
+  type Environment,
+} from "@gettomo/platform";
 import { Effect } from "effect";
 
 type NotesShape = (typeof ProjectNotes)["Service"];
@@ -30,46 +40,12 @@ CREATE TABLE notes (
 const COLUMNS =
   "id:INTEGER:0:1,project:TEXT:1:0,text:TEXT:1:0,created_at:TEXT:1:0,updated_at:TEXT:1:0,integrity:TEXT:1:0";
 
-// Inherited location variables would point Git at another repository than `cwd`.
-const LOCATIONS = [
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_COMMON_DIR",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_NAMESPACE",
-  "GIT_PREFIX",
-];
-
-type Env = Readonly<Record<string, string | undefined>>;
 type Row = Record<string, unknown>;
 
-/** Runs Git without a prompt or shell. Returns stdout, or null on any failure. */
-const git = (env: Env, cwd: string, args: Array<string>): string | null => {
-  const bin = Bun.which("git", { PATH: env["PATH"] ?? "" });
-  if (!bin) return null;
-  const clean: Record<string, string> = {};
-  for (const [key, value] of Object.entries(env)) {
-    if (value !== undefined && !LOCATIONS.includes(key)) clean[key] = value;
-  }
-  try {
-    const run = Bun.spawnSync([bin, ...args], {
-      cwd,
-      env: clean,
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "ignore",
-    });
-    return run.exitCode === 0 ? run.stdout.toString() : null;
-  } catch {
-    return null;
-  }
+const git = (env: Environment, cwd: string, args: string[]): string | null => {
+  const bin = findExecutable(env, "git");
+  return bin ? runGit(bin, env, cwd, args) : null;
 };
-
-// Git ends each value with one newline; paths may otherwise contain spaces.
-const line = (output: string | null): string | null =>
-  output === null ? null : output.endsWith("\n") ? output.slice(0, -1) : output;
 
 const real = (path: string): string | null => {
   try {
@@ -160,16 +136,18 @@ const sha256 = (text: string): string => new Bun.CryptoHasher("sha256").update(t
  * clone, the original checkout and its worktrees agree. Chains stop after a few hops.
  */
 const repositoryLabel = (
-  env: Env,
+  env: Environment,
   dir: string,
   depth: number,
   open: () => Database,
 ): string | null => {
-  const common = line(git(env, dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]));
+  const common = gitLine(
+    git(env, dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+  );
   const commonReal = common === null ? null : real(common);
   if (commonReal === null) return null;
   // The raw value: `git remote get-url` would apply insteadOf rewrites.
-  const raw = line(git(env, dir, ["config", "--get", "remote.origin.url"]))?.trim() ?? "";
+  const raw = gitLine(git(env, dir, ["config", "--get", "remote.origin.url"]))?.trim() ?? "";
   if (raw === "") return `local:${commonReal}`;
   // A relative origin is read from the repository's main checkout (or a bare repository's own
   // directory), never from the linked worktree at hand, so every worktree gets one identity.
@@ -196,16 +174,16 @@ const repositoryLabel = (
 // Git lists the metadata directory as the first worktree for --separate-git-dir.
 // Remember the main checkout only when it has proved its identity. Recheck it
 // before resolving a relative path from a linked worktree in a later process.
-function relativeBase(env: Env, dir: string, common: string, open: () => Database): string {
-  if (line(git(env, dir, ["rev-parse", "--is-bare-repository"])) === "true") return common;
+function relativeBase(env: Environment, dir: string, common: string, open: () => Database): string {
+  if (gitLine(git(env, dir, ["rev-parse", "--is-bare-repository"])) === "true") return common;
   // A separate metadata directory may also be named .git. A name alone
   // cannot establish which checkout owns a relative URL.
   const isMain = (path: string) => {
-    const gitDir = line(git(env, path, ["rev-parse", "--absolute-git-dir"]));
+    const gitDir = gitLine(git(env, path, ["rev-parse", "--absolute-git-dir"]));
     return (
       !!gitDir &&
       real(gitDir) === common &&
-      line(git(env, path, ["rev-parse", "--show-toplevel"])) === path
+      gitLine(git(env, path, ["rev-parse", "--show-toplevel"])) === path
     );
   };
   const db = open();
@@ -230,8 +208,8 @@ function relativeBase(env: Env, dir: string, common: string, open: () => Databas
   });
 }
 
-const resolveProject = (env: Env, cwd: string, open: () => Database): ProjectRef => {
-  const top = line(git(env, cwd, ["rev-parse", "--show-toplevel"]));
+const resolveProject = (env: Environment, cwd: string, open: () => Database): ProjectRef => {
+  const top = gitLine(git(env, cwd, ["rev-parse", "--show-toplevel"]));
   if (!top) throw notGit();
   const label = repositoryLabel(env, top, 0, open);
   if (label === null) throw notGit();
@@ -272,15 +250,6 @@ const toNote = (row: Row): ProjectNote => {
 /** Carries a refusal to touch an unreadable database through synchronous helpers. */
 class Unreadable extends Error {}
 
-const isBusy = (error: unknown): boolean => {
-  const code = String((error as { code?: unknown }).code ?? "");
-  return (
-    code.startsWith("SQLITE_BUSY") ||
-    code.startsWith("SQLITE_LOCKED") ||
-    /database is (locked|busy)/i.test((error as Error).message ?? "")
-  );
-};
-
 const verify = (handle: Database): void => {
   let version: number;
   let tables: Array<string>;
@@ -313,7 +282,7 @@ const verify = (handle: Database): void => {
       .deferred();
   } catch (error) {
     // Contention is not damage: let the caller report a retryable storage error.
-    if (isBusy(error)) throw error;
+    if (isSqliteBusy(error)) throw error;
     throw new Unreadable((error as Error).message);
   }
   if (version > NOTES_VERSION) {
@@ -375,7 +344,7 @@ const checkText = (text: string): Effect.Effect<string, FriendsError> => {
  */
 export const makeProjectNotes = (
   file: string,
-  env: Readonly<Record<string, string | undefined>>,
+  env: Environment,
 ): NotesShape & { close(): void } => {
   let db: Database | null = null;
 
@@ -387,15 +356,7 @@ export const makeProjectNotes = (
 
   const open = (): Database => {
     if (db !== null) return db;
-    if (!existsSync(file)) {
-      // Create the file 0600 first; SQLite gives its -wal and -shm files the same mode.
-      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-      try {
-        writeFileSync(file, "", { flag: "wx", mode: 0o600 });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-    }
+    createPrivateDatabaseFile(file);
     const info = lstatSync(file);
     if (!info.isFile()) throw new Unreadable("it is not a regular file");
     if ((info.mode & 0o077) !== 0) {
@@ -405,27 +366,14 @@ export const makeProjectNotes = (
     }
     let handle: Database;
     try {
-      handle = new Database(file, { create: false, readwrite: true, strict: true });
+      handle = openExistingDatabase(file);
     } catch (error) {
       throw new Unreadable((error as Error).message);
     }
     try {
       handle.run("PRAGMA busy_timeout = 5000");
       verify(handle);
-      // SQLite does not wait on busy_timeout while switching journal modes; retry that switch.
-      for (let deadline = Date.now() + 5000; ; ) {
-        try {
-          if (
-            (handle.query("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode !==
-            "wal"
-          )
-            handle.run("PRAGMA journal_mode = WAL");
-          break;
-        } catch (error) {
-          if (!isBusy(error) || Date.now() >= deadline) throw error;
-          Bun.sleepSync(20);
-        }
-      }
+      enableSqliteWal(handle, 5000);
       handle
         .transaction(() => {
           const version = (handle.query("PRAGMA user_version").get() as { user_version: number })
@@ -555,7 +503,7 @@ export const inspectProjectNotes = (file: string): Effect.Effect<void, FriendsEr
     try: () => {
       const info = lstatSync(file);
       if (!info.isFile() || (info.mode & 0o077) !== 0) throw new Error("Insecure notes file");
-      const handle = new Database(file, { readonly: true, strict: true });
+      const handle = openExistingDatabase(file, true);
       try {
         handle.run("PRAGMA busy_timeout = 5000");
         handle

@@ -35,7 +35,7 @@ Run these from the repository root.
 
 ## npm distribution
 
-Follow [the release guide](release.md) to build and verify `dist/release/gettomo-<v>.tgz`. Publish only the verified archive. The six private workspaces use dependency links that resolve inside the repository.
+Follow [the release guide](release.md) to build and verify `dist/release/gettomo-<v>.tgz`. Publish only the verified archive. The seven private workspaces use dependency links that resolve inside the repository.
 
 ## Add a workspace
 

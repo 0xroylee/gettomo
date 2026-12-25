@@ -1,6 +1,6 @@
-import { Database } from "bun:sqlite";
 import { existsSync, linkSync, unlinkSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { openExistingDatabase, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "@gettomo/platform";
 import { problem, type TerminalHost } from "./terminal-host.ts";
 import type { WorktreeRecord } from "./worktree.ts";
 
@@ -90,11 +90,11 @@ export function openTerminalStore(
   if (create && !existsSync(path)) {
     // Publish a complete database with no overwrite. Never treat a truncated
     // file as a fresh install, including on simultaneous first launches.
-    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    mkdirSync(dirname(path), { recursive: true, mode: PRIVATE_DIR_MODE });
     const temp = path + "." + crypto.randomUUID() + ".tmp";
-    writeFileSync(temp, "", { mode: 0o600, flag: "wx" });
+    writeFileSync(temp, "", { mode: PRIVATE_FILE_MODE, flag: "wx" });
     try {
-      const db = new Database(temp, { readwrite: true, strict: true });
+      const db = openExistingDatabase(temp);
       try {
         db.exec(
           "CREATE TABLE metadata(id TEXT PRIMARY KEY,kind TEXT NOT NULL) STRICT;" +
@@ -118,7 +118,7 @@ export function openTerminalStore(
   }
   const st = lstatSync(path);
   if (!st.isFile() || !st.size || (st.mode & 0o077) !== 0) throw invalidStore();
-  const db = new Database(path, { readwrite: true, strict: true });
+  const db = openExistingDatabase(path);
   try {
     db.run("PRAGMA busy_timeout=5000");
     const host = db

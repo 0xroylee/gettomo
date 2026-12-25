@@ -1,7 +1,17 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { descriptor as channels, configureChannel, startBot, startSlack } from "@gettomo/channels";
+import { gettomoEnv, type Environment } from "@gettomo/platform";
 import {
+  descriptor as channels,
+  configureChannel,
+  isWinkfoldSpec,
+  resolveEffectiveAvatar,
+  resolveWinkfoldAvatarUrl,
+  startBot,
+  startSlack,
+} from "@gettomo/channels";
+import {
+  AVATAR_REQUIREMENT,
   type AdapterDescriptor,
   AgentRuntime,
   briefingText,
@@ -92,7 +102,7 @@ export interface CliResult {
 }
 
 export interface CliIo {
-  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly env: Environment;
   readonly cwd: string;
   readonly entry?: string;
   readonly isTTY?: boolean;
@@ -131,8 +141,7 @@ const dataHome = (parsed: Parsed, io: CliIo) => {
   const defaultHome = io.env["HOME"];
   const configured =
     parsed.values.get("home") ??
-    io.env["GETTOMO_HOME"] ??
-    io.env["FRIENDS_HOME"] ??
+    gettomoEnv(io.env, "HOME") ??
     (defaultHome
       ? join(
           defaultHome,
@@ -156,9 +165,7 @@ const makeContext = (
   const runtimeKind = selected?.runtime ?? resolveRuntime(parsed, io, homeConfig);
   const herdrSession =
     selected?.herdrSession ??
-    (io.env["GETTOMO_HERDR_SESSION"] === undefined && io.env["FRIENDS_HERDR_SESSION"] === undefined
-      ? homeConfig?.herdrSession
-      : undefined);
+    (gettomoEnv(io.env, "HERDR_SESSION") === undefined ? homeConfig?.herdrSession : undefined);
   const runtimeEnv =
     runtimeKind === "herdr" && herdrSession !== undefined
       ? { ...io.env, GETTOMO_HERDR_SESSION: herdrSession }
@@ -169,7 +176,7 @@ const makeContext = (
   const notes = makeProjectNotes(join(home, "projects.db"), io.env);
   let runtime: ReturnType<typeof makePaseoRuntime>;
   if (runtimeKind === "scripted") {
-    const scenario = io.env["GETTOMO_SCRIPTED_SCENARIO"] ?? io.env["FRIENDS_SCRIPTED_SCENARIO"];
+    const scenario = gettomoEnv(io.env, "SCRIPTED_SCENARIO");
     if (!scenario) throw new UsageError("GETTOMO_RUNTIME=scripted needs GETTOMO_SCRIPTED_SCENARIO");
     runtime = makeScriptedRuntime(resolve(io.cwd, scenario));
   } else if (isTerminalHost(runtimeKind)) {
@@ -574,8 +581,20 @@ const panelUsage = () => new UsageError("Use gettomo panel [--host-id <id>] --js
 
 const setupFlags: FlagSpec = {
   booleans: ["non-interactive", "yes", "start-daemon"],
-  values: ["herdr-session", "model"],
+  values: ["herdr-session", "model", "avatar-style"],
 };
+
+const resolveAvatarValue = (friend: string, value: string) =>
+  Effect.gen(function* () {
+    if (!isWinkfoldSpec(value)) return value;
+    const entries = yield* Friends.listFriends;
+    const roster = entries.flatMap((entry) => (entry._tag === "Readable" ? [entry.friend] : []));
+    const resolved = resolveWinkfoldAvatarUrl(friend, value, roster);
+    if (resolved === null) {
+      return yield* Effect.fail(new FriendsError({ code: "invalid", message: AVATAR_REQUIREMENT }));
+    }
+    return resolved;
+  });
 const commandTable: Record<string, Command> = {
   slack: channelCommand("slack"),
   telegram: channelCommand("telegram"),
@@ -747,7 +766,7 @@ const commandTable: Record<string, Command> = {
     },
   },
   create: {
-    flags: { values: ["preset", "role", "role-file", "model", "description"] },
+    flags: { values: ["preset", "role", "role-file", "model", "description", "avatar"] },
     help: "create",
     run: (parsed, io, exec) => {
       const [friend] = exactly(parsed, 1, "create <name> --model <provider/model> --preset <id>");
@@ -758,13 +777,21 @@ const commandTable: Record<string, Command> = {
         throw new UsageError("use either --role or --role-file, not both");
       }
       const role = roleFile !== undefined ? readRoleFile(io, roleFile) : parsed.values.get("role");
+      const rawAvatar = parsed.values.get("avatar");
       return exec(
-        Friends.createFriend({
-          name: friend as string,
-          model,
-          preset: parsed.values.get("preset"),
-          role,
-          description: parsed.values.get("description"),
+        Effect.gen(function* () {
+          const avatar =
+            rawAvatar !== undefined
+              ? yield* resolveAvatarValue(friend as string, rawAvatar)
+              : undefined;
+          return yield* Friends.createFriend({
+            name: friend as string,
+            model,
+            preset: parsed.values.get("preset"),
+            role,
+            description: parsed.values.get("description"),
+            avatar,
+          });
         }),
       ).pipe(
         Effect.map(({ profile, paths }) => ({
@@ -789,8 +816,33 @@ const commandTable: Record<string, Command> = {
     help: "show",
     run: (parsed, _io, exec) => {
       const [friend] = exactly(parsed, 1, "show <name>");
-      return exec(Friends.showFriend(friend as string)).pipe(
-        Effect.map(({ profile, paths, sessions }) => {
+      return exec(
+        Effect.gen(function* () {
+          const shown = yield* Friends.showFriend(friend as string);
+          const homeConfig = yield* FriendRegistry.use((reg) =>
+            reg.readHomeConfig ? reg.readHomeConfig() : Effect.succeed(null),
+          ).pipe(Effect.orElseSucceed(() => null));
+          const teamAvatar =
+            shown.profile.avatar === undefined &&
+            homeConfig?.avatarStyle &&
+            homeConfig.avatarStyle !== "builtin"
+              ? {
+                  style: homeConfig.avatarStyle,
+                  url: resolveEffectiveAvatar(
+                    shown.profile.name,
+                    shown.profile.preset,
+                    undefined,
+                    homeConfig.avatarStyle,
+                    (yield* Friends.listFriends).flatMap((entry) =>
+                      entry._tag === "Readable" ? [entry.friend] : [],
+                    ),
+                  ),
+                }
+              : null;
+          return { ...shown, teamAvatar };
+        }),
+      ).pipe(
+        Effect.map(({ profile, paths, sessions, teamAvatar }) => {
           const { role, memory, ...config } = profile;
           const entries = memory.split("\n").filter((line) => line.startsWith("- ")).length;
           return {
@@ -800,7 +852,11 @@ const commandTable: Record<string, Command> = {
               `  Preset:      ${config.preset}`,
               `  Model:       ${config.model} (new sessions)`,
               `  Description: ${config.description || "-"}`,
-              ...(config.avatar !== undefined ? [`  Avatar:      ${config.avatar}`] : []),
+              ...(config.avatar !== undefined
+                ? [`  Avatar:      ${config.avatar}`]
+                : teamAvatar !== null
+                  ? [`  Avatar:      ${teamAvatar.url} (${teamAvatar.style})`]
+                  : []),
               `  Created:     ${config.createdAt}`,
               `  Files:       ${paths.dir}`,
               `  Memory:      ${entries} entr${entries === 1 ? "y" : "ies"}`,
@@ -882,7 +938,15 @@ const commandTable: Record<string, Command> = {
     help: "set",
     run: (parsed, _io, exec) => {
       const [friend, key, value] = exactly(parsed, 3, "set <name> <key> <value>");
-      return exec(Friends.setFriend(friend as string, key as string, value as string)).pipe(
+      return exec(
+        Effect.gen(function* () {
+          const nextValue =
+            key === "avatar" && value !== "off"
+              ? yield* resolveAvatarValue(friend as string, value as string)
+              : (value as string);
+          return yield* Friends.setFriend(friend as string, key as string, nextValue);
+        }),
+      ).pipe(
         Effect.map((change) => ({
           data: { friend, ...change },
           text: `${friend}: ${change.key} = ${change.value}${

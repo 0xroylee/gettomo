@@ -46,4 +46,18 @@ export * from "./slack-manifest.ts";
 
 export { formatChat, splitChat } from "./format.ts";
 
+export {
+  WINKFOLD_AVATAR_BASE_URL,
+  WINKFOLD_AVATAR_SIZE,
+  WINKFOLD_STYLE_OPTIONS,
+  extractWinkfoldAvatarId,
+  isWinkfoldCharacterId,
+  isWinkfoldSpec,
+  resolveEffectiveAvatar,
+  resolveWinkfoldAvatarUrl,
+  winkfoldAvatarUrl,
+  type RosterAvatar,
+  type WinkfoldStyleOption,
+} from "./avatars.ts";
+
 export { parseChatControl, executeChatControl, type ChatControl } from "./control.ts";

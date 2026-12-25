@@ -1,3 +1,14 @@
+import {
+  assignmentAttempts,
+  isCoordinatorTurn,
+  recordedDecisions,
+  planMarkup,
+  recordedSynthesis,
+  latestAttempt,
+  retryRequestId,
+} from "./recorded-plan.ts";
+export { latestAttempt, retryRequestId } from "./recorded-plan.ts";
+import { readTarget } from "./target.ts";
 import { Effect, Option, Semaphore } from "effect";
 import { delivered as receiptDelivered, planRoute, routingMembers } from "./directory.ts";
 import { FriendsError, failWith } from "./errors.ts";
@@ -35,7 +46,6 @@ import {
 import { isPresetId, presets } from "./presets.ts";
 import {
   type Assignment,
-  ASSIGNMENT_FENCE,
   assignmentKey,
   DEFAULT_LIMIT,
   MAX_LIMIT,
@@ -47,7 +57,7 @@ import {
   directPrompt,
   memoryEntries,
   memoryHeader,
-  parseAssignments,
+  stripAssignmentBlocks,
 } from "./prompts.ts";
 
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -129,6 +139,7 @@ export interface CreateFriendInput {
   readonly role?: string | undefined;
   readonly model: string;
   readonly description?: string | undefined;
+  readonly avatar?: string | undefined;
 }
 
 export const createFriend = (input: CreateFriendInput) =>
@@ -152,6 +163,9 @@ export const createFriend = (input: CreateFriendInput) =>
       );
     }
     if (input.role?.trim() === "") return yield* failWith("invalid", "role text is empty");
+    if (input.avatar !== undefined && !isValidAvatar(input.avatar)) {
+      return yield* failWith("invalid", AVATAR_REQUIREMENT);
+    }
     const model = yield* validateModel(input.model);
     const preset =
       input.preset !== undefined && isPresetId(input.preset) ? presets[input.preset] : null;
@@ -160,6 +174,7 @@ export const createFriend = (input: CreateFriendInput) =>
       preset: preset?.id ?? "custom",
       model,
       description: input.description ?? preset?.description ?? "",
+      ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
       createdAt: host.now(),
       role: preset?.role ?? `${(input.role ?? "").trim()}\n`,
       memory: memoryHeader(input.name),
@@ -400,6 +415,10 @@ const AT_CAPACITY = "waiting for a free slot";
 /** Recorded as the reason of an owner's cancellation. Never authorizes a send. */
 export const CANCELLED = "cancelled by the owner";
 
+export const isCancelledAssignment = (
+  assignment: Pick<AssignmentReport, "outcome" | "reason">,
+): boolean => assignment.outcome === "rejected" && assignment.reason === CANCELLED;
+
 const cancelledError = () => new FriendsError({ code: "rejected", message: CANCELLED });
 
 /** Rejects an out-of-range concurrency limit before anything is sent. */
@@ -557,13 +576,8 @@ const dispatch = (
       // A retry keeps its old task number, so task order cannot tell us
       // which message ran last. Let the runtime reconcile all delivered IDs.
       const messages: string[] = [];
-      for (const row of yield* ledger.listTasks()) {
-        if (
-          row._tag !== "Task" ||
-          row.task.agentId !== input.session.agentId ||
-          row.task.host !== runtimeHost ||
-          row.task.kind === "attached"
-        )
+      for (const row of (yield* ledger.tasksForSession(input.session.agentId)).toReversed()) {
+        if (row._tag !== "Task" || row.task.host !== runtimeHost || row.task.kind === "attached")
           continue;
         const previous = yield* ledger.receipt(row.task.requestScope, row.task.requestId);
         if (
@@ -808,9 +822,6 @@ const awaitTask = (task: Task, timeoutMs: number) =>
     }
   });
 
-const isCoordinatorTurn = (task: Task): boolean =>
-  isGroupTarget(task.target) && task.kind !== "delegated" && task.kind !== "synthesis";
-
 const awaitable = (task: Task): boolean =>
   task.status === "running" || task.status === "needs-attention";
 
@@ -979,33 +990,6 @@ const finalizeGroup = (turn: Task, reports: readonly AssignmentReport[], options
     return { ...final, task: yield* collectDispatch(final, options) };
   });
 
-/** Request ID of the replacement for a definitively failed assignment attempt. */
-export const retryRequestId = (taskId: number) => `retry-of:${taskId}`;
-
-/** Follows owner retries from an assignment's first child to its latest attempt. */
-export const latestAttempt = (first: Task) =>
-  Effect.gen(function* () {
-    const ledger = yield* Ledger;
-    let task = first;
-    for (let hops = 0; hops < 100; hops++) {
-      const next = yield* ledger.receipt(task.requestScope, retryRequestId(task.id));
-      if (!next) return task;
-      const replacement = yield* ledger.getTask(next.taskId);
-      if (
-        replacement.parentId !== first.parentId ||
-        replacement.kind !== "delegated" ||
-        replacement.prompt !== first.prompt ||
-        replacement.requestScope !== first.requestScope
-      )
-        return yield* failWith(
-          "blocked",
-          `Retry of task #${task.id} does not match the original assignment.`,
-        );
-      task = replacement;
-    }
-    return yield* failWith("blocked", `Too many retries of task #${first.id}.`);
-  });
-
 const tokens = (text: string) =>
   new Set(
     text
@@ -1103,8 +1087,7 @@ const owningRun = (root: Task) =>
 const settleAssignments = (turn: Task, requested: WaitOptions) =>
   Effect.gen(function* () {
     const host = yield* HostEnv;
-    if (parseAssignments(turn.result ?? "")._tag !== "Found")
-      return yield* settleIn(turn, requested, null);
+    if (planMarkup(turn)._tag !== "Found") return yield* settleIn(turn, requested, null);
     const { root } = yield* (yield* Ledger).conversation(turn.id);
     const owner = yield* owningRun(root);
     const settle = settleIn(turn, requested, owner);
@@ -1119,7 +1102,7 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
     const registry = yield* FriendRegistry;
     const ledger = yield* Ledger;
     const host = yield* HostEnv;
-    const parsed = parseAssignments(turn.result ?? "");
+    const parsed = planMarkup(turn);
     if (parsed._tag === "None") return { assignments: [], problem: null };
     if (parsed._tag === "Malformed") return { assignments: [], problem: parsed.reason };
     // Integrity guard: every task, receipt, session link and decision of the conversation
@@ -1132,7 +1115,7 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
     // Members' sessions start on the host that owns the lead's session, never another one.
     yield* requireHost(turn.host, `task #${turn.id}`);
     // A stored decision is authoritative: settling the turn again reports the same outcome.
-    const stored = new Map((yield* ledger.decisions(turn.id)).map((d) => [d.ordinal, d]));
+    const stored = yield* recordedDecisions(turn.id);
     const plan = yield* resolvePlan(
       parsed.assignments,
       yield* registry.readGroup(turn.target.slice(1)),
@@ -1449,10 +1432,10 @@ export const ask = (input: AskInput) =>
     yield* checkLimit(input.limit);
     const requestId = input.requestId ?? host.newId();
     const notes = yield* notesForWork;
-    if (isGroupTarget(input.target)) {
-      const name = input.target.slice(1);
-      yield* checkName("group", name);
-      const group = yield* registry.readGroup(name);
+    const target = yield* readTarget(input.target);
+    if (target.kind === "group") {
+      const group = target.group;
+      const name = group.name;
       const lead = yield* registry.readFriend(group.lead);
       const roster = [];
       for (const member of group.members) {
@@ -1489,8 +1472,7 @@ export const ask = (input: AskInput) =>
       });
       return yield* finishTurn(dispatched, input);
     }
-    yield* checkName("friend", input.target);
-    const friend = yield* registry.readFriend(input.target);
+    const friend = target.friend;
     const binding = yield* askBinding(input, friend, requestId);
     if ("existing" in binding) return yield* finishTurn(binding.existing, input);
     const dispatched = yield* dispatch({
@@ -1960,8 +1942,6 @@ export interface ThreadView {
   readonly turns: ReadonlyArray<ThreadTurn>;
 }
 
-const ASSIGNMENT_BLOCK = new RegExp("```" + ASSIGNMENT_FENCE + "[^\\n]*\\n[\\s\\S]*?```", "gu");
-
 /** Reads a conversation's recorded turns and group work from the ledger only. No runtime call, no send. */
 export const readThread = (taskId: number) =>
   Effect.gen(function* () {
@@ -1978,22 +1958,21 @@ export const readThread = (taskId: number) =>
     const turns: ThreadTurn[] = [];
     for (const turn of trunk) {
       const groupTurn = isCoordinatorTurn(turn);
-      const parsed = groupTurn ? parseAssignments(turn.result ?? "") : ({ _tag: "None" } as const);
+      const parsed = planMarkup(turn);
       const rawReply =
         turn.result === null
           ? ""
           : groupTurn && parsed._tag === "Found"
-            ? turn.result.replace(ASSIGNMENT_BLOCK, "").trim()
+            ? stripAssignmentBlocks(turn.result, false)
             : turn.result.trim();
       const workers: ThreadWorker[] = [];
       if (groupTurn) {
-        const decisions = yield* ledger.decisions(turn.id);
-        for (const d of decisions) {
+        const byOrdinal = yield* recordedDecisions(turn.id);
+        for (const d of byOrdinal.values()) {
           if (!Number.isInteger(d.ordinal) || d.ordinal < 1 || d.ordinal > 64) {
             return yield* failWith("blocked", `task #${turn.id} has an invalid decision ordinal`);
           }
         }
-        const byOrdinal = new Map(decisions.map((d) => [d.ordinal, d]));
         const planned = parsed._tag === "Found" ? parsed.assignments : [];
         if (planned.length > 64) {
           return yield* failWith(
@@ -2002,7 +1981,7 @@ export const readThread = (taskId: number) =>
           );
         }
         const ordinals = [
-          ...new Set([...planned.map((_, i) => i + 1), ...decisions.map((d) => d.ordinal)]),
+          ...new Set([...planned.map((_, i) => i + 1), ...byOrdinal.keys()]),
         ].toSorted((a, b) => a - b);
         for (const ordinal of ordinals) {
           const planItem = planned[ordinal - 1];
@@ -2075,7 +2054,7 @@ export const readThread = (taskId: number) =>
           }
         }
       }
-      const syn = tasks.find((t) => t.parentId === turn.id && t.kind === "synthesis");
+      const syn = recordedSynthesis(tasks, turn.id);
       const synReply = syn?.result ? syn.result.trim() : "";
       const synthesis: ThreadSynthesis | null = syn
         ? {
@@ -2164,6 +2143,41 @@ export interface PlanView {
 const slotState = (task: Task): SlotState =>
   task.status === "dispatching" ? "sending" : task.status;
 
+/** Projects a ledger-only `PlanView` and its conversation tasks into a `TurnReport`. */
+export const turnReportFromPlan = (plan: PlanView, tasks: ReadonlyArray<Task>): TurnReport => {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  return {
+    task: plan.lead,
+    delivery: "sent",
+    error: null,
+    assignmentProblem: plan.problem,
+    ...(plan.synthesis
+      ? { synthesis: { task: plan.synthesis, delivery: "sent", error: null } }
+      : {}),
+    ...(plan.synthesisRequested ? { synthesisRequested: true } : {}),
+    assignments: plan.slots.map((slot): AssignmentReport => {
+      const childTask = slot.taskId !== null ? byId.get(slot.taskId) : undefined;
+      return {
+        ordinal: slot.ordinal,
+        member: slot.member,
+        ...(slot.capability ? { capability: slot.capability } : {}),
+        instructions: slot.instructions,
+        ...(slot.dependsOn.length ? { dependsOn: slot.dependsOn } : {}),
+        outcome:
+          slot.state === "cancelled" || slot.state === "rejected"
+            ? "rejected"
+            : slot.state === "waiting" || slot.state === "ready"
+              ? "waiting"
+              : childTask
+                ? "assigned"
+                : "blocked",
+        reason: slot.state === "cancelled" ? CANCELLED : slot.reason,
+        child: childTask ? { task: childTask, delivery: "sent", error: null } : null,
+      };
+    }),
+  };
+};
+
 /** Reads a lead turn's plan from the ledger only. No runtime call, no send. */
 export const planView = (leadId: number, options: { readonly synthesize?: boolean } = {}) =>
   Effect.gen(function* () {
@@ -2171,17 +2185,17 @@ export const planView = (leadId: number, options: { readonly synthesize?: boolea
     const registry = yield* FriendRegistry;
     const { tasks } = yield* ledger.conversation(leadId);
     const lead = tasks.find((t) => t.id === leadId)!;
-    const synthesis = tasks.find((t) => t.parentId === leadId && t.kind === "synthesis") ?? null;
+    const synthesis = recordedSynthesis(tasks, leadId);
     const empty = { lead, slots: [], synthesis, synthesisRequested: false };
     if (!isCoordinatorTurn(lead) || lead.status !== "completed")
       return { ...empty, problem: null } satisfies PlanView;
-    const parsed = parseAssignments(lead.result ?? "");
+    const parsed = planMarkup(lead);
     if (parsed._tag !== "Found")
       return {
         ...empty,
         problem: parsed._tag === "Malformed" ? parsed.reason : null,
       } satisfies PlanView;
-    const stored = new Map((yield* ledger.decisions(leadId)).map((d) => [d.ordinal, d]));
+    const stored = yield* recordedDecisions(leadId);
     const group = yield* registry.readGroup(lead.target.slice(1));
     const plan = yield* resolvePlan(parsed.assignments, group, stored);
     const slots: PlanSlot[] = [];
@@ -2197,14 +2211,9 @@ export const planView = (leadId: number, options: { readonly synthesize?: boolea
       if (decision?.outcome === "rejected")
         state = decision.reason === CANCELLED ? "cancelled" : "rejected";
       else if (childId) {
-        let task = yield* ledger.getTask(childId);
-        attempts.push(task.id);
-        const last = yield* latestAttempt(task);
-        while (task.id !== last.id) {
-          const next = yield* ledger.receipt(task.requestScope, retryRequestId(task.id));
-          task = yield* ledger.getTask(next!.taskId);
-          attempts.push(task.id);
-        }
+        const chain = yield* assignmentAttempts(yield* ledger.getTask(childId));
+        attempts.push(...chain.map((task) => task.id));
+        const last = chain.at(-1)!;
         taskId = last.id;
         member = last.friend;
         state = slotState(last);
@@ -2361,13 +2370,14 @@ export const retryPlan = (leadId: number, key: string, to?: string, options: Ret
     const latest = yield* ledger.getTask(slot.taskId);
     const receipt = yield* ledger.receipt(latest.requestScope, latest.requestId);
     // Repeating a retry, for example after a lost acknowledgement, reports the same attempt.
+    const predecessor = slot.attempts.at(-2);
     if (
-      latest.requestId.startsWith("retry-of:") &&
+      predecessor !== undefined &&
       latest.status !== "failed" &&
       (to ?? latest.friend) === latest.friend
     )
       return {
-        retried: Number(latest.requestId.slice("retry-of:".length)),
+        retried: predecessor,
         member: latest.friend,
         result:
           receipt === null
@@ -2474,9 +2484,8 @@ export const deliverable = (taskId: number) =>
     if (!receiptDelivered(task, receipt))
       return yield* failWith("blocked", `Cannot verify the delivery of task #${task.id}.`);
     yield* requireHost(task.host, `task #${task.id}`);
-    for (const row of yield* ledger.listTasks()) {
-      if (row._tag !== "Task" || row.task.agentId !== task.agentId || row.task.id === task.id)
-        continue;
+    for (const row of (yield* ledger.tasksForSession(task.agentId)).toReversed()) {
+      if (row._tag !== "Task" || row.task.id === task.id) continue;
       if (row.task.id > task.id)
         return yield* failWith(
           "conflict",

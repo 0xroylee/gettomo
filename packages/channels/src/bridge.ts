@@ -7,14 +7,14 @@ import {
   parseChatTargetPrefix,
   chatCommands,
   chatRole,
-  ASSIGNMENT_FENCE,
   FriendRegistry,
   Friends,
   FriendsError,
   Ledger,
   nameProblem,
-  resolveFriendAvatar,
   runtimeLabel,
+  stripAssignmentBlocks,
+  turnReportFromPlan,
   type TurnReport,
   type Task,
   type Blocker,
@@ -22,6 +22,7 @@ import {
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isPairingCodeDmText } from "./pairing-code.ts";
+import { resolveEffectiveAvatar } from "./avatars.ts";
 import { formatChat, splitChat } from "./format.ts";
 import { Effect } from "effect";
 import {
@@ -100,7 +101,22 @@ export async function resolveSlackIdentity(
   const profile = await execute(FriendRegistry.use((reg) => reg.readFriend(friend))).catch(
     () => null,
   );
-  const icon = resolveFriendAvatar(friend, profile?.preset, profile?.avatar);
+  const homeConfig = await execute(
+    FriendRegistry.use((reg) => (reg.readHomeConfig ? reg.readHomeConfig() : Effect.succeed(null))),
+  ).catch(() => null);
+  const roster =
+    !profile?.avatar && homeConfig?.avatarStyle && homeConfig.avatarStyle !== "builtin"
+      ? (await execute(FriendRegistry.use((reg) => reg.listFriends())).catch(() => [])).flatMap(
+          (entry) => (entry._tag === "Readable" ? [entry.friend] : []),
+        )
+      : [];
+  const icon = resolveEffectiveAvatar(
+    friend,
+    profile?.preset,
+    profile?.avatar,
+    homeConfig?.avatarStyle,
+    roster,
+  );
   const username = chatName(friend);
   return icon.startsWith(":") ? { username, iconEmoji: icon } : { username, iconUrl: icon };
 }
@@ -456,7 +472,6 @@ export function enqueue(
       const thread =
         !!discord && !dm && !discord.chat && !!target?.startsWith("@") && !previous && !command;
       if (discord?.thread && (!previous || previous.discord_thread !== 1)) return;
-      const turnsTable = s.network === "slack" ? "slack_turns" : "chat_turns";
       const args = [
         p.id,
         channel,
@@ -477,7 +492,7 @@ export function enqueue(
         );
         if (!inserted.changes) return false;
         if (midThread)
-          s.db.run(`INSERT INTO ${turnsTable}(message,mid_thread) VALUES(?,1)`, [
+          s.db.run("INSERT INTO chat_turns(message,mid_thread) VALUES(?,1)", [
             Number(inserted.lastInsertRowid),
           ]);
         return true;
@@ -582,7 +597,7 @@ async function dmStatus(report: TurnReport, state: string, label: string, execut
       ? [primary]
       : [primary, ...report.assignments.flatMap((a) => (a.child ? [a.child.task] : []))];
     const answer = results
-      .map((t) => t.result?.split("```" + ASSIGNMENT_FENCE)[0]?.trim())
+      .map((t) => (t.result ? stripAssignmentBlocks(t.result) : ""))
       .filter(Boolean)
       .join("\n\n");
     return [answer, footer].filter(Boolean).join("\n\n");
@@ -652,9 +667,13 @@ async function updateChecklist(
   canEdit: () => boolean,
   fallbackChannel = m.channel,
 ) {
-  const turnsTable = s.network === "slack" ? "slack_turns" : "chat_turns";
   const turn = s.turn(m.id);
-  if (turn?.card_state !== "active" || !turn.card_stamp) return;
+  if (
+    turn?.card_state !== "active" ||
+    !turn.card_stamp ||
+    (s.network === "slack" && turn.card_channel != null && turn.card_channel !== m.channel)
+  )
+    return;
   const cardChannel =
     turn.card_channel ??
     (m.discord_thread === 1
@@ -691,7 +710,7 @@ async function updateChecklist(
       return;
   }
   if (updated || !showStop)
-    s.db.run(`UPDATE ${turnsTable} SET card_state=?,card_digest=?,card_updated=? WHERE message=?`, [
+    s.db.run("UPDATE chat_turns SET card_state=?,card_digest=?,card_updated=? WHERE message=?", [
       showStop ? "active" : "final",
       digest,
       Date.now(),
@@ -706,9 +725,8 @@ async function retryChecklist(
   discord?: ReturnType<typeof api>,
 ) {
   if (!client.edit) return;
-  const turnsTable = s.network === "slack" ? "slack_turns" : "chat_turns";
   const m = s.db
-    .query<Message, [string, number]>(`SELECT m.* FROM ${turnsTable} t
+    .query<Message, [string, number]>(`SELECT m.* FROM chat_turns t
     JOIN messages m ON m.id=t.message
     WHERE m.pairing=? AND m.due<=? AND m.state IN ('done','blocked','stopped')
     AND t.card_state='active' ORDER BY m.due,m.id LIMIT 1`)
@@ -727,7 +745,7 @@ async function retryChecklist(
   if (s.network === "discord" && discord && m.discord_thread === 1) {
     const thread = s.thread(m.root);
     if (!thread || thread.state !== "ready") {
-      s.db.run(`UPDATE ${turnsTable} SET card_state='final' WHERE message=?`, [m.id]);
+      s.db.run("UPDATE chat_turns SET card_state='final' WHERE message=?", [m.id]);
       return;
     }
     const threadCheck = await verifyReadyDiscordThread(
@@ -739,7 +757,7 @@ async function retryChecklist(
     );
     if (threadCheck === "error") return;
     if (threadCheck === "blocked") {
-      s.db.run(`UPDATE ${turnsTable} SET card_state='final' WHERE message=?`, [m.id]);
+      s.db.run("UPDATE chat_turns SET card_state='final' WHERE message=?", [m.id]);
       return;
     }
   } else if (s.network === "discord" && discord && m.discord_chat) {
@@ -750,7 +768,7 @@ async function retryChecklist(
     );
     if (threadState.state === "error") return;
     if (threadState.state !== "thread" || threadState.parentId !== m.channel.slice(1)) {
-      s.db.run(`UPDATE ${turnsTable} SET card_state='final' WHERE message=?`, [m.id]);
+      s.db.run("UPDATE chat_turns SET card_state='final' WHERE message=?", [m.id]);
       return;
     }
     const parentState = await inspectDiscordChannel(
@@ -760,7 +778,7 @@ async function retryChecklist(
     );
     if (parentState === "error") return;
     if (parentState !== "text") {
-      s.db.run(`UPDATE ${turnsTable} SET card_state='final' WHERE message=?`, [m.id]);
+      s.db.run("UPDATE chat_turns SET card_state='final' WHERE message=?", [m.id]);
       return;
     }
   }
@@ -1042,7 +1060,6 @@ export async function drain(
   };
   // A followed run is a top-level Slack `run #N` DM with no task of its own.
   const following = m.state === "following";
-  const turnsTable = s.network === "slack" ? "slack_turns" : "chat_turns";
   const validCardStamp = (stamp: string) =>
     s.network === "slack" ? stampPattern.test(stamp) : discordId(stamp);
   const turnMeta = s.turn(m.id);
@@ -1501,7 +1518,7 @@ export async function drain(
     const desired = resolvePhaseReaction(phase, s.network);
     const prev = s.turn(m.id)?.reaction ?? null;
     if (prev === desired) return;
-    s.db.run(`UPDATE ${turnsTable} SET reaction=? WHERE message=?`, [desired, m.id]);
+    s.db.run("UPDATE chat_turns SET reaction=? WHERE message=?", [desired, m.id]);
     await client.react(reactionChannel, m.stamp, desired, prev, authorized);
   };
   const syncChecklistCard = async (
@@ -1516,7 +1533,7 @@ export async function drain(
     if (verifyCompleted && !(await verifyCompleted())) return;
     if (turn.card_state === null) {
       const claimed = s.db.run(
-        `UPDATE ${turnsTable} SET card_state='posting' WHERE message=? AND card_state IS NULL`,
+        "UPDATE chat_turns SET card_state='posting' WHERE message=? AND card_state IS NULL",
         [m.id],
       );
       if (!claimed.changes) return;
@@ -1540,38 +1557,24 @@ export async function drain(
               .edit?.(deliveryChannel, posted.stamp, formattedChecklist, authorized, true, null)
               .catch(() => false);
           }
-          if (s.network === "slack") {
-            s.db.run(
-              "UPDATE slack_turns SET card_state=?,card_stamp=?,card_app=?,card_digest=?,card_updated=? WHERE message=?",
-              [
-                hasButton ? "active" : "final",
-                posted.stamp,
-                posted.app ?? null,
-                digest,
-                Date.now(),
-                m.id,
-              ],
-            );
-          } else {
-            s.db.run(
-              "UPDATE chat_turns SET card_state=?,card_channel=?,card_stamp=?,card_app=?,card_digest=?,card_updated=? WHERE message=?",
-              [
-                hasButton ? "active" : "final",
-                deliveryChannel,
-                posted.stamp,
-                posted.app ?? null,
-                digest,
-                Date.now(),
-                m.id,
-              ],
-            );
-          }
+          s.db.run(
+            "UPDATE chat_turns SET card_state=?,card_channel=?,card_stamp=?,card_app=?,card_digest=?,card_updated=? WHERE message=?",
+            [
+              hasButton ? "active" : "final",
+              deliveryChannel,
+              posted.stamp,
+              posted.app ?? null,
+              digest,
+              Date.now(),
+              m.id,
+            ],
+          );
         } else {
-          s.db.run(`UPDATE ${turnsTable} SET card_state='ambiguous' WHERE message=?`, [m.id]);
+          s.db.run("UPDATE chat_turns SET card_state='ambiguous' WHERE message=?", [m.id]);
         }
       } catch (error) {
         if (thread && channelGone(error) && authorized()) markDiscordThreadBlocked();
-        s.db.run(`UPDATE ${turnsTable} SET card_state=? WHERE message=? AND card_state='posting'`, [
+        s.db.run("UPDATE chat_turns SET card_state=? WHERE message=? AND card_state='posting'", [
           notPosted(error) || channelGone(error) ? null : "ambiguous",
           m.id,
         ]);
@@ -1580,8 +1583,7 @@ export async function drain(
     }
     if (turn.card_state !== "active" || !turn.card_stamp) return;
     if (turn.card_digest === digest) {
-      if (!showStop)
-        s.db.run(`UPDATE ${turnsTable} SET card_state='final' WHERE message=?`, [m.id]);
+      if (!showStop) s.db.run("UPDATE chat_turns SET card_state='final' WHERE message=?", [m.id]);
       return;
     }
     if (showStop && Date.now() - turn.card_updated < 1500) {
@@ -1682,39 +1684,7 @@ export async function drain(
       const refreshedReport =
         leadTaskId !== null && m.target.startsWith("@")
           ? await execute(Friends.planView(leadTaskId))
-              .then((plan) => ({
-                task: plan.lead,
-                delivery: "sent" as const,
-                error: null,
-                assignmentProblem: null,
-                assignments: plan.slots.map((slot) => {
-                  const childTask = slot.taskId
-                    ? turnTasks.find((t) => t.id === slot.taskId)
-                    : undefined;
-                  return {
-                    ordinal: slot.ordinal,
-                    member: slot.member,
-                    instructions: slot.instructions,
-                    ...(slot.dependsOn ? { dependsOn: slot.dependsOn } : {}),
-                    outcome:
-                      slot.state === "cancelled" || slot.state === "rejected"
-                        ? ("rejected" as const)
-                        : slot.state === "waiting"
-                          ? ("waiting" as const)
-                          : slot.taskId
-                            ? ("assigned" as const)
-                            : ("blocked" as const),
-                    reason: slot.state === "cancelled" ? "Cancelled by the owner." : null,
-                    child: childTask
-                      ? {
-                          task: childTask,
-                          delivery: "sent" as const,
-                          error: null,
-                        }
-                      : null,
-                  };
-                }),
-              }))
+              .then((plan) => turnReportFromPlan(plan, turnTasks))
               .catch(() => stoppedReport)
           : stoppedReport;
       const runningIds = turnTasks
@@ -1742,7 +1712,7 @@ export async function drain(
     await syncReaction("stopped");
   };
   if (cardTurn) {
-    s.db.run(`INSERT OR IGNORE INTO ${turnsTable}(message) VALUES(?)`, [m.id]);
+    s.db.run("INSERT OR IGNORE INTO chat_turns(message) VALUES(?)", [m.id]);
     if (stopRequested()) return finalizeStop();
   }
   const postFinal = async (
@@ -1759,7 +1729,7 @@ export async function drain(
     if (!saved || saved.stop_requested === 1) return false;
     if (!alreadyClaimed && saved.final_state !== null) {
       if (saved.final_state === "posting")
-        s.db.run(`UPDATE ${turnsTable} SET final_state='ambiguous' WHERE message=?`, [m.id]);
+        s.db.run("UPDATE chat_turns SET final_state='ambiguous' WHERE message=?", [m.id]);
       if (readMessage()?.state !== "damaged") setState(state, task);
       return true;
     }
@@ -1768,7 +1738,7 @@ export async function drain(
       if (stopRequested() || !authorized() || (sharesFinal && !sharing())) return false;
       claimed ||=
         s.db.run(
-          `UPDATE ${turnsTable} SET final_state='posting' WHERE message=? AND final_state IS NULL AND stop_requested=0`,
+          "UPDATE chat_turns SET final_state='posting' WHERE message=? AND final_state IS NULL AND stop_requested=0",
           [m.id],
         ).changes === 1;
       return claimed;
@@ -1785,7 +1755,7 @@ export async function drain(
       );
       if (stopRequested()) return false;
       if (claimed)
-        s.db.run(`UPDATE ${turnsTable} SET final_state=? WHERE message=?`, [
+        s.db.run("UPDATE chat_turns SET final_state=? WHERE message=?", [
           posted ? "sent" : "ambiguous",
           m.id,
         ]);
@@ -1804,21 +1774,21 @@ export async function drain(
       }
       if (claimed && channelGone(error)) {
         if (thread && alreadyClaimed) {
-          s.db.run(`UPDATE ${turnsTable} SET final_state='ambiguous' WHERE message=?`, [m.id]);
+          s.db.run("UPDATE chat_turns SET final_state='ambiguous' WHERE message=?", [m.id]);
           if (readMessage()?.state !== "damaged") setState(state, task);
           return true;
         }
-        s.db.run(`UPDATE ${turnsTable} SET final_state=NULL WHERE message=?`, [m.id]);
+        s.db.run("UPDATE chat_turns SET final_state=NULL WHERE message=?", [m.id]);
         setState("blocked", task);
         return false;
       }
       if (claimed && notPosted(error) && task !== null) {
-        s.db.run(`UPDATE ${turnsTable} SET final_state=NULL WHERE message=?`, [m.id]);
+        s.db.run("UPDATE chat_turns SET final_state=NULL WHERE message=?", [m.id]);
         setState("waiting", task);
         return false;
       }
       if (claimed)
-        s.db.run(`UPDATE ${turnsTable} SET final_state='ambiguous' WHERE message=?`, [m.id]);
+        s.db.run("UPDATE chat_turns SET final_state='ambiguous' WHERE message=?", [m.id]);
     }
     if (readMessage()?.state !== "damaged") setState(state, task);
     return true;
@@ -2046,7 +2016,7 @@ export async function drain(
       if (saved?.final_state === null) {
         claimed =
           s.db.run(
-            `UPDATE ${turnsTable} SET final_state='posting' WHERE message=? AND final_state IS NULL AND stop_requested=0`,
+            "UPDATE chat_turns SET final_state='posting' WHERE message=? AND final_state IS NULL AND stop_requested=0",
             [m.id],
           ).changes === 1;
         if (!claimed && stopRequested()) return finalizeStop(report);
@@ -2070,10 +2040,10 @@ export async function drain(
           if (stopRequested()) return finalizeStop(report);
           if (!delivered) return;
         } else if (claimed) {
-          s.db.run(`UPDATE ${turnsTable} SET final_state='sent' WHERE message=?`, [m.id]);
+          s.db.run("UPDATE chat_turns SET final_state='sent' WHERE message=?", [m.id]);
         }
       } else if (claimed) {
-        s.db.run(`UPDATE ${turnsTable} SET final_state='sent' WHERE message=?`, [m.id]);
+        s.db.run("UPDATE chat_turns SET final_state='sent' WHERE message=?", [m.id]);
       }
       if (readMessage()?.state !== "damaged") setState(state, report.task.id);
       await syncReaction(state === "done" ? "done" : "blocked");

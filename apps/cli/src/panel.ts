@@ -1,18 +1,18 @@
+import { resolveEffectiveAvatar } from "@gettomo/channels";
 import { Effect } from "effect";
 import {
   AgentRuntime,
+  FriendRegistry,
   Friends,
   FriendsError,
   HostEnv,
   Ledger,
   discoverSessions,
-  isGroupTarget,
+  isCollectableLead,
   isPresetId,
-  parseAssignments,
   runtimeLabel,
   failWith,
   type FriendPreset,
-  type TaskEntry,
   type ThreadTurn,
   type TurnReport,
 } from "@gettomo/core";
@@ -79,42 +79,37 @@ export interface PanelThread {
   readonly turns: ReadonlyArray<ThreadTurn>;
 }
 
-const listDispatchFailures = (tasks: ReadonlyArray<TaskEntry>, host: string) =>
+const listDispatchFailures = (host: string) =>
   Effect.gen(function* () {
     const runtime = yield* AgentRuntime;
     if (!runtime.unclaimedStarts) return [];
     const { cwd } = yield* HostEnv;
     const starts = yield* runtime.unclaimedStarts(cwd);
     if (!starts.length) return [];
-    const messages = new Map(starts.map((start) => [start.agentId, start.messageId]));
     const ledger = yield* Ledger;
     const failures = [];
-    for (const entry of tasks) {
-      if (entry._tag !== "Task") continue;
-      const task = entry.task;
-      const messageId = messages.get(task.agentId);
-      if (
-        !messageId ||
-        task.host !== host ||
-        task.status !== "failed" ||
-        task.sessionMode !== "new"
-      )
-        continue;
-      const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
-      if (
-        receipt?.status === "failed" &&
-        receipt.taskId === task.id &&
-        receipt.agentId === task.agentId &&
-        receipt.messageId === messageId
-      ) {
-        failures.push({
-          taskId: task.id,
-          status: task.status,
-          action: `Inspect: gettomo task ${task.id}`,
-        });
+    for (const start of starts) {
+      const entries = yield* ledger.tasksForSession(start.agentId);
+      for (const entry of entries) {
+        if (entry._tag !== "Task") continue;
+        const task = entry.task;
+        if (task.host !== host || task.status !== "failed" || task.sessionMode !== "new") continue;
+        const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
+        if (
+          receipt?.status === "failed" &&
+          receipt.taskId === task.id &&
+          receipt.agentId === task.agentId &&
+          receipt.messageId === start.messageId
+        ) {
+          failures.push({
+            taskId: task.id,
+            status: task.status,
+            action: `Inspect: gettomo task ${task.id}`,
+          });
+        }
       }
     }
-    return failures;
+    return failures.toSorted((a, b) => a.taskId - b.taskId);
   });
 
 const loadAgents = Effect.gen(function* () {
@@ -127,16 +122,32 @@ const loadAgents = Effect.gen(function* () {
     })),
   );
   const friendEntries = yield* Friends.listFriends;
+  const homeConfig = yield* FriendRegistry.use((reg) =>
+    reg.readHomeConfig ? reg.readHomeConfig() : Effect.succeed(null),
+  ).pipe(Effect.orElseSucceed(() => null));
+  const avatarStyle =
+    homeConfig?.avatarStyle && homeConfig.avatarStyle !== "builtin"
+      ? homeConfig.avatarStyle
+      : undefined;
+  const roster =
+    avatarStyle !== undefined
+      ? friendEntries.flatMap((entry) => (entry._tag === "Readable" ? [entry.friend] : []))
+      : [];
   const friends: Array<PanelAgents["friends"][number]> = [];
   for (const entry of friendEntries) {
     if (entry._tag === "Readable") {
       const { profile } = yield* Friends.showFriend(entry.friend.name);
+      const avatar =
+        profile.avatar ??
+        (avatarStyle !== undefined
+          ? resolveEffectiveAvatar(profile.name, profile.preset, undefined, avatarStyle, roster)
+          : undefined);
       friends.push({
         name: profile.name,
         preset: profile.preset,
         model: profile.model,
         description: profile.description,
-        ...(profile.avatar !== undefined ? { avatar: profile.avatar } : {}),
+        ...(avatar !== undefined ? { avatar } : {}),
         role: profile.role,
         readable: true,
       });
@@ -397,19 +408,13 @@ export function panel(host: string | undefined, action: PanelAction) {
     ];
     // A completed lead may still have workers to collect, dependencies to
     // release or synthesis to start. Settlement is idempotent for this turn.
-    const tasks = yield* Friends.listTasks;
-    const leads = new Set(
-      tasks.flatMap((e) => {
-        if (e._tag !== "Task") return [];
-        const t = e.task;
-        return t.status === "completed" &&
-          t.kind !== "synthesis" &&
-          isGroupTarget(t.target) &&
-          parseAssignments(t.result ?? "")._tag === "Found"
-          ? [t.id]
-          : [];
-      }),
-    );
+    const ledger = yield* Ledger;
+    const leads = new Set<number>();
+    for (const session of sessionsSnapshot ?? []) {
+      if (!session.friend || !session.taskId || session.taskStatus !== "completed") continue;
+      const task = yield* ledger.getTask(session.taskId);
+      if (isCollectableLead(task)) leads.add(task.id);
+    }
     const sessions = (sessionsSnapshot ?? []).flatMap((s) =>
       s.friend && s.taskId && s.taskStatus
         ? [
@@ -426,8 +431,7 @@ export function panel(host: string | undefined, action: PanelAction) {
           ]
         : [],
     );
-    const dispatchFailures =
-      action.kind === "list" ? yield* listDispatchFailures(tasks, runtimeHost) : [];
+    const dispatchFailures = action.kind === "list" ? yield* listDispatchFailures(runtimeHost) : [];
     return {
       targets,
       sessions,

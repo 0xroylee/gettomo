@@ -1,6 +1,13 @@
 import { lstatSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, relative, isAbsolute, resolve, sep } from "node:path";
-import { problem, type Environment } from "./terminal-host.ts";
+import {
+  findExecutable,
+  gitLine,
+  PRIVATE_DIR_MODE,
+  runGit,
+  type Environment,
+} from "@gettomo/platform";
+import { problem } from "./terminal-host.ts";
 
 /** A Git worktree owned by one editable session. Recorded only after Git created it. */
 export interface WorktreeRecord {
@@ -17,43 +24,11 @@ export interface WorktreeRecord {
   created: number;
 }
 
-// Inherited location variables would point Git, or a provider's shell, at the
-// caller's repository instead of the session worktree.
-const locations = [
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_COMMON_DIR",
-  "GIT_OBJECT_DIRECTORY",
-  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-  "GIT_NAMESPACE",
-  "GIT_PREFIX",
-];
-export function withoutGitLocation<T extends Record<string, string | undefined>>(env: T) {
-  const result: Record<string, string | undefined> = { ...env };
-  for (const key of locations) delete result[key];
-  return result as T;
-}
-
 function git(env: Environment, cwd: string, args: string[]) {
-  const bin = Bun.which("git", { PATH: env["PATH"] ?? "" });
+  const bin = findExecutable(env, "git");
   if (!bin) throw problem("unavailable", "Install Git to use editable sessions.");
-  try {
-    const run = Bun.spawnSync([bin, ...args], {
-      cwd,
-      env: withoutGitLocation({ ...env }),
-      stdin: "ignore",
-      stdout: "pipe",
-      stderr: "ignore",
-    });
-    return run.exitCode === 0 ? run.stdout.toString() : null;
-  } catch {
-    return null;
-  }
+  return runGit(bin, env, cwd, args);
 }
-// Git ends each value with one newline. Paths may otherwise contain spaces.
-const line = (output: string | null | undefined) =>
-  output?.endsWith("\n") ? output.slice(0, -1) : (output ?? null);
 const real = (path: string | null | undefined) => {
   if (!path) return null;
   try {
@@ -73,13 +48,13 @@ const identity = (path: string) => {
 
 /** Resolve the caller's checkout and the commit an editable session starts from. */
 export function sourceCheckout(env: Environment, cwd: string) {
-  const source = real(line(git(env, cwd, ["rev-parse", "--show-toplevel"])));
+  const source = real(gitLine(git(env, cwd, ["rev-parse", "--show-toplevel"])));
   const repo = real(
-    line(git(env, cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"])),
+    gitLine(git(env, cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"])),
   );
   if (!source || !repo)
     throw problem("rejected", "Editable sessions need a Git checkout. Nothing was sent.");
-  const base = line(git(env, cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]));
+  const base = gitLine(git(env, cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]));
   if (!base || !/^[\da-f]{40}(?:[\da-f]{24})?$/.test(base))
     throw problem(
       "rejected",
@@ -107,7 +82,7 @@ export function createWorktree(
     );
   let usable = false;
   try {
-    mkdirSync(parent, { recursive: true, mode: 0o700 });
+    mkdirSync(parent, { recursive: true, mode: PRIVATE_DIR_MODE });
     usable = lstatSync(parent).isDirectory() && realpathSync(parent) === parent;
   } catch {
     usable = false;
@@ -158,19 +133,19 @@ export function verifyWorktree(env: Environment, tree: WorktreeRecord) {
     throw fail();
   }
   if (id !== tree.identity) throw fail();
-  const top = real(line(git(env, tree.path, ["rev-parse", "--show-toplevel"])));
+  const top = real(gitLine(git(env, tree.path, ["rev-parse", "--show-toplevel"])));
   const repo = real(
-    line(git(env, tree.path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])),
+    gitLine(git(env, tree.path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])),
   );
   if (top !== tree.path || repo !== tree.repo) throw fail();
   // Git reports the directory holding a .git file as the top level, so a
   // copied or linked .git file could borrow another worktree's index and HEAD.
   // Its administrative directory must belong to this repository and point back here.
-  const admin = real(line(git(env, tree.path, ["rev-parse", "--absolute-git-dir"])));
+  const admin = real(gitLine(git(env, tree.path, ["rev-parse", "--absolute-git-dir"])));
   let back: string | null = null;
   try {
     if (!lstatSync(join(tree.path, ".git")).isFile()) throw fail();
-    back = line(readFileSync(join(admin ?? "", "gitdir"), "utf8"));
+    back = gitLine(readFileSync(join(admin ?? "", "gitdir"), "utf8"));
   } catch {
     throw fail();
   }

@@ -1,7 +1,9 @@
+import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -310,10 +312,19 @@ function verify(candidate: string, priorPath: string | undefined, keep: boolean)
       );
       const inProject = cli(upgradePrefix, state, project);
       const stores = [join(state, "runs.db"), join(state, "projects.db")];
+      const backup = join(cwd, "pre-upgrade-state");
+      const ledger = join(state, "friends.db");
+      const version = () => {
+        using db = new Database(ledger, { readonly: true });
+        return db.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version;
+      };
       const saved = step("upgrade", () => {
         install(previous, upgradePrefix);
         checkVersion(runCli, older.version);
         const previousTask = createState(runCli);
+        // Every CLI subprocess has exited, including its SQLite connections.
+        cpSync(state, backup, { recursive: true });
+        const previousSchema = version();
         install(tarball, upgradePrefix);
         checkVersion(runCli, manifest.version);
         checkSavedTask(tasks(runCli), previousTask);
@@ -323,13 +334,28 @@ function verify(candidate: string, priorPath: string | undefined, keep: boolean)
         runCli("group", "create", "team", "--lead", "max", "--members", "max");
         inProject("run", "add", "@team", "queued before rollback", "--request-id", "rollback");
         inProject("notes", "add", "kept across rollback");
-        return { task: previousTask, digests: stores.map(fingerprint) };
+        return { task: previousTask, previousSchema, digests: stores.map(fingerprint) };
       });
       step("rollback", () => {
         install(previous, upgradePrefix);
         checkVersion(runCli, older.version);
-        checkSavedTask(tasks(runCli), saved.task);
-        ask(runCli);
+        if (saved.previousSchema < version()) {
+          const before = fingerprint(ledger);
+          let refused = false;
+          try {
+            runCli("tasks");
+          } catch (error) {
+            refused = String(error).includes("newer than supported");
+          }
+          if (!refused || before !== fingerprint(ledger))
+            throw new Error("The previous CLI must refuse the upgraded ledger without changing it");
+          const restored = cli(upgradePrefix, backup);
+          checkSavedTask(tasks(restored), saved.task);
+          ask(restored);
+        } else {
+          checkSavedTask(tasks(runCli), saved.task);
+          ask(runCli);
+        }
         // The previous version neither reads nor changes the new stores.
         if (stores.map(fingerprint).join() !== saved.digests.join())
           throw new Error("The previous version changed runs.db or projects.db");

@@ -14,7 +14,7 @@
     },
     "apps/cli": {
       "name": "@gettomo/cli",
-      "version": "0.3.5",
+      "version": "0.3.6",
       "bin": {
         "gettomo": "./dist/gettomo.js",
       },
@@ -22,6 +22,7 @@
         "@gettomo/channels": "workspace:*",
         "@gettomo/core": "workspace:*",
         "@gettomo/daemon": "workspace:*",
+        "@gettomo/platform": "workspace:*",
         "@gettomo/runtimes": "workspace:*",
         "@gettomo/storage": "workspace:*",
         "effect": "4.2.1",
@@ -33,6 +34,8 @@
       "dependencies": {
         "@chat-adapter/slack": "4.49.0",
         "@gettomo/core": "workspace:*",
+        "@gettomo/platform": "workspace:*",
+        "@winkfold/avatars": "2.6.1",
         "chat": "4.49.0",
         "effect": "4.2.1",
       },
@@ -49,8 +52,13 @@
       "version": "0.0.0",
       "dependencies": {
         "@gettomo/core": "workspace:*",
+        "@gettomo/platform": "workspace:*",
         "effect": "4.2.1",
       },
+    },
+    "packages/platform": {
+      "name": "@gettomo/platform",
+      "version": "0.0.0",
     },
     "packages/runtimes": {
       "name": "@gettomo/runtimes",
@@ -58,6 +66,7 @@
       "dependencies": {
         "@getpaseo/client": "0.22.1",
         "@gettomo/core": "workspace:*",
+        "@gettomo/platform": "workspace:*",
         "effect": "4.2.1",
       },
     },
@@ -66,6 +75,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@gettomo/core": "workspace:*",
+        "@gettomo/platform": "workspace:*",
         "effect": "4.2.1",
       },
     },
@@ -112,6 +122,8 @@
     "@gettomo/core": ["@gettomo/core@workspace:packages/core"],
 
     "@gettomo/daemon": ["@gettomo/daemon@workspace:packages/daemon"],
+
+    "@gettomo/platform": ["@gettomo/platform@workspace:packages/platform"],
 
     "@gettomo/runtimes": ["@gettomo/runtimes@workspace:packages/runtimes"],
 
@@ -266,6 +278,8 @@
     "@typescript/typescript-win32-arm64": ["@typescript/typescript-win32-arm64@7.1.2", "", { "os": "win32", "cpu": "arm64" }, "sha512-rX04yghyJ/j+MHeTZ4tF+UEGxJd5ou3vN8/MhEP1HyiGwxDx+di6AWv7jfQppBW5L31d9eIraIgkI64SDwYiFA=="],
 
     "@typescript/typescript-win32-x64": ["@typescript/typescript-win32-x64@7.1.2", "", { "os": "win32", "cpu": "x64" }, "sha512-SNVdGaIOq1Ju3DwgbFp6ZgO3mLjR2Glav8VZkTVcfl3yrVVnU5XXKHLHzSNuuQzh/eB72A/+ekqeJ3vr8ofvgQ=="],
+
+    "@winkfold/avatars": ["@winkfold/avatars@2.6.1", "", { "peerDependencies": { "react": ">=18.0.0" }, "optionalPeers": ["react"] }, "sha512-dwOu2EZ8ZsweY5DB8wtx3ETR1ZJqE0+SdVyprHzYaLPVFd9gfYk+zIsoTVKhwYQQisSfcrz7JpHuTTANLK2PEw=="],
 
     "@workflow/serde": ["@workflow/serde@4.1.0-beta.2", "", {}, "sha512-8kkeoQKLDaKXefjV5dbhBj2aErfKp1Mc4pb6tj8144cF+Em5SPbyMbyLCHp+BVrFfFVCBluCtMx+jjvaFVZGww=="],
 

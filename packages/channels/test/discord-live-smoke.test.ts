@@ -24,9 +24,18 @@ const steps = [
   ["GET", "users/@me"],
   ["GET", "channels/102"],
   ["POST", "channels/102/messages"],
+  ["PUT", "channels/102/messages/104/reactions/%F0%9F%91%80/@me"],
+  ["DELETE", "channels/102/messages/104/reactions/%F0%9F%91%80/@me"],
   ["POST", "channels/102/messages/104/threads"],
   ["POST", "channels/104/messages"],
+  ["PATCH", "channels/104/messages/105"],
   ["GET", "channels/104/messages/105"],
+];
+const stopCardComponents = [
+  {
+    type: 1,
+    components: [{ type: 2, style: 4, label: "Stop", custom_id: "friends_stop:1" }],
+  },
 ];
 
 function gateway(
@@ -93,19 +102,36 @@ function fixture(
       requests.push({ url, init });
       const author = { id: "103", bot: true };
       if (step === 2) marker = JSON.parse(String(init.body)).content;
-      const reply = { id: "105", channel_id: "104", author, content: marker + " delivery check" };
+      const reply = {
+        id: "105",
+        channel_id: "104",
+        author,
+        content: marker + " delivery check",
+        components: stopCardComponents,
+      };
+      const edited = {
+        id: "105",
+        channel_id: "104",
+        author,
+        content: marker + " updated check",
+        components: [],
+      };
       const evidence = [
         author,
         { id: "102", type: 0, guild_id: "101" },
         { id: "104", channel_id: "102", author, content: marker },
+        {},
+        {},
         { id: "104", type: 11, guild_id: "101", parent_id: "102", owner_id: "103" },
         reply,
-        reply,
+        edited,
+        edited,
       ][step];
       if (!evidence) throw new Error("Unexpected request");
       const override = alter(step, evidence, effects);
       if (override) return override;
-      if (init.method === "POST") effects.push(step);
+      if (init.method !== "GET") effects.push(step);
+      if (step === 3 || step === 4) return new Response(null, { status: 204 });
       return Response.json(evidence);
     },
   };
@@ -138,7 +164,7 @@ test("live smoke pins its origin and verifies one silent native thread delivery"
     api.open,
   );
   expect(marker).toMatch(/^GetTomo smoke [0-9a-f-]{36}$/);
-  expect(api.effects).toEqual([2, 3, 4]);
+  expect(api.effects).toEqual([2, 3, 4, 5, 6, 7]);
   expect(api.requests.map(({ url, init }) => [init.method, url])).toEqual(
     steps.map(([method, path]) => [method, "https://discord.com/api/v10/" + path]),
   );
@@ -152,14 +178,59 @@ test("live smoke pins its origin and verifies one silent native thread delivery"
   const quiet = { allowed_mentions: { parse: [], replied_user: false }, flags: 4100 };
   expect(
     api.requests
-      .filter(({ init }) => init.method === "POST")
+      .filter(({ init }) => init.method === "POST" || init.method === "PATCH")
       .map(({ init }) => JSON.parse(String(init.body))),
   ).toEqual([
     { ...quiet, content: marker },
     { name: marker },
-    { ...quiet, content: marker + " delivery check" },
+    { ...quiet, content: marker + " delivery check", components: stopCardComponents },
+    {
+      allowed_mentions: { parse: [], replied_user: false },
+      flags: 4,
+      content: marker + " updated check",
+      components: [],
+    },
   ]);
-  coverage.checked(liveChecks.rest, liveChecks.delivery);
+  coverage.checked(liveChecks.rest, liveChecks.delivery, liveChecks.turnUx);
+});
+
+test("live smoke degrades gracefully when Add Reactions returns 403 and fails on 401/429", async () => {
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    let calls = 0;
+    const base = fixture();
+    const marker = await discordLiveSmoke(
+      env,
+      (url, init) => {
+        calls++;
+        if (url.includes("/reactions/") && init.method === "PUT") {
+          base.requests.push({ url, init }, { url, init });
+          return Promise.resolve(new Response("Missing Permissions", { status: 403 }));
+        }
+        return base.fetch(url, init);
+      },
+      base.open,
+    );
+    expect(marker).toMatch(/^GetTomo smoke /);
+    expect(calls).toBe(8);
+    expect(warn).toHaveBeenCalledWith(
+      "Discord reaction skipped (HTTP 403: grant Add Reactions to enable phase reactions).",
+    );
+  } finally {
+    warn.mockRestore();
+  }
+
+  for (const status of [401, 429]) {
+    const failing = fixture((step) =>
+      step === 3 ? new Response(env.DISCORD_BOT_TOKEN, { status }) : undefined,
+    );
+    const error = String(
+      await discordLiveSmoke(env, failing.fetch, failing.open).catch((e: unknown) => e),
+    );
+    expect(error).toContain("Add phase reaction failed. Discord returned HTTP " + status);
+    expect(error).not.toContain(env.DISCORD_BOT_TOKEN);
+    expect(failing.requests).toHaveLength(4);
+  }
 });
 
 test.each([
@@ -169,13 +240,22 @@ test.each([
   { step: 1, field: "guild_id", value: "113", error: "Verify destination" },
   { step: 2, field: "id", value: "102", error: "Verify starter" },
   { step: 2, field: "author", value: { id: "113", bot: true }, error: "Verify starter" },
-  { step: 3, field: "type", value: 12, error: "Verify public thread" },
-  { step: 3, field: "parent_id", value: "113", error: "Verify public thread" },
-  { step: 3, field: "guild_id", value: "113", error: "Verify public thread" },
-  { step: 3, field: "owner_id", value: "113", error: "Verify public thread" },
-  { step: 4, field: "channel_id", value: "113", error: "Verify thread message" },
-  { step: 5, field: "id", value: "113", error: "Verify readback" },
-  { step: 5, field: "content", value: "private response body", error: "Verify readback" },
+  { step: 5, field: "type", value: 12, error: "Verify public thread" },
+  { step: 5, field: "parent_id", value: "113", error: "Verify public thread" },
+  { step: 5, field: "guild_id", value: "113", error: "Verify public thread" },
+  { step: 5, field: "owner_id", value: "113", error: "Verify public thread" },
+  { step: 6, field: "channel_id", value: "113", error: "Verify thread card" },
+  { step: 6, field: "components", value: [], error: "Verify thread card" },
+  {
+    step: 6,
+    field: "components",
+    value: [{ type: 1, components: [{ type: 2, style: 4, label: "Stop", custom_id: "wrong" }] }],
+    error: "Verify thread card",
+  },
+  { step: 7, field: "components", value: stopCardComponents, error: "Verify card edit" },
+  { step: 8, field: "id", value: "113", error: "Verify readback" },
+  { step: 8, field: "content", value: "private response body", error: "Verify readback" },
+  { step: 8, field: "components", value: stopCardComponents, error: "Verify readback" },
 ])(
   "live smoke refuses contradictory evidence for $error ($field)",
   async ({ step, field, value, error }) => {
@@ -207,7 +287,7 @@ test.each([401, httpRefusal.error, 429, 503])(
 );
 
 test("live smoke sanitizes malformed readback after all writes", async () => {
-  const api = fixture((step) => (step === 5 ? new Response("private response body") : undefined));
+  const api = fixture((step) => (step === 8 ? new Response("private response body") : undefined));
   const error: unknown = await discordLiveSmoke(env, api.fetch, api.open).catch(
     (failure: unknown) => failure,
   );
@@ -215,15 +295,15 @@ test("live smoke sanitizes malformed readback after all writes", async () => {
     "Read thread message failed. Discord returned unreadable evidence.",
   );
   expect(String(error)).not.toContain("private response body");
-  expect(api.requests).toHaveLength(6);
-  expect(api.effects).toEqual([2, 3, 4]);
+  expect(api.requests).toHaveLength(9);
+  expect(api.effects).toEqual([2, 3, 4, 5, 6, 7]);
 });
 
 test.each([false, true])(
   "live smoke stops after lost thread acknowledgement (committed=%s)",
   async (committed) => {
     const api = fixture((step, _, effects) => {
-      if (step !== 3) return undefined;
+      if (step !== 5) return undefined;
       if (committed) effects.push(step);
       throw new DOMException(env.DISCORD_BOT_TOKEN, "TimeoutError");
     });
@@ -233,8 +313,8 @@ test.each([false, true])(
     expect(String(error)).toContain("Create public thread failed");
     expect(String(error)).toContain("Inspect the destination for GetTomo smoke");
     expect(String(error)).not.toContain(env.DISCORD_BOT_TOKEN);
-    expect(api.requests).toHaveLength(4);
-    expect(api.effects).toEqual(committed ? [2, 3] : [2]);
+    expect(api.requests).toHaveLength(6);
+    expect(api.effects).toEqual(committed ? [2, 3, 4, 5] : [2, 3, 4]);
   },
 );
 
@@ -323,7 +403,7 @@ test.each(["109", "103"])(
       await expect(run).resolves.toMatch(/^GetTomo smoke /);
       expect(ws.connections[2]?.socket.sent).toMatchObject([{ op: 2, d: { token: friendToken } }]);
       expect(ws.connections[2]?.socket.closes).toEqual([undefined]);
-      expect(api.effects).toEqual([2, 3, 4]);
+      expect(api.effects).toEqual([2, 3, 4, 5, 6, 7]);
       coverage.checked(liveChecks.friendGateway);
     }
   },
@@ -335,8 +415,8 @@ test("Discord opt-in cleanup deletes reply, thread and starter once after readba
   await discordLiveSmoke(
     { ...env, GETTOMO_DISCORD_LIVE_CLEANUP: "1" },
     (url, init) => {
-      if (init.method !== "DELETE") return api.fetch(url, init);
-      expect(api.requests).toHaveLength(6);
+      if (init.method !== "DELETE" || url.includes("/reactions/")) return api.fetch(url, init);
+      expect(api.requests).toHaveLength(9);
       deletes.push(url.split("/api/v10/")[1]!);
       return Promise.resolve(new Response(null, { status: 204 }));
     },
@@ -363,7 +443,7 @@ test("legacy Discord callers with only a fake fetch never construct a WebSocket"
   try {
     await expect(discordLiveSmoke(env, api.fetch)).resolves.toMatch(/^GetTomo smoke /);
     expect(constructions).toBe(0);
-    expect(api.effects).toEqual([2, 3, 4]);
+    expect(api.effects).toEqual([2, 3, 4, 5, 6, 7]);
   } finally {
     Object.defineProperty(globalThis, "WebSocket", original);
   }

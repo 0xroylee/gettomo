@@ -1,8 +1,8 @@
+import { readTarget } from "./target.ts";
 import { Effect } from "effect";
 import { failWith } from "./errors.ts";
 import {
   isGroupTarget,
-  nameProblem,
   runtimeLabel,
   type DeliveryReceipt,
   type LiveSession,
@@ -57,37 +57,34 @@ const directory = (all: boolean, routing = false) =>
     const ledger = yield* Ledger;
     const { cwd } = yield* HostEnv;
     const links = yield* ledger.listSessions();
-    const tasks = yield* ledger.listTasks();
     const host = yield* runtime.host();
     const owners = new Map(
       links.filter((link) => link.host === host).map((link) => [link.agentId, link]),
     );
-    const history = new Map<string, Task[]>();
-    for (const entry of tasks) {
-      if (entry._tag !== "Task" || entry.task.host !== host) continue;
-      const rows = history.get(entry.task.agentId) ?? [];
-      rows.push(entry.task);
-      history.set(entry.task.agentId, rows);
-    }
     const rows: Candidate[] = [];
     for (const live of yield* runtime.discover()) {
       if (!all && live.cwd !== cwd) continue;
       const link = owners.get(live.agentId);
-      const recent = (history.get(live.agentId) ?? []).toSorted((a, b) => b.id - a.id);
+      const entries = yield* ledger.tasksForSession(live.agentId);
+      const recent = entries.flatMap((entry) =>
+        entry._tag === "Task" && entry.task.host === host
+          ? [{ task: entry.task, local: entry.local }]
+          : [],
+      );
       // A refused send did not create a turn. Keep it visible in the inbox,
       // but do not use unsent prompts as context for a new route.
       if (routing) {
-        while (recent[0]?.status === "failed" && recent[0].kind === "followup") {
-          const latest = recent[0];
+        while (recent[0]?.task.status === "failed" && recent[0].task.kind === "followup") {
+          const latest = recent[0].task;
           const receipt = yield* ledger.receipt(latest.requestScope, latest.requestId);
           if (receipt?.status !== "failed") break;
           recent.shift();
         }
       }
-      const task = recent[0];
+      const task = recent[0]?.task;
       const prompts = recent
         .slice(0, 5)
-        .map((t) => t.prompt)
+        .map((entry) => entry.task.prompt)
         .filter(Boolean);
       const session: SessionSummary = {
         ...live,
@@ -98,19 +95,12 @@ const directory = (all: boolean, routing = false) =>
         summary: compact(prompts[0] || live.title) || "Untitled session",
         action: actionFor(live, label, task),
       };
-      const root = recent.at(-1);
+      const root = recent.at(-1)?.task;
       const localAsk =
         !!root &&
         (root.kind === "direct" || root.kind === "group") &&
         root.requestScope === "ask:" + root.target &&
-        !recent.some(
-          (t) =>
-            t.requestId.startsWith("slack:") ||
-            t.requestId.startsWith("telegram:") ||
-            t.requestId.startsWith("discord:") ||
-            t.requestId.startsWith("daemon:") ||
-            t.kind === "attached",
-        );
+        recent.every((entry) => entry.local && entry.task.kind !== "attached");
       rows.push({ session, task, localAsk, topics: [live.title, ...prompts].join(" ") });
     }
     return rows;
@@ -165,17 +155,9 @@ export interface RoutePlan {
 
 export const routingMembers = (target: string) =>
   Effect.gen(function* () {
-    const registry = yield* FriendRegistry;
-    const group = isGroupTarget(target);
-    const name = group ? target.slice(1) : target;
-    const problem = nameProblem(group ? "group" : "friend", name);
-    if (problem) return yield* failWith("invalid", problem);
-    if (group) {
-      const roster = yield* registry.readGroup(name);
-      return roster.members.filter((member) => member !== roster.lead);
-    }
-    yield* registry.readFriend(name);
-    return [name];
+    const resolved = yield* readTarget(target);
+    if (resolved.kind === "friend") return [resolved.friend.name];
+    return resolved.group.members.filter((member) => member !== resolved.group.lead);
   });
 
 const rank = (

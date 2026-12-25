@@ -23,6 +23,105 @@ import {
 
 beforeAll(buildCli);
 
+// Recreate the v1 layout around real CLI-generated rows in an isolated test home.
+const restoreV1Layout = (home: string) => {
+  const path = join(home, "friends.db");
+  using db = new Database(path);
+  db.exec(`PRAGMA journal_mode=DELETE;
+    DROP INDEX tasks_retry;
+    DROP INDEX tasks_agent;
+    DROP INDEX tasks_updated;
+    ALTER TABLE tasks DROP COLUMN retry_of_id;
+    ALTER TABLE tasks DROP COLUMN origin;
+    PRAGMA user_version=1;`);
+  return path;
+};
+
+test("v1 ledger upgrades once across concurrent CLI opens, preserving public views and routing", async () => {
+  const s = sandbox({ replies: [{ match: "## Group", text: COORDINATOR_REPLY }] });
+  s.setup();
+  const origins = ["slack", "telegram", "discord", "discord-slash", "daemon", "panel"];
+  const lead = s.json([
+    "ask",
+    "@engineering",
+    "audit login redirect",
+    "--request-id",
+    "panel:lead",
+  ]).task;
+  for (const origin of origins)
+    s.json(["ask", "max", "fix login redirect", "--request-id", origin + ":entry"]);
+  const args = ["ask", "max", "unique ordinary topic", "--request-id", "retry-of:1"];
+  s.json(args);
+  // Keep the original team lead outside the latest fifteen task IDs.
+  for (let i = 0; i < 10; i++) s.json(["ask", "alex", "unrelated " + i]);
+  const inspect = () => ({
+    repeated: s.json(args),
+    resume: s.json(["resume", String(lead.id)]),
+    panel: s.json(["panel"]),
+    thread: s.json(["panel", "--thread", String(lead.id)]).thread,
+    tasks: s.json(["tasks"]),
+  });
+  const expected = inspect();
+  expect(
+    expected.panel.sessions.find((row: { taskId: number }) => row.taskId === lead.id)?.canCollect,
+  ).toBe(true);
+  const sent = s.state().messages.length;
+  const path = restoreV1Layout(s.home);
+  const rows = () => {
+    using db = new Database(path, { readonly: true });
+    return ["receipts", "sessions", "decisions"].map((table) =>
+      db.query("SELECT * FROM " + table + " ORDER BY rowid").all(),
+    );
+  };
+  const saved = rows();
+  const opens = await Promise.all(Array.from({ length: 4 }, () => s.runAsync(["tasks", "--json"])));
+  for (const result of opens) {
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(expected.tasks);
+  }
+  expect(rows()).toEqual(saved);
+  expect(inspect()).toEqual(expected);
+  const roster = join(s.home, "groups", "engineering.yaml");
+  const group = readFileSync(roster);
+  unlinkSync(roster);
+  expect(s.json(["panel", "--thread", String(lead.id)]).thread).toEqual(expected.thread);
+  writeFileSync(roster, group);
+  expect(s.state().messages).toHaveLength(sent);
+  using db = new Database(path, { readonly: true });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+  for (const origin of origins)
+    expect(
+      db.query("SELECT origin,retry_of_id FROM tasks WHERE request_id=?").get(origin + ":entry"),
+    ).toEqual({ origin, retry_of_id: null });
+  expect(
+    db.query("SELECT origin,retry_of_id FROM tasks WHERE request_id='retry-of:1'").get(),
+  ).toEqual({ origin: "local", retry_of_id: null });
+  expect(s.json(["ask", "max", "fix login redirect", "--reuse"]).task.parentId).toBeNull();
+}, 60000);
+
+test("the CLI refuses foreign and future task database layouts without changing their bytes", () => {
+  for (const schema of [
+    "CREATE TABLE not_friends(value); PRAGMA user_version=1",
+    "CREATE TABLE tasks(x); CREATE TABLE receipts(x); CREATE TABLE sessions(x); CREATE TABLE decisions(x); PRAGMA user_version=1",
+    "CREATE TABLE tasks(x); CREATE TABLE receipts(x); CREATE TABLE sessions(x); CREATE TABLE decisions(x); PRAGMA user_version=2",
+    "CREATE TABLE tasks(origin TEXT,retry_of_id INTEGER); CREATE TABLE receipts(x); CREATE TABLE sessions(x); CREATE TABLE decisions(x); PRAGMA user_version=2",
+    "CREATE VIEW unrelated AS SELECT 42 AS x",
+    "PRAGMA user_version=3",
+  ]) {
+    const s = sandbox();
+    s.setup();
+    const path = join(s.home, "friends.db");
+    unlinkSync(path);
+    {
+      using db = new Database(path, { create: true });
+      db.exec(schema);
+    }
+    const before = readFileSync(path);
+    expect(s.json(["tasks"], 4).error.code).toBe("blocked");
+    expect(readFileSync(path)).toEqual(before);
+  }
+});
+
 test("friend avatars are editable, visible and safely rejected when invalid", () => {
   const s = sandbox();
   s.setup();
@@ -80,6 +179,68 @@ test("friend avatars are editable, visible and safely rejected when invalid", ()
     expect(blocked.stdout + blocked.stderr).not.toContain(secret);
     expect(readFileSync(config)).toEqual(damaged);
   }
+});
+
+test("Winkfold avatars support collision-free friend overrides and optional team style", () => {
+  const s = sandbox();
+  s.setup();
+  const panelAgents = () =>
+    s.json<{ agents: { friends: Array<{ name: string; avatar?: string }> } }>(["panel", "--agents"])
+      .agents.friends;
+
+  // Create a custom friend with a Winkfold pack and assign another friend to the same pack.
+  const created = s.json<{ friend: { name: string; avatar?: string } }>([
+    "create",
+    "nova",
+    "--preset",
+    "engineer",
+    "--model",
+    "codex/gpt-6.2-sol",
+    "--avatar",
+    "winkfold:bloom",
+  ]);
+  expect(created.friend.avatar).toMatch(
+    /^https:\/\/winkfold\.akoder\.xyz\/api\/avatar\?avatar=bloom\/[a-z0-9-]+&format=png&size=128$/,
+  );
+
+  const maxSet = s.json<{ value: string }>(["set", "max", "avatar", "winkfold:bloom"]);
+  expect(maxSet.value).toMatch(
+    /^https:\/\/winkfold\.akoder\.xyz\/api\/avatar\?avatar=bloom\/[a-z0-9-]+&format=png&size=128$/,
+  );
+  expect(maxSet.value).not.toBe(created.friend.avatar);
+
+  // Pin a specific Winkfold character ID.
+  const pinned = s.json<{ value: string }>(["set", "max", "avatar", "winkfold:doodles/winking"]);
+  expect(pinned.value).toBe(
+    "https://winkfold.akoder.xyz/api/avatar?avatar=doodles/winking&format=png&size=128",
+  );
+
+  // Reject invalid Winkfold pack or character IDs without changing config.
+  const maxYaml = join(s.home, "friends", "max", "friend.yaml");
+  const before = readFileSync(maxYaml);
+  expect(s.run(["set", "max", "avatar", "winkfold:nope"]).status).toBe(2);
+  expect(s.run(["set", "max", "avatar", "winkfold:doodles/not-real"]).status).toBe(2);
+  expect(readFileSync(maxYaml)).toEqual(before);
+
+  // Team-wide avatarStyle applies to teammates without explicit overrides (e.g. alex)
+  // while preserving explicit per-friend overrides (max, nova).
+  const configPath = join(s.home, "config.yaml");
+  writeFileSync(configPath, "runtime: rex\navatarStyle: winkfold:blocks\n");
+  const alexShow = s.run(["show", "alex"]);
+  expect(alexShow.status).toBe(0);
+  expect(alexShow.stdout).toMatch(
+    /Avatar:\s+https:\/\/winkfold\.akoder\.xyz\/api\/avatar\?avatar=blocks\/[a-z0-9-]+&format=png&size=128 \(winkfold:blocks\)/,
+  );
+  // JSON show keeps FriendConfig clean (no synthetic avatar key written to alex/friend.yaml).
+  expect(s.json<{ friend: { avatar?: string } }>(["show", "alex"]).friend).not.toHaveProperty(
+    "avatar",
+  );
+  const agents = panelAgents();
+  expect(agents.find((f) => f.name === "alex")?.avatar).toMatch(
+    /^https:\/\/winkfold\.akoder\.xyz\/api\/avatar\?avatar=blocks\/[a-z0-9-]+&format=png&size=128$/,
+  );
+  expect(agents.find((f) => f.name === "max")?.avatar).toBe(pinned.value);
+  expect(agents.find((f) => f.name === "nova")?.avatar).toBe(created.friend.avatar);
 });
 
 describe("coordinated group work", () => {
@@ -638,6 +799,11 @@ describe("gettomo e2e (scripted runtime)", () => {
 
     const askReport = s.json(["ask", "@team", "Audit auth flow"]);
     expect(askReport.synthesis.task.status).toBe("completed");
+    const resumed = s.json(["resume", String(askReport.task.id)]);
+    expect(resumed.task).toEqual(askReport.task);
+    expect(resumed.assignments.map((a: any) => a.child.task)).toEqual(
+      askReport.assignments.map((a: any) => a.child.task),
+    );
     const unrelated = s.json(["ask", "max", "Secret unrelated"]);
     expect(unrelated.task.status).toBe("completed");
     const sentBeforeThread = s.state().messages.length;
@@ -658,7 +824,7 @@ describe("gettomo e2e (scripted runtime)", () => {
     expect(view.thread.target).toBe("@team");
     expect(view.thread.turns).toHaveLength(1);
     const turn = view.thread.turns[0];
-    expect(turn.prompt).toBe("Audit auth flow");
+    expect(turn.prompt).toBe(askReport.task.prompt);
     expect(turn.reply).toBe("Delegating to max and luna.\n\nWaiting on results.");
     expect(turn.workers).toHaveLength(2);
     expect(turn.workers[0]).toMatchObject({
@@ -878,23 +1044,34 @@ describe("gettomo e2e (scripted runtime)", () => {
     expect(s.state().messages).toHaveLength(4);
     expect(s.state().agents).toHaveLength(3);
   });
-  test("group reuse keeps the lead, excludes personal and Slack sessions and refuses busy matches", () => {
+  test("group reuse keeps the lead, excludes personal and adapter sessions and refuses busy matches", () => {
     const s = sandbox();
     s.setup();
     s.json(["ask", "alex", "login redirect"]);
-    s.json(["ask", "@engineering", "login redirect", "--request-id", "slack:workspace:event"]);
+    for (const requestId of [
+      "slack:workspace:event",
+      "telegram:bot:1",
+      "discord:bot:1",
+      "discord-slash:2003",
+      "daemon:tok:1",
+    ]) {
+      s.json(["ask", "@engineering", "login redirect", "--request-id", requestId]);
+    }
+    const panelOut = s.json(["panel", "--request-id", "p1", "@engineering", "login redirect"]);
+    expect(panelOut.receipt.id).toBe(7);
+    s.json(["resume", "7"]);
     const a = s.json(["ask", "@engineering", "login redirect", "--reuse"]);
-    expect(a.task).toMatchObject({ kind: "group", friend: "alex", id: 3 });
+    expect(a.task).toMatchObject({ kind: "group", friend: "alex", id: 8 });
     const b = s.json(["ask", "@engineering", "fix login redirect", "--reuse"]);
     expect(b.task).toMatchObject({
       agentId: a.task.agentId,
-      parentId: 3,
+      parentId: 8,
       friend: "alex",
       target: "@engineering",
     });
     s.setScenario({ sessions: [{ id: a.task.agentId, status: "running" }] });
     expect(s.run(["ask", "@engineering", "login redirect", "--reuse"]).status).toBe(5);
-    expect(s.state().messages).toHaveLength(4);
+    expect(s.state().messages).toHaveLength(9);
   });
   test("reuse rejects external drift and never redirects a failed retry", () => {
     const s = sandbox();
@@ -2532,6 +2709,12 @@ describe("group run limits and races", () => {
     expect(view.run.state).toBe("blocked");
     expect(view.plan.slots.map((x: any) => x.state)).toEqual(["completed", "cancelled"]);
     expect(view.plan.synthesis).toBeNull();
+    const report = s.json(["resume", String(view.run.leadTask)]);
+    expect(report.assignments[1]).toMatchObject({
+      outcome: "rejected",
+      reason: "cancelled by the owner",
+      child: null,
+    });
     expect(s.state().messages.filter((m) => m.prompt.includes("check the idea"))).toHaveLength(1);
   }, 60000);
 
@@ -2574,6 +2757,52 @@ describe("group run limits and races", () => {
     // A new request id is a new, deliberate retry.
     s.json(["run", "retry", "1", "max", "--to", "backup", "--request-id", "owner-2"]);
     expect(attempts()).toBe(after + 1);
+    const view = s.json(["run", "show", "1"]);
+    const chain: number[] = view.plan.slots[0].attempts;
+    const sent = s.state().messages;
+    const path = restoreV1Layout(s.home);
+    const backup = readFileSync(path);
+    // A replacement with a mismatched receipt must roll back DDL and backfill.
+    {
+      using damaged = new Database(path);
+      damaged.query("UPDATE receipts SET agent_id='wrong' WHERE task_id=?").run(chain[2]!);
+    }
+    const broken = readFileSync(path);
+    expect(s.run(["tasks"]).status).toBe(4);
+    expect(readFileSync(path)).toEqual(broken);
+    // Manual session repair records a linked session, leaving the original receipt intact.
+    writeFileSync(path, backup);
+    {
+      using repaired = new Database(path);
+      repaired
+        .query(
+          "INSERT INTO sessions(agent_id,host,friend,model,task_id,origin,created_at) SELECT 'manual-repair',host,friend,'test/model',id,'linked',created_at FROM tasks WHERE id=?",
+        )
+        .run(chain[2]!);
+      repaired.query("UPDATE tasks SET agent_id='manual-repair' WHERE id=?").run(chain[2]!);
+    }
+    expect(s.json(["run", "show", "1"]).plan.slots[0].attempts).toEqual(chain);
+    writeFileSync(path, backup);
+    expect(s.json(["run", "show", "1"])).toEqual(view);
+    const repeated = s.json([
+      "run",
+      "retry",
+      "1",
+      "max",
+      "--to",
+      "backup",
+      "--request-id",
+      "owner-2",
+    ]);
+    expect(repeated.result.task.id).toBe(chain[2]);
+    expect(s.state().messages).toEqual(sent);
+    using db = new Database(path, { readonly: true });
+    expect(
+      db.query("SELECT id,retry_of_id FROM tasks WHERE retry_of_id IS NOT NULL ORDER BY id").all(),
+    ).toEqual([
+      { id: chain[1], retry_of_id: chain[0] },
+      { id: chain[2], retry_of_id: chain[1] },
+    ]);
   }, 60000);
 
   test("a claimed assignment keeps its member after a crash and a roster change", async () => {

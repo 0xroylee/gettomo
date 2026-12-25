@@ -4,7 +4,7 @@ import {
   normalizeCommandLookup,
   renderInstantView,
   STARTER_COMMANDS,
-  ASSIGNMENT_FENCE,
+  stripAssignmentBlocks,
   type Blocker,
   type CommandConfig,
   suggestWork,
@@ -106,12 +106,8 @@ export function promptReport(report: TurnReport, includeDetails: boolean) {
         : state === "attention"
           ? "needs attention"
           : "blocked";
-  const result =
-    includeDetails && state === "done"
-      ? (synthesis?.task ?? (tasks.length === 1 ? task : undefined))?.result
-          ?.split("```" + ASSIGNMENT_FENCE)[0]
-          ?.trim()
-      : "";
+  const raw = (synthesis?.task ?? (tasks.length === 1 ? task : undefined))?.result;
+  const result = includeDetails && state === "done" && raw ? stripAssignmentBlocks(raw) : "";
   const line = "[" + task.friend + "] #" + task.id + " " + status;
   return result ? result + "\n\n" + line : line;
 }
@@ -545,7 +541,7 @@ export function summarize(report: TurnReport, share: boolean, label: string, net
       (!report.synthesisRequested || report.synthesis?.task.id === t.id) &&
       t.status === "completed" &&
       t.result
-        ? t.result.split("```" + ASSIGNMENT_FENCE)[0]?.trim()
+        ? stripAssignmentBlocks(t.result)
         : "";
     return "[" + t.friend + "] #" + t.id + " " + t.status + (result ? "\n" + result : "");
   });

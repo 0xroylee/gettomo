@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import {
   FriendRegistry,
   FriendsError,
-  isGroupTarget,
+  readTarget,
   nameProblem,
   type AgentRuntime,
   type Ledger,
@@ -53,15 +53,7 @@ const remote = async <T>(work: () => Promise<T>) => {
   }
 };
 async function checkTarget(execute: Execute, target: string) {
-  if (isGroupTarget(target)) {
-    const problem = nameProblem("group", target.slice(1));
-    if (problem) invalid(problem);
-    await execute(FriendRegistry.use((reg) => reg.readGroup(target.slice(1))));
-  } else {
-    const problem = nameProblem("friend", target);
-    if (problem) invalid(problem);
-    await execute(FriendRegistry.use((reg) => reg.readFriend(target)));
-  }
+  await execute(readTarget(target, "usage"));
 }
 async function checkDmTarget(execute: Execute, target: string, allowClear = false) {
   const message = allowClear

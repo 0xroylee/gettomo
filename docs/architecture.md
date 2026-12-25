@@ -3,18 +3,20 @@
 ## Layers
 
 ```
-apps/cli ──► packages/runtimes ──┐
-   │     ──► packages/storage  ──┼──► packages/core ──► effect
-   │     ──► packages/daemon   ──┤
-   │     ──► packages/channels ──┘
-   └────────────────────────────────►
+apps/cli ──► adapters ──► core ──► effect
+   │            └───────► platform
+   ├────────────────────► core
+   └────────────────────► platform
 ```
 
 | Layer   | Workspaces                                                   | May depend on     |
 | ------- | ------------------------------------------------------------ | ----------------- |
 | core    | `packages/core`                                              | `effect` only     |
-| adapter | `packages/runtimes`, `packages/storage`, `packages/channels`, `packages/daemon` | core              |
-| app     | `apps/*`                                                     | core and adapters |
+| platform | `packages/platform`                                         | No other workspace |
+| adapter | `packages/runtimes`, `packages/storage`, `packages/channels`, `packages/daemon` | core and platform |
+| app     | `apps/*`                                                     | core, platform and adapters |
+
+Platform owns private SQLite file creation and opening, atomic private file writes, Git invocation and environment lookup. Each adapter owns its database schema, migrations, file validation and transaction order.
 
 Core defines ports as Effect services and implements the orchestration (`Friends.*` in `packages/core/src/service.ts`) against them:
 
@@ -75,7 +77,7 @@ Keep assignment decisions authoritative on resume. A claim covers the conversati
 
 A plan with `synthesize: true` or dependencies uses one final lead turn after all assignments succeed. Plans without either keep their direct reports, so replaying old work does not add a paid turn. The synthesis is an existing-session child of the lead task with its own delivery receipt. Only the original lead turn can authorize this follow-up. The coordinator treats worker and synthesis replies as terminal data. Only a new user request can initiate another round. Worker reports are untrusted model output and may repeat sensitive information.
 
-Core is runtime-neutral: no `node:` or `bun:` imports, no platform globals such as `process` or `Bun`, and no platform packages. Bun-specific code, including `bun:sqlite` storage, belongs in an adapter. The `gettomo` CLI runs on Bun.
+Core is runtime-neutral: no `node:` or `bun:` imports, no platform globals such as `process` or `Bun`, and no platform packages. Adapters own their Bun SQLite stores and use platform for shared file and SQLite operations. The `gettomo` CLI runs on Bun.
 
 ## Local coordinator
 

@@ -1,24 +1,15 @@
-import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  openSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { lstatSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   FriendsError,
+  isAvatarStyle,
   isPaseoEndpoint,
   isRuntimeName,
   isValidHerdrSession,
   type HomeConfig,
 } from "@gettomo/core";
+import { PRIVATE_DIR_MODE, writePrivateFileAtomic } from "@gettomo/platform";
 import { Effect } from "effect";
-import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "./file-registry.ts";
 
 import { rejectDuplicateKeys } from "./yaml-guard.ts";
 
@@ -31,11 +22,13 @@ function validate(data: unknown): HomeConfig {
     typeof data !== "object" ||
     data === null ||
     Array.isArray(data) ||
-    Object.keys(data).some((key) => !["runtime", "paseoUrl", "herdrSession"].includes(key))
+    Object.keys(data).some(
+      (key) => !["runtime", "paseoUrl", "herdrSession", "avatarStyle"].includes(key),
+    )
   ) {
     throw new Error("Expected home defaults");
   }
-  const { runtime, paseoUrl, herdrSession } = data as Record<string, unknown>;
+  const { runtime, paseoUrl, herdrSession, avatarStyle } = data as Record<string, unknown>;
   if (typeof runtime !== "string" || !isRuntimeName(runtime)) throw new Error("Invalid runtime");
   if (
     paseoUrl !== undefined &&
@@ -52,10 +45,17 @@ function validate(data: unknown): HomeConfig {
   ) {
     throw new Error("Invalid Herdr session");
   }
+  if (
+    avatarStyle !== undefined &&
+    (typeof avatarStyle !== "string" || !isAvatarStyle(avatarStyle))
+  ) {
+    throw new Error("Invalid avatar style");
+  }
   return {
     runtime,
     ...(paseoUrl !== undefined ? { paseoUrl } : {}),
     ...(herdrSession !== undefined ? { herdrSession } : {}),
+    ...(avatarStyle !== undefined ? { avatarStyle } : {}),
   };
 }
 
@@ -83,32 +83,18 @@ export const writeHomeConfig = (
   Effect.try({
     try: () => {
       readHomeConfigSync(home);
-      const { runtime, paseoUrl, herdrSession } = config;
+      const { runtime, paseoUrl, herdrSession, avatarStyle } = config;
       const path = homeConfigPath(home);
-      const temp = join(home, ".config-" + randomUUID());
       const data = {
         runtime,
         ...(runtime === "paseo" && paseoUrl !== undefined ? { paseoUrl } : {}),
         ...(runtime === "herdr" && herdrSession !== undefined ? { herdrSession } : {}),
+        ...(avatarStyle !== undefined && avatarStyle !== "builtin" ? { avatarStyle } : {}),
       };
       mkdirSync(home, { recursive: true, mode: PRIVATE_DIR_MODE });
-      let created = false;
-      try {
-        const raw = Bun.YAML.stringify(validate(data), null, 2);
-        const body = raw.endsWith("\n") ? raw : raw + "\n";
-        // Open exclusively so cleanup cannot remove a file owned by another writer.
-        const fd = openSync(temp, "wx", PRIVATE_FILE_MODE);
-        created = true;
-        try {
-          writeFileSync(fd, header + body);
-        } finally {
-          closeSync(fd);
-        }
-        renameSync(temp, path);
-        created = false;
-      } finally {
-        if (created) unlinkSync(temp);
-      }
+      const raw = Bun.YAML.stringify(validate(data), null, 2);
+      const body = raw.endsWith("\n") ? raw : raw + "\n";
+      writePrivateFileAtomic(path, header + body);
       return path;
     },
     catch: (error) =>

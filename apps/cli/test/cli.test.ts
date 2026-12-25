@@ -532,6 +532,117 @@ test("interactive setup can select Paseo over a saved terminal runtime with a UR
   }
 });
 
+test("interactive setup offers optional Winkfold avatars for new friends and team style switching", async () => {
+  const home = mkdtempSync(join(tmpdir(), "gettomo-avatar-setup-"));
+  const env = {
+    GETTOMO_HOME: home,
+    GETTOMO_RUNTIME: "rex",
+    GETTOMO_CODEX_BIN: "/bin/sh",
+    GETTOMO_CODEX_MODELS: "fixture-model",
+  };
+  try {
+    // 1. Fresh fast-path setup stays untouched and leaves avatarStyle at builtin.
+    const fresh = await run(["setup", "--yes", "--json"], { cwd: home, env, entry: "/fixture" });
+    expect(fresh.exitCode).toBe(0);
+    expect(JSON.parse(fresh.stdout).config.avatarStyle).toBe("builtin");
+    expect(readFileSync(join(home, "config.yaml"), "utf8")).not.toContain("avatarStyle:");
+
+    // 2. Adding a custom Friend via interactive setup lets the user choose a Winkfold pack.
+    const addPrompts: PromptDriver = {
+      async select(label, options) {
+        if (label.includes("Runtime")) return options.find(({ value }) => value === "rex")!.value;
+        if (label.includes("Team")) return options.find(({ value }) => value === "custom")!.value;
+        if (label === "Add to your team")
+          return options.find(({ value }) => value === false)!.value;
+        if (label === "Friend role")
+          return options.find(({ value }) => value === "engineer")!.value;
+        if (label.startsWith("Model for ")) return options[0]!.value;
+        if (label.startsWith("Avatar for "))
+          return options.find(({ value }) => value === "winkfold:doodles")!.value;
+        throw new Error("Unexpected select: " + label);
+      },
+      async multiSelect() {
+        throw new Error("Unexpected multiSelect");
+      },
+      async text(label) {
+        if (label === "Friend name") return "nova";
+        throw new Error("Unexpected text: " + label);
+      },
+      async secret() {
+        throw new Error("Unexpected secret");
+      },
+      async confirm(label) {
+        if (label.startsWith("Create a group")) return false;
+        throw new Error("Unexpected confirm: " + label);
+      },
+    };
+    const added = await run(["setup"], {
+      cwd: home,
+      env,
+      entry: "/fixture",
+      prompts: addPrompts,
+      write: () => {},
+    });
+    expect(added.exitCode).toBe(0);
+    const novaYaml = readFileSync(join(home, "friends", "nova", "friend.yaml"), "utf8");
+    expect(novaYaml).toMatch(
+      /^avatar: https:\/\/winkfold\.akoder\.xyz\/api\/avatar\?avatar=doodles\/[a-z0-9-]+&format=png&size=128$/m,
+    );
+    // Starter friends keep default built-in avatars (no avatar override written).
+    expect(readFileSync(join(home, "friends", "alex", "friend.yaml"), "utf8")).not.toMatch(
+      /^avatar:/m,
+    );
+
+    // 3. Switching team avatar style via interactive setup writes avatarStyle to config.yaml.
+    const switchPrompts: PromptDriver = {
+      ...addPrompts,
+      async select(label, options) {
+        if (label.includes("Runtime")) return options.find(({ value }) => value === "rex")!.value;
+        if (label.includes("Team") && !label.includes("avatar"))
+          return options.find(({ value }) => value === "avatar-style")!.value;
+        if (label === "Team avatar style")
+          return options.find(({ value }) => value === "winkfold:blocks")!.value;
+        throw new Error("Unexpected select: " + label);
+      },
+    };
+    const switched = await run(["setup"], {
+      cwd: home,
+      env,
+      entry: "/fixture",
+      prompts: switchPrompts,
+      write: () => {},
+    });
+    expect(switched.exitCode).toBe(0);
+    expect(readFileSync(join(home, "config.yaml"), "utf8")).toContain(
+      "avatarStyle: winkfold:blocks",
+    );
+    expect(switched.stdout).toContain("Avatar style: winkfold:blocks");
+
+    // 4. Invalid --avatar-style fails with exit 2 and leaves config.yaml intact.
+    const invalid = await run(["setup", "--yes", "--avatar-style", "winkfold:nope"], {
+      cwd: home,
+      env,
+      entry: "/fixture",
+    });
+    expect(invalid.exitCode).toBe(2);
+    expect(readFileSync(join(home, "config.yaml"), "utf8")).toContain(
+      "avatarStyle: winkfold:blocks",
+    );
+
+    // 5. --avatar-style builtin restores default and removes avatarStyle from config.yaml.
+    const reset = await run(["setup", "--yes", "--json", "--avatar-style", "builtin"], {
+      cwd: home,
+      env,
+      entry: "/fixture",
+    });
+    expect(reset.exitCode).toBe(0);
+    expect(JSON.parse(reset.stdout).config.avatarStyle).toBe("builtin");
+    expect(readFileSync(join(home, "config.yaml"), "utf8")).not.toContain("avatarStyle:");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 const unexpectedSetupSideEffect = () => {
   throw new Error("Unexpected setup side effect");
 };

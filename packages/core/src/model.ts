@@ -20,8 +20,55 @@ export const presetIds = ["manager", "engineer"] as const;
 export type PresetId = (typeof presetIds)[number];
 export type FriendPreset = PresetId | "custom";
 
+export const winkfoldVariants = [
+  "all",
+  "doodles",
+  "blocks",
+  "profiles",
+  "bloom",
+  "stamps",
+  "pixels",
+  "blots",
+  "bauhaus",
+] as const;
+export type WinkfoldVariant = (typeof winkfoldVariants)[number];
+
+export const avatarStyles = [
+  "builtin",
+  "winkfold",
+  "winkfold:doodles",
+  "winkfold:blocks",
+  "winkfold:profiles",
+  "winkfold:bloom",
+  "winkfold:stamps",
+  "winkfold:pixels",
+  "winkfold:blots",
+  "winkfold:bauhaus",
+] as const;
+export type AvatarStyle = (typeof avatarStyles)[number];
+
+export const isAvatarStyle = (value: string): value is AvatarStyle =>
+  (avatarStyles as ReadonlyArray<string>).includes(value);
+
+export const normalizeAvatarStyle = (value: string): AvatarStyle | null => {
+  if (value === "winkfold:all") return "winkfold";
+  return isAvatarStyle(value) ? value : null;
+};
+
+export const parseWinkfoldVariant = (value: string): WinkfoldVariant | null => {
+  if (value === "winkfold" || value === "winkfold:all") return "all";
+  if (!value.startsWith("winkfold:")) return null;
+  const pack = value.slice("winkfold:".length);
+  return (winkfoldVariants as ReadonlyArray<string>).includes(pack)
+    ? (pack as WinkfoldVariant)
+    : null;
+};
+
+export const AVATAR_STYLE_REQUIREMENT =
+  "Avatar style must be builtin, winkfold, or winkfold:<doodles|blocks|profiles|bloom|stamps|pixels|blots|bauhaus>.";
+
 export const AVATAR_REQUIREMENT =
-  "Avatar must be an https:// URL without credentials or whitespace, a :emoji: shortcode, or off.";
+  "Avatar must be an https:// URL without credentials or whitespace, a :emoji: shortcode, winkfold[:<style|pack/character>], or off.";
 export const AVATAR_FILE_REQUIREMENT =
   "Avatar must be an https:// URL without credentials or whitespace or a :emoji: shortcode. Remove the avatar key to use the default.";
 
@@ -342,6 +389,20 @@ export const formatModelRef = (ref: ModelRef): string => `${ref.provider}/${ref.
 
 export const isGroupTarget = (target: string): boolean => target.startsWith("@");
 
+export const ADAPTER_REQUEST_PREFIXES = [
+  "slack:",
+  "telegram:",
+  "discord:",
+  "discord-slash:",
+  "daemon:",
+  "panel:",
+] as const;
+
+export const taskOrigin = (requestId: string): string =>
+  ADAPTER_REQUEST_PREFIXES.find((prefix) => requestId.startsWith(prefix))?.slice(0, -1) ?? "local";
+
+export const isAdapterRequestId = (requestId: string): boolean => taskOrigin(requestId) !== "local";
+
 export const runtimeNames = ["paseo", "orca", "herdr", "rex"] as const;
 export type RuntimeName = (typeof runtimeNames)[number];
 export const isRuntimeName = (value: string): value is RuntimeName =>
@@ -351,6 +412,7 @@ export interface HomeConfig {
   readonly runtime: RuntimeName;
   readonly paseoUrl?: string | undefined;
   readonly herdrSession?: string | undefined;
+  readonly avatarStyle?: AvatarStyle | undefined;
 }
 
 export const isValidHerdrSession = (value: string): boolean =>

@@ -1,6 +1,4 @@
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import {
   type Decision,
   type DeliveryReceipt,
@@ -12,15 +10,22 @@ import {
   type TaskEntry,
   type TaskPatch,
   taskKinds,
+  taskOrigin,
   taskStatuses,
 } from "@gettomo/core";
+import {
+  createPrivateDatabaseFile,
+  enableSqliteWal,
+  isSqliteBusy,
+  openExistingDatabase,
+} from "@gettomo/platform";
 import { Effect } from "effect";
 
 type LedgerShape = (typeof Ledger)["Service"];
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
-const SCHEMA = `
+const SCHEMA_V1 = `
 CREATE TABLE tasks (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL,
@@ -76,7 +81,13 @@ CREATE TABLE decisions (
 CREATE INDEX tasks_parent ON tasks(parent_id);
 `;
 
-const TABLES = ["decisions", "receipts", "sessions", "tasks"];
+const ADD_TASK_METADATA = `
+ALTER TABLE tasks ADD COLUMN origin TEXT NOT NULL DEFAULT 'local';
+ALTER TABLE tasks ADD COLUMN retry_of_id INTEGER REFERENCES tasks(id);
+CREATE INDEX tasks_agent ON tasks(agent_id);
+CREATE INDEX tasks_updated ON tasks(updated_at);
+CREATE UNIQUE INDEX tasks_retry ON tasks(retry_of_id) WHERE retry_of_id IS NOT NULL;
+`;
 
 type Row = Record<string, unknown>;
 
@@ -159,48 +170,149 @@ const toDecision = (row: Row): Decision => ({
 /** Carries a refusal to touch an unreadable database through synchronous helpers. */
 class Unreadable extends Error {}
 
-const isBusy = (error: unknown): boolean => {
-  const code = String((error as { code?: unknown }).code ?? "");
-  return (
-    code.startsWith("SQLITE_BUSY") ||
-    code.startsWith("SQLITE_LOCKED") ||
-    /database is (locked|busy)/i.test((error as Error).message ?? "")
-  );
+const normalizeSchema = (sql: string) =>
+  sql
+    .trim()
+    .replace(/\s+/gu, " ")
+    .replace(/\s*([(),])\s*/gu, "$1")
+    .toLowerCase();
+
+const readSchema = (handle: Database) =>
+  handle
+    .query<{ sql: string }, []>(
+      "SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' AND sql IS NOT NULL",
+    )
+    .all()
+    .map((row) => normalizeSchema(row.sql))
+    .toSorted();
+
+const expectedV1 = SCHEMA_V1.split(";").map(normalizeSchema).filter(Boolean).toSorted();
+let expectedV2: readonly string[] | undefined;
+
+const currentSchema = () => {
+  if (expectedV2 === undefined) {
+    using reference = new Database(":memory:");
+    reference.exec(SCHEMA_V1);
+    reference.exec(ADD_TASK_METADATA);
+    expectedV2 = readSchema(reference);
+  }
+  return expectedV2;
 };
 
-const verify = (handle: Database): void => {
+const verify = (handle: Database): number => {
   let version: number;
-  let tables: Array<string>;
+  let schema: string[];
   try {
-    // One snapshot, so a concurrent first initialization cannot fall between the two reads.
-    [version, tables] = handle
+    // Keep version and schema in one snapshot across concurrent first opens.
+    [version, schema] = handle
       .transaction(
         () =>
           [
-            (handle.query("PRAGMA user_version").get() as { user_version: number }).user_version,
-            (
-              handle
-                .query(
-                  "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-                )
-                .all() as Array<{ name: string }>
-            ).map((t) => t.name),
+            handle.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version,
+            readSchema(handle),
           ] as const,
       )
       .deferred();
   } catch (error) {
     // Contention is not damage: let the caller report a retryable storage error.
-    if (isBusy(error)) throw error;
+    if (isSqliteBusy(error)) throw error;
     throw new Unreadable((error as Error).message);
   }
   if (version > SCHEMA_VERSION) {
     throw new Unreadable(`schema version ${version} is newer than supported ${SCHEMA_VERSION}`);
   }
-  if (version === 0 && tables.length > 0) throw new Unreadable("not a friends database");
-  if (version === SCHEMA_VERSION && TABLES.some((t) => !tables.includes(t))) {
-    throw new Unreadable("friends tables are missing");
+  if (version < 0) throw new Unreadable("invalid schema version");
+  if (version === 0) {
+    if (schema.length > 0) throw new Unreadable("not a friends database");
+    return version;
+  }
+  // Backfill and journal changes require the constraints written by GetTomo.
+  const expected = version === 1 ? expectedV1 : currentSchema();
+  if (schema.length !== expected.length || schema.some((sql, i) => sql !== expected[i]))
+    throw new Unreadable(`unrecognized v${version} task schema`);
+  return version;
+};
+
+const taskEntry = (row: Row): TaskEntry => {
+  try {
+    return { _tag: "Task", task: toTask(row) };
+  } catch (error) {
+    return {
+      _tag: "UnreadableTask",
+      id: typeof row["id"] === "number" ? row["id"] : 0,
+      problem: (error as Error).message,
+    };
   }
 };
+
+// Linking a failed attempt can change its session, but the receipt still identifies
+// the original send. The owner-created link is evidence for reading history only.
+function matchingAttemptReceipt(handle: Database, task: Task, receipt: DeliveryReceipt | null) {
+  if (!receipt || receipt.taskId !== task.id || !receipt.messageId) return false;
+  if (receipt.agentId === task.agentId) return true;
+  return (
+    receipt.status === "delivered" &&
+    handle
+      .query(
+        "SELECT 1 FROM sessions WHERE agent_id=? AND host=? AND friend=? AND task_id=? AND origin='linked'",
+      )
+      .get(task.agentId, task.host, task.friend, task.id) !== null
+  );
+}
+
+function backfillMetadata(handle: Database) {
+  const origins = handle.query("UPDATE tasks SET origin=? WHERE id=?");
+  for (const row of handle
+    .query<{ id: number; request_id: string }, []>("SELECT id, request_id FROM tasks")
+    .all()) {
+    if (typeof row.request_id !== "string") throw new Unreadable("invalid v1 request ID");
+    const origin = taskOrigin(row.request_id);
+    if (origin !== "local") origins.run(origin, row.id);
+  }
+
+  const claims = new Set(
+    handle
+      .query<{ id: number }, []>(
+        `SELECT DISTINCT t.id FROM decisions d JOIN tasks t ON t.id=d.child_task_id
+         WHERE d.outcome='assigned' AND d.task_id=t.parent_id AND t.kind='delegated'
+           AND d.member=t.friend AND d.instructions=t.prompt`,
+      )
+      .all()
+      .map(({ id }) => id),
+  );
+  const replacements = handle
+    .query(
+      "SELECT * FROM tasks WHERE kind='delegated' AND request_id GLOB 'retry-of:*' ORDER BY id",
+    )
+    .all() as Row[];
+  const link = handle.query("UPDATE tasks SET retry_of_id=? WHERE id=?");
+  for (const row of replacements) {
+    const task = toTask(row);
+    // An ordinary first claim uses <member>:<hash>, even for a teammate named retry-of.
+    if (task.friend === "retry-of" && claims.has(task.id)) continue;
+    const match = /^retry-of:([1-9][0-9]*)$/u.exec(task.requestId);
+    const priorId = Number(match?.[1]);
+    if (!claims.has(priorId) || priorId >= task.id || task.parentId === null)
+      throw new Unreadable("invalid assignment retry predecessor");
+    const prior = readTask(handle, priorId);
+    const lead = readTask(handle, task.parentId);
+    const receipt = readReceipt(handle, task.requestScope, task.requestId);
+    if (
+      (lead.kind !== "group" && lead.kind !== "followup") ||
+      !lead.target.startsWith("@") ||
+      prior.kind !== "delegated" ||
+      prior.parentId !== task.parentId ||
+      prior.requestScope !== task.requestScope ||
+      prior.prompt !== task.prompt ||
+      prior.host !== task.host ||
+      task.host !== lead.host ||
+      !matchingAttemptReceipt(handle, task, receipt)
+    )
+      throw new Unreadable("invalid assignment retry lineage");
+    link.run(priorId, task.id);
+    claims.add(task.id);
+  }
+}
 
 const readTask = (handle: Database, id: number): Task => {
   const row = handle.query("SELECT * FROM tasks WHERE id = ?").get(id) as Row | null;
@@ -341,52 +453,36 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
 
   const open = (): Database => {
     if (db !== null) return db;
-    const fresh = !existsSync(path);
-    if (fresh) {
-      // Create the file 0600 first; SQLite gives its -wal and -shm files the same mode.
-      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      try {
-        writeFileSync(path, "", { flag: "wx", mode: 0o600 });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-    }
+    createPrivateDatabaseFile(path);
     let handle: Database;
     try {
-      handle = new Database(path, { create: false, readwrite: true, strict: true });
+      handle = openExistingDatabase(path);
     } catch (error) {
       throw new Unreadable((error as Error).message);
     }
     try {
       // Set before any read, so a concurrent writer is waited for instead of failing.
       handle.run("PRAGMA busy_timeout = 10000");
-      verify(handle);
-      // SQLite does not wait on busy_timeout while switching journal modes, so
-      // two first launches can collide here. Retry only this idempotent switch.
-      for (let deadline = Date.now() + 10000; ; ) {
-        try {
-          if (
-            (handle.query("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode !==
-            "wal"
-          )
-            handle.run("PRAGMA journal_mode = WAL");
-          break;
-        } catch (error) {
-          if (!isBusy(error) || Date.now() >= deadline) throw error;
-          Bun.sleepSync(20);
-        }
-      }
       handle.run("PRAGMA foreign_keys = ON");
-      handle
-        .transaction(() => {
-          const version = (handle.query("PRAGMA user_version").get() as { user_version: number })
-            .user_version;
-          if (version === 0) {
-            handle.run(SCHEMA);
-            handle.run(`PRAGMA user_version = ${SCHEMA_VERSION}`);
-          }
-        })
-        .immediate();
+      if (verify(handle) !== SCHEMA_VERSION)
+        handle
+          .transaction(() => {
+            const version = verify(handle);
+            if (version === SCHEMA_VERSION) return;
+            if (version === 0) handle.exec(SCHEMA_V1);
+            handle.exec(ADD_TASK_METADATA);
+            if (version === 1) {
+              try {
+                backfillMetadata(handle);
+              } catch (error) {
+                if (isSqliteBusy(error)) throw error;
+                throw new Unreadable("invalid v1 task metadata or retry lineage");
+              }
+            }
+            handle.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+          })
+          .immediate();
+      enableSqliteWal(handle, 10000);
     } catch (error) {
       handle.close();
       throw error;
@@ -491,8 +587,8 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
               const inserted = handle
                 .query(
                   `INSERT INTO tasks (kind, target, friend, parent_id, prompt, status, agent_id,
-                     host, session_mode, request_scope, request_id, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, 'dispatching', ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+                     host, session_mode, request_scope, request_id, created_at, updated_at, origin, retry_of_id)
+                   VALUES (?, ?, ?, ?, ?, 'dispatching', ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
                 )
                 .get(
                   input.task.kind,
@@ -507,6 +603,8 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
                   input.requestId,
                   input.now,
                   input.now,
+                  taskOrigin(input.requestId),
+                  input.guard?.retryOf ?? null,
                 ) as { id: number };
               handle
                 .query(
@@ -634,19 +732,63 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
       use("read session tasks", (handle) => unsettledOn(handle, agentId, exceptTaskId)),
     listTasks: () =>
       use("list tasks", (handle) =>
-        (handle.query("SELECT * FROM tasks ORDER BY id").all() as Array<Row>).map(
-          (row): TaskEntry => {
-            try {
-              return { _tag: "Task", task: toTask(row) };
-            } catch (error) {
-              return {
-                _tag: "UnreadableTask",
-                id: typeof row["id"] === "number" ? row["id"] : 0,
-                problem: (error as Error).message,
-              };
-            }
-          },
-        ),
+        (handle.query("SELECT * FROM tasks ORDER BY id").all() as Row[]).map(taskEntry),
+      ),
+    tasksForSession: (agentId) =>
+      use("read session history", (handle) =>
+        (
+          handle
+            .query("SELECT * FROM tasks WHERE agent_id=? ORDER BY id DESC")
+            .all(agentId) as Row[]
+        ).map((row) => ({ ...taskEntry(row), local: row["origin"] === "local" })),
+      ),
+    recentTasks: (limit) =>
+      use("read recent tasks", (handle) => {
+        if (!Number.isSafeInteger(limit) || limit < 0)
+          throw new FriendsError({
+            code: "invalid",
+            message: "Task limit must be a non-negative integer.",
+          });
+        return (
+          handle.query("SELECT * FROM tasks ORDER BY id DESC LIMIT ?").all(limit) as Row[]
+        ).map(taskEntry);
+      }),
+    retryAfter: (task) =>
+      use("read assignment retry", (handle) =>
+        handle
+          .transaction(() => {
+            const row = handle
+              .query("SELECT * FROM tasks WHERE retry_of_id=?")
+              .get(task.id) as Row | null;
+            const request = `retry-of:${task.id}`;
+            const receipt = readReceipt(handle, task.requestScope, request);
+            if (!row && !receipt) return null;
+            // An ordinary first claim by a teammate named retry-of can have this key.
+            if (
+              !row &&
+              receipt &&
+              handle
+                .query(`SELECT 1 FROM tasks t JOIN decisions d ON d.child_task_id=t.id
+                WHERE t.id=? AND t.friend='retry-of' AND t.kind='delegated' AND t.request_scope=?
+                  AND t.request_id=? AND t.agent_id=? AND d.outcome='assigned'
+                  AND d.task_id=t.parent_id AND d.member=t.friend AND d.instructions=t.prompt`)
+                .get(receipt.taskId, task.requestScope, request, receipt.agentId)
+            )
+              return null;
+            if (
+              !row ||
+              row["request_id"] !== request ||
+              row["request_scope"] !== task.requestScope ||
+              !receipt ||
+              receipt.taskId !== row["id"]
+            )
+              throw blockedConversation(task.id, "inconsistent assignment retry");
+            const next = readTask(handle, receipt.taskId);
+            if (!matchingAttemptReceipt(handle, next, receipt))
+              throw blockedConversation(task.id, "inconsistent retry receipt");
+            return next;
+          })
+          .deferred(),
       ),
     children: (parentId) =>
       use(`list subtasks of #${parentId}`, (handle) =>

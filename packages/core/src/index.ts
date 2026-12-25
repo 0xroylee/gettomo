@@ -48,6 +48,7 @@ export {
   memoryEntries,
   memoryHeader,
   parseAssignments,
+  stripAssignmentBlocks,
   type ThreadContextMessage,
   threadContextNotes,
 } from "./prompts.ts";
@@ -55,7 +56,14 @@ export { pendingTool, decideTool } from "./permissions.ts";
 export * as Friends from "./service.ts";
 export * as Runs from "./runs.ts";
 export * as Notes from "./notes.ts";
-export type { PlanSlot, PlanView, SlotState } from "./service.ts";
+export {
+  CANCELLED,
+  isCancelledAssignment,
+  turnReportFromPlan,
+  type PlanSlot,
+  type PlanView,
+  type SlotState,
+} from "./service.ts";
 export type { RunView, SubmitRun } from "./runs.ts";
 export type {
   AskInput,
@@ -74,3 +82,13 @@ export type {
   WaitOptions,
 } from "./service.ts";
 export * from "./views.ts";
+
+export {
+  parseTarget,
+  readTarget,
+  chatTargetPrefix,
+  parseChatTargetPrefix,
+  resolveChatTarget,
+  resolveChannelTarget,
+} from "./target.ts";
+export { isCollectableLead } from "./recorded-plan.ts";
