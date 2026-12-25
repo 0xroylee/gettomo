@@ -128,7 +128,7 @@ for (const network of ["slack", "discord", "telegram"] as const) {
         expect(sent).toBe(1);
         if (network === "discord")
           expect(paired.data.inviteUrl).toContain(
-            "client_id=456&scope=bot%20applications.commands&permissions=309237713920",
+            "client_id=456&scope=bot%20applications.commands&permissions=309237713984",
           );
 
         const path = join(s.home, network + ".db");

@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.3.5] - 2026-12-25
+
+### Added
+
+- Unified channel Turn UX across Slack, Discord, and Telegram behind `packages/channels/src/turn-ux.ts`, including one `TURN_REACTION` map resolving Slack shortcodes, Discord Unicode emojis, and Telegram's 73-emoji `ReactionTypeEmoji` whitelist. (#85)
+- Added anywhere-mention detection outside backtick code spans on Discord (primary and `--friend` bots) and outside backticks plus UTF-16 `code` and `pre` entities on Telegram, alongside prose-safe bound-channel target overrides (`max:`, `@engineering:`) and non-privileged prior human reply/thread context (`<= 20` messages, `<= 8 KB`, in memory only). (#85)
+- Added live in-place edited checklist cards with red owner-only **Stop** buttons on Discord (`INTERACTION_CREATE` type `3` on primary and `--friend` bots) and Telegram (`callback_query` with `InaccessibleMessage` and expired-query handling), plus Discord parent-bound human guild thread summoning with type-21 starter unwrapping. (#85)
+
+### Changed
+
+- Defaulted channel `@group` turns to synthesized final answers across Slack, Discord, and Telegram, deferred Discord `"GetTomo task"` thread creation until `@group` target overrides resolve, added `ADD_REACTIONS` (`64`) to `DISCORD_PRIMARY_PERMISSIONS` with `275ms` reaction bucket spacing and empty-body header guards, and added atomic byte-preserving pre-migration validation for `discord.db` (`v13`) and `telegram.db` (`v6`). (#85)
+
 ## [0.3.4] - 2026-12-25
 
 ### Added
