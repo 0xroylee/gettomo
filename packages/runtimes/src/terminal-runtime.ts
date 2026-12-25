@@ -116,6 +116,8 @@ export function makeTerminalRuntime({
 
   async function dispatch(s: TerminalStore, input: StartSession | SendMessage) {
     const { db, host } = s;
+    const first = "idempotencyKey" in input;
+    if (first) s.clearUnclaimedStart(input.agentId, input.idempotencyKey);
     let tree: WorktreeRecord | null;
     try {
       tree = prepare(s, input);
@@ -130,7 +132,6 @@ export function makeTerminalRuntime({
     const job = db
       .transaction(() => {
         const prior = s.latest(input.agentId);
-        const first = "idempotencyKey" in input;
         const message = first ? input.idempotencyKey : input.messageId;
         if (prior?.message === message && prior.state !== "queued") return null;
         if (first && prior) throw problem("conflict", "Session already exists.");
@@ -231,6 +232,7 @@ export function makeTerminalRuntime({
       // Revoke only an unclaimed handoff under the same lock as worker startup.
       // A delayed terminal cannot race a later explicit retry.
       db.run("DELETE FROM turns WHERE ticket=? AND state='queued'", [turn.ticket]);
+      if (first) s.recordUnclaimedStart(current);
     }).immediate();
     if (!s.ticket(turn.ticket)) {
       // The worker refuses a worktree that changed after this process checked it.
@@ -256,6 +258,7 @@ export function makeTerminalRuntime({
     },
     host: () => use((s) => s.host),
     providers: () => use(() => providers(env)),
+    unclaimedStarts: (cwd) => use((s) => s.unclaimedStarts(cwd)),
     discover: () =>
       use((s) =>
         s.db

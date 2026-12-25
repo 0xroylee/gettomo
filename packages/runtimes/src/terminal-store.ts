@@ -159,6 +159,39 @@ export function openTerminalStore(
           .query<Turn, [string, string]>("SELECT * FROM turns WHERE ticket=? AND host=?")
           .get(key, host),
       );
+    const hasUnclaimedStarts = () =>
+      db
+        .query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='unclaimed_starts'")
+        .get() !== null;
+    const recordUnclaimedStart = (turn: Turn) => {
+      // Older stores have no workspace evidence for revoked handoffs. Add it
+      // only when recording a new revocation, without upgrading the turn store.
+      db.run(
+        "CREATE TABLE IF NOT EXISTS unclaimed_starts (host TEXT NOT NULL, agent TEXT NOT NULL, message TEXT NOT NULL, cwd TEXT NOT NULL, PRIMARY KEY (host, agent)) STRICT",
+      );
+      db.run("INSERT OR REPLACE INTO unclaimed_starts VALUES (?,?,?,?)", [
+        host,
+        turn.agent,
+        turn.message,
+        turn.cwd,
+      ]);
+    };
+    const clearUnclaimedStart = (agent: string, message: string) => {
+      if (hasUnclaimedStarts())
+        db.run("DELETE FROM unclaimed_starts WHERE host=? AND agent=? AND message=?", [
+          host,
+          agent,
+          message,
+        ]);
+    };
+    const unclaimedStarts = (cwd: string) =>
+      hasUnclaimedStarts()
+        ? db
+            .query<{ agentId: string; messageId: string }, [string, string]>(
+              "SELECT agent AS agentId, message AS messageId FROM unclaimed_starts WHERE host=? AND cwd=?",
+            )
+            .all(host, cwd)
+        : [];
     const worktree = (agent: string) => {
       const row = db
         .query<WorktreeRecord & { integrity: string }, [string, string]>(
@@ -185,7 +218,18 @@ export function openTerminalStore(
           treeSum(tree),
         ],
       );
-    return { db, host, verify, latest, ticket, worktree, record };
+    return {
+      db,
+      host,
+      verify,
+      latest,
+      ticket,
+      recordUnclaimedStart,
+      clearUnclaimedStart,
+      unclaimedStarts,
+      worktree,
+      record,
+    };
   } catch (error) {
     db.close();
     throw error;

@@ -4,6 +4,7 @@ import {
   Friends,
   FriendsError,
   HostEnv,
+  Ledger,
   discoverSessions,
   isGroupTarget,
   isPresetId,
@@ -11,6 +12,7 @@ import {
   runtimeLabel,
   failWith,
   type FriendPreset,
+  type TaskEntry,
   type ThreadTurn,
   type TurnReport,
 } from "@gettomo/core";
@@ -76,6 +78,44 @@ export interface PanelThread {
   readonly target: string;
   readonly turns: ReadonlyArray<ThreadTurn>;
 }
+
+const listDispatchFailures = (tasks: ReadonlyArray<TaskEntry>, host: string) =>
+  Effect.gen(function* () {
+    const runtime = yield* AgentRuntime;
+    if (!runtime.unclaimedStarts) return [];
+    const { cwd } = yield* HostEnv;
+    const starts = yield* runtime.unclaimedStarts(cwd);
+    if (!starts.length) return [];
+    const messages = new Map(starts.map((start) => [start.agentId, start.messageId]));
+    const ledger = yield* Ledger;
+    const failures = [];
+    for (const entry of tasks) {
+      if (entry._tag !== "Task") continue;
+      const task = entry.task;
+      const messageId = messages.get(task.agentId);
+      if (
+        !messageId ||
+        task.host !== host ||
+        task.status !== "failed" ||
+        task.sessionMode !== "new"
+      )
+        continue;
+      const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
+      if (
+        receipt?.status === "failed" &&
+        receipt.taskId === task.id &&
+        receipt.agentId === task.agentId &&
+        receipt.messageId === messageId
+      ) {
+        failures.push({
+          taskId: task.id,
+          status: task.status,
+          action: `Inspect: gettomo task ${task.id}`,
+        });
+      }
+    }
+    return failures;
+  });
 
 const loadAgents = Effect.gen(function* () {
   const providers = yield* Friends.listModels();
@@ -357,8 +397,9 @@ export function panel(host: string | undefined, action: PanelAction) {
     ];
     // A completed lead may still have workers to collect, dependencies to
     // release or synthesis to start. Settlement is idempotent for this turn.
+    const tasks = yield* Friends.listTasks;
     const leads = new Set(
-      (yield* Friends.listTasks).flatMap((e) => {
+      tasks.flatMap((e) => {
         if (e._tag !== "Task") return [];
         const t = e.task;
         return t.status === "completed" &&
@@ -385,10 +426,13 @@ export function panel(host: string | undefined, action: PanelAction) {
           ]
         : [],
     );
+    const dispatchFailures =
+      action.kind === "list" ? yield* listDispatchFailures(tasks, runtimeHost) : [];
     return {
       targets,
       sessions,
       receipt: report ? { id: report.task.id, status: report.task.status } : null,
+      ...(dispatchFailures.length ? { dispatchFailures } : {}),
       ...(thread ? { thread } : {}),
       ...(agents ? { agents } : {}),
     };
