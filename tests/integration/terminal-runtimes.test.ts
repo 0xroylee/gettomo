@@ -54,7 +54,7 @@ function setup(runtime: string) {
   const host=${JSON.stringify(host)};
   appendFileSync(process.env.LOG,JSON.stringify([host,...args])+"\\n");
   if(host==="herdr"&&args.includes("workspace")){console.log(JSON.stringify({result:{root_pane:{pane_id:"w3:p7"}}}));process.exit(0)}
-  if(host==="herdr" && (!args.includes("w3:p7")||flag("--session")!=="test"))process.exit(8);
+  if(host==="herdr" && (!args.includes("w3:p7")||flag("--session")!==(process.env.GETTOMO_HERDR_SESSION||"test")))process.exit(8);
   if(host==="orca" && (!flag("--worktree").startsWith("path:")||flag("--environment")!=="local"))process.exit(9);
   if(host==="rex" && !args.includes("--shell=none"))process.exit(7);
   if(process.env.REJECT)process.exit(1);
@@ -227,6 +227,105 @@ test("orca panel shows an unclaimed handoff in its workspace until the same requ
     rmSync(s.dir, { recursive: true, force: true });
   }
 }, 45000);
+
+test.each([
+  ["orca", { ORCA_USER_DATA_PATH: "/tmp/other-orca-profile" }],
+  ["herdr", { GETTOMO_HERDR_SESSION: "other" }],
+  ["rex", { REX_SERVER: "127.0.0.1:19999" }],
+] as const)(
+  "%s panel isolates unclaimed handoffs by profile, preserves failed retries, and surfaces masked follow-ups",
+  (host, otherProfile) => {
+    const s = setup(host);
+    const unclaimed = { UNCLAIMED: "1", LOST: "1" };
+    const dbPath = join(s.home, host + ".db");
+    try {
+      s.ok(["create", "alex", "--model", "codex/test-model", "--preset", "manager"]);
+      s.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"]);
+      s.ok(["group", "create", "engineering", "--lead", "alex", "--members", "alex,max"]);
+
+      // Turn 1 completes: legacy/clean v2 store without unclaimed_starts stays byte-identical on panel read.
+      expect(s.ok(["ask", "max", "turn one"]).task).toMatchObject({ id: 1, status: "completed" });
+      const cleanBytes = readFileSync(dbPath);
+      expect(s.ok(["panel"]).sessions).toMatchObject([{ taskId: 1, taskStatus: "completed" }]);
+      expect(Buffer.compare(readFileSync(dbPath), cleanBytes)).toBe(0);
+
+      // Follow-up #2 fails unclaimed: sessions already surfaces #2, so dispatchFailures does not duplicate it.
+      expect(s.run(["resume", "1", "turn two", "--request-id", "f2"], unclaimed).exitCode).toBe(6);
+      const afterF2 = s.ok(["panel"]);
+      expect(afterF2.sessions).toMatchObject([{ taskId: 2, taskStatus: "failed" }]);
+      expect(afterF2).not.toHaveProperty("dispatchFailures");
+
+      // Follow-up #3 completes on the same session: sessions shows #3, so dispatchFailures surfaces masked #2.
+      expect(s.ok(["resume", "1", "turn three", "--request-id", "f3"]).task).toMatchObject({
+        id: 3,
+        status: "completed",
+      });
+      expect(s.ok(["panel"])).toMatchObject({
+        sessions: [{ taskId: 3, taskStatus: "completed" }],
+        dispatchFailures: [{ taskId: 2, status: "failed", action: "Inspect: gettomo task 2" }],
+      });
+      expect(s.run(["resume", "1", "turn two", "--request-id", "f2"], unclaimed).exitCode).toBe(6);
+      expect(s.ok(["panel"]).dispatchFailures).toEqual([
+        { taskId: 2, status: "failed", action: "Inspect: gettomo task 2" },
+      ]);
+      expect(s.ok(["resume", "1", "turn two", "--request-id", "f2"]).task).toMatchObject({
+        id: 2,
+        status: "completed",
+      });
+      expect(s.ok(["panel"])).not.toHaveProperty("dispatchFailures");
+
+      // Group lead first-turn unclaimed handoff: isolated by profile, preserved across pre-launch retry failure.
+      const groupAsk = ["ask", "@engineering", "coordinate feature", "--request-id", "g1"];
+      expect(s.run(groupAsk, unclaimed).exitCode).toBe(6);
+      expect(s.ok(["panel"]).dispatchFailures).toEqual([
+        { taskId: 4, status: "failed", action: "Inspect: gettomo task 4" },
+      ]);
+      expect(s.ok(["panel"], otherProfile)).not.toHaveProperty("dispatchFailures");
+      expect(
+        s.run(groupAsk, { GETTOMO_CODEX_BIN: join(s.dir, "missing-codex") }).exitCode,
+      ).not.toBe(0);
+      expect(s.ok(["task", "4"]).task.status).toBe("failed");
+      expect(s.ok(["panel"]).dispatchFailures).toEqual([
+        { taskId: 4, status: "failed", action: "Inspect: gettomo task 4" },
+      ]);
+      expect(s.ok(groupAsk).task).toMatchObject({ id: 4, status: "completed" });
+      expect(s.ok(["panel"])).not.toHaveProperty("dispatchFailures");
+
+      // Damaged unclaimed_starts.cwd blocks panel in both workspaces without leaking task IDs or blocking revocation.
+      expect(
+        s.run(["ask", "max", "fresh start", "--request-id", "corrupt1"], unclaimed).exitCode,
+      ).toBe(6);
+      const otherWorkspace = join(s.dir, "other-workspace");
+      mkdirSync(otherWorkspace);
+      const corruptDb = new Database(dbPath);
+      corruptDb.run("UPDATE unclaimed_starts SET cwd=?", [otherWorkspace]);
+      corruptDb.close();
+      const damagedBytes = readFileSync(dbPath);
+      for (const cwd of [s.dir, otherWorkspace]) {
+        const res = s.run(["panel"], {}, cwd);
+        expect(res.exitCode).toBe(4);
+        expect(res.stdout.toString()).not.toContain("taskId");
+      }
+      expect(Buffer.compare(readFileSync(dbPath), damagedBytes)).toBe(0);
+
+      // Even with a damaged row, retrying that same request revokes its queued ticket without overwriting the damaged row.
+      expect(
+        s.run(["ask", "max", "fresh start", "--request-id", "corrupt1"], unclaimed).exitCode,
+      ).toBe(6);
+      const inspectDb = new Database(dbPath, { readonly: true });
+      expect(inspectDb.query("SELECT COUNT(*) AS n FROM turns WHERE state='queued'").get()).toEqual(
+        { n: 0 },
+      );
+      expect(inspectDb.query("SELECT cwd FROM unclaimed_starts").all()).toEqual([
+        { cwd: otherWorkspace },
+      ]);
+      inspectDb.close();
+    } finally {
+      rmSync(s.dir, { recursive: true, force: true });
+    }
+  },
+  60000,
+);
 
 test("detached coordinator keeps an explicit runtime override without sending prompts", async () => {
   const s = setup("orca");
@@ -542,14 +641,24 @@ test("an editable request refused before launch stays retryable from its own che
   const p = project("rex");
   const ask = ["ask", "max", "WRITE one", "--edit", "--request-id", "one"];
   expect(p.run(ask, { REJECT: "1" }).exitCode).not.toBe(0);
+  expect(p.ok(["panel"]).dispatchFailures).toEqual([
+    { taskId: 1, status: "failed", action: "Inspect: gettomo task 1" },
+  ]);
   const other = join(p.dir, "other");
   mkdirSync(other);
   git(other, "init", "-q");
   git(other, "commit", "-q", "--allow-empty", "-m", "other");
   expect(p.raw(ask, {}, other).exitCode).toBe(1);
   expect(p.ok(["task", "1"]).task.status).toBe("failed");
+  expect(p.ok(["panel"]).dispatchFailures).toEqual([
+    { taskId: 1, status: "failed", action: "Inspect: gettomo task 1" },
+  ]);
+  expect(JSON.parse(p.raw(["panel"], {}, other).stdout.toString())).not.toHaveProperty(
+    "dispatchFailures",
+  );
   const done = p.ok(ask);
   expect(done.task.id).toBe(1);
+  expect(p.ok(["panel"])).not.toHaveProperty("dispatchFailures");
   expect(readdirSync(join(p.home, "worktrees"))).toEqual([done.task.agentId]);
   expect(p.calls()).toHaveLength(1);
   p.untouched();

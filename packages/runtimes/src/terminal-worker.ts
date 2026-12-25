@@ -197,6 +197,11 @@ export async function runTerminalWorker(args: string[]) {
       return 1;
     }
     const { row: turn, tree } = job;
+    try {
+      db.transaction(() => store.clearUnclaimedStart(turn.agent, turn.message)).immediate();
+    } catch {
+      // Preserve damaged panel bookkeeping without aborting a claimed worker turn.
+    }
     const workdir = tree?.path ?? null;
     console.log("GetTomo · " + turn.title + " · " + turn.model);
     if (tree) console.log("Edits stay in " + tree.path);
