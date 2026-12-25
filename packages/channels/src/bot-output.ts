@@ -1,0 +1,329 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import { formatChat, splitChat } from "./format.ts";
+import type { ThreadContextMessage } from "@gettomo/core";
+import type { Pairing, Store } from "./state.ts";
+import type { DiscordDelivery, SlackIdentity } from "./socket.ts";
+import {
+  type api,
+  record,
+  numeric,
+  snowflake,
+  BotRequestError,
+  DiscordDMUnavailable,
+  discordDMRetryMs,
+} from "./bot-api.ts";
+import { stopCustomId, sanitizeThreadContext } from "./turn-ux.ts";
+import { within } from "./worker.ts";
+import { escapeRegExp } from "./bot-ingress.ts";
+
+export function markActive(s: Store, p: Pairing) {
+  if (!s.paired(p)) return;
+  const table = p.friend === undefined ? "pairing" : "identities";
+  s.db.run("UPDATE " + table + " SET heartbeat=?,problem=NULL WHERE id=?", [Date.now(), p.id]);
+}
+
+export function discordDM(call: ReturnType<typeof api>, owner: string) {
+  let channel: Promise<string> | undefined;
+  let verified: string | undefined;
+  let retryAt = 0;
+  const resolve = () => {
+    if (Date.now() < retryAt) return Promise.reject(new DiscordDMUnavailable());
+    return (channel ??= Promise.resolve()
+      .then(() => call("users/@me/channels", { recipient_id: owner }))
+      .then((data) => {
+        const dm = record(data);
+        const id = snowflake(dm["id"]);
+        if (!id || (dm["type"] !== undefined && dm["type"] !== 1)) throw new DiscordDMUnavailable();
+        verified = id;
+        return id;
+      })
+      .catch(() => {
+        channel = undefined;
+        retryAt = Date.now() + discordDMRetryMs;
+        throw new DiscordDMUnavailable();
+      }));
+  };
+  return { resolve, verified: () => verified };
+}
+
+const discordStopComponents = (stopMessageId?: number | null) =>
+  typeof stopMessageId === "number"
+    ? [
+        {
+          type: 1,
+          components: [
+            {
+              type: 2,
+              style: 4,
+              label: "Stop",
+              custom_id: stopCustomId(stopMessageId),
+            },
+          ],
+        },
+      ]
+    : [];
+
+const telegramStopMarkup = (stopMessageId?: number | null) => ({
+  inline_keyboard:
+    typeof stopMessageId === "number"
+      ? [[{ text: "Stop", callback_data: stopCustomId(stopMessageId), style: "danger" }]]
+      : [],
+});
+
+export function output(
+  s: Store,
+  p: Pairing,
+  call: ReturnType<typeof api>,
+  dmChannel: () => Promise<string>,
+  getApplication: () => string = () => p.bot,
+  takeContext?: (key: string) => readonly ThreadContextMessage[] | undefined,
+) {
+  const tg = s.network === "telegram";
+  async function post(
+    channel: string,
+    text: string,
+    authorized: () => boolean,
+    root?: string,
+    discordDelivery?: DiscordDelivery,
+    formatted = false,
+    _identity?: SlackIdentity,
+    stopMessageId?: number | null,
+  ) {
+    const chat = channel.slice(1);
+    const chunks = formatted ? [text] : splitChat(formatChat(text, s.network), tg ? 2000 : 1900);
+    const attachStop = typeof stopMessageId === "number" && channel.startsWith("C");
+    let posted;
+    for (const [i, part] of chunks.entries()) {
+      if (i && !tg && channel.startsWith("C")) await sleep(1100);
+      if (!authorized()) return posted;
+      if (!tg && channel.startsWith("D") && (chat !== (await dmChannel()) || !authorized()))
+        return posted;
+      if (discordDelivery) {
+        let verified: boolean;
+        try {
+          verified = await discordDelivery.verify();
+        } catch (error) {
+          if (posted) return posted;
+          throw error;
+        }
+        if (!verified || !authorized()) return posted;
+      }
+      const response = record(
+        tg
+          ? await call("sendMessage", {
+              chat_id: chat,
+              text: part,
+              link_preview_options: { is_disabled: true },
+              ...(root ? { reply_parameters: { message_id: Number(root) } } : {}),
+              ...(i === 0 && attachStop ? { reply_markup: telegramStopMarkup(stopMessageId) } : {}),
+            })
+          : await call("channels/" + chat + "/messages", {
+              content: part,
+              allowed_mentions: { parse: [], replied_user: false },
+              flags: 4,
+              ...(root ? { message_reference: { message_id: root } } : {}),
+              ...(i === 0 && attachStop
+                ? { components: discordStopComponents(stopMessageId) }
+                : {}),
+            }).catch((error: unknown) => {
+              if (channel.startsWith("D")) throw new DiscordDMUnavailable();
+              throw error;
+            }),
+      );
+      const stamp = tg ? numeric(response["message_id"]) : snowflake(response["id"]);
+      if (!stamp) {
+        if (!tg && channel.startsWith("D")) throw new DiscordDMUnavailable();
+        throw new Error("Missing outbound message ID");
+      }
+      // A multipart answer can occupy the worker longer than the normal heartbeat interval.
+      if (chunks.length > 1) markActive(s, p);
+      posted ??= { channel, stamp, app: tg ? p.bot : getApplication() };
+      const route = discordDelivery?.threadRoot ?? root;
+      if (route && s.paired(p)) {
+        if (tg)
+          s.db.run("INSERT OR IGNORE INTO replies VALUES(?,?,?,?)", [p.id, channel, stamp, route]);
+        else s.recordDiscordReply(p, channel, stamp, route);
+      }
+    }
+    return posted;
+  }
+  return {
+    post,
+    edit: async (
+      channel: string,
+      stamp: string,
+      text: string,
+      authorized: () => boolean,
+      formatted = false,
+      stopMessageId?: number | null,
+    ) => {
+      const chat = channel.slice(1);
+      const dm = channel.startsWith("D");
+      if ((!dm && !channel.startsWith("C")) || !authorized()) return false;
+      if (!tg && dm && (chat !== (await dmChannel()) || !authorized())) return false;
+      try {
+        const content = formatted ? text : formatChat(text, s.network);
+        if (tg)
+          await call("editMessageText", {
+            chat_id: chat,
+            message_id: Number(stamp),
+            text: content,
+            link_preview_options: { is_disabled: true },
+            ...(!dm ? { reply_markup: telegramStopMarkup(stopMessageId) } : {}),
+          });
+        else
+          await call(
+            "channels/" + chat + "/messages/" + stamp,
+            {
+              content,
+              flags: 4,
+              allowed_mentions: { parse: [], replied_user: false },
+              ...(!dm ? { components: discordStopComponents(stopMessageId) } : {}),
+            },
+            "PATCH",
+          );
+        return true;
+      } catch (error) {
+        if (
+          tg &&
+          error instanceof BotRequestError &&
+          error.status === 400 &&
+          !!error.description?.includes("message is not modified")
+        )
+          return true;
+        if (dm) return false;
+        if (
+          error instanceof BotRequestError &&
+          (error.status === 400 || error.status === 403 || error.status === 404)
+        )
+          return false;
+        throw error;
+      }
+    },
+    react: async (
+      channel: string,
+      stamp: string,
+      add: string | null,
+      remove: string | null,
+      authorized: () => boolean,
+    ) => {
+      if (!channel.startsWith("C") || !authorized()) return;
+      const chat = channel.slice(1);
+      if (tg) {
+        if (!/^[1-9]\d{0,19}$/.test(stamp)) return;
+        await call("setMessageReaction", {
+          chat_id: chat,
+          message_id: Number(stamp),
+          reaction: add ? [{ type: "emoji", emoji: add }] : [],
+        }).catch(() => undefined);
+        return;
+      }
+      if (!snowflake(chat) || !snowflake(stamp)) return;
+      let removed = false;
+      if (remove && remove !== add) {
+        await call(
+          "channels/" +
+            chat +
+            "/messages/" +
+            stamp +
+            "/reactions/" +
+            encodeURIComponent(remove) +
+            "/@me",
+          undefined,
+          "DELETE",
+        ).catch(() => undefined);
+        removed = true;
+      }
+      if (!add || !authorized()) return;
+      if (removed) await sleep(275);
+      if (!authorized()) return;
+      await call(
+        "channels/" +
+          chat +
+          "/messages/" +
+          stamp +
+          "/reactions/" +
+          encodeURIComponent(add) +
+          "/@me",
+        undefined,
+        "PUT",
+      ).catch(() => undefined);
+    },
+    threadReplies: async (
+      channel: string,
+      _root: string,
+      beforeStamp: string,
+      owner: string,
+      bot: string,
+    ): Promise<readonly ThreadContextMessage[]> => {
+      const cached = takeContext?.(channel + ":" + beforeStamp) ?? [];
+      if (tg || !channel.startsWith("C")) return cached;
+      const chatId = channel.slice(1);
+      if (
+        !snowflake(chatId) ||
+        !snowflake(beforeStamp) ||
+        !s.db
+          .query("SELECT 1 FROM messages WHERE pairing=? AND discord_chat=? AND stamp=?")
+          .get(p.id, chatId, beforeStamp)
+      )
+        return cached;
+      const fetched = await within(
+        call("channels/" + chatId + "/messages?before=" + beforeStamp + "&limit=50").catch(
+          () => null,
+        ),
+        8000,
+      );
+      if (!Array.isArray(fetched)) return cached;
+      const byStamp = new Map(cached.map((entry) => [entry.ts, entry]));
+      const beforeId = BigInt(beforeStamp);
+      for (const raw of fetched) {
+        const outer = record(raw);
+        const item = outer["type"] === 21 ? record(outer["referenced_message"]) : outer;
+        const msgId = snowflake(item["id"]);
+        const itemAuthor = record(item["author"]);
+        const authorId = snowflake(itemAuthor["id"]);
+        const content = item["content"];
+        if (
+          !msgId ||
+          BigInt(msgId) >= beforeId ||
+          (item["type"] !== 0 && item["type"] !== 19) ||
+          !authorId ||
+          authorId === bot ||
+          itemAuthor["bot"] ||
+          itemAuthor["is_bot"] ||
+          itemAuthor["system"] ||
+          item["webhook_id"] ||
+          item["application_id"] ||
+          typeof content !== "string"
+        )
+          continue;
+        byStamp.set(msgId, {
+          author: authorId === owner ? "owner" : "participant:" + authorId,
+          ts: msgId,
+          text: content,
+        });
+      }
+      const ordered = [...byStamp.values()].toSorted((a, b) => {
+        const diff = BigInt(a.ts) - BigInt(b.ts);
+        return diff === 0n ? 0 : diff < 0n ? -1 : 1;
+      });
+      return sanitizeThreadContext(ordered, new RegExp("<@!?" + escapeRegExp(bot) + ">", "g"));
+    },
+    sendOwnerDm: async (text: string) => {
+      try {
+        const id = tg ? p.owner : await dmChannel();
+        await post("D" + id, text, () => s.paired(p)?.id === p.id);
+      } catch (error) {
+        if (!(error instanceof DiscordDMUnavailable || error instanceof BotRequestError))
+          throw error;
+      }
+    },
+    direct: async (owner: string, text: string) => {
+      const id = tg ? owner : await dmChannel();
+      await post("D" + id, text, () => {
+        const now = s.current();
+        return now?.id === p.id && now.owner === owner && now.briefing === p.briefing;
+      });
+    },
+  };
+}
