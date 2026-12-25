@@ -62,7 +62,7 @@ For a prerelease, add `--tag next`.
 ## Upgrade and roll back
 
 1. In the original project directory, stop the coordinator with `gettomo daemon stop`, or `friends daemon stop` when upgrading from 0.1.0.
-2. Back up the whole data directory. GetTomo uses `--home`, then `GETTOMO_HOME`, then `FRIENDS_HOME`. With no override it reuses an existing `~/.agent-friends` or starts in `~/.gettomo`.
+2. Close other GetTomo processes and back up the whole data directory, including any SQLite journal, WAL and SHM files. GetTomo uses `--home`, then `GETTOMO_HOME`, then `FRIENDS_HOME`. With no override it reuses an existing `~/.agent-friends` or starts in `~/.gettomo`.
 3. Install the verified archive or run `npm install -g gettomo@latest`. Check `gettomo --version` and `gettomo tasks` before running `gettomo daemon start` in the same directory.
 
-To roll back, stop the coordinator and reinstall your previous archive. Use your saved local archive for version 0.1.0. The npm package named `friends` belongs to another project. Restore the backup if needed and start the previous coordinator. The registry, `friends.db`, `coordinator.db`, `projects.db` and `runs.db` keep their on-disk names.
+To roll back, stop the coordinator and reinstall your previous archive. Use your saved local archive for version 0.1.0. The npm package named `friends` belongs to another project. The first ledger command upgrades a v1 `friends.db` to v2. A v1 binary refuses that file. Preserve the upgraded data directory, restore the complete pre-upgrade backup into a separate directory, and point the previous CLI at the restored copy. Run `gettomo tasks` there to verify it before starting the previous coordinator. The backup contains work recorded through the time it was taken. The registry, `friends.db`, `coordinator.db`, `projects.db` and `runs.db` keep their on-disk names.

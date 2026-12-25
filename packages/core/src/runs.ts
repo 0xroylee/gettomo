@@ -1,6 +1,7 @@
+import { parseTarget } from "./target.ts";
 import { Effect } from "effect";
 import { failWith } from "./errors.ts";
-import { type GroupRun, nameProblem, type RunState } from "./model.ts";
+import { type GroupRun, type RunState } from "./model.ts";
 import { AgentRuntime, FriendRegistry, HostEnv, Ledger, RunQueue } from "./ports.ts";
 import { DEFAULT_LIMIT } from "./prompts.ts";
 import {
@@ -33,10 +34,10 @@ export const submitRun = (input: SubmitRun) =>
     const env = yield* HostEnv;
     const registry = yield* FriendRegistry;
     const queue = yield* RunQueue;
-    if (!input.group.startsWith("@"))
+    const target = parseTarget(input.group);
+    if (target.kind !== "group")
       return yield* failWith("usage", "Queue a group run with @group, for example @delivery.");
-    const name = input.group.slice(1);
-    const problem = nameProblem("group", name);
+    const { name, problem } = target;
     if (problem) return yield* failWith("invalid", problem);
     if (!input.prompt.trim()) return yield* failWith("usage", "the prompt is empty");
     yield* checkLimit(input.limit);

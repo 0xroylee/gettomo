@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   AgentRuntime,
   FriendRegistry,
+  Friends,
   FriendsError,
   HostEnv,
   Ledger,
@@ -168,6 +169,14 @@ function discordFixture(home: string) {
             }),
           );
     },
+    retryAfter: (task) =>
+      Effect.succeed(
+        [...tasks.values()].find(
+          (next) =>
+            next.requestScope === task.requestScope &&
+            next.requestId === Friends.retryRequestId(task.id),
+        ) ?? null,
+      ),
     unsettledOn: () => Effect.succeed(null),
     updateTask: (id, patch) =>
       Effect.sync(() => {

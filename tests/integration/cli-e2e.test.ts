@@ -23,6 +23,103 @@ import {
 
 beforeAll(buildCli);
 
+// Recreate the v1 layout around real CLI-generated rows in an isolated test home.
+const restoreV1Layout = (home: string) => {
+  const path = join(home, "friends.db");
+  using db = new Database(path);
+  db.exec(`PRAGMA journal_mode=DELETE;
+    DROP INDEX tasks_retry;
+    DROP INDEX tasks_agent;
+    DROP INDEX tasks_updated;
+    ALTER TABLE tasks DROP COLUMN retry_of_id;
+    ALTER TABLE tasks DROP COLUMN origin;
+    PRAGMA user_version=1;`);
+  return path;
+};
+
+test("v1 ledger upgrades once across concurrent CLI opens, preserving public views and routing", async () => {
+  const s = sandbox({ replies: [{ match: "## Group", text: COORDINATOR_REPLY }] });
+  s.setup();
+  const origins = ["slack", "telegram", "discord", "discord-slash", "daemon", "panel"];
+  const lead = s.json([
+    "ask",
+    "@engineering",
+    "audit login redirect",
+    "--request-id",
+    "panel:lead",
+  ]).task;
+  for (const origin of origins)
+    s.json(["ask", "max", "fix login redirect", "--request-id", origin + ":entry"]);
+  const args = ["ask", "max", "unique ordinary topic", "--request-id", "retry-of:1"];
+  s.json(args);
+  // Keep the original team lead outside the latest fifteen task IDs.
+  for (let i = 0; i < 10; i++) s.json(["ask", "alex", "unrelated " + i]);
+  const inspect = () => ({
+    repeated: s.json(args),
+    resume: s.json(["resume", String(lead.id)]),
+    panel: s.json(["panel"]),
+    thread: s.json(["panel", "--thread", String(lead.id)]).thread,
+    tasks: s.json(["tasks"]),
+  });
+  const expected = inspect();
+  expect(
+    expected.panel.sessions.find((row: { taskId: number }) => row.taskId === lead.id)?.canCollect,
+  ).toBe(true);
+  const sent = s.state().messages.length;
+  const path = restoreV1Layout(s.home);
+  const rows = () => {
+    using db = new Database(path, { readonly: true });
+    return ["receipts", "sessions", "decisions"].map((table) =>
+      db.query("SELECT * FROM " + table + " ORDER BY rowid").all(),
+    );
+  };
+  const saved = rows();
+  const opens = await Promise.all(Array.from({ length: 4 }, () => s.runAsync(["tasks", "--json"])));
+  for (const result of opens) {
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(expected.tasks);
+  }
+  expect(rows()).toEqual(saved);
+  expect(inspect()).toEqual(expected);
+  const roster = join(s.home, "groups", "engineering.yaml");
+  const group = readFileSync(roster);
+  unlinkSync(roster);
+  expect(s.json(["panel", "--thread", String(lead.id)]).thread).toEqual(expected.thread);
+  writeFileSync(roster, group);
+  expect(s.state().messages).toHaveLength(sent);
+  using db = new Database(path, { readonly: true });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+  for (const origin of origins)
+    expect(
+      db.query("SELECT origin,retry_of_id FROM tasks WHERE request_id=?").get(origin + ":entry"),
+    ).toEqual({ origin, retry_of_id: null });
+  expect(
+    db.query("SELECT origin,retry_of_id FROM tasks WHERE request_id='retry-of:1'").get(),
+  ).toEqual({ origin: "local", retry_of_id: null });
+  expect(s.json(["ask", "max", "fix login redirect", "--reuse"]).task.parentId).toBeNull();
+}, 60000);
+
+test("the CLI refuses a foreign v1 layout and future ledger without changing either file", () => {
+  for (const schema of [
+    "CREATE TABLE not_friends(value); PRAGMA user_version=1",
+    "CREATE TABLE tasks(x); CREATE TABLE receipts(x); CREATE TABLE sessions(x); CREATE TABLE decisions(x); PRAGMA user_version=1",
+    "CREATE TABLE tasks(x); CREATE TABLE receipts(x); CREATE TABLE sessions(x); CREATE TABLE decisions(x); PRAGMA user_version=2",
+    "PRAGMA user_version=3",
+  ]) {
+    const s = sandbox();
+    s.setup();
+    const path = join(s.home, "friends.db");
+    unlinkSync(path);
+    {
+      using db = new Database(path, { create: true });
+      db.exec(schema);
+    }
+    const before = readFileSync(path);
+    expect(s.json(["tasks"], 4).error.code).toBe("blocked");
+    expect(readFileSync(path)).toEqual(before);
+  }
+});
+
 test("friend avatars are editable, visible and safely rejected when invalid", () => {
   const s = sandbox();
   s.setup();
@@ -2596,6 +2693,52 @@ describe("group run limits and races", () => {
     // A new request id is a new, deliberate retry.
     s.json(["run", "retry", "1", "max", "--to", "backup", "--request-id", "owner-2"]);
     expect(attempts()).toBe(after + 1);
+    const view = s.json(["run", "show", "1"]);
+    const chain: number[] = view.plan.slots[0].attempts;
+    const sent = s.state().messages;
+    const path = restoreV1Layout(s.home);
+    const backup = readFileSync(path);
+    // A replacement with a mismatched receipt must roll back DDL and backfill.
+    {
+      using damaged = new Database(path);
+      damaged.query("UPDATE receipts SET agent_id='wrong' WHERE task_id=?").run(chain[2]!);
+    }
+    const broken = readFileSync(path);
+    expect(s.run(["tasks"]).status).toBe(4);
+    expect(readFileSync(path)).toEqual(broken);
+    // Manual session repair records a linked session, leaving the original receipt intact.
+    writeFileSync(path, backup);
+    {
+      using repaired = new Database(path);
+      repaired
+        .query(
+          "INSERT INTO sessions(agent_id,host,friend,model,task_id,origin,created_at) SELECT 'manual-repair',host,friend,'test/model',id,'linked',created_at FROM tasks WHERE id=?",
+        )
+        .run(chain[2]!);
+      repaired.query("UPDATE tasks SET agent_id='manual-repair' WHERE id=?").run(chain[2]!);
+    }
+    expect(s.json(["run", "show", "1"]).plan.slots[0].attempts).toEqual(chain);
+    writeFileSync(path, backup);
+    expect(s.json(["run", "show", "1"])).toEqual(view);
+    const repeated = s.json([
+      "run",
+      "retry",
+      "1",
+      "max",
+      "--to",
+      "backup",
+      "--request-id",
+      "owner-2",
+    ]);
+    expect(repeated.result.task.id).toBe(chain[2]);
+    expect(s.state().messages).toEqual(sent);
+    using db = new Database(path, { readonly: true });
+    expect(
+      db.query("SELECT id,retry_of_id FROM tasks WHERE retry_of_id IS NOT NULL ORDER BY id").all(),
+    ).toEqual([
+      { id: chain[1], retry_of_id: chain[0] },
+      { id: chain[2], retry_of_id: chain[1] },
+    ]);
   }, 60000);
 
   test("a claimed assignment keeps its member after a crash and a roster change", async () => {

@@ -82,3 +82,13 @@ export type {
   WaitOptions,
 } from "./service.ts";
 export * from "./views.ts";
+
+export {
+  parseTarget,
+  readTarget,
+  chatTargetPrefix,
+  parseChatTargetPrefix,
+  resolveChatTarget,
+  resolveChannelTarget,
+} from "./target.ts";
+export { isCollectableLead } from "./recorded-plan.ts";
