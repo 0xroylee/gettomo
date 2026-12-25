@@ -70,6 +70,10 @@
         "effect": "4.2.1",
       },
     },
+    "packages/sdk": {
+      "name": "@gettomo/sdk",
+      "version": "0.1.0",
+    },
     "packages/storage": {
       "name": "@gettomo/storage",
       "version": "0.0.0",
@@ -126,6 +130,8 @@
     "@gettomo/platform": ["@gettomo/platform@workspace:packages/platform"],
 
     "@gettomo/runtimes": ["@gettomo/runtimes@workspace:packages/runtimes"],
+
+    "@gettomo/sdk": ["@gettomo/sdk@workspace:packages/sdk"],
 
     "@gettomo/storage": ["@gettomo/storage@workspace:packages/storage"],
 

@@ -54,10 +54,12 @@ export interface CliIo {
   readonly env: Environment;
   readonly cwd: string;
   readonly entry?: string;
+  readonly stdin?: AsyncIterable<Uint8Array | string> | undefined;
   readonly isTTY?: boolean;
   readonly stdoutTTY?: boolean;
   readonly stderrTTY?: boolean;
   readonly write?: (text: string) => void;
+  readonly writeLine?: ((line: string) => Promise<boolean>) | undefined;
   readonly writeError?: (text: string) => void;
   readonly prompts?: PromptDriver;
   readonly openUrl?: (url: string) => Promise<boolean>;
@@ -123,6 +125,8 @@ export const makeContext = (
   const notes = makeProjectNotes(join(home, "projects.db"), io.env);
   let runtime: ReturnType<typeof makePaseoRuntime>;
   if (runtimeKind === "scripted") {
+    if (!initialSetup && parsed.values.has("paseo-url"))
+      throw new UsageError("--paseo-url only applies to Paseo.");
     const scenario = gettomoEnv(io.env, "SCRIPTED_SCENARIO");
     if (!scenario) throw new UsageError("GETTOMO_RUNTIME=scripted needs GETTOMO_SCRIPTED_SCENARIO");
     runtime = makeScriptedRuntime(resolve(io.cwd, scenario));
@@ -154,6 +158,7 @@ export const makeContext = (
     Layer.succeed(AgentRuntime, runtime),
     Layer.succeed(HostEnv, {
       cwd: io.cwd,
+      home,
       now: () => new Date().toISOString(),
       newId: () => crypto.randomUUID(),
     }),

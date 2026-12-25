@@ -133,6 +133,11 @@ export function makeTerminalRuntime({
       .transaction(() => {
         const prior = s.latest(input.agentId);
         const message = first ? input.idempotencyKey : input.messageId;
+        if (!first && input.cwd !== undefined && prior && input.cwd !== prior.cwd)
+          throw problem(
+            "conflict",
+            "Session no longer visible in this workspace; nothing was sent",
+          );
         if (prior?.message === message && prior.state !== "queued") return null;
         if (first && prior) throw problem("conflict", "Session already exists.");
         if ((s.worktree(input.agentId)?.path ?? null) !== (tree?.path ?? null))
@@ -319,6 +324,7 @@ export function makeTerminalRuntime({
           ? null
           : {
               agentId: agent,
+              cwd: row.cwd,
               model: row.model,
               status: status(row),
               access: row.access,

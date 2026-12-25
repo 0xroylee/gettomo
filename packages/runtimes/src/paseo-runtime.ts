@@ -23,9 +23,10 @@ type RuntimeShape = (typeof AgentRuntime)["Service"];
 export const DEFAULT_PASEO_URL = "ws://127.0.0.1:6767/ws";
 
 export const isValidPaseoUrl = (value: string): boolean => {
+  if (value.trim() !== value || /\p{Cc}/u.test(value) || /[?#]/u.test(value)) return false;
   try {
     const url = new URL(value);
-    return isPaseoEndpoint(url) && !/[?#]/.test(value);
+    return isPaseoEndpoint(url);
   } catch {
     return false;
   }
@@ -35,6 +36,7 @@ export interface PaseoRuntimeOptions {
   readonly url: string;
   readonly connectTimeoutMs?: number;
   readonly providersTimeoutMs?: number;
+  readonly createClient?: typeof createPaseoClient;
 }
 
 /** Wraps a connection failure so it is reported as `unavailable`: nothing reached the host. */
@@ -122,29 +124,42 @@ const deliveryFailure = (action: string) => (error: unknown) =>
     message: `${action}: ${describe(error)}`,
   });
 
+/** Read-only query failure: transport/disconnect errors are unavailable; daemon RPC rejections are failed. */
+const readFailure = (action: string) => (error: unknown) =>
+  new FriendsError({
+    code: error instanceof DaemonRpcError ? "failed" : "unavailable",
+    message: `${action}: ${describe(error)}`,
+  });
+
 /** Runtime adapter for a Paseo daemon, through the public `@getpaseo/client` SDK. */
 export const makePaseoRuntime = (
   options: PaseoRuntimeOptions,
 ): RuntimeShape & { readonly close: () => Promise<void> } => {
   let connecting: Promise<PaseoClient> | null = null;
+  let activeClient: PaseoClient | null = null;
   let hostId: string | null = null;
+  let pinnedHostId: string | null = null;
+  let hostMismatch = false;
 
   const connect = (): Promise<PaseoClient> => {
     if (connecting === null) {
-      const client = createPaseoClient({
+      const client = (options.createClient ?? createPaseoClient)({
         url: options.url,
         clientId: "gettomo-cli",
         reconnect: { enabled: false },
         connectTimeoutMs: options.connectTimeoutMs ?? 5_000,
       });
-      connecting = client.connect().then(
+      activeClient = client;
+      const attempt: Promise<PaseoClient> = client.connect().then(
         () => client,
         (error: unknown) => {
-          connecting = null;
+          if (connecting === attempt) connecting = null;
+          if (activeClient === client) activeClient = null;
           void client.close().catch(() => undefined);
           throw error;
         },
       );
+      connecting = attempt;
     }
     return connecting;
   };
@@ -157,10 +172,43 @@ export const makePaseoRuntime = (
       try: async () => {
         if (!isValidPaseoUrl(options.url))
           throw new FriendsError({ code: "usage", message: PASEO_URL_REQUIREMENT });
+        if (hostMismatch)
+          throw new FriendsError({
+            code: "conflict",
+            message: "Paseo host changed after reconnect.",
+          });
         let client: PaseoClient;
         try {
+          const needsVerification =
+            connecting === null || (hostId === null && pinnedHostId !== null);
           client = await connect();
-        } catch {
+          let verify = needsVerification;
+          if (
+            typeof client.getConnectionState === "function" &&
+            client.getConnectionState().status !== "connected"
+          ) {
+            if (activeClient === client) activeClient = null;
+            connecting = null;
+            hostId = null;
+            void client.close().catch(() => undefined);
+            client = await connect();
+            verify = true;
+          }
+          if (verify && pinnedHostId !== null) {
+            const id = (await client.hosts.list()).self?.serverId;
+            if (typeof id !== "string" || id === "")
+              throw new FriendsError({ code: "failed", message: "Paseo did not report a host ID" });
+            if (id !== pinnedHostId) {
+              hostMismatch = true;
+              throw new FriendsError({
+                code: "conflict",
+                message: "Paseo host changed after reconnect.",
+              });
+            }
+            hostId = id;
+          }
+        } catch (error) {
+          if (error instanceof FriendsError) throw error;
           throw new Unreachable();
         }
         return use(client);
@@ -179,29 +227,41 @@ export const makePaseoRuntime = (
   return {
     name: "paseo",
     close: async () => {
+      const client = activeClient;
       const pending = connecting;
+      activeClient = null;
       connecting = null;
       hostId = null;
-      if (pending !== null) await pending.then((client) => client.close()).catch(() => undefined);
+      hostMismatch = false;
+      void pending?.catch(() => undefined);
+      if (client !== null) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 250);
+          timer.unref?.();
+        });
+        try {
+          await Promise.race([client.close().catch(() => undefined), timeout]);
+        } finally {
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      }
     },
     host: () =>
-      hostId !== null
-        ? Effect.succeed(hostId)
-        : call(
-            async (client) => {
-              const directory = await client.hosts.list();
-              const id = directory.self?.serverId;
-              if (typeof id !== "string" || id === "") {
-                throw new FriendsError({
-                  code: "failed",
-                  message: "Paseo did not report a host ID",
-                });
-              }
-              hostId = id;
-              return id;
-            },
-            failWith("failed", "cannot read the Paseo host ID"),
-          ),
+      call(async (client) => {
+        if (hostId !== null) return hostId;
+        const directory = await client.hosts.list();
+        const id = directory.self?.serverId;
+        if (typeof id !== "string" || id === "") {
+          throw new FriendsError({
+            code: "failed",
+            message: "Paseo did not report a host ID",
+          });
+        }
+        pinnedHostId ??= id;
+        hostId = id;
+        return id;
+      }, readFailure("cannot read the Paseo host ID")),
     subscribe: async (notify) => {
       const client = await connect();
       const { subscription } = await client.agents.list({ scope: "active", subscribe: {} });
@@ -273,30 +333,27 @@ export const makePaseoRuntime = (
         failWith("uncertain", "Check permission status in Paseo"),
       ),
     providers: () =>
-      call(
-        async (client) => {
-          const snapshot = await client.providers.waitForReady({
-            timeoutMs: options.providersTimeoutMs ?? 20_000,
-          });
-          return snapshot.entries.map(
-            (entry): ProviderInfo => ({
-              id: entry.provider,
-              label: entry.label ?? entry.provider,
-              status: entry.status,
-              enabled: entry.enabled,
-              models: (entry.models ?? [])
-                .filter((model) => model.isSelectable !== false)
-                .map((model) => ({
-                  id: model.id,
-                  label: model.label,
-                  isDefault: model.isDefault === true,
-                  aliases: model.aliases ?? [],
-                })),
-            }),
-          );
-        },
-        failWith("failed", "cannot list Paseo providers"),
-      ),
+      call(async (client) => {
+        const snapshot = await client.providers.waitForReady({
+          timeoutMs: options.providersTimeoutMs ?? 20_000,
+        });
+        return snapshot.entries.map(
+          (entry): ProviderInfo => ({
+            id: entry.provider,
+            label: entry.label ?? entry.provider,
+            status: entry.status,
+            enabled: entry.enabled,
+            models: (entry.models ?? [])
+              .filter((model) => model.isSelectable !== false)
+              .map((model) => ({
+                id: model.id,
+                label: model.label,
+                isDefault: model.isDefault === true,
+                aliases: model.aliases ?? [],
+              })),
+          }),
+        );
+      }, readFailure("cannot list Paseo providers")),
     start: (request) =>
       request.access === "edit"
         ? editRefused
@@ -337,6 +394,11 @@ export const makePaseoRuntime = (
               });
             }
             const { agent } = found;
+            if (request.cwd !== undefined && agent.cwd !== request.cwd)
+              throw new FriendsError({
+                code: "conflict",
+                message: "Session no longer visible in this workspace; nothing was sent",
+              });
             if (
               agent.archivedAt ||
               agent.providerUnavailable ||
@@ -388,64 +450,100 @@ export const makePaseoRuntime = (
             });
           }, deliveryFailure("Paseo did not confirm the message")),
     awaitTurn: (agentId, timeoutMs, messageId) =>
-      call(
-        async (client): Promise<TurnOutcome> => {
-          const handle = client.agents.ref(agentId);
-          const found = await handle.refresh();
-          if (found === null)
-            return { status: "failed", error: `session ${agentId} no longer exists` };
-          const result = await handle.waitForFinish(timeoutMs);
-          if (result.status === "timeout") return { status: "running" };
-          let text = result.lastMessage ?? "";
-          if (messageId !== null) {
-            // The wait is a wake-up, not evidence that this dispatch finished.
-            // Check the whole authoritative tail, including its user-message boundary.
-            const { page, first } = await matchingTail(handle, messageId);
-            if (result.status === "idle") {
-              if (
-                page.agent?.activeTurn ||
-                page.agent?.nextTurnPending ||
-                page.agent?.status !== "idle"
-              )
-                throw mismatch();
-              const last = page.entries.findLast((e) => e.item.type === "assistant_message");
-              if (
-                !last ||
-                last.turnId !== first.turnId ||
-                last.seqStart <= first.seqEnd ||
-                last.item.type !== "assistant_message"
-              )
-                throw mismatch();
-              text = last.item.text;
-            }
-          }
-          switch (result.status) {
-            case "idle":
-              return { status: "completed", text };
-            case "error":
-              return { status: "failed", error: result.error ?? "the agent reported an error" };
-            case "permission":
-              return {
-                status: "needs-attention",
-                detail: "waiting for a permission decision in Paseo",
-              };
+      Effect.tryPromise({
+        try: async (): Promise<TurnOutcome> => {
+          if (!isValidPaseoUrl(options.url))
+            throw new FriendsError({ code: "usage", message: PASEO_URL_REQUIREMENT });
+          if (hostMismatch)
+            throw new FriendsError({
+              code: "conflict",
+              message: "Paseo host changed after reconnect.",
+            });
+          const budgetMs = Math.max(1, timeoutMs);
+          const deadline = Date.now() + budgetMs;
+          const inner = Effect.runPromise(
+            Effect.result(
+              call(async (client): Promise<TurnOutcome> => {
+                if (deadline - Date.now() <= 0) return { status: "running" };
+                const handle = client.agents.ref(agentId);
+                const found = await handle.refresh();
+                if (found === null)
+                  return { status: "failed", error: `session ${agentId} no longer exists` };
+                const rem = deadline - Date.now();
+                if (rem <= 0) return { status: "running" };
+                const result = await handle.waitForFinish(rem);
+                if (result.status === "timeout") return { status: "running" };
+                let text = result.lastMessage ?? "";
+                if (messageId !== null) {
+                  // The wait is a wake-up, not evidence that this dispatch finished.
+                  // Check the whole authoritative tail, including its user-message boundary.
+                  const { page, first } = await matchingTail(handle, messageId);
+                  if (result.status === "idle") {
+                    if (
+                      page.agent?.activeTurn ||
+                      page.agent?.nextTurnPending ||
+                      page.agent?.status !== "idle"
+                    )
+                      throw mismatch();
+                    const last = page.entries.findLast((e) => e.item.type === "assistant_message");
+                    if (
+                      !last ||
+                      last.turnId !== first.turnId ||
+                      last.seqStart <= first.seqEnd ||
+                      last.item.type !== "assistant_message"
+                    )
+                      throw mismatch();
+                    text = last.item.text;
+                  }
+                }
+                switch (result.status) {
+                  case "idle":
+                    return { status: "completed", text };
+                  case "error":
+                    return {
+                      status: "failed",
+                      error: result.error ?? "the agent reported an error",
+                    };
+                  case "permission":
+                    return {
+                      status: "needs-attention",
+                      detail: "waiting for a permission decision in Paseo",
+                    };
+                }
+              }, readFailure("cannot wait for the session")),
+            ),
+          ).then((outcome) => {
+            if (outcome._tag === "Failure") throw outcome.failure;
+            return outcome.success;
+          });
+          let timer: ReturnType<typeof setTimeout> | undefined;
+          const timeout = new Promise<TurnOutcome>((resolve) => {
+            timer = setTimeout(() => {
+              void inner.catch(() => undefined);
+              resolve({ status: "running" });
+            }, budgetMs);
+            timer.unref?.();
+          });
+          try {
+            return await Promise.race([inner, timeout]);
+          } finally {
+            if (timer !== undefined) clearTimeout(timer);
           }
         },
-        failWith("failed", "cannot wait for the session"),
-      ),
+        catch: (error) =>
+          error instanceof FriendsError ? error : readFailure("cannot wait for the session")(error),
+      }),
     inspect: (agentId) =>
-      call(
-        async (client) => {
-          const found = await client.agents.ref(agentId).refresh();
-          if (found === null) return null;
-          const { agent } = found;
-          return {
-            agentId: agent.id,
-            model: agent.model === null ? null : `${agent.provider}/${agent.model}`,
-            status: agent.status,
-          };
-        },
-        failWith("failed", "cannot read the session"),
-      ),
+      call(async (client) => {
+        const found = await client.agents.ref(agentId).refresh();
+        if (found === null) return null;
+        const { agent } = found;
+        return {
+          agentId: agent.id,
+          cwd: agent.cwd,
+          model: agent.model === null ? null : `${agent.provider}/${agent.model}`,
+          status: agent.status,
+        };
+      }, readFailure("cannot read the session")),
   };
 };

@@ -29,7 +29,14 @@ import {
   toJson,
   usageError,
 } from "./cli-context.ts";
-import { bridgeCommand, channelCommand, directoryCommand, panelCommand } from "./commands-ops.ts";
+import {
+  bridgeCommand,
+  channelCommand,
+  directoryCommand,
+  panelCommand,
+  rpcCommand,
+} from "./commands-ops.ts";
+import { runRpc } from "./rpc.ts";
 import { rosterCommands } from "./commands-roster.ts";
 import { workCommands } from "./commands-work.ts";
 
@@ -51,6 +58,7 @@ const commandTable: Record<string, Command> = {
   telegram: channelCommand("telegram"),
   discord: channelCommand("discord"),
   panel: panelCommand,
+  rpc: rpcCommand,
   bridge: bridgeCommand("bridge"),
   daemon: bridgeCommand("daemon"),
   sessions: directoryCommand(false),
@@ -171,6 +179,25 @@ const runCommand = async (
     parsed = parseArgs(rest, command?.flags ?? setupFlags);
     colorFlag = parseColorFlag(parsed.values.get("color"));
   } catch (error) {
+    if (
+      first === "rpc" &&
+      (error instanceof UsageError ||
+        error instanceof ColorFlagError ||
+        error instanceof FriendsError)
+    ) {
+      const startupError =
+        error instanceof FriendsError
+          ? error
+          : new FriendsError({ code: "usage", message: error.message });
+      await runRpc({
+        hostId: undefined,
+        io,
+        startupError,
+        exec: () => Effect.fail(startupError),
+        reset: async () => {},
+      });
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
     if (error instanceof UsageError || error instanceof ColorFlagError) {
       const hasJson = hasJsonBeforeDoubleDash(rest);
       const errTheme = resolveTheme({
@@ -218,6 +245,12 @@ const runCommand = async (
     const onboarding = first === "setup" || channelSetup;
     if (onboarding)
       exactly(parsed, channelSetup ? 1 : 0, channelSetup ? network + " setup" : "setup");
+    if (first === "rpc") {
+      exactly(parsed, 0, "rpc");
+      if (parsed.values.get("host-id") === "") {
+        throw new UsageError("option --host-id needs a value");
+      }
+    }
     const interactive = onboarding && !nonInteractiveSetup(parsed, io);
     const prompts = interactive
       ? (io.prompts ??
@@ -231,6 +264,15 @@ const runCommand = async (
     context = makeContext(parsed, io, undefined, first === "setup");
     const exec = <A>(program: Effect.Effect<A, FriendsError, Services>) =>
       Effect.provide(program, context!.layer);
+    if (first === "rpc") {
+      await runRpc({
+        hostId: parsed.values.get("host-id"),
+        io,
+        exec,
+        reset: context.reset,
+      });
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
     if (first === "setup" || (network && channelSetup)) {
       const execute = executor(exec);
       const output: Output =
@@ -293,6 +335,20 @@ const runCommand = async (
       stderr: output.stderr ?? "",
     };
   } catch (error) {
+    if (first === "rpc" && (error instanceof UsageError || error instanceof FriendsError)) {
+      const startupError =
+        error instanceof FriendsError
+          ? error
+          : new FriendsError({ code: "usage", message: error.message });
+      await runRpc({
+        hostId: undefined,
+        io,
+        startupError,
+        exec: () => Effect.fail(startupError),
+        reset: async () => {},
+      });
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
     if (error instanceof SetupCancelledError)
       return failure(
         new FriendsError({ code: "failed", message: "Setup cancelled." }),
@@ -306,8 +362,15 @@ const runCommand = async (
           : error.message;
       return usageError(message, json, stderrTheme);
     }
-    if (error instanceof FriendsError)
-      return failure(first === "panel" ? sanitizePanelError(error) : error, json, stderrTheme);
+    if (error instanceof FriendsError) {
+      const safe =
+        first === "panel"
+          ? sanitizePanelError(error)
+          : first === "rpc"
+            ? sanitizePanelError(error, "rpc")
+            : error;
+      return failure(safe, json, stderrTheme);
+    }
     throw error;
   } finally {
     await context?.close();

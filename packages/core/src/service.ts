@@ -172,6 +172,7 @@ const askBinding = (input: AskInput, friend: FriendConfig, requestId: string) =>
 /** Sends a prompt to a friend, or to a group's coordinator, under a scoped request ID. */
 export const ask = (input: AskInput) =>
   Effect.gen(function* () {
+    const timed = input;
     const registry = yield* FriendRegistry;
     const host = yield* HostEnv;
     if (input.prompt.trim() === "") return yield* failWith("usage", "the prompt is empty");
@@ -203,7 +204,7 @@ export const ask = (input: AskInput) =>
       if (input.queued && input.reuse)
         return yield* failWith("usage", "a queued run starts a new lead session");
       const binding = yield* askBinding(input, lead, requestId);
-      if ("existing" in binding) return yield* finishTurn(binding.existing, input);
+      if ("existing" in binding) return yield* finishTurn(binding.existing, timed);
       const dispatched = yield* dispatch({
         scope: input.queued ? runScope(name) : `ask:@${name}`,
         requestId,
@@ -223,11 +224,11 @@ export const ask = (input: AskInput) =>
         access: "read-only",
         ...binding,
       });
-      return yield* finishTurn(dispatched, input);
+      return yield* finishTurn(dispatched, timed);
     }
     const friend = target.friend;
     const binding = yield* askBinding(input, friend, requestId);
-    if ("existing" in binding) return yield* finishTurn(binding.existing, input);
+    if ("existing" in binding) return yield* finishTurn(binding.existing, timed);
     const dispatched = yield* dispatch({
       scope: `ask:${friend.name}`,
       requestId,
@@ -242,7 +243,7 @@ export const ask = (input: AskInput) =>
       access: input.edit ? "edit" : "read-only",
       ...binding,
     });
-    return yield* withWorkspace(yield* finishTurn(dispatched, input));
+    return yield* withWorkspace(yield* finishTurn(dispatched, timed));
   });
 
 /** Report where an editable session keeps its changes. Read-only sessions have none. */
@@ -263,6 +264,7 @@ export interface ResumeInput extends WaitOptions {
  */
 export const resume = (input: ResumeInput) =>
   Effect.gen(function* () {
+    const timed = input;
     const ledger = yield* Ledger;
     const registry = yield* FriendRegistry;
     const host = yield* HostEnv;
@@ -274,9 +276,9 @@ export const resume = (input: ResumeInput) =>
       if (input.edit) return yield* failWith("usage", "--edit needs a follow-up prompt");
       let task = base;
       if (task.status === "dispatching" || task.status === "uncertain")
-        task = yield* reconcile(task);
+        task = yield* reconcile(task, { requireSameCwd: input.requireSameCwd });
       return yield* withWorkspace(
-        yield* finishTurn({ task, delivery: "already-sent", error: null }, input),
+        yield* finishTurn({ task, delivery: "already-sent", error: null }, timed),
       );
     }
     if (input.prompt.trim() === "") return yield* failWith("usage", "the prompt is empty");
@@ -304,9 +306,10 @@ export const resume = (input: ResumeInput) =>
       prompt: input.prompt,
       wire: input.prompt,
       access: input.edit ? "edit" : "read-only",
+      requireSameCwd: input.requireSameCwd,
       session: { mode: "existing", agentId: base.agentId, host: session.host },
     });
-    return yield* withWorkspace(yield* finishTurn(dispatched, input));
+    return yield* withWorkspace(yield* finishTurn(dispatched, timed));
   });
 
 /** Pin retries to their original task, even if newer sessions now rank higher. */

@@ -1,4 +1,4 @@
-import { Effect, Option } from "effect";
+import { Duration, Effect, Option } from "effect";
 import { FriendsError, failWith } from "./errors.ts";
 import {
   type DeliveryReceipt,
@@ -56,6 +56,8 @@ export interface TurnReport extends DispatchResult {
 export interface WaitOptions {
   readonly wait: boolean;
   readonly timeoutMs: number;
+  readonly deadlineMs?: number | undefined;
+  readonly requireSameCwd?: boolean | undefined;
   /** Most group assignments in flight at once, enforced by the ledger. Defaults to 4. */
   readonly limit?: number | undefined;
   /** Request the lead's final report even when its plan did not ask for one (queued runs). */
@@ -115,6 +117,7 @@ interface DispatchInput {
   readonly prompt: string;
   readonly wire: string;
   readonly access: SessionAccess;
+  readonly requireSameCwd?: boolean | undefined;
   readonly guard?: AssignmentGuard;
   /** A fixed message ID, so a repeated owner request can find the attempt it made. */
   readonly messageId?: string;
@@ -298,6 +301,7 @@ export const dispatch = (
           })
         : runtime.send({
             lastMessageId,
+            ...(input.requireSameCwd ? { cwd: host.cwd } : {}),
             agentId: task.agentId,
             prompt: input.wire,
             messageId: receipt.messageId,
@@ -384,11 +388,9 @@ export const dispatch = (
     return yield* Effect.matchEffect(send, {
       onSuccess: () => delivered,
       onFailure: (error): Effect.Effect<DispatchResult, FriendsError> => {
-        if (error.code === "unavailable") return failed(error);
+        if (error.code === "unavailable" || error.code === "conflict") return failed(error);
         if (input.session.mode === "existing") {
-          return error.code === "rejected" || error.code === "conflict"
-            ? failed(error)
-            : uncertain(error);
+          return error.code === "rejected" ? failed(error) : uncertain(error);
         }
         // A new session has a known ID, so ask the runtime whether it exists.
         return Effect.matchEffect(runtime.inspect(task.agentId), {
@@ -406,7 +408,7 @@ export const dispatch = (
     });
   });
 
-export const awaitTask = (task: Task, timeoutMs: number) =>
+export const awaitTask = (task: Task, timeoutMs: number, deadlineMs?: number) =>
   Effect.gen(function* () {
     const runtime = yield* AgentRuntime;
     const ledger = yield* Ledger;
@@ -436,8 +438,19 @@ export const awaitTask = (task: Task, timeoutMs: number) =>
         return yield* failWith("blocked", "The receipt does not identify this session.");
       messageId = null;
     }
-    yield* requireHost(task.host, `task #${task.id}`);
-    const outcome = yield* runtime.awaitTurn(task.agentId, timeoutMs, messageId).pipe(
+    if (deadlineMs === undefined) {
+      yield* requireHost(task.host, `task #${task.id}`);
+    } else {
+      const budgetBeforeHost = deadlineMs - Date.now();
+      if (budgetBeforeHost <= 0) return task;
+      const hostCheck = yield* requireHost(task.host, `task #${task.id}`).pipe(
+        Effect.timeoutOption(Duration.millis(budgetBeforeHost)),
+      );
+      if (Option.isNone(hostCheck)) return task;
+    }
+    const remainingMs = deadlineMs === undefined ? timeoutMs : deadlineMs - Date.now();
+    if (remainingMs <= 0) return task;
+    const outcome = yield* runtime.awaitTurn(task.agentId, remainingMs, messageId).pipe(
       Effect.mapError(
         (error) =>
           new FriendsError({
@@ -498,8 +511,9 @@ export const collectDispatch = (dispatched: DispatchResult, options: WaitOptions
     // A duplicate can observe a committed delivery receipt before the task
     // or its session link was saved. Recover that acknowledgement without sending.
     if (dispatched.delivery === "already-sent" && task.status === "dispatching")
-      task = yield* reconcile(task);
-    if (options.wait && awaitable(task)) task = yield* awaitTask(task, options.timeoutMs);
+      task = yield* reconcile(task, { requireSameCwd: options.requireSameCwd });
+    if (options.wait && awaitable(task))
+      task = yield* awaitTask(task, options.timeoutMs, options.deadlineMs);
     return task;
   });
 
@@ -514,7 +528,10 @@ export const withWorkspace = (report: TurnReport) =>
   });
 
 /** Use the receipt for follow-ups or inspect the pre-assigned new session. Never resend. */
-export const reconcile = (task: Task) =>
+export const reconcile = (
+  task: Task,
+  options?: { readonly requireSameCwd?: boolean | undefined },
+) =>
   Effect.gen(function* () {
     const ledger = yield* Ledger;
     const runtime = yield* AgentRuntime;
@@ -566,6 +583,8 @@ export const reconcile = (task: Task) =>
         `no session ${task.agentId} exists for task #${task.id}; the request may not have arrived and will not be resent. Ask again with a new request, or attach a session with 'gettomo link ${task.id} --agent <id>'.`,
       );
     }
+    if (options?.requireSameCwd && state.cwd !== undefined && state.cwd !== host.cwd)
+      return yield* failWith("conflict", "Session no longer visible in this workspace.");
     const model =
       state.model ??
       (yield* registry.readFriend(task.friend).pipe(

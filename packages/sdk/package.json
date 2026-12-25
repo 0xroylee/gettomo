@@ -1,0 +1,23 @@
+{
+  "name": "@gettomo/sdk",
+  "version": "0.1.0",
+  "private": false,
+  "license": "MIT",
+  "description": "Zero-dependency TypeScript SDK and messenger helpers for driving GetTomo over stdio JSON-RPC.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "engines": {
+    "node": ">=20",
+    "bun": ">=1.4.4"
+  },
+  "scripts": {
+    "build": "rm -rf dist && bun build ./src/index.ts --outdir dist --target=node --format=esm && tsc -p tsconfig.build.json",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "bun test ./test"
+  }
+}

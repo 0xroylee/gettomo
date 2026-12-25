@@ -177,6 +177,12 @@ export const channelCommand = (network: "slack" | "telegram" | "discord"): Comma
       })),
     ),
 });
+export const rpcCommand: Command = {
+  flags: { values: ["host-id"] },
+  help: "rpc",
+  run: () => Effect.succeed({ data: null, text: "" }),
+};
+
 export const panelUsage = () => new UsageError("Use gettomo panel [--host-id <id>] --json");
 
 export const panelCommand: Command = {

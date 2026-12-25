@@ -57,6 +57,7 @@ export { pendingTool, decideTool } from "./permissions.ts";
 export * as Friends from "./service.ts";
 export * as Runs from "./runs.ts";
 export * as Notes from "./notes.ts";
+export { AT_CAPACITY } from "./dispatch.ts";
 export {
   CANCELLED,
   isCancelledAssignment,

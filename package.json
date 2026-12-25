@@ -41,7 +41,8 @@
     "check:verify": "bun run format:check && bun run lint && bun run typecheck && bun run test && bun run test:architecture && bun run build && bun run test:smoke",
     "check": "bun run check:verify && bun run test:isolation",
     "check:release": "bun run check && bun run test:integration",
-    "package:cli": "bun run --filter @gettomo/cli build && bun scripts/package-cli.ts"
+    "package:cli": "bun run --filter @gettomo/cli build && bun scripts/package-cli.ts",
+    "package:sdk": "bun run --filter @gettomo/sdk build && bun scripts/package-sdk.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.11",
