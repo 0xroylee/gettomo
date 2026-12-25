@@ -31,6 +31,7 @@ export const gatewayRefusal = { entry: "live Gateway refusal", error: 4014 } as 
 export const liveChecks = {
   rest: "live REST",
   delivery: "live delivery",
+  turnUx: "live Turn UX",
   cleanup: "live cleanup",
   socketMode: "live Socket Mode",
   testBotApi: "live test Bot API",
@@ -71,7 +72,9 @@ const declarations = {
     notify: expectError(2, "Slack-only"),
     approvals: expectError(2, "Slack-only"),
     "bind --share-results": expectError(2, "Telegram does not share group results"),
+    [liveChecks.turnUx]: runsCapability,
     [liveChecks.testBotApi]: runsCapability,
+    "live callback_query click": skip("Requires a real human to click an inline Stop button."),
     [activeWebhook.entry]: expectError(activeWebhook.error),
   },
   discord: {
@@ -82,8 +85,12 @@ const declarations = {
     "disconnect --friend": runs,
     "bind --share-results": runs,
     "bind --activity": runs,
+    [liveChecks.turnUx]: runsCapability,
     [liveChecks.gatewayResume]: runsCapability,
     [liveChecks.friendGateway]: runsCapability,
+    "live INTERACTION_CREATE click": skip(
+      "Requires a real human to click a Stop button component.",
+    ),
     [gatewayRefusal.entry]: expectError(gatewayRefusal.error),
   },
 } satisfies Readonly<Record<keyof typeof CHANNEL_COMMANDS, Declarations>>;
@@ -158,11 +165,13 @@ export const liveScenarios = {
   ]),
   telegram: scenario("telegram", "telegram-live-smoke.test.ts", [
     ...liveSteps,
+    liveChecks.turnUx,
     liveChecks.testBotApi,
     activeWebhook,
   ]),
   discord: scenario("discord", "discord-live-smoke.test.ts", [
     ...liveSteps,
+    liveChecks.turnUx,
     liveChecks.gatewayResume,
     liveChecks.friendGateway,
     gatewayRefusal,
