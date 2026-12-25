@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { classifyPaths, diffChangedPaths } from "../../scripts/classify-changes.ts";
@@ -226,5 +226,69 @@ describe("diffChangedPaths", () => {
     });
     expect(cli.status).toBe(0);
     expect(readFileSync(outputFile, "utf8")).toBe("code=true\ncore=true\nrange=\n");
+  });
+});
+
+const NODE24_MIN_ACTION_MAJOR: Record<string, number> = {
+  "actions/checkout": 5,
+  "actions/download-artifact": 7,
+  "actions/setup-node": 5,
+  "actions/upload-artifact": 6,
+  "oven-sh/setup-bun": 2,
+};
+
+const validateWorkflowActionRef = (ref: string): string | null => {
+  if (ref.startsWith("./")) return null;
+  const match = /^([^@]+)@v([0-9]+)(?:\.[0-9]+(?:\.[0-9]+)?)?$/.exec(ref);
+  if (!match) return `unrecognized action reference: ${ref}`;
+  const [, action = "", majorText = ""] = match;
+  const minMajor = NODE24_MIN_ACTION_MAJOR[action];
+  if (minMajor === undefined)
+    return `unaudited external action (verify Node 24 support): ${action}`;
+  const major = Number(majorText);
+  return major >= minMajor ? null : `${ref} targets Node 20 (requires >= v${minMajor})`;
+};
+
+describe("workflow Node 24 action pins", () => {
+  test("every workflow uses Node 24-native action releases", () => {
+    const workflowsDir = join(import.meta.dir, "../../.github/workflows");
+    const files = readdirSync(workflowsDir)
+      .filter((name) => name.endsWith(".yml") || name.endsWith(".yaml"))
+      .toSorted();
+    expect(files.length).toBeGreaterThanOrEqual(3);
+
+    const violations: string[] = [];
+    for (const file of files) {
+      const workflow = Bun.YAML.parse(readFileSync(join(workflowsDir, file), "utf8")) as {
+        jobs?: Record<string, { uses?: string; steps?: ReadonlyArray<{ uses?: string }> }>;
+      };
+      for (const [jobName, job] of Object.entries(workflow.jobs ?? {})) {
+        const refs = [job.uses, ...(job.steps ?? []).map((step) => step.uses)].filter(
+          (ref): ref is string => typeof ref === "string",
+        );
+        for (const ref of refs) {
+          const problem = validateWorkflowActionRef(ref);
+          if (problem) violations.push(`${file}#${jobName}: ${problem}`);
+        }
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  test("rejects deprecated Node 20 action majors and unaudited actions", () => {
+    for (const deprecated of [
+      "actions/checkout@v4",
+      "actions/setup-node@v4",
+      "actions/upload-artifact@v4",
+      "actions/upload-artifact@v5",
+      "actions/download-artifact@v4",
+      "actions/download-artifact@v6",
+      "oven-sh/setup-bun@v1",
+    ]) {
+      expect(validateWorkflowActionRef(deprecated)).toContain("targets Node 20");
+    }
+    expect(validateWorkflowActionRef("unknown/action@v1")).toContain("unaudited external action");
+    expect(validateWorkflowActionRef("./.github/workflows/core-isolation.yml")).toBeNull();
+    expect(validateWorkflowActionRef("actions/download-artifact@v8")).toBeNull();
   });
 });
