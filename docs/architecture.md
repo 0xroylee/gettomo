@@ -81,11 +81,9 @@ Core is runtime-neutral: no `node:` or `bun:` imports, no platform globals such 
 
 ## Background daemon
 
-The CLI composes the daemon with the same Effect services as interactive commands. Keep the background process separate from the Paseo host. Stopping it requests shutdown of its recorded instance without signalling a user-supplied PID. A dedicated SQLite write lock elects one process per home and releases on process death. Keep the queue in a separate database so the lock does not block commands.
+`gettomo bridge` and its `gettomo daemon` alias run the local chat bridge with the same Effect services as interactive commands. A dedicated SQLite write lock in `coordinator.lock` elects one listener per GetTomo home and releases on process death. The `control` row in `coordinator.db` records the instance and its canonical project directory. Starting from a different directory requests shutdown of the recorded instance before handing off the lock to a listener in the new directory.
 
-Use a Paseo directory subscription as a wake-up signal and reconcile from a full snapshot after reconnect or on the fallback timer. A directory transition to idle can mean a reply is available. It cannot confirm which prompt completed. Collect replies only for explicitly queued individual work, and leave approval decisions and group settlement to the user. The watch filter limits stored notifications, not job authorization.
-
-Jobs use the original host, directory and target. The job token and occurrence deadline identify one delivery. A restart can find the GetTomo receipt before the next deadline has been recorded. Reconcile that receipt, preserve unconfirmed work for inspection and never resend an ambiguous occurrence. Keep the previous deadline when calculating cadence to avoid drifting after a late run.
+The listener keeps paired channel workers connected and refreshes in-memory blockers with live `discoverSessions` queries. Runtime subscriptions can wake the listener, and it also refreshes on an interval. The listener advances queued `@team` runs through `Runs.stepRun`, using the shared run ledger to track progress. Stopping the listener leaves runtime sessions running.
 
 ## Headless client projection
 
@@ -97,13 +95,13 @@ The daemon owns one worker per paired service. [Telegram and Discord](bots.md) a
 
 ### Slack
 
-The CLI starts an optional channel worker after the daemon acquires its home lock. The worker uses the same Effect services as the CLI. A read-only event cursor supplies transitions. A separate snapshot supplies current blockers. A missing scan defers queued decisions until a successful refresh or expiry. An empty scan means no watched work qualifies. Persist quiet periods with the session identity so restarts do not reset the stall timer.
+The bridge starts the Slack worker after acquiring its home lock. The worker uses the same Effect services as the CLI and reads the bridge's in-memory blockers for private approvals. A missing scan defers queued decisions until a successful refresh or expiry. The `/whats-going-on` view prefers a fresh runtime snapshot and falls back to cached blockers when live discovery times out or fails.
 
 Only the owner can claim a one-use button bound to the issuing app and DM. Core checks the conversation, membership, session and delivered receipt. The runtime matches the host, latest user turn and full pending request fingerprint again before sending. Slack stores no tool arguments. A crash before claiming a queued decision allows recovery. A crash once the send has begun leaves it for inspection because the SDK cannot confirm the outcome.
 
 The [Slack adapter](slack.md) uses the Chat SDK Socket Mode transport. Filter the raw envelope before acknowledging it so the workspace, bot authorization and owner are available when persisting the request. Slack can deliver one message as both a mention and a message event. Use the message timestamp and channel in the paired workspace for deduplication. A thread owns its task chain and binding revision. A Slack follow-up must never select a session by similarity.
 
-Capture automatic preview intent when accepting the DM so a settings change or restart cannot turn it into a paid request. The daily briefing reads recorded task metadata independently of the live watch. The pairing owns the delivery time and last attempted local date. Claim the date before posting to the owner, including across daylight saving changes.
+Capture automatic preview intent when accepting the DM so a settings change or restart cannot turn it into a paid request. The daily briefing reads recorded task metadata. The pairing owns the delivery time and last attempted local date. Claim the date before posting to the owner, including across daylight saving changes.
 
 An explicit owner DM can start from a completed GetTomo task. Pin the host, session, source request and target before the first prompt. Keep the source separate from the Slack turn's own receipt. A link owns no agent turn. A reply owns a receipt keyed by its Slack message. If the worker stops between delivery and recording the new task in Slack, recover that receipt and collect the matching turn. Never treat failed command resolution as a prompt to the default Friend.
 

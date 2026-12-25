@@ -26,13 +26,7 @@ import {
   runPromptCommand,
   argumentsRequired,
 } from "./commands.ts";
-import {
-  announceStall,
-  drain,
-  drainInstant,
-  nextChatMessage,
-  type LiveStatuses,
-} from "./bridge.ts";
+import { drain, drainInstant, nextChatMessage, type LiveStatuses } from "./bridge.ts";
 import { chatAccess, chatPairing } from "./chat-access.ts";
 import type { Execute } from "./config.ts";
 import {
@@ -66,7 +60,9 @@ export function startBot(
   home: string,
   execute: Execute,
   blockers: () => readonly Blocker[] | null,
+  cachedBlockers?: () => readonly Blocker[],
 ) {
+  const viewBlockers = cachedBlockers ?? (() => blockers() ?? []);
   let store: Store | undefined;
   let stopped = false;
   let retryStoreAt = 0;
@@ -100,7 +96,7 @@ export function startBot(
       for (const p of pairings) {
         let worker = workers.get(p.id);
         if (!worker) {
-          worker = botWorker(s, p, execute, blockers, wake, enqueueControl);
+          worker = botWorker(s, p, execute, viewBlockers, wake, enqueueControl);
           workers.set(p.id, worker);
         }
         const task = worker.tick(p);
@@ -334,7 +330,7 @@ function botWorker(
   s: Store,
   original: Pairing,
   execute: Execute,
-  blockers: () => readonly Blocker[] | null,
+  viewBlockers: () => readonly Blocker[],
   wake: () => void,
   enqueueControl: ControlQueue,
 ) {
@@ -387,7 +383,7 @@ function botWorker(
       original,
       makeClient(original, connected.call, connected.dmChannel),
       execute,
-      blockers() ?? [],
+      viewBlockers(),
       () => !stopped && connection === connected,
       network === "discord" ? connected : undefined,
     )
@@ -555,7 +551,7 @@ function botWorker(
                 call,
                 execute,
                 d,
-                blockers() ?? [],
+                viewBlockers(),
                 connected,
                 application,
                 dm.resolve,
@@ -576,12 +572,10 @@ function botWorker(
         execute,
         network === "discord" ? connection : undefined,
         statuses,
-        blockers() ?? [],
+        viewBlockers(),
       );
       if (!stopped && nextChatMessage(s, p)) pending = true;
       if (stopped || !s.paired(p) || p.friend !== undefined) return;
-      for (const alert of blockers() ?? [])
-        if (alert.kind === "stalled") await announceStall(s, p, client, execute, alert);
       await sendBriefing(s, p, client, execute, () => stopped);
     } catch (error) {
       if (error instanceof DiscordDMUnavailable) return;

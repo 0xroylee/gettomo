@@ -78,7 +78,7 @@ Use `bun run test:integration` for a 30-second default per test. One queue scena
 `tests/integration/cli-e2e.test.ts` builds the CLI and drives `apps/cli/dist/gettomo.js` in fresh temporary data and working directories. Setting `GETTOMO_RUNTIME=scripted` explicitly selects the local scripted runtime from `packages/runtimes`, which exists for tests and never contacts an agent. It reads a scenario file that sets the provider catalog, replies, existing sessions, host ID and faults, and it records every session and message in SQLite so tests can check what each agent received. The suite covers:
 
 - `bots.test.ts` covers Telegram long polling and Discord Gateway events using disposable bundles with loopback endpoints. Exercise owner checks, duplicate delivery, native reply IDs, restart, cross-channel links and group privacy. The panel CLI test checks host and directory isolation, request identity and the safe response shape.
-- `slack.test.ts` covers Slack pairing, owner and bot authorization, duplicate events, scope changes, expired and replayed approval buttons, changed tool arguments, recovery before a first scan, stall notices across restarts, notification privacy, owner DM commands, read-only routing suggestions, private briefings across restart and disable, CLI-to-thread continuity and recovery after delivery but before Slack records the new turn. A disposable copy of the bundle redirects the Slack SDK to a loopback Web API and WebSocket server.
+- `slack.test.ts` covers Slack pairing, owner and bot authorization, duplicate events, scope changes, expired and replayed approval buttons, changed tool arguments, recovery before a first scan, owner DM commands, read-only routing suggestions, private briefings across restart and disable, CLI-to-thread continuity and recovery after delivery but before Slack records the new turn. A disposable copy of the bundle redirects the Slack SDK to a loopback Web API and WebSocket server.
 - the demo commands with two friends on different models, delegation, `resume` and follow-ups on task #1
 - memory isolation: the lead's memory is left out of its group prompt and never reaches the worker; a direct ask still includes the friend's own memory
 - assignment validation: self, non-member, group and duplicate assignments are rejected, and worker replies are never parsed
@@ -121,9 +121,9 @@ The scripted CLI tests exercise discovery before linking, matching and ties, hos
 
 ## Background daemon
 
-Use a fresh `GETTOMO_HOME` and the scripted runtime. Start and stop the built executable in separate processes. Test that simultaneous starts agree on a PID, abrupt process death releases the lock, and a queued follow-up survives a permission wait and restart. Assert on the runtime's actual messages, including their order. Simulate a crash between the GetTomo receipt and the daemon job update by leaving the job in the sending state with and without its matching receipt. Only the verified occurrence may advance its recurring schedule.
+The subprocess tests start and stop the built `gettomo bridge` and `gettomo daemon` commands with a fresh `GETTOMO_HOME` and the scripted runtime. Concurrent starts contend for a single listener lock and report the same PID. Killing the listener with `SIGKILL` releases the lock so a new process can start. Starting from another project switches the listener to that project's canonical directory.
 
-For a live check, use a dedicated test group with a disposable session. Watch the group, queue a no-tools follow-up, and check `gettomo daemon events` for the task ID before collecting the reply. Stop only the daemon for the test home.
+Bridge tests check that the listener advances queued `@team` runs and inspect the runtime's recorded messages for unexpected sends. Damaged `coordinator.db` fixtures must report a blocked operation and preserve the original database byte for byte. State tests also verify that malformed legacy schemas cannot commit a migration.
 
 ## CLI smoke tests
 

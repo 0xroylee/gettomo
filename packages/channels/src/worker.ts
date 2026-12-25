@@ -8,16 +8,8 @@ import {
   parseChatControl,
   unboundChannelHint,
 } from "./control.ts";
-import {
-  AgentRuntime,
-  type Blocker,
-  dailyBriefing,
-  expandCommandPrompt,
-  briefingText,
-  runtimeLabel,
-} from "@gettomo/core";
-import { Effect } from "effect";
-import { acceptAction, approvalLoop, slackTaskStopCheck } from "./approvals.ts";
+import { type Blocker, dailyBriefing, expandCommandPrompt, briefingText } from "@gettomo/core";
+import { acceptAction, approvalLoop } from "./approvals.ts";
 import { setTimeout as schedule, clearTimeout as cancel } from "node:timers";
 import { createHash } from "node:crypto";
 import { chatAccess, chatPairing } from "./chat-access.ts";
@@ -27,84 +19,14 @@ import {
   drainInstant,
   receive,
   enqueue,
-  announceStall,
   nextChatMessage,
-  privateSlackSlash,
-  resolveSlackIdentity,
   type LiveStatuses,
 } from "./bridge.ts";
 import { type Execute, socket } from "./config.ts";
 import { chatInvocation, instantCommand, resolveCommand, argumentsRequired } from "./commands.ts";
 import { formatChat } from "./format.ts";
 import type { SlashAck, Transport } from "./socket.ts";
-import { openStore, pathFor, type Store, type Pairing, type Message } from "./state.ts";
-
-type NextEvent = (
-  cursor: number,
-  since: number,
-) => { id: number; friend: string; task: number; kind: string } | null;
-
-async function notify(
-  s: Store,
-  p: Pairing,
-  client: Transport,
-  execute: Execute,
-  next: NextEvent,
-  label: string,
-) {
-  if (!p.notify) return;
-  const event = next(p.cursor, p.since);
-  if (!event) return;
-  const claimed = s.db
-    .query("UPDATE pairing SET cursor=? WHERE id=? AND notify=? AND since=? AND cursor=?")
-    .run(event.id, p.id, p.notify, p.since, p.cursor);
-  if (!claimed.changes) return;
-  const turn = s.db
-    .query<Pick<Message, "channel" | "revision" | "command" | "state">, [string, number]>(
-      "SELECT channel,revision,command,state FROM messages WHERE pairing=? AND task=?",
-    )
-    .get(p.id, event.task);
-  const isStopped = await slackTaskStopCheck(s, p, execute, event.task);
-  if (isStopped()) return;
-  // Slack tasks announce their confirmed outcome in drain. A directory
-  // transition can precede settlement and its action can change twice.
-  if (
-    turn &&
-    (event.kind !== "stalled" || turn.channel === p.notify || privateSlackSlash(s, p, turn))
-  )
-    return;
-  if (
-    event.kind === "stalled" &&
-    s.db
-      .query("SELECT 1 FROM notices WHERE pairing=? AND task=? AND channel=?")
-      .get(p.id, event.task, p.notify)
-  )
-    return;
-  const detail =
-    event.kind === "stalled"
-      ? "has no reported progress. Inspect the session in " + label
-      : event.kind === "permission"
-        ? "needs permission in " + label
-        : event.kind === "idle"
-          ? "is idle. Check the reply locally"
-          : "needs attention in " + label;
-  const identity =
-    event.kind === "error" || event.kind === "unavailable" || event.kind === "blocked"
-      ? undefined
-      : await resolveSlackIdentity(execute, event.friend);
-  await client.post(
-    p.notify,
-    "[" + event.friend + "] #" + event.task + " " + detail + ".",
-    () => {
-      const now = s.current();
-      return !isStopped() && now?.id === p.id && now.notify === p.notify && now.since === p.since;
-    },
-    undefined,
-    undefined,
-    false,
-    identity,
-  );
-}
+import { openStore, pathFor, type Store, type Pairing } from "./state.ts";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -300,9 +222,10 @@ async function slashCommand(
 export function startSlack(
   home: string,
   execute: Execute,
-  next: NextEvent,
   blockers: () => readonly Blocker[] | null,
+  cachedBlockers?: () => readonly Blocker[],
 ) {
+  const viewBlockers = cachedBlockers ?? (() => blockers() ?? []);
   const enqueueControl = makeControlQueue();
   const statuses: LiveStatuses = new Map();
   const approvals = approvalLoop(() => (stopped ? [] : blockers()));
@@ -419,7 +342,7 @@ export function startSlack(
               p,
               transport,
               execute,
-              blockers() ?? [],
+              viewBlockers(),
               body,
               once,
               () => !stopped && client === transport,
@@ -434,17 +357,10 @@ export function startSlack(
       if (stopped || s.current()?.id !== p.id) return;
       if (Date.now() - p.heartbeat > 5000)
         s.db.run("UPDATE pairing SET heartbeat=? WHERE id=?", [Date.now(), p.id]);
-      const label = runtimeLabel((await execute(AgentRuntime.use(Effect.succeed))).name);
       await approvals(s, p, client, execute);
       if (stopped || s.current()?.id !== p.id) return;
-      await drain(s, p, client, execute, undefined, statuses, blockers() ?? []);
+      await drain(s, p, client, execute, undefined, statuses, viewBlockers());
       if (nextChatMessage(s, p)) pending = true;
-      if (!stopped) {
-        for (const alert of blockers() ?? []) {
-          if (alert.kind === "stalled") await announceStall(s, p, client, execute, alert);
-        }
-      }
-      if (!stopped) await notify(s, p, client, execute, next, label);
       if (!stopped) await sendBriefing(s, p, client, execute, () => stopped);
     } catch {
       retry = Date.now() + 10000;
@@ -467,7 +383,7 @@ export function startSlack(
           owner,
           transport,
           execute,
-          blockers() ?? [],
+          viewBlockers(),
           () => !stopped && client === transport,
         )
           .catch(() => undefined)

@@ -1,13 +1,10 @@
 import {
-  AgentRuntime,
   chatName,
   parseChatTargetPrefix,
   FriendRegistry,
   Ledger,
   nameProblem,
-  runtimeLabel,
   type Task,
-  type Blocker,
 } from "@gettomo/core";
 import { Effect } from "effect";
 import { isPairingCodeDmText } from "./pairing-code.ts";
@@ -22,7 +19,7 @@ import {
 } from "./commands.ts";
 import { chatAccess, chatPairing } from "./chat-access.ts";
 import type { Execute } from "./config.ts";
-import type { SlackIdentity, Transport } from "./socket.ts";
+import type { SlackIdentity } from "./socket.ts";
 import type { DiscordReplyRoute, Message, Pairing, Store } from "./state.ts";
 import { discordId, readableSuggestions, validTarget } from "./state.ts";
 import { discordRequestTask, discordTaskEvidence } from "./discord-evidence.ts";
@@ -112,104 +109,6 @@ export const completedDiscordEvidence = (tasks: readonly Task[]) =>
       return true;
     }),
   );
-
-// A worker or synthesis belongs to the Slack turn that dispatched it.
-// Validate the original message against the ledger before posting any metadata.
-export async function announceStall(
-  s: Store,
-  p: Pairing,
-  client: Pick<Transport, "post" | "ephemeral">,
-  execute: Execute,
-  alert: Blocker,
-) {
-  if (
-    s.db
-      .query("SELECT 1 FROM notices WHERE pairing=? AND task=? AND at=?")
-      .get(p.id, alert.task, alert.at)
-  )
-    return;
-  if (
-    !s.db
-      .query("SELECT 1 FROM messages WHERE pairing=? AND state IN ('waiting','attention') LIMIT 1")
-      .get(p.id)
-  )
-    return;
-  const work = await execute(Ledger.use((l) => l.conversation(alert.task))).catch(() => null);
-  const task = work?.tasks.find((t) => t.id === alert.task);
-  if (
-    !task ||
-    task.host !== alert.host ||
-    task.agentId !== alert.agent ||
-    task.friend !== alert.friend
-  )
-    return;
-  const turn =
-    task.kind === "delegated" || task.kind === "synthesis"
-      ? work?.tasks.find((t) => t.id === task.parentId)
-      : task;
-  if (!turn) return;
-  const m = s.db
-    .query<Message, [string, number]>(
-      "SELECT * FROM messages WHERE pairing=? AND task=? AND state IN ('waiting','attention')",
-    )
-    .get(p.id, turn.id);
-  if (
-    !m ||
-    m.discord_thread ||
-    m.discord_chat ||
-    s.thread(m.root) ||
-    turn.requestId !== key(s, p, m) ||
-    turn.target !== m.target ||
-    s.taskStopped(p.id, turn.id) ||
-    !(s.network === "discord"
-      ? s.discordRoute(p, m).state === "active" &&
-        ownsDiscordTask(p, turn, m.target, key(s, p, m)) &&
-        !nameProblem("friend", alert.friend)
-      : active(s, p, m))
-  )
-    return;
-  s.db.run("INSERT OR REPLACE INTO notices VALUES(?,?,?,?)", [
-    p.id,
-    alert.task,
-    alert.at,
-    m.channel,
-  ]);
-  const label = runtimeLabel((await execute(AgentRuntime.use(Effect.succeed))).name);
-  const text =
-    "[" +
-    alert.friend +
-    "] #" +
-    alert.task +
-    " has no reported progress. Inspect the session in " +
-    label +
-    ".";
-  const authorized = () =>
-    !s.taskStopped(p.id, turn.id) &&
-    (s.network === "discord" ? s.discordRoute(p, m).state === "active" : active(s, p, m));
-  const identity =
-    s.network === "slack" ? await resolveSlackIdentity(execute, alert.friend) : undefined;
-  if (privateSlackSlash(s, p, m)) {
-    await client.ephemeral?.(
-      m.channel,
-      p.owner,
-      text,
-      authorized,
-      m.command?.startsWith("native-prompt:") ? undefined : m.root,
-      false,
-      identity,
-    );
-  } else {
-    await client.post(
-      m.channel,
-      text,
-      authorized,
-      m.command?.startsWith("native-prompt:") ? (m.anchor ?? undefined) : m.root,
-      undefined,
-      false,
-      identity,
-    );
-  }
-}
 
 export function receive(
   s: Store,

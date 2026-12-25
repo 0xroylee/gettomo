@@ -61,23 +61,23 @@ test("the plan rejects error-only and mixed outcomes for a declared run", () => 
   }
 });
 
-test("the plan rejects a stale run after removing canonical Slack notify", () => {
+test("the plan rejects a stale run after removing canonical Slack approvals", () => {
   const commands = structuredClone(CHANNEL_COMMANDS);
   const slack = Object.fromEntries(
-    Object.entries(commands.slack).filter(([action]) => action !== "notify"),
+    Object.entries(commands.slack).filter(([action]) => action !== "approvals"),
   );
   expect(planProblems({ ...commands, slack })).toEqual([
-    "Non-canonical command declared to run slack notify",
+    "Non-canonical command declared to run slack approvals",
   ]);
 });
 
-test("the plan rejects a stale refusal after adding canonical Telegram notify", () => {
+test("the plan rejects a stale refusal after adding canonical Telegram approvals", () => {
   expect(
     planProblems({
       ...CHANNEL_COMMANDS,
-      telegram: { ...CHANNEL_COMMANDS.telegram, notify: { options: [] } },
+      telegram: { ...CHANNEL_COMMANDS.telegram, approvals: { options: [] } },
     }),
-  ).toEqual(["Canonical command must run telegram notify"]);
+  ).toEqual(["Canonical command must run telegram approvals"]);
 });
 
 test("command observation requires execution of the specific option", () => {
@@ -91,11 +91,11 @@ test("command observation requires execution of the specific option", () => {
 });
 
 test.each([
-  { check: "notify", problem: "telegram notify must return error 2 but ran successfully" },
+  { check: "approvals", problem: "telegram approvals must return error 2 but ran successfully" },
   { check: { entry: "bind", error: 2 }, problem: "telegram bind must run but returned error 2" },
   {
-    check: { entry: "notify", error: 4 },
-    problem: "telegram notify must return error 2 but returned 4",
+    check: { entry: "approvals", error: 4 },
+    problem: "telegram approvals must return error 2 but returned 4",
   },
   {
     check: "live human owner mention",
@@ -149,7 +149,7 @@ test.each([
 test("a CLI usage error credits only the executed refusal entry", () => {
   const expected = { entry: "telegram bind --share-results", error: 2 };
   const coverage = trackScenario({ ...cliScenarios.telegram, steps: [expected] });
-  coverage.command(["telegram", "notify", "off"], 2, "refusal");
+  coverage.command(["telegram", "approvals", "off"], 2, "refusal");
   expect(coverage.problems("full")).toEqual(["Missing telegram bind --share-results refusal 2"]);
   coverage.command(["telegram", ...telegramShareRefusal.args], 2, "refusal");
   expect(coverage.problems("full")).toEqual([]);

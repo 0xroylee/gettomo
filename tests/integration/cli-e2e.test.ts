@@ -2246,253 +2246,82 @@ const eventually = async (condition: () => boolean, timeout = 9000) => {
   }
 };
 
-describe("local coordinator", () => {
-  test("stalled work alerts once per quiet period across restarts and clears on progress", async () => {
+describe("local chat bridge daemon", () => {
+  test("bridge and daemon share one detached listener per home, recover after SIGKILL and send no automatic prompts", async () => {
     const s = sandbox();
     s.setup();
-    const { task } = s.json(["ask", "max", "look", "--no-wait"]);
-    const running = { id: task.agentId, status: "running" };
-    s.setScenario({ sessions: [running] });
-    const blockers = () => s.json(["daemon", "blockers"]);
-    const start = () => s.json(["daemon", "start", "--interval", "1", "--stall-after", "2s"]);
-    const events = () => s.json(["daemon", "events"]).filter((e: any) => e.kind === "stalled");
+    s.json(["ask", "max", "audit"]);
+    expect(s.json(["bridge", "status"]).running).toBe(false);
+    const stopped = s.run(["bridge", "status"]);
+    expect(stopped.status).toBe(0);
+    expect(stopped.stdout).toStartWith("GetTomo daemon stopped\nLast scan: ");
     try {
-      expect(s.run(["daemon", "start", "--stall-after", "0s"]).status).toBe(2);
-      start();
-      await eventually(() =>
-        blockers().some((b: any) => b.kind === "stalled" && b.task === task.id),
-      );
-      expect(s.json(["daemon", "status"]).stalled).toBe(1);
-      s.json(["daemon", "stop"]);
-      start();
-      await eventually(() => s.json(["daemon", "status"]).lastScan !== null);
-      expect(events()).toHaveLength(1);
-      s.setScenario({ sessions: [{ ...running, updatedAt: new Date().toISOString() }] });
-      await eventually(() => blockers().length === 0);
-      await eventually(() => events().length === 2);
-      s.setScenario({ sessions: [{ ...running, status: "unavailable" }] });
-      await eventually(() => blockers()[0]?.kind === "unavailable");
-      expect(s.json(["daemon", "status"]).stalled).toBe(0);
-      expect(s.state().messages).toHaveLength(1);
-    } finally {
-      s.run(["daemon", "stop"]);
-    }
-  }, 20000);
-  test("one detached monitor per home, durable watches, transitions and no auto-send", async () => {
-    const s = sandbox();
-    s.setup();
-    const started = s.json(["ask", "max", "audit"]);
-    const session = { id: started.task.agentId };
-    const status = () => s.json(["daemon", "status"]);
-    const events = () => s.json(["daemon", "events"]);
-    expect(status().running).toBe(false);
-    expect(s.json(["watch", "@engineering"]).group).toBe("engineering");
-    try {
-      const runs = await Promise.all(
-        [1, 2].map(() => s.runAsync(["daemon", "start", "--interval", "1", "--json"])),
-      );
+      const runs = await Promise.all([
+        s.runAsync(["bridge", "start", "--interval", "1", "--json"]),
+        s.runAsync(["daemon", "start", "--interval", "1", "--json"]),
+      ]);
       expect(runs.map((r) => r.status)).toEqual([0, 0]);
-      const first = status();
+      const first = s.json(["bridge", "status"]);
       expect(first.running).toBe(true);
       expect(runs.map((r) => JSON.parse(r.stdout).pid)).toEqual([first.pid, first.pid]);
-      await eventually(() => status().monitored === 1);
-      s.setScenario({ sessions: [{ ...session, permission: true }] });
-      await eventually(() => events().some((e: any) => e.kind === "permission"));
-      expect(s.json(["daemon", "digest"]).attention).toBe(1);
-      expect(s.json(["daemon", "stop"]).running).toBe(false);
-      expect(status().running).toBe(false);
-      s.json(["daemon", "start", "--interval", "1"]);
-      await eventually(() => status().monitored === 1);
-      expect(events().filter((e: any) => e.kind === "permission")).toHaveLength(1);
-      s.setScenario({ sessions: [{ ...session, status: "running" }] });
-      await eventually(() => events().some((e: any) => e.kind === "running"));
-      s.setScenario({ sessions: [{ ...session, status: "idle" }] });
-      await eventually(() => events().some((e: any) => e.kind === "idle"));
+      await eventually(() => s.json(["bridge", "status"]).lastScan !== null);
+      const running = s.run(["bridge", "status"]);
+      expect(running.status).toBe(0);
+      expect(running.stdout).toContain(`GetTomo daemon running (PID ${first.pid})\n`);
+      expect(running.stdout).toContain(`Project: ${realpathSync(s.dir)}\n`);
+      expect(running.stdout).toMatch(/Last scan: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\n/u);
+      expect(s.json(["daemon", "status"])).toMatchObject({
+        running: true,
+        pid: first.pid,
+      });
+      process.kill(first.pid, "SIGKILL");
+      await eventually(() => !s.json(["bridge", "status"]).running);
+      const second = s.json(["bridge", "start", "--interval", "1"]);
+      expect(second.pid).not.toBe(first.pid);
       expect(s.state().messages).toHaveLength(1);
-      expect(status().group).toBe("engineering");
-      expect(s.json(["watch", "--all"]).group).toBeNull();
+      expect(s.json(["bridge", "stop"]).running).toBe(false);
     } finally {
-      s.run(["daemon", "stop"]);
-    }
-  }, 30000);
-  test("durable follow-up waits for permissions, survives restart and only sends once", async () => {
-    const s = sandbox();
-    s.setup();
-    const task = s.json(["ask", "max", "investigate"]).task;
-    const job = s.json(["daemon", "follow", "1", "check the fix"]);
-    s.setScenario({ sessions: [{ id: task.agentId, permission: true }] });
-    const jobs = () => s.json(["daemon", "jobs"]);
-    try {
-      s.json(["daemon", "start", "--interval", "1"]);
-      await eventually(() => jobs()[0].state === "waiting");
-      s.json(["daemon", "stop"]);
-      expect(s.state().messages).toHaveLength(1);
-      s.setScenario({});
-      s.json(["daemon", "start", "--interval", "1"]);
-      await eventually(() => jobs()[0].state === "sent");
-      expect(jobs()[0].id).toBe(job.id);
-      s.json(["daemon", "stop"]);
-      s.json(["daemon", "start", "--interval", "1"]);
-      await eventually(() => s.json(["daemon", "status"]).monitored === 1);
-      expect(
-        s
-          .state()
-          .messages.map((m) => m.prompt)
-          .slice(1),
-      ).toEqual(["check the fix"]);
-    } finally {
-      s.run(["daemon", "stop"]);
+      s.run(["bridge", "stop"]);
     }
   }, 25000);
-});
 
-test("recurring jobs enforce host ownership, resume without a burst, and can be cancelled", async () => {
-  const s = sandbox();
-  s.setup();
-  const schedule = ["daemon", "schedule", "max", "routine", "--every"];
-  expect(s.run([...schedule, "10s"]).status).toBe(2);
-  expect(s.run(["daemon", "schedule", "@engineering", "no", "--every", "1h"]).status).toBe(2);
-  const first = s.json([...schedule, "1h", "--after", "0s"]);
-  const job = () => s.json(["daemon", "jobs"])[0];
-  try {
-    s.setScenario({ host: "other" });
-    s.json(["daemon", "start", "--interval", "1"]);
-    await eventually(() => job().state === "waiting");
-    expect(s.state().messages).toHaveLength(0);
-    s.setScenario({ faults: { inspect: "unavailable" } });
-    await eventually(() => Boolean(s.json(["daemon", "status"]).problem));
-    s.setScenario({});
-    await eventually(() => job().lastTask === 1);
-    expect(job().due).toBe(first.due + 3600000);
-    expect(s.state().messages).toHaveLength(1);
-    expect(s.json(["daemon", "cancel", String(first.id)]).state).toBe("cancelled");
-    s.json(["daemon", "stop"]);
-    expect(job().state).toBe("cancelled");
-    expect(s.json(["daemon", "events"]).some((e: any) => e.kind === "reconnected")).toBe(true);
-  } finally {
-    s.run(["daemon", "stop"]);
-  }
-}, 30000);
-
-test("a killed coordinator releases its lock and retains a pending job", async () => {
-  const s = sandbox();
-  s.setup();
-  s.json(["daemon", "schedule", "max", "future", "--every", "1d"]);
-  const status = () => s.json(["daemon", "status"]);
-  try {
-    const first = s.json(["daemon", "start"]);
-    expect(first.pid).toBeGreaterThan(1);
-    expect(first.pid).not.toBe(process.pid);
-    process.kill(first.pid, "SIGKILL");
-    await eventually(() => !status().running);
-    const second = s.json(["daemon", "start"]);
-    expect(second.pid).not.toBe(first.pid);
-    expect(status().pending).toBe(1);
-    expect(s.json(["daemon", "jobs"])[0].state).toBe("queued");
-  } finally {
-    s.run(["daemon", "stop"]);
-  }
-}, 20000);
-
-test("a pair of queued follow-ups use the same session in order and preserve the second job", async () => {
-  const s = sandbox();
-  s.setup();
-  const original = s.json(["ask", "max", "start"]).task;
-  s.json(["daemon", "follow", "1", "first"]);
-  s.json(["daemon", "follow", "1", "second"]);
-  try {
-    s.json(["daemon", "start", "--interval", "1"]);
-    await eventually(
-      () => s.json(["daemon", "jobs"]).every((job: any) => job.state === "sent"),
-      6500,
-    );
-    const messages = s.state().messages.slice(1);
-    expect(messages.map((m) => m.prompt)).toEqual(["first", "second"]);
-    expect(messages.every((m) => m.agent_id === original.agentId)).toBe(true);
-  } finally {
-    s.run(["daemon", "stop"]);
-  }
-}, 15000);
-
-test("restart reconciles a recurring send acknowledged only in the delivery ledger", async () => {
-  const s = sandbox();
-  s.setup();
-  const job = s.json(["daemon", "schedule", "max", "heartbeat", "--every", "1h", "--after", "0s"]);
-  const db = new Database(join(s.home, "coordinator.db"));
-  const { token } = db.query("SELECT token FROM jobs").get() as { token: string };
-  const turn = s.json(["ask", "max", "heartbeat", "--request-id", `daemon:${token}:${job.due}`]);
-  // Simulate a crash immediately after the durable receipt, before core
-  // linked the new session or changed the task from dispatching to running.
-  const ledger = new Database(join(s.home, "friends.db"));
-  ledger.run("DELETE FROM sessions");
-  ledger.run("UPDATE tasks SET status='dispatching',result=NULL");
-  ledger.close();
-  db.run("UPDATE jobs SET state='sending'");
-  db.close();
-  try {
-    s.json(["daemon", "start", "--interval", "1"]);
-    await eventually(() => s.json(["daemon", "status"]).lastScan !== null);
-    expect(s.json(["daemon", "jobs"])[0]).toMatchObject({
-      state: "queued",
-      lastTask: turn.task.id,
-      due: job.due + 3600000,
-    });
-    expect(s.json(["sessions"])[0].agentId).toBe(turn.task.agentId);
-    expect(s.json(["task", "1"]).task.status).toBe("running");
-    expect(s.state().messages).toHaveLength(1);
-  } finally {
-    s.run(["daemon", "stop"]);
-  }
-}, 15000);
-
-test("restart preserves pending jobs but never resends an unconfirmed delivery", async () => {
-  const s = sandbox();
-  s.setup();
-  for (let n = 0; n < 2; n++) s.json(["daemon", "schedule", "max", "heartbeat", "--every", "1d"]);
-  const db = new Database(join(s.home, "coordinator.db"));
-  db.run("UPDATE jobs SET state='sending' WHERE id=1");
-  db.close();
-  try {
-    for (let n = 0; n < 2; n++) {
-      s.json(["daemon", "start", "--interval", "1"]);
-      await eventually(() => s.json(["daemon", "status"]).lastScan !== null);
-      expect(s.json(["daemon", "jobs"]).map((job: any) => job.state)).toEqual([
-        "uncertain",
-        "queued",
-      ]);
-      expect(s.state().messages).toHaveLength(0);
-      s.json(["daemon", "stop"]);
+  test("bridge status preserves a legacy database with an invalid cwd column", () => {
+    const s = sandbox();
+    s.setup();
+    expect(s.run(["bridge", "status"]).status).toBe(0);
+    const file = join(s.home, "coordinator.db");
+    const db = new Database(file);
+    try {
+      db.exec(`ALTER TABLE control DROP COLUMN cwd;
+        ALTER TABLE control ADD COLUMN groupName TEXT;
+        ALTER TABLE control ADD COLUMN cwd INTEGER;
+        PRAGMA user_version=2;`);
+    } finally {
+      db.close();
     }
-  } finally {
-    s.run(["daemon", "stop"]);
-  }
-}, 20000);
+    const before = readFileSync(file);
+    expect(s.run(["bridge", "status"]).status).toBe(4);
+    expect(readFileSync(file)).toEqual(before);
+  });
 
-test("a delivered receipt with an uncertain task and missing session cannot advance a schedule", async () => {
-  const s = sandbox();
-  s.setup();
-  const job = s.json(["daemon", "schedule", "max", "heartbeat", "--every", "1h", "--after", "0s"]);
-  const db = new Database(join(s.home, "coordinator.db"));
-  const { token } = db.query("SELECT token FROM jobs").get() as { token: string };
-  s.json(["ask", "max", "heartbeat", "--request-id", `daemon:${token}:${job.due}`]);
-  db.run("UPDATE jobs SET state='sending'");
-  db.close();
-  const ledger = new Database(join(s.home, "friends.db"));
-  ledger.run("DELETE FROM sessions");
-  ledger.run("UPDATE tasks SET status='uncertain'");
-  ledger.close();
-  const runtime = new Database(s.scenarioPath + ".state.db");
-  runtime.run("DELETE FROM agents");
-  runtime.close();
-  try {
-    s.json(["daemon", "start", "--interval", "1"]);
-    await eventually(() => s.json(["daemon", "status"]).lastScan !== null);
-    expect(s.json(["daemon", "jobs"])[0]).toMatchObject({ state: "uncertain", due: job.due });
-    expect(s.state().messages).toHaveLength(1);
-  } finally {
-    s.run(["daemon", "stop"]);
-  }
-}, 15000);
+  test.each([
+    [["watch", "@engineering"]],
+    [["watch", "--all"]],
+    [["daemon", "schedule", "max", "routine", "--every", "1h"]],
+    [["daemon", "follow", "1", "next"]],
+    [["daemon", "jobs"]],
+    [["daemon", "cancel", "1"]],
+    [["daemon", "events"]],
+    [["daemon", "blockers"]],
+    [["daemon", "digest"]],
+    [["bridge", "start", "--stall-after", "2s"]],
+    [["slack", "notify", "off"]],
+  ])("rejects removed coordinator command %p with usage exit code 2", (args) => {
+    const s = sandbox();
+    s.setup();
+    expect(s.run(args).status).toBe(2);
+  });
+});
 
 describe("queued group runs", () => {
   const plan = assignmentPlan([

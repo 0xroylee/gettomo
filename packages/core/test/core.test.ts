@@ -5,6 +5,7 @@ import {
   AgentRuntime,
   AVATAR_REQUIREMENT,
   BUILTIN_FRIEND_AVATARS,
+  type Blocker,
   CANCELLED,
   expandCommandPrompt,
   FriendRegistry,
@@ -12,10 +13,12 @@ import {
   isAdapterRequestId,
   isCancelledAssignment,
   Ledger,
+  type LiveSession,
   type PlanView,
   renderInstantView,
   stripAssignmentBlocks,
   type Task,
+  type TaskEntry,
   turnReportFromPlan,
   normalizeCommandLookup,
   resolveChannelTarget,
@@ -30,7 +33,7 @@ import {
   type FriendPreset,
   type FriendProfile,
   Friends,
-  type FriendsError,
+  FriendsError,
   isValidAvatar,
   memoryEntries,
   nameProblem,
@@ -493,12 +496,15 @@ test.each(["team", "friend"] as const)(
   },
 );
 
-test("instant views fall back to recorded work and redact private content", async () => {
+// Unit fixtures control the 60 ms timeout and the ordering of more than 15 tasks without transport timing.
+test("instant views resolve live status, prioritize blockers and redact private content", async () => {
   const task = {
     ...({} as Task),
     id: 29,
     target: "@engineering",
     friend: "alex",
+    agentId: "alex-session",
+    host: "local",
     status: "running",
     prompt: "Private topic\nSecond line",
     result: null,
@@ -524,23 +530,50 @@ test("instant views fall back to recorded work and redact private content", asyn
     includeDetails: boolean,
     prompt = task.prompt,
     cwd?: string,
-  ) =>
-    Effect.runPromise(
-      renderInstantView({ view, includeDetails }).pipe(
+    {
+      status = task.status,
+      discover = () => Effect.never,
+      blockers = [],
+      host = task.host,
+      extra = [],
+    }: {
+      status?: Task["status"];
+      discover?: (typeof AgentRuntime)["Service"]["discover"];
+      blockers?: readonly Blocker[];
+      host?: string;
+      extra?: readonly TaskEntry[];
+    } = {},
+  ) => {
+    const entries = [
+      { _tag: "Task", task: { ...task, prompt, status } },
+      ...extra,
+    ] satisfies TaskEntry[];
+    return Effect.runPromise(
+      renderInstantView({ view, includeDetails, blockers }).pipe(
         Effect.provideService(FriendRegistry, registry),
         Effect.provideService(
           AgentRuntime,
           AgentRuntime.of({
             ...({} as (typeof AgentRuntime)["Service"]),
-            discover: () => Effect.never,
+            discover,
+            host: () => Effect.succeed(host),
           }),
         ),
         Effect.provideService(
           Ledger,
           Ledger.of({
             ...({} as (typeof Ledger)["Service"]),
-            listTasks: () => Effect.succeed([{ _tag: "Task", task: { ...task, prompt } }]),
-            recentTasks: () => Effect.succeed([{ _tag: "Task", task: { ...task, prompt } }]),
+            listTasks: () => Effect.succeed(entries),
+            recentTasks: () => Effect.succeed(entries),
+            tasksForSession: (id) =>
+              Effect.succeed(
+                entries.flatMap((entry) =>
+                  entry._tag === "Task" && entry.task.agentId === id
+                    ? [{ ...entry, local: true }]
+                    : [],
+                ),
+              ),
+            listSessions: () => Effect.succeed([]),
           }),
         ),
         Effect.provideService(
@@ -553,6 +586,7 @@ test("instant views fall back to recorded work and redact private content", asyn
         ),
       ),
     );
+  };
   const detailed = await render("whats-going-on", true);
   expect(detailed).toContain("#29 Alex (@engineering lead) · running · Private topic");
   expect(detailed).not.toContain("Second line");
@@ -573,6 +607,70 @@ test("instant views fall back to recorded work and redact private content", asyn
   for (const cwd of [undefined, "", "/", "C:", "C:\\"])
     expect(await render("whats-going-on", true, task.prompt, cwd)).not.toContain("Project:");
   expect(await render("tasks", true)).not.toContain("Private topic");
+  const blockers: Blocker[] = [
+    {
+      task: task.id,
+      agent: task.agentId,
+      host: "local",
+      friend: task.friend,
+      kind: "permission",
+    },
+  ];
+  const live: LiveSession = {
+    agentId: task.agentId,
+    model: null,
+    title: "Work",
+    cwd: "/work/project",
+    status: "idle",
+    updatedAt: "2026-01-01T00:00:00Z",
+    attention: false,
+  };
+  for (const [status, discover, expected] of [
+    ["running", () => Effect.succeed([live]), "idle"],
+    ["uncertain", () => Effect.succeed([live]), "blocked"],
+    ["failed", () => Effect.succeed([live]), "blocked"],
+    ["failed", () => Effect.succeed([{ ...live, status: "running" as const }]), null],
+    ["completed", () => Effect.succeed([{ ...live, status: "permission" as const }]), null],
+    ["failed", () => Effect.never, "permission"],
+    ["running", () => Effect.succeed([]), "running"],
+    [
+      "running",
+      () => Effect.fail(new FriendsError({ code: "blocked", message: "Unavailable" })),
+      "permission",
+    ],
+    ["running", () => Effect.never, "permission"],
+  ] as const) {
+    const text = await render("whats-going-on", false, task.prompt, undefined, {
+      status,
+      discover,
+      blockers,
+    });
+    expect(text).toBe(
+      expected === null
+        ? "What's going on\nNo matching tasks."
+        : "What's going on\n#29 Alex (@engineering lead) · " + expected,
+    );
+  }
+  const otherHost = await render("whats-going-on", false, task.prompt, undefined, {
+    host: "remote",
+    discover: () => Effect.succeed([{ ...live, status: "permission" }]),
+    blockers,
+  });
+  expect(otherHost).toBe("What's going on\n#29 Alex (@engineering lead) · running");
+  const newer = Array.from({ length: 16 }, (_, i) => ({
+    _tag: "Task" as const,
+    task: { ...task, id: 31 + i, agentId: "agent-" + i },
+  }));
+  const prioritized = await render("whats-going-on", false, task.prompt, undefined, {
+    discover: () => Effect.succeed([{ ...live, status: "permission" }]),
+    extra: [{ _tag: "UnreadableTask", id: 30, problem: "damaged" }, ...newer],
+  });
+  expect(prioritized.split("\n").slice(1, 4)).toEqual([
+    "#30 unreadable",
+    "#29 Alex (@engineering lead) · permission",
+    "#46 Alex (@engineering lead) · running",
+  ]);
+  expect(prioritized.split("\n")).toHaveLength(16);
   for (const separator of ["\r", "\r\n", "\n", "\u0085", "\u2028", "\u2029"]) {
     const detail = await render(
       "daily-review",

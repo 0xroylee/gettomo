@@ -643,7 +643,7 @@ export async function setupChannel(
             "",
             "Next steps:",
             "gettomo " + network + " status",
-            ...(daemonStatus?.running ? [] : ["gettomo daemon start"]),
+            ...(daemonStatus?.running ? [] : ["gettomo bridge start"]),
           ],
           theme,
         )

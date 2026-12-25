@@ -36,13 +36,12 @@ For scripts, export `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN`, then run `gettomo s
 )
 ```
 
-Invite the app to each channel you want to use. From the project directory, start the GetTomo daemon if needed. Restart an older GetTomo build with `gettomo daemon stop` followed by `gettomo daemon start`. The current build detects changes to the pairing automatically.
+Invite the app to each channel you want to use. From the project directory, start the local chat bridge with `gettomo bridge start`. The `gettomo daemon` command also works as an alias. Restart an older GetTomo build with `gettomo bridge stop` followed by `gettomo bridge start`. The current build detects pairing changes automatically.
 
 ```sh
-gettomo daemon start
+gettomo bridge start
 gettomo slack bind '#engineering' @engineering
 gettomo slack bind '#design' max
-gettomo slack notify '#agent-notifications'
 gettomo slack status
 ```
 
@@ -68,7 +67,7 @@ Each ordinary top-level prompt starts fresh. Replies follow the original teammat
 
 DM `suggest investigate login redirect` for a session or teammate recommendation. Use `suggest @engineering investigate login redirect` to restrict the search to a team's teammates. Suggestions use the [local ranking rules](sessions.md#find-the-right-friend) in the directory where the daemon started. Start a new DM with the suggested `resume #12 <prompt>` or `max: <prompt>` to send work.
 
-DM `briefing` for open turns and outcomes from the past 24 hours. This covers the entire GetTomo home, including tasks outside the current watch filter. It lists at most six entries per section with IDs, status, and teammate names. Prompts, replies, paths, and session IDs stay out of these summaries.
+DM `briefing` for open turns and outcomes from the past 24 hours across the entire GetTomo home. It lists at most six entries per section with IDs, status, and teammate names. Prompts, replies, paths, and session IDs stay out of these summaries.
 
 Both automatic options start off. Enable them independently on your computer.
 
@@ -117,11 +116,9 @@ GetTomo checks a followed run about every 2 seconds. It retries the final reply 
 
 Replies show states, teammates, and task numbers only, never prompts, notes, or results. Team work stays read-only, so no message can grant edits or publish anything. These commands act only as new top-level DMs; in a thread they do nothing. They are available in Slack only. Telegram and Discord treat the same text as a prompt.
 
-## Stalls and permissions
+## Permissions
 
-A watched task with no reported progress for the [stall interval](coordinator.md) gets a notice in its original Slack thread. Use `gettomo slack notify '#ops'` for status alerts about other watched work, including tasks started locally.
-
-Answer permissions in Paseo by default. To receive buttons for eligible tool requests, check **Interactivity & Shortcuts → Interactivity** in your [Slack app settings](https://docs.slack.dev/interactivity/handling-user-interaction/), then run `gettomo slack approvals on`. Use `gettomo slack status` to verify. This applies to all watched GetTomo turns, including those started outside Slack. A linked session alone does not authorize a decision.
+Answer permissions in Paseo by default. To receive buttons for eligible tool requests, check **Interactivity & Shortcuts → Interactivity** in your [Slack app settings](https://docs.slack.dev/interactivity/handling-user-interaction/), then run `gettomo slack approvals on`. Use `gettomo slack status` to verify. This applies to active GetTomo turns on the connected Paseo host, including those started outside Slack. A linked session alone does not authorize a decision.
 
 Only the paired owner's DM receives **Approve once** and **Deny**. The card names the teammate, task, and tool. It omits arguments. Review the exact operation in Paseo before approving. A tool can run commands with your local privileges. Questions, plans, custom provider choices, and multiple simultaneous requests stay in Paseo.
 
@@ -133,14 +130,13 @@ The manifest requests channel and private-group read access for resolving names 
 
 The `chat:write.customize` bot scope lets Slack show each teammate's name and avatar on their replies and status updates, and `reactions:write` lets GetTomo mark channel requests with status reactions. Update the manifest and reinstall an existing Slack app in the workspace to grant new scopes. GetTomo automatically degrades without failing when either scope is missing. Use `gettomo set <name> avatar <https-url|:emoji:|winkfold[:<style>]|off>` to customize a teammate's avatar, or `gettomo setup --avatar-style winkfold:<style>` to switch the team default. Use `off` to return to the team style, built-in image, or preset emoji.
 
-DMs include results. Channels bound from the CLI get teammate names, task IDs, and status by default. To publish replies to everyone in a trusted channel use `gettomo slack bind '#design' max --share-results`. Results can include code, private memory, and secrets. Each update uses up to three posts in a DM or one post in a channel. Each post holds up to 3,500 characters before escaping. If the reply is longer, use the listed `gettomo task <id>` commands to read it locally. The optional notification channel gets status metadata for Slack turns and watched sessions, including work started locally. A session marked idle may still need collection.
+DMs include results. Channels bound from the CLI get teammate names, task IDs, and status by default. To publish replies to everyone in a trusted channel use `gettomo slack bind '#design' max --share-results`. Results can include code, private memory, and secrets. Each update uses up to three posts in a DM or one post in a channel. Each post holds up to 3,500 characters before escaping. If the reply is longer, use the listed `gettomo task <id>` commands to read it locally.
 
 On completion in a status-only channel, GetTomo shows the command to read the result locally with `gettomo task <id>` and suggests `/tomo bind share` if you want future replies posted in the channel. For a team with a final synthesis, the command points to the synthesis task.
 
 ## Recovery and removal
 
 ```sh
-gettomo slack notify off
 gettomo slack unbind '#design'
 gettomo slack disconnect
 ```

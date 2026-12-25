@@ -29,7 +29,7 @@ import {
   toJson,
   usageError,
 } from "./cli-context.ts";
-import { channelCommand, daemonCommand, directoryCommand, panelCommand } from "./commands-ops.ts";
+import { bridgeCommand, channelCommand, directoryCommand, panelCommand } from "./commands-ops.ts";
 import { rosterCommands } from "./commands-roster.ts";
 import { workCommands } from "./commands-work.ts";
 
@@ -51,8 +51,8 @@ const commandTable: Record<string, Command> = {
   telegram: channelCommand("telegram"),
   discord: channelCommand("discord"),
   panel: panelCommand,
-  daemon: daemonCommand("daemon"),
-  watch: daemonCommand("watch"),
+  bridge: bridgeCommand("bridge"),
+  daemon: bridgeCommand("daemon"),
   sessions: directoryCommand(false),
   inbox: directoryCommand(true),
   ...rosterCommands,

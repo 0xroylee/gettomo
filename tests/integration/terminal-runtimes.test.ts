@@ -232,6 +232,7 @@ test("detached coordinator keeps an explicit runtime override without sending pr
   const s = setup("orca");
   s.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"]);
   s.ok(["ask", "max", "hello", "--runtime", "rex"]);
+  writeFileSync(join(s.home, "orca.db"), "damaged", { mode: 0o600 });
   try {
     s.ok(["daemon", "start", "--runtime", "rex", "--interval", "1"]);
     let status = s.ok(["daemon", "status"]);
@@ -239,7 +240,8 @@ test("detached coordinator keeps an explicit runtime override without sending pr
       await Bun.sleep(150);
       status = s.ok(["daemon", "status"]);
     }
-    expect(status).toMatchObject({ running: true, monitored: 1, active: 0, problem: null });
+    expect(typeof status.lastScan).toBe("number");
+    expect(status).toMatchObject({ running: true, problem: null });
     expect(s.calls()).toHaveLength(1);
   } finally {
     s.run(["daemon", "stop"]);

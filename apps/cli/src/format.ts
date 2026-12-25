@@ -16,6 +16,7 @@ import {
   type TurnReport,
   type Workspace,
 } from "@gettomo/core";
+import type { BridgeStatus } from "@gettomo/daemon";
 import {
   inline,
   plainTheme,
@@ -620,73 +621,19 @@ const stamp = (time: unknown) =>
         .replace("T", " ")
         .replace(/\.\d{3}Z$/u, " UTC")
     : "—";
-type Fields = Record<string, unknown>;
-const totals = (row: Fields) =>
-  `${row["monitored"]} monitored · ${row["active"]} running · ${row["stalled"]} stalled · ${row["attention"]} need attention · ${row["pending"]} pending jobs`;
-
-export function formatCoordinator(data: unknown, theme: Theme = plainTheme): string {
-  if (Array.isArray(data)) {
-    const rows = data as Fields[];
-    if (!rows.length) return "No entries.\n";
-    if (rows[0] && "kind" in rows[0])
-      return table(
-        ["TIME", "EVENT", "FRIEND", "TASK", "DETAIL"],
-        rows.map((row) => [
-          stamp(row["at"]),
-          String(row["kind"]),
-          String(row["friend"] ?? "—"),
-          row["task"] ? "#" + String(row["task"]) : "—",
-          String(row["message"]),
-        ]),
-        theme,
-      );
-    return table(
-      ["JOB", "FRIEND", "STATE", "DUE", "TASK", "DETAIL"],
-      rows.map((row) => [
-        "#" + String(row["id"]),
-        String(row["target"]),
-        String(row["state"]),
-        ["queued", "waiting"].includes(String(row["state"])) ? stamp(row["due"]) : "—",
-        row["lastTask"] ? "#" + String(row["lastTask"]) : "—",
-        String(
-          row["note"] ??
-            (row["source"]
-              ? "Follow #" + String(row["source"])
-              : "Every " + String(Number(row["period"]) / 60000) + " min"),
-        ),
-      ]),
-      theme,
-    );
-  }
-  const row = data as Fields;
-  if ("running" in row || "days" in row) {
-    const lines: string[] = [];
-    if ("running" in row) {
-      lines.push(
-        row["running"]
-          ? (row["switchedFrom"]
-              ? "Switched GetTomo daemon to " + String(row["cwd"])
-              : "GetTomo daemon running") +
-              " (PID " +
-              String(row["pid"]) +
-              ")"
-          : "GetTomo daemon stopped",
-      );
-      if (row["running"] && typeof row["cwd"] === "string") lines.push("Project: " + row["cwd"]);
-      lines.push("Watching " + (row["group"] ? "@" + String(row["group"]) : "all linked Friends"));
-    }
-    lines.push(totals(row), "Last scan: " + stamp(row["lastScan"]));
-    if (row["problem"]) lines.push(String(row["problem"]));
-    if (Array.isArray(row["days"]))
-      for (const day of row["days"] as Fields[]) lines.push(String(day["summary"]));
-    return lines.join("\n") + "\n";
-  }
-  if ("group" in row)
-    return (
-      "Watch set to " + (row["group"] ? "@" + String(row["group"]) : "all linked Friends") + ".\n"
-    );
-  if (row["state"] === "cancelled") return "Cancelled job #" + String(row["id"]) + ".\n";
-  return `Queued job #${row["id"]} for ${row["target"]} at ${stamp(row["due"])}. Run 'gettomo daemon status' to check the worker.\n`;
+export function formatBridgeStatus(row: BridgeStatus): string {
+  const lines = [
+    row.running
+      ? (row.switchedFrom ? "Switched GetTomo daemon to " + row.cwd : "GetTomo daemon running") +
+        " (PID " +
+        row.pid +
+        ")"
+      : "GetTomo daemon stopped",
+  ];
+  if (row.running && row.cwd !== null) lines.push("Project: " + row.cwd);
+  lines.push("Last scan: " + stamp(row.lastScan));
+  if (row.problem) lines.push(row.problem);
+  return lines.join("\n") + "\n";
 }
 
 export const formatRuns = (entries: ReadonlyArray<RunEntry>, theme: Theme = plainTheme): string =>
