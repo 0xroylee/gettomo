@@ -55,10 +55,12 @@ Use a quoted channel name or its ID. Connect checks the bot identity and app tok
 | DM | `max: Investigate the login issue` | Starts a session with Max |
 | DM | `@engineering: Investigate the login issue` | The lead can delegate to members |
 | DM | `Summarize the tests` | Uses the optional `--dm` default |
-| Bound channel | Mention the Slack app first, then type the request | Starts work with the bound Friend or group |
-| Reply in the same thread | `Now check the regression tests` | Waits for the prior turn and continues its session |
+| Bound channel | `Can @GetTomo check the login flow?` | Starts work with the bound Friend or group |
+| Bound channel | `@GetTomo max: Investigate the login issue` | Overrides the bound target with Max for that thread |
+| Existing channel thread | `@GetTomo summarize the error above` | Joins the thread with up to 20 prior human replies as untrusted context |
+| Reply in an active thread | `Now check the regression tests` | Waits for the prior turn and continues its session |
 
-For a group plan with synthesis, the thread shows task status and the lead's final answer. Individual worker results remain available with `gettomo task <id>`. The lead can quote those results in its answer. The Slack worker continues after a permission pause clears.
+In a bound channel, GetTomo reacts on the request (`:eyes:` while active, `:white_check_mark:` when completed, `:octagonal_sign:` when stopped, `:warning:` when needing attention or blocked), posts a live checklist card in the thread, edits that checklist in place as a group lead delegates to teammates, and posts the synthesized answer under the lead's Slack identity. Click **Stop** on an active checklist card to cancel unsent teammates, silence queued replies and pending DM approval cards for that turn, and end that thread chain. Mention `@GetTomo` again in the same thread to start a fresh turn. Individual worker results remain available with `gettomo task <id>`. The Slack worker continues after a permission pause clears.
 
 Each ordinary top-level prompt starts fresh. Replies follow the original Friend or group lead across restarts. The worker processes distinct replies in arrival order. Changing a binding invalidates old threads. Start a new thread after a change. A blocked turn needs local inspection. Use `gettomo task <id>` for details and `gettomo resume <id>` for uncertain deliveries.
 
@@ -129,7 +131,7 @@ The first valid click wins. Buttons expire after ten minutes. Run `gettomo slack
 
 The manifest requests channel and private-group read access for resolving names and checking membership. Message history scopes deliver unmentioned thread replies and DMs. Slack can send other channel messages to the app. The worker filters them before storage. It ignores other authors, bot messages, edits, external shared channels and unrelated threads. Only invite the app to channels where this access is appropriate.
 
-The `chat:write.customize` bot scope lets Slack show a Friend's name and avatar on their replies and status updates. Update the manifest and reinstall an existing Slack app in the workspace to grant the scope. GetTomo automatically uses its app name and icon when the scope is missing. Use `gettomo set <name> avatar <https-url|:emoji:|off>` to customize a Friend's avatar. Use `off` to return to the built-in image or preset emoji.
+The `chat:write.customize` bot scope lets Slack show a Friend's name and avatar on their replies and status updates, and `reactions:write` lets GetTomo mark channel requests with status reactions. Update the manifest and reinstall an existing Slack app in the workspace to grant new scopes. GetTomo automatically degrades without failing when either scope is missing. Use `gettomo set <name> avatar <https-url|:emoji:|off>` to customize a Friend's avatar. Use `off` to return to the built-in image or preset emoji.
 
 DMs include results. Channels bound from the CLI get Friend names, task IDs and status by default. To publish replies to everyone in a trusted channel use `gettomo slack bind '#design' max --share-results`. Results can include code, private memory and secrets. Each update uses up to three posts in a DM or one post in a channel. Each post holds up to 3,500 characters before escaping. If the reply is longer, use the listed `gettomo task <id>` commands to read it locally. The optional notification channel gets status metadata for Slack turns and watched sessions, including work started locally. A session marked idle may still need collection.
 

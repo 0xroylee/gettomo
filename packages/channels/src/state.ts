@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { nameProblem } from "@gettomo/core";
 import type { Tokens } from "./socket.ts";
+import { taskLinkReference, validStoredCommand } from "./commands.ts";
 
 export const validTime = (time: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
 
@@ -143,6 +144,18 @@ export interface DiscordReplyRoute {
   root: string;
   via: "inbound" | "reply" | "embedded";
 }
+export interface SlackTurn {
+  message: number;
+  mid_thread: number;
+  stop_requested: number;
+  card_state: "posting" | "active" | "final" | "ambiguous" | null;
+  card_stamp: string | null;
+  card_app: string | null;
+  card_digest: string | null;
+  card_updated: number;
+  final_state: "posting" | "sent" | "ambiguous" | null;
+  reaction: string | null;
+}
 interface DiscordMessage extends Message {
   pairing: string;
 }
@@ -201,6 +214,287 @@ CREATE INDEX conversation ON messages(pairing,channel,root,id);
 CREATE INDEX pending ON messages(pairing,due) WHERE state IN ('queued','waiting','attention');
 PRAGMA user_version=1;`;
 
+const slackStamp = /^\d{1,16}\.\d{1,9}$/;
+const slackIngressStamp = /^(?:\d{1,16}\.\d{1,9}|native:[a-f0-9]{64})$/;
+const slackChannel = /^[DCG][A-Z0-9]+$/;
+const counter = (value: number) => Number.isSafeInteger(value) && value >= 0;
+const positiveId = (value: number) => counter(value) && value > 0;
+const readableSlackIdentity = (p: Pairing) =>
+  p.botToken.startsWith("xoxb-") &&
+  p.appToken.startsWith("xapp-") &&
+  /^\S+$/.test(p.bot) &&
+  /^\S+$/.test(p.team) &&
+  /^U[A-Z0-9]+$/.test(p.owner) &&
+  p.bot !== p.owner;
+
+const validSlackMigrationAnchor = (
+  command: string | null,
+  dm: boolean,
+  target: string,
+  anchor: string | null,
+) => {
+  if (anchor === null) return true;
+  if (!dm || !command) return false;
+  if (command.startsWith("native-prompt:")) return slackStamp.test(anchor);
+  const ref = taskLinkReference(command);
+  if (!ref) return false;
+  try {
+    const parsed: unknown = JSON.parse(anchor);
+    return (
+      Array.isArray(parsed) &&
+      parsed.length === 7 &&
+      parsed[0] === ref.id &&
+      typeof parsed[1] === "string" &&
+      parsed[1].length > 0 &&
+      typeof parsed[2] === "string" &&
+      parsed[2].length > 0 &&
+      typeof parsed[3] === "string" &&
+      !nameProblem("friend", parsed[3]) &&
+      typeof parsed[4] === "string" &&
+      validTarget(parsed[4]) &&
+      parsed[4] === target &&
+      typeof parsed[5] === "string" &&
+      parsed[5].length > 0 &&
+      typeof parsed[6] === "string" &&
+      parsed[6].length > 0
+    );
+  } catch {
+    return false;
+  }
+};
+
+function validateSlackMigrationState(db: Database, version: number) {
+  const expectedTables = new Map<string, readonly string[]>([
+    [
+      "pairing",
+      [
+        "singleton",
+        "id",
+        "team",
+        "bot",
+        "owner",
+        "botToken",
+        "appToken",
+        "dm",
+        "notify",
+        "since",
+        "cursor",
+        "heartbeat",
+        "problem",
+        ...(version >= 3 ? ["approvals"] : []),
+        ...(version >= 5 ? ["suggestions", "briefing", "lastBriefing"] : []),
+      ],
+    ],
+    ["bindings", ["channel", "target", "share", "revision"]],
+    [
+      "messages",
+      [
+        "id",
+        "pairing",
+        "channel",
+        "stamp",
+        "root",
+        "target",
+        "revision",
+        "prompt",
+        "task",
+        "previous",
+        "state",
+        "due",
+        ...(version >= 4 ? ["command", "anchor"] : []),
+      ],
+    ],
+    ...(version >= 2 ? ([["retired", ["team", "channel", "stamp"]]] as const) : []),
+    ...(version >= 3
+      ? ([
+          ["notices", ["pairing", "task", "at", "channel"]],
+          [
+            "cards",
+            [
+              "token",
+              "pairing",
+              "host",
+              "agent",
+              "task",
+              "request",
+              "fingerprint",
+              "expires",
+              "channel",
+              "stamp",
+              "app",
+              "state",
+            ],
+          ],
+        ] as const)
+      : []),
+  ]);
+  const tables = db
+    .query<{ name: string }, []>(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+    )
+    .all()
+    .map((row) => row.name);
+  if (tables.length !== expectedTables.size || tables.some((name) => !expectedTables.has(name)))
+    throw new Error("Invalid slack schema tables");
+  for (const [table, expectedCols] of expectedTables) {
+    const cols = db
+      .query<{ name: string }, []>("PRAGMA table_info(" + table + ")")
+      .all()
+      .map((row) => row.name);
+    if (cols.length !== expectedCols.length || cols.some((col, i) => col !== expectedCols[i]))
+      throw new Error("Invalid slack table " + table);
+  }
+  const pairings = db.query<Pairing & { singleton: number }, []>("SELECT * FROM pairing").all();
+  const p = pairings[0];
+  if (
+    pairings.length > 1 ||
+    (p &&
+      (p.singleton !== 1 ||
+        !discordRevision(p.id) ||
+        !readableSlackIdentity(p) ||
+        (p.dm !== null && !validTarget(p.dm)) ||
+        (p.notify !== null && !/^[CG][A-Z0-9]+$/.test(p.notify)) ||
+        !counter(p.since) ||
+        !counter(p.cursor) ||
+        !counter(p.heartbeat) ||
+        (version >= 3 && !readableSuggestions(p.approvals)) ||
+        (version >= 5 &&
+          (!readableSuggestions(p.suggestions) ||
+            (p.briefing !== null && !validTime(p.briefing)) ||
+            (p.lastBriefing !== null && !validDay(p.lastBriefing))))))
+  )
+    throw new Error("Invalid slack pairing");
+
+  if (
+    db
+      .query<Binding, []>("SELECT * FROM bindings")
+      .all()
+      .some((row) => !readableBinding(row, "slack"))
+  )
+    throw new Error("Invalid slack binding");
+  const messages = db
+    .query<Message & { pairing: string; due: number }, []>("SELECT * FROM messages ORDER BY id")
+    .all();
+  const lastByThread = new Map<string, Message>();
+  for (const row of messages) {
+    const dm = row.channel.startsWith("D");
+    const key = row.channel + ":" + row.root;
+    const previous = lastByThread.get(key);
+    const command = row.command ?? null;
+    const anchor = row.anchor ?? null;
+    if (
+      row.pairing !== p?.id ||
+      !positiveId(row.id) ||
+      !slackChannel.test(row.channel) ||
+      !slackIngressStamp.test(row.stamp) ||
+      !slackIngressStamp.test(row.root) ||
+      (dm ? row.revision !== row.pairing : !discordRevision(row.revision)) ||
+      (!(dm && row.target === "") && !validTarget(row.target)) ||
+      command === "channel-address" ||
+      (!validStoredCommand(command, dm, "slack") &&
+        !/^view:(whats-going-on|daily-review|team|tasks|help)$/.test(command ?? "")) ||
+      !validSlackMigrationAnchor(command, dm, row.target, anchor) ||
+      !counter(row.due) ||
+      ![
+        "queued",
+        "waiting",
+        "attention",
+        "done",
+        "blocked",
+        "info",
+        "linked",
+        "following",
+        "posting",
+      ].includes(row.state) ||
+      (row.task !== null && !positiveId(row.task)) ||
+      (["waiting", "attention", "done"].includes(row.state) && row.task === null) ||
+      (["queued", "linked", "following"].includes(row.state) && row.task !== null) ||
+      (row.previous === null
+        ? row.root !== row.stamp || previous !== undefined
+        : row.root === row.stamp ||
+          previous?.id !== row.previous ||
+          previous.revision !== row.revision ||
+          previous.target !== row.target ||
+          (previous.command ?? null) !== command ||
+          (previous.anchor ?? null) !== anchor)
+    )
+      throw new Error("Invalid slack message");
+    lastByThread.set(key, row);
+  }
+  if (
+    version >= 2 &&
+    db
+      .query<{ team: string; channel: string; stamp: string }, []>("SELECT * FROM retired")
+      .all()
+      .some(
+        (row) =>
+          !/^\S+$/.test(row.team) ||
+          !slackChannel.test(row.channel) ||
+          !slackIngressStamp.test(row.stamp),
+      )
+  )
+    throw new Error("Invalid slack replay record");
+  if (version < 3) return;
+  if (
+    db
+      .query<{ pairing: string; task: number; at: number; channel: string }, []>(
+        "SELECT * FROM notices",
+      )
+      .all()
+      .some(
+        (row) =>
+          row.pairing !== p?.id ||
+          !positiveId(row.task) ||
+          !counter(row.at) ||
+          !slackChannel.test(row.channel),
+      )
+  )
+    throw new Error("Invalid slack notice");
+  const cards = db
+    .query<
+      {
+        pairing: string;
+        token: string;
+        host: string;
+        agent: string;
+        task: number;
+        request: string;
+        fingerprint: string;
+        expires: number;
+        channel: string | null;
+        stamp: string | null;
+        app: string | null;
+        state: string;
+      },
+      []
+    >("SELECT * FROM cards")
+    .all();
+  if (
+    cards.some(
+      (row) =>
+        row.pairing !== p?.id ||
+        !discordRevision(row.token) ||
+        !row.host ||
+        !row.agent ||
+        !positiveId(row.task) ||
+        !row.request ||
+        !row.fingerprint ||
+        !positiveId(row.expires) ||
+        !["issuing", "pending", "allow", "deny", "acting", "closed", "expired", "revoked"].includes(
+          row.state,
+        ) ||
+        (row.channel === null
+          ? row.stamp !== null || row.app !== null || !["issuing", "revoked"].includes(row.state)
+          : !/^D[A-Z0-9]+$/.test(row.channel) ||
+            row.stamp === null ||
+            !slackStamp.test(row.stamp) ||
+            !row.app ||
+            row.state === "issuing"),
+    )
+  )
+    throw new Error("Invalid slack approval card");
+}
+
 export type Network = "slack" | "telegram" | "discord";
 export const pathFor = (home: string, network: Network = "slack") => join(home, network + ".db");
 export function openStore(home: string, network: Network = "slack", inspect = false) {
@@ -231,7 +525,7 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
   try {
     assertFile();
     db.exec("PRAGMA busy_timeout=3000;");
-    const latest = network === "discord" ? 12 : 5;
+    const latest = network === "discord" ? 12 : network === "slack" ? 6 : 5;
     const storedVersion = db
       .query<{ user_version: number }, []>("PRAGMA user_version")
       .get()!.user_version;
@@ -249,8 +543,9 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
           .get()?.user_version;
         if (version === 0 && !db.query("SELECT name FROM sqlite_master WHERE type='table'").get())
           db.exec(schema);
-        else if (!version || version < 1 || version > (network === "discord" ? 12 : 5))
+        else if (!version || version < 1 || version > latest)
           throw new Error("Unknown " + network + " store");
+        else if (network === "slack" && version < 6) validateSlackMigrationState(db, version);
         if (version === 0 || version === 1)
           db.exec(`
         CREATE TABLE retired(team TEXT NOT NULL, channel TEXT NOT NULL, stamp TEXT NOT NULL,
@@ -280,6 +575,24 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
         ALTER TABLE pairing ADD COLUMN briefing TEXT;
         ALTER TABLE pairing ADD COLUMN lastBriefing TEXT;
         PRAGMA user_version=5;`);
+        if (network === "slack" && version < 6)
+          db.exec(`
+        CREATE TABLE slack_turns(
+          message INTEGER PRIMARY KEY,
+          mid_thread INTEGER NOT NULL DEFAULT 0 CHECK(mid_thread IN (0, 1)),
+          stop_requested INTEGER NOT NULL DEFAULT 0 CHECK(stop_requested IN (0, 1)),
+          card_state TEXT CHECK(card_state IN ('posting', 'active', 'final', 'ambiguous')),
+          card_stamp TEXT,
+          card_app TEXT,
+          card_digest TEXT,
+          card_updated INTEGER NOT NULL DEFAULT 0,
+          final_state TEXT CHECK(final_state IN ('posting', 'sent', 'ambiguous')),
+          reaction TEXT,
+          CHECK((card_stamp IS NOT NULL) = (card_state IN ('active', 'final'))),
+          CHECK(card_digest IS NULL OR card_stamp IS NOT NULL)
+        ) STRICT;
+        CREATE INDEX slack_cards ON slack_turns(card_stamp) WHERE card_stamp IS NOT NULL;
+        PRAGMA user_version=6;`);
         if (network !== "slack")
           db.exec(`
         CREATE TABLE IF NOT EXISTS replies(pairing TEXT,channel TEXT,stamp TEXT,root TEXT,PRIMARY KEY(pairing,channel,stamp)) STRICT;
@@ -390,16 +703,7 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
     const damagedPairing = () => {
       assertFile();
       const p = savedPairing();
-      if (network === "slack")
-        return (
-          !!p &&
-          (!p.botToken.startsWith("xoxb-") ||
-            !p.appToken.startsWith("xapp-") ||
-            !/^\S+$/.test(p.bot) ||
-            !/^\S+$/.test(p.team) ||
-            !/^U[A-Z0-9]+$/.test(p.owner) ||
-            p.bot === p.owner)
-        );
+      if (network === "slack") return !!p && !readableSlackIdentity(p);
       if (network === "telegram")
         return (
           !!p &&
@@ -517,6 +821,17 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
         : null;
     const binding = (channel: string) =>
       db.query<Binding, [string]>("SELECT * FROM bindings WHERE channel=?").get(channel);
+    const slackTurn = (message: number) =>
+      network === "slack"
+        ? db.query<SlackTurn, [number]>("SELECT * FROM slack_turns WHERE message=?").get(message)
+        : null;
+    const slackTaskStopped = (pairing: string, task?: number) =>
+      network === "slack" &&
+      !!db
+        .query(`SELECT 1 FROM messages m LEFT JOIN slack_turns t ON t.message=m.id
+        WHERE m.pairing=? AND (m.state='stopped' OR t.stop_requested=1)
+        AND (? IS NULL OR m.task=?) LIMIT 1`)
+        .get(pairing, task ?? null, task ?? null);
     const predecessor = (p: Pairing, m: Message) =>
       db
         .query<Message, [string, string, string, number]>(
@@ -811,6 +1126,7 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
             return;
           }
           if (network !== "slack") db.exec("DELETE FROM replies; DELETE FROM polling;");
+          else db.exec("DELETE FROM slack_turns;");
           // Drop all prompts, routes and credentials. Keep only enough to reject
           // retries even if a new pairing would use a different task scope.
           db.exec(`INSERT OR IGNORE INTO retired SELECT p.team,m.channel,m.stamp
@@ -984,6 +1300,8 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
       recordDiscordReply,
       recordReplyConflict,
       binding,
+      slackTurn,
+      slackTaskStopped,
       forget,
       forgetFriend,
       status,

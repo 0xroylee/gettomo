@@ -234,3 +234,54 @@ export const resolveChatTarget = (text: string, dm: string | null) =>
         choices,
     };
   });
+
+/**
+ * Bound-channel target resolution: `@prefix:` resolves strictly (reporting typos or unreadable
+ * targets), bare `prefix:` overrides only when it matches an existing Friend or Team (blocking if
+ * unreadable), and ordinary prose such as `TypeError: ...` falls back to `boundTarget`.
+ */
+export const resolveChannelTarget = (text: string, boundTarget: string) =>
+  Effect.map(roster, ({ friends, groups, unreadableFriends, unreadableGroups }) => {
+    const prefix = parseChatTargetPrefix(text);
+    if (!prefix) return { target: boundTarget, prompt: text };
+    const raw = prefix[1]!;
+    const explicitAt = raw.startsWith("@");
+    const friend = raw.toLowerCase().replace(/^@/, "");
+    const group = "@" + friend;
+    const teams = groups.map((g) => "@" + g.name);
+    const names = friends.map((f) => f.name);
+    if (explicitAt) {
+      if (unreadableGroups.includes(friend))
+        return { text: "Team " + group + " is unreadable. Repair its settings locally." };
+      if (teams.includes(group)) return { target: group, prompt: prefix[2]!.trim() };
+      if (unreadableFriends.includes(friend))
+        return { text: "Friend " + friend + " is unreadable. Repair its settings locally." };
+      if (names.includes(friend)) return { target: friend, prompt: prefix[2]!.trim() };
+      const choices =
+        "Teams: " + (teams.join(", ") || "none") + " · Teammates: " + (names.join(", ") || "none");
+      const hint = [...teams, ...names]
+        .map((candidate) => {
+          const plain = candidate.replace(/^@/, "");
+          const distance =
+            friend.length >= 3 && plain.includes(friend) ? 0 : targetDistance(friend, plain);
+          return { candidate, distance };
+        })
+        .filter((item) => item.distance <= 2)
+        .toSorted((a, b) => a.distance - b.distance)[0]?.candidate;
+      return {
+        text:
+          'No teammate or team named "' +
+          friend +
+          '". ' +
+          (hint ? "Did you mean " + hint + "? " : "") +
+          choices,
+      };
+    }
+    if (unreadableFriends.includes(friend))
+      return { text: "Friend " + friend + " is unreadable. Repair its settings locally." };
+    if (names.includes(friend)) return { target: friend, prompt: prefix[2]!.trim() };
+    if (unreadableGroups.includes(friend))
+      return { text: "Team " + group + " is unreadable. Repair its settings locally." };
+    if (teams.includes(group)) return { target: group, prompt: prefix[2]!.trim() };
+    return { target: boundTarget, prompt: text };
+  });

@@ -48,6 +48,8 @@ export {
   memoryEntries,
   memoryHeader,
   parseAssignments,
+  type ThreadContextMessage,
+  threadContextNotes,
 } from "./prompts.ts";
 export { pendingTool, decideTool } from "./permissions.ts";
 export * as Friends from "./service.ts";

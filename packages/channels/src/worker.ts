@@ -17,7 +17,7 @@ import {
   runtimeLabel,
 } from "@gettomo/core";
 import { Effect } from "effect";
-import { acceptAction, approvalLoop } from "./approvals.ts";
+import { acceptAction, approvalLoop, slackTaskStopCheck } from "./approvals.ts";
 import { setTimeout as schedule, clearTimeout as cancel } from "node:timers";
 import { createHash } from "node:crypto";
 import { chatAccess, chatPairing } from "./chat-access.ts";
@@ -60,10 +60,12 @@ async function notify(
     .run(event.id, p.id, p.notify, p.since, p.cursor);
   if (!claimed.changes) return;
   const turn = s.db
-    .query<Pick<Message, "channel" | "revision" | "command">, [string, number]>(
-      "SELECT channel,revision,command FROM messages WHERE pairing=? AND task=?",
+    .query<Pick<Message, "channel" | "revision" | "command" | "state">, [string, number]>(
+      "SELECT channel,revision,command,state FROM messages WHERE pairing=? AND task=?",
     )
     .get(p.id, event.task);
+  const isStopped = await slackTaskStopCheck(s, p, execute, event.task);
+  if (isStopped()) return;
   // Slack tasks announce their confirmed outcome in drain. A directory
   // transition can precede settlement and its action can change twice.
   if (
@@ -95,7 +97,7 @@ async function notify(
     "[" + event.friend + "] #" + event.task + " " + detail + ".",
     () => {
       const now = s.current();
-      return now?.id === p.id && now.notify === p.notify && now.since === p.since;
+      return !isStopped() && now?.id === p.id && now.notify === p.notify && now.since === p.since;
     },
     undefined,
     undefined,
@@ -341,7 +343,7 @@ export function startSlack(
           (body) => {
             if (!connected()) return;
             if (
-              receive(s, p, body, (channel, stamp, prompt, addressed) => {
+              receive(s, p, body, (channel, stamp, prompt, addressed, controlAddressed) => {
                 const pendingControl = ingressControl(
                   s,
                   p,
@@ -393,6 +395,7 @@ export function startSlack(
                           true,
                         );
                     }),
+                  controlAddressed,
                 );
                 if (pendingControl) void pendingControl().catch(() => undefined);
                 return !!pendingControl;
@@ -401,7 +404,7 @@ export function startSlack(
               onEnqueue();
           },
           (body) => {
-            if (!stopped && client === transport) acceptAction(s, p, body);
+            if (!stopped && client === transport && acceptAction(s, p, body)) onEnqueue();
           },
           (body, ack) => {
             // The handler ACKs as soon as a prompt has been authorized.

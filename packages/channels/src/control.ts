@@ -339,10 +339,11 @@ export function ingressControl(
   prompt: string,
   addressed: boolean,
   handle: (control: ChatControl | null) => Promise<void>,
+  controlAddressed = addressed,
 ): (() => Promise<void>) | undefined {
   if (p.friend !== undefined || !chatPairing(s, p)) return;
   const dm = channel.startsWith("D");
-  const control = parseChatControl(prompt, { dm, addressed, network: s.network });
+  const control = parseChatControl(prompt, { dm, addressed: controlAddressed, network: s.network });
   const existing = dm ? null : s.binding(channel);
   if (!control && (dm || !addressed || (existing && readableBinding(existing, s.network)))) return;
   return claimControlStamp(s, p, channel, stamp) ? () => handle(control) : async () => {};

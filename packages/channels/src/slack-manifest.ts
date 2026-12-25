@@ -46,6 +46,7 @@ export const SLACK_APP_MANIFEST = {
         "groups:read",
         "im:history",
         "im:write",
+        "reactions:write",
       ],
     },
   },
@@ -102,6 +103,7 @@ oauth_config:
       - groups:read
       - im:history
       - im:write
+      - reactions:write
 settings:
   socket_mode_enabled: true
   interactivity:
