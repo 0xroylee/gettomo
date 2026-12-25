@@ -3,7 +3,6 @@ export { ErrorCode, exitCodeFor, FriendsError, failWith } from "./errors.ts";
 export * from "./model.ts";
 export { dailyBriefing, briefingText, type Briefing } from "./briefing.ts";
 export {
-  discoverDispatchFailures,
   discoverSessions,
   planRoute,
   suggestWork,
@@ -11,7 +10,6 @@ export {
   delivered,
   sessionOrigin,
   linkedSessionReplacement,
-  type DispatchFailure,
   type Suggestion,
   type RoutePlan,
   type SessionSummary,

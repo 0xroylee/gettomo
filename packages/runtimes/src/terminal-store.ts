@@ -1,6 +1,5 @@
 import { existsSync, linkSync, unlinkSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute } from "node:path";
-import type { TurnRef } from "@gettomo/core";
+import { dirname } from "node:path";
 import { openExistingDatabase, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "@gettomo/platform";
 import { problem, type TerminalHost } from "./terminal-host.ts";
 import type { WorktreeRecord } from "./worktree.ts";
@@ -59,29 +58,6 @@ const treeSum = (t: WorktreeRecord) =>
       JSON.stringify([t.agent, t.host, t.path, t.repo, t.source, t.base, t.identity, t.created]),
     )
     .digest("hex");
-export interface UnclaimedStart {
-  host: string;
-  agent: string;
-  message: string;
-  cwd: string;
-}
-export const unclaimedChecksum = (s: UnclaimedStart) =>
-  new Bun.CryptoHasher("sha256")
-    .update(JSON.stringify([s.host, s.agent, s.message, s.cwd]))
-    .digest("hex");
-function checkedUnclaimed(row: (UnclaimedStart & { integrity: string }) | null) {
-  if (!row) return null;
-  if (
-    row.integrity !== unclaimedChecksum(row) ||
-    !row.host ||
-    !row.agent ||
-    !row.message ||
-    !row.cwd ||
-    !isAbsolute(row.cwd)
-  )
-    throw invalidStore();
-  return row;
-}
 export function checked(row: Turn | null) {
   if (!row) return null;
   if (
@@ -183,78 +159,39 @@ export function openTerminalStore(
           .query<Turn, [string, string]>("SELECT * FROM turns WHERE ticket=? AND host=?")
           .get(key, host),
       );
-    const verifyUnclaimedTable = () => {
-      const entry = db
-        .query<{ sql: string | null }, []>(
-          "SELECT sql FROM sqlite_schema WHERE type='table' AND name='unclaimed_starts'",
-        )
-        .get();
-      if (!entry) return false;
-      const cols = db
-        .query<{ name: string; pk: number }, []>("PRAGMA table_info(unclaimed_starts)")
-        .all();
-      if (
-        !/\bSTRICT\s*$/i.test(entry.sql ?? "") ||
-        cols.map((c) => `${c.name}:${c.pk}`).join(",") !==
-          "host:1,agent:2,message:3,cwd:0,integrity:0"
-      )
-        throw invalidStore();
-      return true;
-    };
+    const hasUnclaimedStarts = () =>
+      db
+        .query("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='unclaimed_starts'")
+        .get() !== null;
     const recordUnclaimedStart = (turn: Turn) => {
       // Older stores have no workspace evidence for revoked handoffs. Add it
       // only when recording a new revocation, without upgrading the turn store.
-      if (!verifyUnclaimedTable()) {
-        db.run(
-          "CREATE TABLE unclaimed_starts (host TEXT NOT NULL, agent TEXT NOT NULL, message TEXT NOT NULL, cwd TEXT NOT NULL, integrity TEXT NOT NULL, PRIMARY KEY (host, agent, message)) STRICT",
-        );
-      }
-      const existing = db
-        .query<UnclaimedStart & { integrity: string }, [string, string, string]>(
-          "SELECT * FROM unclaimed_starts WHERE host=? AND agent=? AND message=?",
-        )
-        .get(host, turn.agent, turn.message);
-      checkedUnclaimed(existing);
-      const next: UnclaimedStart = {
+      db.run(
+        "CREATE TABLE IF NOT EXISTS unclaimed_starts (host TEXT NOT NULL, agent TEXT NOT NULL, message TEXT NOT NULL, cwd TEXT NOT NULL, PRIMARY KEY (host, agent)) STRICT",
+      );
+      db.run("INSERT OR REPLACE INTO unclaimed_starts VALUES (?,?,?,?)", [
         host,
-        agent: turn.agent,
-        message: turn.message,
-        cwd: turn.cwd,
-      };
-      db.run("INSERT OR REPLACE INTO unclaimed_starts VALUES (?,?,?,?,?)", [
-        next.host,
-        next.agent,
-        next.message,
-        next.cwd,
-        unclaimedChecksum(next),
+        turn.agent,
+        turn.message,
+        turn.cwd,
       ]);
     };
     const clearUnclaimedStart = (agent: string, message: string) => {
-      if (!verifyUnclaimedTable()) return;
-      const existing = db
-        .query<UnclaimedStart & { integrity: string }, [string, string, string]>(
-          "SELECT * FROM unclaimed_starts WHERE host=? AND agent=? AND message=?",
-        )
-        .get(host, agent, message);
-      if (!existing) return;
-      checkedUnclaimed(existing);
-      db.run("DELETE FROM unclaimed_starts WHERE host=? AND agent=? AND message=?", [
-        host,
-        agent,
-        message,
-      ]);
+      if (hasUnclaimedStarts())
+        db.run("DELETE FROM unclaimed_starts WHERE host=? AND agent=? AND message=?", [
+          host,
+          agent,
+          message,
+        ]);
     };
-    const unclaimedStarts = (cwd: string): TurnRef[] => {
-      if (!verifyUnclaimedTable()) return [];
-      return db
-        .query<UnclaimedStart & { integrity: string }, [string]>(
-          "SELECT * FROM unclaimed_starts WHERE host=?",
-        )
-        .all(host)
-        .map((raw) => checkedUnclaimed(raw)!)
-        .filter((row) => row.cwd === cwd)
-        .map((row) => ({ host: row.host, agentId: row.agent, messageId: row.message }));
-    };
+    const unclaimedStarts = (cwd: string) =>
+      hasUnclaimedStarts()
+        ? db
+            .query<{ agentId: string; messageId: string }, [string, string]>(
+              "SELECT agent AS agentId, message AS messageId FROM unclaimed_starts WHERE host=? AND cwd=?",
+            )
+            .all(host, cwd)
+        : [];
     const worktree = (agent: string) => {
       const row = db
         .query<WorktreeRecord & { integrity: string }, [string, string]>(
