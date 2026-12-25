@@ -31,7 +31,7 @@
 - <a name="slack"></a><a name="telegram-and-discord"></a>**one chat headquarters with teammate avatars.** Pair [Slack](docs/slack.md) and [Discord](docs/bots.md#discord) with live `pair <CODE>` DM verification or [Telegram](docs/bots.md#telegram) with `/start`, bind channels with `@GetTomo bind`, and read Slack replies under each teammate's name and avatar via `gettomo set <name> avatar`.
 - **native `/` commands and instant views.** Type `/` in Slack, Discord, or Telegram for zero-token `/whats-going-on`, `/daily-review`, `/team`, `/tasks`, and `/tomo help`, using underscores on Telegram, or add custom read-only `$ARGUMENTS` templates in `commands.yaml`.
 - <a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>**assign a `@team` leader to manage sessions.** Give `@engineering` one prompt from headquarters so leader `alex` delegates across teammates, coordinates parallel sessions, and synthesizes one report, or DM `suggest <topic>`, `link #12`, and `resume #12` to move between terminal and chat. [teams →](docs/groups.md) · [sessions →](docs/sessions.md)
-- <a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>**switch projects and monitor stalls in the background.** Run `gettomo daemon start` in any project folder to switch active watching automatically, bound concurrent team runs, and catch stalled sessions or permission prompts. [coordinator →](docs/coordinator.md)
+- <a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>**keep the local chat bridge connected across projects.** Run `gettomo daemon start` in any project folder to switch active headquarters routing automatically and advance queued team runs while your runtime coordinates live sessions. [background daemon →](docs/coordinator.md)
 - <a name="share-project-notes"></a><a name="how-it-works"></a><a name="other-execution-hosts"></a>**local roles, memory, and isolated worktree delivery.** Give each teammate a model, role, and memory locally. Paseo follows its own tool permission mode; on terminal runtimes such as Orca, Herdr, and Rex, sessions stay read-only unless you pass local `--edit` for an isolated Git worktree and previewed PR delivery. [local data →](docs/configuration.md) · [terminal runtimes →](docs/terminal-runtimes.md)
 
 ---
@@ -74,10 +74,10 @@ The starter team includes Alex and Max. This example [adds Luna](docs/groups.md)
 
 | Layer | Canonical term | Examples | What it is |
 | --- | --- | --- | --- |
-| Chat connection | **Chat bridge** | Slack app, Discord bot, Telegram bot | Connects **headquarters** in chat to the local GetTomo **coordinator**. |
-| Agent persona | **Teammate**, **team**, **leader** | `alex`, `max`, `@engineering` | Named profile with its own role, private memory, and chosen model. |
+| Chat connection | **Chat bridge** | Slack app, Discord bot, Telegram bot | Connects **headquarters** in chat to GetTomo on your machine. |
+| Middle management | **Teammate**, **team**, **leader** | `alex`, `max`, `@engineering` | Named profiles with roles and private memory that split work and synthesize results for **headquarters**. |
 | LLM brain | **Model** | Grok, Claude, Codex | The provider and model powering a teammate, not a separate bot app. |
-| Execution host | **Runtime** | Paseo, Orca, Herdr, Rex | The local host where live **sessions** run on your machine, not an LLM or chat bot. |
+| Session coordinator | **Runtime** | Paseo, Orca, Herdr, Rex, T3 Code | The local host that launches, coordinates, and supervises live **sessions** on your machine. |
 
 **where does my data go?** GetTomo runs no hosted backend or relay of its own and writes local state as POSIX `0600` files, including SQLite databases holding plaintext bot tokens. Only the services you connect see traffic: your model provider receives prompts and local context, your chat app sees prompts, status updates, and replies in DMs or shared channels while status-only channels omit agent replies, and `gettomo deliver` talks to GitHub. GetTomo adds no filesystem sandbox of its own. See [permissions and privacy](docs/configuration.md#what-is-not-protected).
 

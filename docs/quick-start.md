@@ -4,7 +4,7 @@ Ask a small team of coding teammates to find the test command in your project. T
 
 ## Install
 
-You need [Bun](https://bun.sh) 1.4.4 or newer on your `PATH` and npm. If you already run Agent Friends, [stop the coordinator and back up your data](release.md#upgrade-and-roll-back) before upgrading.
+You need [Bun](https://bun.sh) 1.4.4 or newer on your `PATH` and npm. If you already run Agent Friends, [stop the background daemon and back up your data](release.md#upgrade-and-roll-back) before upgrading.
 
 ```bash
 npm install -g gettomo@latest

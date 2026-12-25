@@ -24,7 +24,7 @@ gettomo run add @delivery "Review the release notes and the API changes" --limit
 gettomo run list
 ```
 
-Use the run ID from the list. For run 1, inspect progress with `gettomo run show 1`. Without a [coordinator](coordinator.md), run `gettomo run step 1` to advance it.
+Use the run ID from the list. For run 1, inspect progress with `gettomo run show 1`. Without a running [background daemon](coordinator.md), run `gettomo run step 1` to advance it.
 
 - To stop an unsent assignment, run `gettomo run cancel 1 qa`. Work already sent keeps running.
 - If Max's assignment definitely failed and Luna is available, run `gettomo run retry 1 max --to luna --request-id fix-1`.

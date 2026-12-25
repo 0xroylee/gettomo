@@ -29,7 +29,7 @@ gettomo resume 1 "Which test covers that?"
 
 Use the task number from your own output. Teams, suggestions, request IDs, and the CLI's existing `--no-wait` flow work the same way. Keep the runtime, named session or app profile, and provider home settings when collecting a reply or continuing a conversation. The worker pins the caller's home and provider configuration paths even if the terminal starts with a different login environment. `gettomo sessions` lists saved links across hosts. `gettomo sessions --live` lists only this runtime's managed sessions in the current project.
 
-A GetTomo daemon uses one runtime per GetTomo home. To keep the normal Paseo coordinator running, set `GETTOMO_HOME` to a separate directory before initializing profiles and starting another coordinator. A detached `gettomo daemon start --runtime rex` inherits that choice. An already running coordinator keeps its existing choice. Headquarters chat bridges use their coordinator's runtime.
+A GetTomo daemon uses one runtime per GetTomo home. To keep a Paseo daemon running alongside another runtime, set `GETTOMO_HOME` to a separate directory before initializing profiles and starting the second daemon. A detached `gettomo daemon start --runtime rex` inherits that choice. An already running daemon keeps its existing choice. Headquarters chat bridges use their daemon's runtime.
 
 ## Models and permissions
 

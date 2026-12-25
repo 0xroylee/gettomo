@@ -31,7 +31,7 @@
 - **统一聊天指挥部与成员头像。** 通过一次性配对码 `pair <CODE>` 连接 [Slack](docs/slack.md) 和 [Discord](docs/bots.md#discord)，或通过 `/start` 连接 [Telegram](docs/bots.md#telegram)，在频道里发 `@GetTomo bind` 即可绑定，Slack 回复会直接以对应成员的名字和头像发出，并支持 `gettomo set <name> avatar` 自定义。
 - **原生 `/` 斜杠命令与零 token 视图。** 在 Slack、Discord 和 Telegram 中输入 `/` 即可调出 `/whats-going-on`、`/daily-review`、`/team`、`/tasks` 和 `/tomo help`，Telegram 使用下划线格式，还可以在 `commands.yaml` 中扩展只读 `$ARGUMENTS` 模板命令。
 - **负责人调度团队与多会话管理。** 在指挥部向 `@engineering` 发送一条任务，由团队负责人 `alex` 拆解分派给 `max` 等成员、统筹多个本地会话并向指挥部汇报汇总结果；也可以通过 `suggest <主题>`、`link #12` 和 `resume #12` 在终端和聊天之间接力。[团队协作 →](docs/groups.md) · [会话管理 →](docs/sessions.md)
-- **自动切换项目与后台卡顿监控。** 在任意项目目录运行 `gettomo daemon start` 即可自动切换当前项目，限制团队并发运行数，并在终端关闭后继续跟踪卡顿与权限请求。[协调器 →](docs/coordinator.md)
+- **常驻本地聊天桥接与自动切换项目。** 在任意项目目录运行 `gettomo daemon start` 即可切换当前项目的指挥部路由并推进排队的团队任务，底层实时会话的调度与监管交由运行环境负责。[后台进程 →](docs/coordinator.md)
 - **本地角色、记忆与隔离工作树交付。** 为每位成员在本地配置模型、角色和记忆。Paseo 遵循其自身的工具权限模式；在 Orca、Herdr 和 Rex 等终端运行环境中，会话默认只读，仅在本地显式传入 `--edit` 时于独立 Git 工作树中修改代码并在创建 PR 前预览校验。[本地数据 →](docs/configuration.md) · [终端运行环境 →](docs/terminal-runtimes.md)
 
 ---
@@ -74,10 +74,10 @@ gettomo ask @engineering "Have max inspect the repository root and summarize the
 
 | 层级 | 规范术语 | 示例 | 实际作用 |
 | --- | --- | --- | --- |
-| 聊天接入 | **聊天桥接 / Chat bridge** | Slack 应用、Discord 机器人、Telegram 机器人 | 把聊天里的**指挥部**连接到本机的 GetTomo **协调器**。 |
-| 协作角色 | **成员 / 团队 / 负责人** | `alex`、`max`、`@engineering` | 拥有独立职责、私有记忆与指定模型的智能体身份。 |
+| 聊天接入 | **聊天桥接 / Chat bridge** | Slack 应用、Discord 机器人、Telegram 机器人 | 把聊天里的**指挥部**连接到本机的 GetTomo。 |
+| 中层管理 | **成员 / 团队 / 负责人** | `alex`、`max`、`@engineering` | 拥有独立职责与私有记忆的角色，负责拆解任务、分派成员并向**指挥部**汇总结果。 |
 | 大脑引擎 | **模型 / Model** | Grok、Claude、Codex | 驱动成员思考的模型服务商与具体模型，本身不是独立的机器人软件。 |
-| 执行宿主 | **运行环境 / Runtime** | Paseo、Orca、Herdr、Rex | 在本机启动和托管实时**会话**的本地环境，不是大模型也不是聊天机器人。 |
+| 会话协调宿主 | **运行环境 / Runtime** | Paseo、Orca、Herdr、Rex、T3 Code | 在本机启动、协调和监管实时**会话**的宿主管理层，不是大模型也不是聊天机器人。 |
 
 **我的数据会流向哪里？** GetTomo 本身没有托管后端或云端中继，新建的本地状态文件在 POSIX 上默认使用 `0600` 权限，其中包括保存明文机器人令牌的 SQLite 数据库。外部流量只流向你自己接入的服务：模型服务商会收到提示词和本地上下文，聊天平台会看到你发出的提示词、状态更新，以及私信或共享频道中的回复，仅同步状态的频道不包含智能体回复内容，`gettomo deliver` 会与 GitHub 通信。GetTomo 自身不额外提供文件系统沙箱，详情见[权限与隐私](docs/configuration.md#what-is-not-protected)。
 
