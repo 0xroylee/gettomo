@@ -1,6 +1,6 @@
 # Slack
 
-Pair one Slack app for one workspace and one owner to turn Slack into your headquarters. The Slack app acts as a chat bridge: the local GetTomo coordinator connects over [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/), dispatches requests to teammates and team leaders on your runtime, and posts summaries back to headquarters. It needs outbound internet access and a running runtime host. No public callback URL is required. See the [glossary](../GLOSSARY.md).
+Pair one Slack app for one workspace and one owner to turn Slack into your headquarters. The Slack app acts as a chat bridge: the local GetTomo daemon connects over [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/), dispatches requests to teammates and team leaders on your runtime, and posts summaries back to headquarters. It needs outbound internet access and a running runtime host. No public callback URL is required. See the [glossary](../GLOSSARY.md).
 
 ## Guided pairing
 

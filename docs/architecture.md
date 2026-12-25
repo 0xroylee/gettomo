@@ -23,7 +23,7 @@ Core defines ports as Effect services and implements the orchestration (`Friends
 | Port             | Responsibility                                                                     | Adapter                                        |
 | ---------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------- |
 | `FriendRegistry` | Friend directories (`friend.yaml`, `ROLE.md`, `MEMORY.md`) and group files          | `makeFileRegistry` in `packages/storage`       |
-| `Ledger`         | Tasks, delivery receipts, session links and coordinator decisions                  | `makeSqliteLedger` (`bun:sqlite`)              |
+| `Ledger`         | Tasks, delivery receipts, session links and leader assignment decisions            | `makeSqliteLedger` (`bun:sqlite`)              |
 | `AgentRuntime`   | Host identity, provider catalog, start, send, await a turn, inspect a session      | `makePaseoRuntime`, `makeTerminalRuntime`, `makeScriptedRuntime`      |
 | `RunQueue`       | Queued group runs pinned to a runtime, host and lead (`runs.db`)                   | `makeRunQueue` (`bun:sqlite`)                  |
 | `ProjectNotes`   | Project identity of a checkout and its owner notes (`projects.db`)                 | `makeProjectNotes` (`bun:sqlite`)              |
@@ -54,7 +54,7 @@ A dispatch first claims `(scope, request ID)` in the ledger inside one `BEGIN IM
 
 The receipt message ID is both the create idempotency key and the client message ID. A session becoming idle only signals when to read the authoritative timeline. For a dispatched turn, require the latest whole turn to contain the matching user message and a subsequent assistant reply with the same turn ID. An unmatched result cannot drive delegation. Keep the confirmed receipt and leave the task unsettled. A manual attachment is an explicit snapshot of an existing session, never a source of unverified group assignments.
 
-A conversation is a first task plus every task linked to it by parent (follow-ups and delegated tasks). Before any runtime call on existing work (`resume`, `link`, settling assignments, a repeated request ID), including the host lookup, and inside every claim that reuses a request or adds a task to a conversation, the ledger's integrity guard (`Ledger.conversation`) walks the parent links to the first task, refusing a cycle or a missing parent, and decodes every task, receipt, session link and coordinator decision in that conversation. Any failure is `blocked` (exit 4) and nothing is changed. Tasks in other conversations are not read, so unrelated work stays usable.
+A conversation is a first task plus every task linked to it by parent (follow-ups and delegated tasks). Before any runtime call on existing work (`resume`, `link`, settling assignments, a repeated request ID), including the host lookup, and inside every claim that reuses a request or adds a task to a conversation, the ledger's integrity guard (`Ledger.conversation`) walks the parent links to the first task, refusing a cycle or a missing parent, and decodes every task, receipt, session link and assignment decision in that conversation. Any failure is `blocked` (exit 4) and nothing is changed. Tasks in other conversations are not read, so unrelated work stays usable.
 
 ## Group execution
 
@@ -75,11 +75,11 @@ A member can take one assignment per turn. Groups and leads cannot be workers. D
 
 Keep assignment decisions authoritative on resume. A claim covers the conversation, worker, instructions and input task IDs. Repeated settlement uses the existing delivery receipt. A definitively failed send can be retried while membership still allows it. A dependent waits for completed prerequisites, and blocked branches do not stop independent work. Recheck membership and delivered receipts before passing results to another agent. Manual snapshots can be inspected locally but cannot stand in for verified worker output.
 
-A plan with `synthesize: true` or dependencies uses one final lead turn after all assignments succeed. Plans without either keep their direct reports, so replaying old work does not add a paid turn. The synthesis is an existing-session child of the lead task with its own delivery receipt. Only the original lead turn can authorize this follow-up. The coordinator treats worker and synthesis replies as terminal data. Only a new user request can initiate another round. Worker reports are untrusted model output and may repeat sensitive information.
+A plan with `synthesize: true` or dependencies uses one final lead turn after all assignments succeed. Plans without either keep their direct reports, so replaying old work does not add a paid turn. The synthesis is an existing-session child of the lead task with its own delivery receipt. Only the original lead turn can authorize this follow-up. Core treats worker and synthesis replies as terminal data. Only a new user request can initiate another round. Worker reports are untrusted model output and may repeat sensitive information.
 
 Core is runtime-neutral: no `node:` or `bun:` imports, no platform globals such as `process` or `Bun`, and no platform packages. Adapters own their Bun SQLite stores and use platform for shared file and SQLite operations. The `gettomo` CLI runs on Bun.
 
-## Local coordinator
+## Background daemon
 
 The CLI composes the daemon with the same Effect services as interactive commands. Keep the background process separate from the Paseo host. Stopping it requests shutdown of its recorded instance without signalling a user-supplied PID. A dedicated SQLite write lock elects one process per home and releases on process death. Keep the queue in a separate database so the lock does not block commands.
 
@@ -93,11 +93,11 @@ Jobs use the original host, directory and target. The job token and occurrence d
 
 ## Channels
 
-The coordinator owns one worker per paired service. [Telegram and Discord](bots.md) authenticate native events before the shared queue. Namespace receipts by service and bot, and resolve reply IDs only inside the same pairing and chat. Message IDs from different chats can collide. The provider databases own reply mappings, while task IDs and session history remain shared. A direct chat is private to the owner. Telegram groups show status only. CLI bindings on Slack and Discord default to status only, while chat `bind` shares answers unless you specify `status`. Every post, including each part of a long answer, checks the pairing and binding revision. Changing that revision retires earlier reply chains.
+The daemon owns one worker per paired service. [Telegram and Discord](bots.md) authenticate native events before the shared queue. Namespace receipts by service and bot, and resolve reply IDs only inside the same pairing and chat. Message IDs from different chats can collide. The provider databases own reply mappings, while task IDs and session history remain shared. A direct chat is private to the owner. Telegram groups show status only. CLI bindings on Slack and Discord default to status only, while chat `bind` shares answers unless you specify `status`. Every post, including each part of a long answer, checks the pairing and binding revision. Changing that revision retires earlier reply chains.
 
 ### Slack
 
-The CLI starts an optional channel worker after the coordinator acquires its home lock. The worker uses the same Effect services as the CLI. A read-only event cursor supplies transitions. A separate snapshot supplies current blockers. A missing scan defers queued decisions until a successful refresh or expiry. An empty scan means no watched work qualifies. Persist quiet periods with the session identity so restarts do not reset the stall timer.
+The CLI starts an optional channel worker after the daemon acquires its home lock. The worker uses the same Effect services as the CLI. A read-only event cursor supplies transitions. A separate snapshot supplies current blockers. A missing scan defers queued decisions until a successful refresh or expiry. An empty scan means no watched work qualifies. Persist quiet periods with the session identity so restarts do not reset the stall timer.
 
 Only the owner can claim a one-use button bound to the issuing app and DM. Core checks the conversation, membership, session and delivered receipt. The runtime matches the host, latest user turn and full pending request fingerprint again before sending. Slack stores no tool arguments. A crash before claiming a queued decision allows recovery. A crash once the send has begun leaves it for inspection because the SDK cannot confirm the outcome.
 
