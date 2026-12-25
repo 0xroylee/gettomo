@@ -1215,7 +1215,8 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
         (["waiting", "attention", "done"].includes(m.state) && m.task === null) ||
         (["queued", "linked"].includes(m.state) && m.task !== null) ||
         (m.target !== "" && !validTarget(m.target)) ||
-        (p.friend !== undefined && (m.target !== p.friend || m.command !== null)) ||
+        (p.friend !== undefined &&
+          (m.target !== p.friend || (m.command !== null && !(dm && m.command === "new")))) ||
         (currentBinding && (dm || !readableBinding(currentBinding))) ||
         (dm && (m.revision !== p.id || !!thread(m.channel.slice(1)))) ||
         (m.discord_dm !== null &&
@@ -1389,7 +1390,8 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
           (via !== "legacy" &&
             (previous
               ? (via !== "thread" || row.discord_thread !== 1) &&
-                (via !== "chat-thread" || !discordId(row.discord_chat))
+                (via !== "chat-thread" || !discordId(row.discord_chat)) &&
+                (via !== "dm-continue" || !row.channel.startsWith("D"))
               : via !== "direct" && via !== "implicit"))
         )
           return false;
@@ -1407,6 +1409,7 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
       if (
         !readableSuggestions(pairedNow.suggestions) &&
         ((m.discord_via === "implicit" && m.state === "queued") ||
+          (p.friend === undefined && m.discord_via === "dm-continue" && m.state === "queued") ||
           (m.previous !== null &&
             db
               .query(

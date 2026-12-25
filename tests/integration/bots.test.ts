@@ -2620,6 +2620,57 @@ for (const network of ["telegram", "discord"] as const) {
       }
 
       await run(network, "suggestions", "off");
+      {
+        const waitTask = async (prompt: string) => {
+          await until(async () => {
+            const entries = (await run("tasks")) as Array<{ task?: Data }>;
+            return entries.some(
+              (entry) =>
+                entry.task?.["prompt"] === prompt && entry.task?.["status"] === "completed",
+            );
+          });
+          const entries = (await run("tasks")) as Array<{ task?: Data }>;
+          return entries.find((entry) => entry.task?.["prompt"] === prompt)!.task!;
+        };
+        // Normal unquoted follow-up DMs continue the current session; new:, /new, and explicit targets start fresh.
+        emit(7101, "new: dm-continue first turn");
+        const firstDm = await waitTask("dm-continue first turn");
+        expect(firstDm["sessionMode"]).toBe("new");
+
+        emit(7102, "dm-continue follow-up");
+        const secondDm = await waitTask("dm-continue follow-up");
+        expect(secondDm["sessionMode"]).toBe("existing");
+        expect(secondDm["agentId"]).toBe(firstDm["agentId"]);
+
+        const beforeBriefing = posts.length;
+        emit(7103, "briefing");
+        await until(() =>
+          posts
+            .slice(beforeBriefing)
+            .some((post) => post["text"].includes("GetTomo daily briefing")),
+        );
+        emit(7104, "dm-continue after briefing");
+        const thirdDm = await waitTask("dm-continue after briefing");
+        expect(thirdDm["sessionMode"]).toBe("existing");
+        expect(thirdDm["agentId"]).toBe(firstDm["agentId"]);
+
+        const beforeReset = posts.length;
+        emit(7105, "/new");
+        await until(() =>
+          posts
+            .slice(beforeReset)
+            .some((post) => post["text"].includes("Started a new conversation")),
+        );
+        emit(7106, "dm-continue after reset");
+        const afterReset = await waitTask("dm-continue after reset");
+        expect(afterReset["sessionMode"]).toBe("new");
+        expect(afterReset["agentId"]).not.toBe(firstDm["agentId"]);
+
+        emit(7107, "max: dm-continue explicit target");
+        const explicitTarget = await waitTask("dm-continue explicit target");
+        expect(explicitTarget["sessionMode"]).toBe("new");
+        expect(explicitTarget["agentId"]).not.toBe(afterReset["agentId"]);
+      }
       for (const step of slackOnlyRefusals) await refuse(step);
       await run(network, "disconnect");
       const disconnected = await run(network, "status");
