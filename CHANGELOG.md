@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Documented Discord and Telegram anywhere-mentions, target overrides, status reactions, live checklists with **Stop**, prior-message context, the `Add Reactions` permission for bots invited before 0.3.5, and the automatic `discord.db` and `telegram.db` upgrade in `docs/bots.md`.
+
 ## [0.3.5] - 2026-12-25
 
 ### Added
