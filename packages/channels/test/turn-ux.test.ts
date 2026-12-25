@@ -214,7 +214,7 @@ test("renderChecklist respects detailed=false summary mode while running and exp
     task: {
       ...baseTask,
       result:
-        'Lead intro\n```friends-assignments\n{"assignments":[]}\n```\nLead conclusion\n```friends-assignments\n{"truncated',
+        'Lead intro\n```friends-assignments\n{"assignments":[{"instructions":"Use ``` in this private task"}]}\n```\nLead conclusion\n```friends-assignments\n{"truncated":"Also use ``` here',
     },
     assignments: [],
   };

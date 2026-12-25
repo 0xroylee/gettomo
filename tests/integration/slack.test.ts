@@ -2596,6 +2596,35 @@ describe("Slack CLI", () => {
   );
 
   slackTest(
+    "Slack skips a checklist whose stored channel disagrees with its verified destination",
+    async ({ s, start, command, posts, edits, reactions, emit, until }) => {
+      const answer = "Completed in the verified channel";
+      const replies = [{ match: "", text: answer }];
+      s.setScenario({ faults: { await: "timeout" }, replies });
+      await start();
+      await command("slack", "bind", "C11", "max", "--share-results");
+      emit({ ts: "497.1", text: "<@UBOT> check the checklist destination" });
+      using db = new Database(join(s.home, "slack.db"));
+      db.exec("PRAGMA busy_timeout=3000");
+      const card = db.query<{ card_state: string; card_channel: string }, []>(
+        "SELECT card_state,card_channel FROM chat_turns",
+      );
+      await until(() => card.get()?.card_state === "active");
+      expect(card.get()).toEqual({ card_state: "active", card_channel: "C11" });
+      db.run("UPDATE chat_turns SET card_channel='C22'");
+      s.setScenario({ replies });
+      await until(() =>
+        reactions.some(
+          (reaction) => reaction.timestamp === "497.1" && reaction.name === "white_check_mark",
+        ),
+      );
+      expect(posts.filter((post) => post["text"]?.includes(answer))).toHaveLength(1);
+      expect(edits.some((edit) => edit["channel"] === "C22")).toBe(false);
+      expect(card.get()).toEqual({ card_state: "active", card_channel: "C22" });
+    },
+  );
+
+  slackTest(
     "Slack handles mid-sentence mentions, mid-thread context summons, and bound-channel target overrides",
     async ({ s, start, command, posts, ephemeral, reactions, emit, until, setThreadReplies }) => {
       await start();
@@ -2887,7 +2916,10 @@ describe("Slack CLI", () => {
       expect(readFileSync(path)).toEqual(before);
       expect(s.run(["slack", "status"]).status).toBe(0);
       const sent = s.state().messages;
+      s.setScenario({ replies: [{ match: "", text: "After upgrade answer" }] });
       await start();
+      emit({ ts: "701.1", channel: "D11", text: "alex: verify restored queue" });
+      await until(() => posts.some((p) => p["text"]?.includes("After upgrade answer")));
       await stop();
       using migrated = new Database(path, { readonly: true });
       expect(migrated.query("PRAGMA user_version").get()).toEqual({ user_version: 7 });
@@ -2895,7 +2927,10 @@ describe("Slack CLI", () => {
       expect(
         migrated.query("SELECT card_stamp,stop_requested FROM chat_turns WHERE message=1").get(),
       ).toEqual(card);
-      expect(s.state().messages).toEqual(sent);
+      expect(s.state().messages).toEqual([
+        ...sent,
+        expect.objectContaining({ prompt: expect.stringContaining("verify restored queue") }),
+      ]);
     },
   );
 });

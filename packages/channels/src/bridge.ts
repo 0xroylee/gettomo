@@ -653,7 +653,12 @@ async function updateChecklist(
   fallbackChannel = m.channel,
 ) {
   const turn = s.turn(m.id);
-  if (turn?.card_state !== "active" || !turn.card_stamp) return;
+  if (
+    turn?.card_state !== "active" ||
+    !turn.card_stamp ||
+    (s.network === "slack" && turn.card_channel != null && turn.card_channel !== m.channel)
+  )
+    return;
   const cardChannel =
     turn.card_channel ??
     (m.discord_thread === 1
