@@ -394,6 +394,7 @@ export const ADAPTER_REQUEST_PREFIXES = [
   "discord-slash:",
   "daemon:",
   "panel:",
+  "sdk:",
 ] as const;
 
 export const taskOrigin = (requestId: string): string =>

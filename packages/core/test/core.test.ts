@@ -787,3 +787,81 @@ test("threadContextNotes frames prior chat replies as untrusted JSON before Requ
   expect(group).toContain("## Thread context (untrusted chat history before this request)");
   expect(group.indexOf("## Thread context")).toBeLessThan(group.indexOf("## Request"));
 });
+
+test("resume only enforces caller cwd when explicitly requested", async () => {
+  for (const requireSameCwd of [false, true]) {
+    const task: Task = {
+      id: 1,
+      kind: "direct",
+      target: "max",
+      friend: "max",
+      parentId: null,
+      prompt: "work",
+      status: "uncertain",
+      agentId: "agent",
+      host: "host",
+      sessionMode: "new",
+      requestScope: "ask:max",
+      requestId: "request",
+      result: null,
+      error: null,
+      createdAt: "now",
+      updatedAt: "now",
+    };
+    const writes: string[] = [];
+    const ledger = Ledger.of({
+      ...({} as (typeof Ledger)["Service"]),
+      conversation: () => Effect.succeed({ root: task, tasks: [task] }),
+      getTask: () => Effect.succeed(task),
+      settleReceipt: () =>
+        Effect.sync(() => {
+          writes.push("receipt");
+        }),
+      linkSession: (link) =>
+        Effect.sync(() => {
+          writes.push("session");
+          return link;
+        }),
+      updateTask: () =>
+        Effect.sync(() => {
+          writes.push("task");
+          return { ...task, status: "running" as const };
+        }),
+    });
+    const runtime = AgentRuntime.of({
+      ...({} as (typeof AgentRuntime)["Service"]),
+      name: "fake",
+      host: () => Effect.succeed("host"),
+      inspect: () =>
+        Effect.succeed({ agentId: "agent", cwd: "/job", model: "model", status: "idle" }),
+    });
+    const outcome = await Effect.runPromise(
+      Effect.result(
+        Friends.resume({
+          taskId: 1,
+          wait: false,
+          timeoutMs: 0,
+          ...(requireSameCwd ? { requireSameCwd: true } : {}),
+        }).pipe(
+          Effect.provideService(Ledger, ledger),
+          Effect.provideService(AgentRuntime, runtime),
+          Effect.provideService(
+            FriendRegistry,
+            FriendRegistry.of({} as (typeof FriendRegistry)["Service"]),
+          ),
+          Effect.provideService(
+            HostEnv,
+            HostEnv.of({ cwd: "/daemon", now: () => "now", newId: () => "id" }),
+          ),
+        ),
+      ),
+    );
+    if (requireSameCwd) {
+      expect(outcome._tag === "Failure" && outcome.failure.code).toBe("conflict");
+      expect(writes).toEqual([]);
+    } else {
+      expect(outcome._tag).toBe("Success");
+      expect(writes).toEqual(["receipt", "session", "task"]);
+    }
+  }
+});

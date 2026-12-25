@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { resolveEffectiveAvatar } from "@gettomo/channels";
 import { Effect } from "effect";
 import {
@@ -7,12 +8,15 @@ import {
   FriendsError,
   HostEnv,
   Ledger,
+  RunQueue,
   discoverSessions,
   isCollectableLead,
   isPresetId,
   runtimeLabel,
+  stripAssignmentBlocks,
   failWith,
   type FriendPreset,
+  type Task,
   type ThreadTurn,
   type TurnReport,
 } from "@gettomo/core";
@@ -112,7 +116,7 @@ const listDispatchFailures = (host: string) =>
     return failures.toSorted((a, b) => a.taskId - b.taskId);
   });
 
-const loadAgents = Effect.gen(function* () {
+export const loadAgents = Effect.gen(function* () {
   const providers = yield* Friends.listModels();
   const models = providers.filter(Friends.isUsable).flatMap((p) =>
     p.models.map((m) => ({
@@ -181,7 +185,91 @@ const loadAgents = Effect.gen(function* () {
   return { models, friends, groups } satisfies PanelAgents;
 });
 
-export const sanitizePanelError = (error: FriendsError): FriendsError => {
+export const inspectWorkspaceSessions = Effect.gen(function* () {
+  const { cwd } = yield* HostEnv;
+  const allHostSessions = yield* discoverSessions({ all: true, inbox: false });
+  const local = allHostSessions.filter((s) => s.cwd === cwd);
+  const localIds = new Set(local.map((s) => s.agentId));
+  const visibleIds = new Set(local.flatMap((s) => (s.friend ? [s.agentId] : [])));
+  const offWorkspaceIds = new Set(
+    allHostSessions.filter((s) => s.cwd !== cwd).map((s) => s.agentId),
+  );
+  return { local, localIds, visibleIds, offWorkspaceIds };
+});
+
+export const checkOwningRunWorkspace = (root: Task) =>
+  Effect.gen(function* () {
+    if (root.requestScope !== `run:${root.target}` || !root.requestId.startsWith("run:")) {
+      return;
+    }
+    const runs = yield* RunQueue;
+    if (!existsSync(runs.location)) {
+      return yield* failWith("conflict", "Session no longer visible in this workspace.");
+    }
+    const runReqId = root.requestId.slice("run:".length);
+    const env = yield* HostEnv;
+    const entries = yield* runs.list();
+    let matched = false;
+    for (const entry of entries) {
+      if (entry._tag === "UnreadableRun") {
+        return yield* failWith("blocked", "Run queue is unreadable and was left unchanged.");
+      }
+      if (
+        entry.run.leadTask === root.id ||
+        (`@${entry.run.group}` === root.target && entry.run.requestId === runReqId)
+      ) {
+        matched = true;
+        if (entry.run.cwd !== env.cwd) {
+          return yield* failWith("conflict", "Session no longer visible in this workspace.");
+        }
+      }
+    }
+    if (!matched)
+      return yield* failWith("conflict", "Session no longer visible in this workspace.");
+  });
+
+export type WorkspaceSessionsSnapshot = Effect.Success<typeof inspectWorkspaceSessions>;
+
+export const checkWorkspaceVisibility = (
+  agentIds: ReadonlyArray<string>,
+  options?: {
+    readonly allowUnlinkedLocal?: boolean | undefined;
+    readonly snapshot?: WorkspaceSessionsSnapshot | undefined;
+  },
+) =>
+  Effect.gen(function* () {
+    const { local, localIds, visibleIds, offWorkspaceIds } =
+      options?.snapshot ?? (yield* inspectWorkspaceSessions);
+    const allowedIds = options?.allowUnlinkedLocal ? localIds : visibleIds;
+    if (
+      !agentIds.some((id) => allowedIds.has(id)) ||
+      agentIds.some((id) => offWorkspaceIds.has(id))
+    ) {
+      return yield* failWith("conflict", "Session no longer visible in this workspace.");
+    }
+    return local;
+  });
+
+const cleanThreadReply = (value: string | null): string | null => {
+  if (value === null) return null;
+  const stripped = stripAssignmentBlocks(value, true).trim();
+  return stripped === "" ? null : stripped;
+};
+
+const stripThreadTurnFences = (turn: ThreadTurn): ThreadTurn => ({
+  ...turn,
+  reply: cleanThreadReply(turn.reply),
+  workers: turn.workers.map((w) => ({ ...w, reply: cleanThreadReply(w.reply) })),
+  synthesis:
+    turn.synthesis === null
+      ? null
+      : { ...turn.synthesis, reply: cleanThreadReply(turn.synthesis.reply) },
+});
+
+export const sanitizePanelError = (
+  error: FriendsError,
+  scope: "panel" | "rpc" = "panel",
+): FriendsError => {
   switch (error.code) {
     case "storage":
       return new FriendsError({ code: "storage", message: "Local storage error." });
@@ -236,6 +324,29 @@ export const sanitizePanelError = (error: FriendsError): FriendsError => {
       const exists = error.message.match(/^((?:friend|group) "[a-z0-9-]+" already exists)/u);
       if (exists) {
         return new FriendsError({ code: "conflict", message: `${exists[1]}.` });
+      }
+      if (scope === "rpc") {
+        if (
+          error.message.includes("has no recorded reply yet") ||
+          error.message.includes("unsettled") ||
+          error.message.includes("is busy")
+        ) {
+          return new FriendsError({
+            code: "conflict",
+            message: "Session has an unsettled turn. Collect it with resume first.",
+          });
+        }
+        if (
+          error.message.includes("edit access") ||
+          error.message.includes("editable") ||
+          error.message.includes("read-only") ||
+          error.message.includes("--edit")
+        ) {
+          return new FriendsError({
+            code: "conflict",
+            message: "Session access mismatch; RPC supports read-only sessions only.",
+          });
+        }
       }
       return new FriendsError({
         code: "conflict",
@@ -298,7 +409,10 @@ export const sanitizePanelError = (error: FriendsError): FriendsError => {
       if (error.message.startsWith("cannot find a data directory")) {
         return new FriendsError({ code: "usage", message: "Data directory is not configured." });
       }
-      return new FriendsError({ code: "usage", message: "Invalid panel arguments." });
+      return new FriendsError({
+        code: "usage",
+        message: scope === "rpc" ? "Invalid RPC parameters." : "Invalid panel arguments.",
+      });
     }
   }
 };
@@ -307,8 +421,20 @@ export const sanitizePanelError = (error: FriendsError): FriendsError => {
 // omit prompts and replies; local paths, memory and provider errors never cross.
 export function panel(host: string | undefined, action: PanelAction) {
   return Effect.gen(function* () {
+    const threadConv =
+      action.kind === "thread" ? yield* (yield* Ledger).conversation(action.taskId) : undefined;
+    if (threadConv !== undefined) {
+      if (threadConv.tasks.some((task) => task.host !== threadConv.root.host))
+        return yield* failWith(
+          "blocked",
+          `conversation #${threadConv.root.id} spans multiple hosts`,
+        );
+      yield* checkOwningRunWorkspace(threadConv.root);
+    }
     const runtime = yield* AgentRuntime;
     const runtimeHost = yield* runtime.host();
+    if (threadConv !== undefined && threadConv.root.host !== runtimeHost)
+      return yield* failWith("conflict", "Session no longer visible in this workspace.");
     if (host !== undefined && runtimeHost !== host) {
       return yield* failWith("conflict", `${runtimeLabel(runtime.name)} host mismatch.`);
     }
@@ -337,23 +463,18 @@ export function panel(host: string | undefined, action: PanelAction) {
       });
       sessionsSnapshot = yield* discoverSessions({ all: false, inbox: false });
     } else if (action.kind === "thread") {
+      const directory = yield* inspectWorkspaceSessions;
+      const ids = [...new Set(threadConv!.tasks.map((task) => task.agentId))];
+      sessionsSnapshot = yield* checkWorkspaceVisibility(ids, { snapshot: directory });
       const view = yield* Friends.readThread(action.taskId);
-      const { cwd } = yield* HostEnv;
-      const allHostSessions = yield* discoverSessions({ all: true, inbox: false });
-      const local = allHostSessions.filter((s) => s.cwd === cwd);
-      sessionsSnapshot = local;
-      const visibleIds = new Set(local.flatMap((s) => (s.friend ? [s.agentId] : [])));
-      const offWorkspaceIds = new Set(
-        allHostSessions.filter((s) => s.cwd !== cwd).map((s) => s.agentId),
-      );
-      if (
-        view.host !== runtimeHost ||
-        !view.agentIds.some((id) => visibleIds.has(id)) ||
-        view.agentIds.some((id) => offWorkspaceIds.has(id))
-      ) {
+      if (view.host !== runtimeHost)
         return yield* failWith("conflict", "Session no longer visible in this workspace.");
-      }
-      thread = { rootId: view.rootId, target: view.target, turns: view.turns };
+      yield* checkWorkspaceVisibility(view.agentIds, { snapshot: directory });
+      thread = {
+        rootId: view.rootId,
+        target: view.target,
+        turns: view.turns.map(stripThreadTurnFences),
+      };
     } else if (action.kind === "agents") {
       agents = yield* loadAgents;
     } else if (action.kind === "create-friend") {

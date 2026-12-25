@@ -83,6 +83,12 @@ const verifiedResults = (reports: readonly AssignmentReport[], group: GroupConfi
 
 // Cache each node per settlement. Dependents wait outside the semaphore, so a
 // plan listing its last step first cannot starve the workers it depends on.
+const remaining = (options: WaitOptions): WaitOptions => {
+  if (!options.wait || options.deadlineMs === undefined) return options;
+  const ms = options.deadlineMs - Date.now();
+  return { ...options, wait: ms > 0, timeoutMs: Math.max(1, ms) };
+};
+
 const executePlan = (
   items: readonly Assignment[],
   run: (item: Assignment, index: number, deps: readonly AssignmentReport[]) => AssignmentEffect,
@@ -120,7 +126,7 @@ const executePlan = (
           Effect.gen(function* () {
             const report = yield* run(item, index, deps);
             if (!options.wait || !report.child || report.child.error) return report;
-            const task = yield* collectDispatch(report.child, options);
+            const task = yield* collectDispatch(report.child, remaining(options));
             return { ...report, child: { ...report.child, task } };
           }),
         );
@@ -172,7 +178,7 @@ const finalizeGroup = (turn: Task, reports: readonly AssignmentReport[], options
       },
     });
     if (final.error) return final;
-    return { ...final, task: yield* collectDispatch(final, options) };
+    return { ...final, task: yield* collectDispatch(final, remaining(options)) };
   });
 
 const tokens = (text: string) =>
@@ -509,9 +515,14 @@ export const finishTurn = (dispatched: DispatchResult, options: WaitOptions) =>
     if (dispatched.error !== null) {
       return { ...dispatched, assignments: [], assignmentProblem: null } satisfies TurnReport;
     }
-    const task = yield* collectDispatch(dispatched, options);
-    if (isCoordinatorTurn(task) && task.status === "completed") {
-      const settled = yield* settleAssignments(task, options);
+    const timed = options;
+    const task = yield* collectDispatch(dispatched, remaining(timed));
+    if (
+      isCoordinatorTurn(task) &&
+      task.status === "completed" &&
+      (!timed.wait || remaining(timed).wait)
+    ) {
+      const settled = yield* settleAssignments(task, timed);
       return {
         ...dispatched,
         task,

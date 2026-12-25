@@ -350,10 +350,132 @@ describe("architecture boundaries", () => {
     ]);
   });
 
+  test("sdk rejects platform lib references", () => {
+    for (const lib of ["dom", "dom.iterable", "bun"]) {
+      const violations = check({
+        "packages/sdk/package.json": manifest("@gettomo/sdk", {}, { private: false }),
+        "packages/sdk/src/index.ts": `/// <reference lib="${lib}" />\nexport const sdk = 1;\n`,
+      });
+      expect(rules(violations)).toEqual(["sdk-runtime"]);
+    }
+  });
+
+  test("sdk source test filenames and bare builtins are not exempt", () => {
+    for (const [file, source] of [
+      ["packages/sdk/src/leak.test.ts", 'import "bun:test";'],
+      ["packages/sdk/src/index.ts", 'import "path";'],
+    ] as const) {
+      const violations = check({
+        "packages/sdk/package.json": manifest("@gettomo/sdk", {}, { private: false }),
+        [file]: source,
+      });
+      expect(rules(violations)).toEqual(["platform-import"]);
+    }
+  });
+
   test("accepts literal dynamic imports of declared packages", () => {
     const violations = check({
       "packages/runtimes/src/index.ts": 'export const load = () => import("@gettomo/core");\n',
     });
     expect(violations).toEqual([]);
+  });
+
+  test("accepts a standalone public @gettomo/sdk workspace with Node builtins", () => {
+    const violations = check({
+      "packages/sdk/package.json": manifest(
+        "@gettomo/sdk",
+        {},
+        {
+          private: false,
+          exports: { ".": { types: "./dist/index.d.ts", default: "./src/index.ts" } },
+        },
+      ),
+      "packages/sdk/src/index.ts":
+        'import { spawn } from "node:child_process";\nexport const ok = typeof spawn === "function";\n',
+      "packages/sdk/test/sdk.test.ts": 'import { test } from "bun:test";\ntest("sdk", () => {});\n',
+    });
+    expect(violations).toEqual([]);
+  });
+
+  test("rejects @gettomo/sdk when private is not false or subpaths are exported", () => {
+    const privateSdk = check({
+      "packages/sdk/package.json": manifest("@gettomo/sdk"),
+      "packages/sdk/src/index.ts": "export const sdk = 1;\n",
+    });
+    expect(rules(privateSdk)).toEqual(["workspace-manifest"]);
+
+    const subpathSdk = check({
+      "packages/sdk/package.json": manifest(
+        "@gettomo/sdk",
+        {},
+        {
+          private: false,
+          exports: { ".": "./src/index.ts", "./helpers": "./src/helpers.ts" },
+        },
+      ),
+      "packages/sdk/src/index.ts": "export const sdk = 1;\n",
+    });
+    expect(rules(subpathSdk)).toEqual(["workspace-manifest"]);
+  });
+
+  test("rejects @gettomo/sdk runtime or workspace dependencies and Bun-only APIs in src", () => {
+    for (const field of ["dependencies", "peerDependencies", "optionalDependencies"] as const) {
+      const violations = check({
+        "packages/sdk/package.json": manifest(
+          "@gettomo/sdk",
+          {},
+          { private: false, [field]: { zod: "4.0.0" } },
+        ),
+        "packages/sdk/src/index.ts": "export const sdk = 1;\n",
+      });
+      expect(rules(violations)).toEqual(["sdk-dependency"]);
+    }
+
+    for (const field of ["bundleDependencies", "bundledDependencies"] as const) {
+      const violations = check({
+        "packages/sdk/package.json": manifest(
+          "@gettomo/sdk",
+          {},
+          { private: false, [field]: ["zod"] },
+        ),
+        "packages/sdk/src/index.ts": "export const sdk = 1;\n",
+      });
+      expect(rules(violations)).toEqual(["sdk-dependency"]);
+    }
+
+    const workspaceDep = check({
+      "packages/sdk/package.json": manifest(
+        "@gettomo/sdk",
+        { "@gettomo/core": "workspace:*" },
+        { private: false },
+      ),
+      "packages/sdk/src/index.ts": 'export { ok } from "@gettomo/core";\n',
+    });
+    expect(rules(workspaceDep)).toEqual(["forbidden-dependency"]);
+
+    const otherWorkspaceDepOnSdk = check({
+      "packages/sdk/package.json": manifest("@gettomo/sdk", {}, { private: false }),
+      "packages/sdk/src/index.ts": "export const sdk = 1;\n",
+      "apps/cli/package.json": manifest("@gettomo/cli", {
+        "@gettomo/core": "workspace:*",
+        "@gettomo/runtimes": "workspace:*",
+        "@gettomo/storage": "workspace:*",
+        "@gettomo/sdk": "workspace:*",
+      }),
+    });
+    expect(rules(otherWorkspaceDepOnSdk)).toEqual(["forbidden-dependency"]);
+
+    for (const source of [
+      'import { Database } from "bun:sqlite";\nexport { Database };\n',
+      'export const p = () => Bun.spawn(["echo"]);\n',
+      "export const g1 = typeof globalThis.Bun;\n",
+      'export const g2 = globalThis["Bun"];\n',
+    ]) {
+      const bunViolation = check({
+        "packages/sdk/package.json": manifest("@gettomo/sdk", {}, { private: false }),
+        "packages/sdk/src/index.ts": source,
+      });
+      expect(rules(bunViolation)).toEqual(["platform-import"]);
+    }
   });
 });

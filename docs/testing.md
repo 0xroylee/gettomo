@@ -13,7 +13,7 @@ The regular test suites use `bun test` and run without credentials or access to 
 | Core isolation | `scripts/check-core-isolation.ts`               | `bun run test:isolation`    |
 | Live (opt-in)  | `tests/live`                                    | `bun run test:live`         |
 
-Unit tests import a workspace through its public entry point (`src/index.ts`). Core tests provide fake implementations of the ports as Effect layers.
+Unit tests import a workspace through its public entry point (`src/index.ts`). Core tests provide fake implementations of the ports as Effect layers. `tests/integration/rpc-sdk.test.ts` exercises `gettomo rpc`, `@gettomo/sdk` in Bun and Node.js, and `bun run package:sdk`.
 
 ## Channels
 

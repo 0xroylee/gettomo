@@ -211,6 +211,7 @@ export interface StartSession {
 }
 
 export interface SendMessage {
+  readonly cwd?: string | undefined;
   /** When present, recheck the ledger's last delivery while claiming the turn. */
   readonly lastMessageId?: string | undefined;
   /** When routing automatically, refuse to continue a session whose latest turn changed. */
@@ -250,6 +251,7 @@ export type TurnOutcome =
 
 export interface SessionState {
   readonly agentId: string;
+  readonly cwd?: string | undefined;
   readonly model: string | null;
   readonly status: string;
   /** Reported by runtimes that support editing. Absent means read-only. */
@@ -391,6 +393,7 @@ export class HostEnv extends Context.Service<
   HostEnv,
   {
     readonly cwd: string;
+    readonly home?: string | undefined;
     readonly now: () => string;
     readonly newId: () => string;
   }

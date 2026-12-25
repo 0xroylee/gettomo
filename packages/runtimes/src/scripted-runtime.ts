@@ -40,14 +40,17 @@ export interface Scenario {
     readonly background?: boolean;
   }>;
   readonly faults?: {
+    readonly host?: "unavailable";
     readonly start?: DeliveryFault;
     readonly send?: DeliveryFault;
     readonly await?: "timeout" | "error" | "permission";
+    readonly awaitSynthesis?: "error";
     /** Makes session lookups fail, as when the connection drops right after a send. */
     readonly inspect?: "unavailable";
   };
   /** Delay inside start and send, to widen race windows in concurrency tests. */
   readonly delayMs?: number;
+  readonly awaitDelayMs?: number;
   /** For overlapping process tests, block starts while the scenario's .hold-start file exists. */
   readonly holdStart?: boolean;
   /** Test independent starts without depending on elapsed time. */
@@ -193,6 +196,8 @@ export const makeScriptedRuntime = (
     },
     host: () =>
       run(async (_handle, current) => {
+        if (current.faults?.host === "unavailable")
+          throw fail("unavailable", "scripted runtime is unreachable");
         if (current.holdHost && existsSync(scenarioPath + ".hold-host")) await gate("host");
         return current.host ?? "scripted-host";
       }),
@@ -286,6 +291,15 @@ export const makeScriptedRuntime = (
       run(async (handle, current) => {
         if (request.access === "edit") throw fail("rejected", "scripted sessions are read-only");
         await before(current.faults?.send, current);
+        if (request.cwd !== undefined) {
+          const row = handle
+            .query<{ cwd: string | null }, [string]>("SELECT cwd FROM agents WHERE id = ?")
+            .get(request.agentId);
+          const cwd =
+            current.sessions?.find((item) => item.id === request.agentId)?.cwd ?? row?.cwd;
+          if (cwd != null && cwd !== request.cwd)
+            throw fail("conflict", "Session no longer visible in this workspace; nothing was sent");
+        }
         if (request.expected) {
           const row = handle
             .query<{ model: string; cwd: string }, [string]>(
@@ -318,8 +332,12 @@ export const makeScriptedRuntime = (
           throw fail("uncertain", "scripted acknowledgement was lost");
         }
       }),
-    awaitTurn: (agentId, _timeoutMs, messageId) =>
-      run((handle, current): TurnOutcome => {
+    awaitTurn: (agentId, timeoutMs, messageId) =>
+      run(async (handle, current): Promise<TurnOutcome> => {
+        if (current.awaitDelayMs !== undefined) {
+          await sleep(Math.min(timeoutMs, current.awaitDelayMs));
+          if (current.awaitDelayMs > timeoutMs) return { status: "running" };
+        }
         const row = handle.query("SELECT last_message FROM agents WHERE id = ?").get(agentId) as {
           last_message: string | null;
         } | null;
@@ -328,7 +346,19 @@ export const makeScriptedRuntime = (
           if (lastId(handle, agentId) !== messageId)
             throw fail("uncertain", "Cannot identify the requested turn. No reply was collected.");
         }
-        switch (current.faults?.await) {
+        const message =
+          messageId === null
+            ? null
+            : handle
+                .query<{ prompt: string }, [string]>(
+                  "SELECT prompt FROM messages WHERE message_id = ?",
+                )
+                .get(messageId);
+        const fault =
+          current.faults?.awaitSynthesis && message?.prompt.startsWith("## Final report")
+            ? current.faults.awaitSynthesis
+            : current.faults?.await;
+        switch (fault) {
           case "timeout":
             return { status: "running" };
           case "error":
@@ -344,11 +374,22 @@ export const makeScriptedRuntime = (
         if (current.faults?.inspect === "unavailable") {
           throw fail("unavailable", "scripted runtime is unreachable");
         }
-        const row = handle.query("SELECT id, model FROM agents WHERE id = ?").get(agentId) as {
+        const row = handle.query("SELECT id, model, cwd FROM agents WHERE id = ?").get(agentId) as {
           id: string;
           model: string;
+          cwd: string | null;
         } | null;
-        return row === null ? null : { agentId: row.id, model: row.model, status: "idle" };
+        return row === null
+          ? null
+          : {
+              agentId: row.id,
+              model: row.model,
+              status: "idle",
+              cwd:
+                current.sessions?.find((entry) => entry.id === agentId)?.cwd ??
+                row.cwd ??
+                undefined,
+            };
       }),
   };
 };

@@ -13,6 +13,7 @@ apps/cli ──► adapters ──► core ──► effect
 | ------- | ------------------------------------------------------------ | ----------------- |
 | core    | `packages/core`                                              | `effect` only     |
 | platform | `packages/platform`                                         | No other workspace |
+| sdk     | `packages/sdk`                                               | No other workspace and zero runtime packages |
 | adapter | `packages/runtimes`, `packages/storage`, `packages/channels`, `packages/daemon` | core and platform |
 | app     | `apps/*`                                                     | core, platform and adapters |
 
@@ -89,6 +90,8 @@ The listener keeps paired channel workers connected and refreshes in-memory bloc
 
 `gettomo panel --json` provides a runtime-agnostic headless CLI boundary for external callers. Callers can pass `--host-id` to require a matching runtime host or omit it to inspect the active runtime. Any bridge exposing this command to untrusted inputs must resolve the working directory, pin global flags (`--home`, `--runtime`, `--paseo-url`) on the trusted side, and pass free-form user text after `--`. A `--request-id` pins a new task with a `panel:` prefix until the response. Default snapshots omit prompts and replies and never collect replies, since collection can dispatch group work. Core `readThread` is ledger-only, while `panel --thread` checks host and workspace visibility against a single live-session snapshot while reading recorded ledger turns without collecting replies or calling send/await. `--agents`, `--create-friend`, `--update-friend` and `--create-group` manage Friend and group profiles without exposing local paths, `MEMORY.md` contents or raw command errors.
 
+`gettomo rpc [--host-id <id>]` serves newline-delimited JSON-RPC 2.0 over `stdin` and `stdout` for one workspace, keeping a single runtime context warm across `catalog`, `ask`, `resume`, `thread` and `stop`. Every turn uses `access: "read-only"` and prefixes request IDs with `sdk:` so CLI `--reuse` skips SDK sessions. `@gettomo/sdk` in `packages/sdk` wraps `gettomo rpc` in a standalone, zero-dependency ESM client for Node 20+ and Bun 1.4.4+ alongside pure messenger formatting helpers.
+
 ## Channels
 
 The daemon owns one worker per paired service. [Telegram and Discord](bots.md) authenticate native events before the shared queue. Namespace receipts by service and bot, and resolve reply IDs only inside the same pairing and chat. Message IDs from different chats can collide. The provider databases own reply mappings, while task IDs and session history remain shared. A direct chat is private to the owner. Telegram groups show status only. CLI bindings on Slack and Discord default to status only, while chat `bind` shares answers unless you specify `status`. Every post, including each part of a long answer, checks the pairing and binding revision. Changing that revision retires earlier reply chains.
@@ -121,7 +124,8 @@ A routed request ID belongs to its original target and captured session. Retryin
 
 | Rule                                                                                                | Enforced by                                                              |
 | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Every workspace is private, named `@gettomo/*` and exports exactly one entry point, `"."`                   | `scripts/architecture.ts`                                                |
+| Every workspace is named `@gettomo/*`, exports `"."` only, and is private except `@gettomo/sdk` | `scripts/architecture.ts`                                                |
+| `@gettomo/sdk` declares zero runtime dependencies and uses no `bun:*` modules or `Bun` globals in `src/` | `scripts/architecture.ts` (`sdk-dependency`, `platform-import`)          |
 | A workspace depends only on layers allowed above; adapters never depend on each other               | `scripts/architecture.ts` (`forbidden-dependency`)                       |
 | No dependency cycles                                                                                | `scripts/architecture.ts` (`cycle`), Oxlint `import/no-cycle`            |
 | Every imported package, including type-only imports, re-exports and `.d.ts` files, is declared in that workspace's `package.json` | `scripts/architecture.ts` (`undeclared-dependency`), Bun isolated linker |
@@ -139,7 +143,7 @@ The checker is a guardrail for maintainers, not a sandbox for untrusted code. It
 
 ## Package exports
 
-Workspaces export TypeScript source (`"exports": {".": "./src/index.ts"}`). Bun runs it directly, so there is no prebuild step in development. `bun run build` bundles each library to `dist/` to prove it compiles alone, and bundles the CLI into one executable, `apps/cli/dist/gettomo.js`, targeting Bun.
+Workspaces export TypeScript source (`"exports": {".": "./src/index.ts"}`, or `{ "types": "./dist/index.d.ts", "default": "./src/index.ts" }` for `packages/sdk`). Bun runs it directly, so there is no prebuild step in development. `bun run build` bundles each library to `dist/` to prove it compiles alone, emits `packages/sdk/dist/*.d.ts` declarations for Node and TypeScript consumers, and bundles the CLI into one executable, `apps/cli/dist/gettomo.js`, targeting Bun.
 
 ## TypeScript
 

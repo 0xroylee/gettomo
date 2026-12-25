@@ -61,9 +61,43 @@ if (process.argv[2] === "__terminal-worker") {
   process.exit(await runTerminalWorker(process.argv.slice(3)).catch(() => 1));
 }
 
+const writeStdoutLine = (line: string): Promise<boolean> =>
+  new Promise((resolve, reject) => {
+    const cleanup = () => {
+      process.stdout.off("drain", onDrain);
+      process.stdout.off("error", onError);
+      process.stdout.off("close", onClose);
+    };
+    const onError = (err: NodeJS.ErrnoException) => {
+      cleanup();
+      if (err.code === "EPIPE" || err.code === "ERR_STREAM_DESTROYED") {
+        resolve(false);
+      } else {
+        reject(err);
+      }
+    };
+    const onDrain = () => {
+      cleanup();
+      resolve(true);
+    };
+    const onClose = () => {
+      cleanup();
+      resolve(false);
+    };
+    process.stdout.once("error", onError);
+    process.stdout.once("close", onClose);
+    if (process.stdout.write(line)) {
+      cleanup();
+      resolve(true);
+    } else {
+      process.stdout.once("drain", onDrain);
+    }
+  });
+
 const result = await run(process.argv.slice(2), {
   env: process.env,
   cwd: process.cwd(),
+  stdin: process.stdin,
   openEditor,
   openUrl,
   copyText,
@@ -71,6 +105,7 @@ const result = await run(process.argv.slice(2), {
   stdoutTTY: Boolean(process.stdout.isTTY),
   stderrTTY: Boolean(process.stderr.isTTY),
   write: (text) => process.stdout.write(text),
+  writeLine: writeStdoutLine,
   writeError: (text) => process.stderr.write(text),
   entry: import.meta.path,
   publish: (snapshot) => process.stdout.write(snapshot),

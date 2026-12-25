@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FriendsError } from "@gettomo/core";
+import { DaemonRpcError } from "@getpaseo/client";
 import { Effect } from "effect";
 import {
   descriptor,
@@ -11,6 +12,7 @@ import {
   probeTerminalHost,
 } from "../src/index.ts";
 
+const delay300 = () => new Promise((resolve) => setTimeout(resolve, 300));
 const run = <A>(effect: Effect.Effect<A, FriendsError>) => Effect.runPromise(effect);
 const flip = <A>(effect: Effect.Effect<A, FriendsError>) => Effect.runPromise(Effect.flip(effect));
 
@@ -21,6 +23,309 @@ test("exports a runtime adapter descriptor through the public entry point", () =
 });
 
 describe("paseo runtime", () => {
+  test("reconnect checks the pinned host and classifies read failures", async () => {
+    for (const nextHost of ["one", "two"]) {
+      let connected = true;
+      let calls = 0;
+      const clients = ["one", nextHost].map((id, index) => ({
+        connect: async () => {},
+        close: async () => {},
+        getConnectionState: () => ({
+          status: index === 0 && !connected ? "disconnected" : "connected",
+        }),
+        hosts: { list: async () => ({ self: { serverId: id } }) },
+        agents: {
+          ref: () => ({
+            refresh: async () => {
+              calls++;
+              return null;
+            },
+          }),
+        },
+      }));
+      let index = 0;
+      const runtime = makePaseoRuntime({
+        url: "ws://127.0.0.1:6767",
+        createClient: (() => clients[index++]!) as never,
+      });
+      expect(await run(runtime.host())).toBe("one");
+      connected = false;
+      if (nextHost === "one") {
+        expect(await run(runtime.inspect("id"))).toBeNull();
+        expect(calls).toBe(1);
+      } else {
+        expect((await flip(runtime.inspect("id"))).code).toBe("conflict");
+        expect(calls).toBe(0);
+      }
+      await runtime.close();
+    }
+    for (const error of [
+      new Error("dropped"),
+      new DaemonRpcError({ requestId: "r", error: "refused" }),
+    ]) {
+      const client = {
+        connect: async () => {},
+        close: async () => {},
+        getConnectionState: () => ({ status: "connected" }),
+        agents: {
+          ref: () => ({
+            refresh: async () => {
+              throw error;
+            },
+          }),
+        },
+      };
+      const runtime = makePaseoRuntime({
+        url: "ws://127.0.0.1:6767",
+        createClient: (() => client) as never,
+      });
+      const expected = error instanceof DaemonRpcError ? "failed" : "unavailable";
+      expect((await flip(runtime.inspect("id"))).code).toBe(expected);
+      expect((await flip(runtime.awaitTurn("id", 50, null))).code).toBe(expected);
+      await runtime.close();
+    }
+  });
+  test("close aborts an unanswered handshake and retains the pinned host", async () => {
+    let connected = true;
+    let rejectHandshake: ((error: Error) => void) | undefined;
+    let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
+    const begun = Promise.withResolvers<void>();
+    let index = 0;
+    let closes = 0;
+    const clients = [
+      {
+        connect: async () => {},
+        close: async () => {},
+        getConnectionState: () => ({ status: connected ? "connected" : "disconnected" }),
+        hosts: { list: async () => ({ self: { serverId: "one" } }) },
+      },
+      {
+        connect: () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectHandshake = reject;
+            handshakeTimer = setTimeout(() => reject(new Error("timeout")), 5_000);
+            begun.resolve();
+          }),
+        close: async () => {
+          closes++;
+          if (handshakeTimer) clearTimeout(handshakeTimer);
+          rejectHandshake?.(new Error("closed"));
+        },
+        getConnectionState: () => ({ status: "connected" }),
+      },
+      {
+        connect: async () => {},
+        close: async () => {},
+        getConnectionState: () => ({ status: "connected" }),
+        hosts: { list: async () => ({ self: { serverId: "two" } }) },
+      },
+    ];
+    const runtime = makePaseoRuntime({
+      url: "ws://127.0.0.1:6767",
+      createClient: (() => clients[index++]!) as never,
+    });
+    expect(await run(runtime.host())).toBe("one");
+    connected = false;
+    const pending = flip(runtime.host());
+    await begun.promise;
+    const start = Date.now();
+    await runtime.close();
+    expect(Date.now() - start).toBeLessThan(100);
+    expect(closes).toBeGreaterThanOrEqual(1);
+    expect((await pending).code).toBe("unavailable");
+    expect((await flip(runtime.host())).code).toBe("conflict");
+    await runtime.close();
+  });
+
+  test("close remains bounded when a client close hangs", async () => {
+    const client = {
+      connect: async () => {},
+      close: () => new Promise<void>(() => {}),
+      getConnectionState: () => ({ status: "connected" }),
+      hosts: { list: async () => ({ self: { serverId: "one" } }) },
+    };
+    const runtime = makePaseoRuntime({
+      url: "ws://127.0.0.1:6767",
+      createClient: (() => client) as never,
+    });
+    expect(await run(runtime.host())).toBe("one");
+    const start = Date.now();
+    await runtime.close();
+    expect(Date.now() - start).toBeGreaterThanOrEqual(200);
+    expect(Date.now() - start).toBeLessThan(600);
+  });
+
+  test("failed reconnect never loses host pin", async () => {
+    let connected = true;
+    let calls = 0;
+    const make = (id: string, fail = false) => ({
+      connect: async () => {
+        if (fail) throw new Error("down");
+      },
+      close: async () => {},
+      getConnectionState: () => ({
+        status: id === "one" && !connected ? "disconnected" : "connected",
+      }),
+      hosts: { list: async () => ({ self: { serverId: id } }) },
+      agents: {
+        ref: () => ({
+          refresh: async () => {
+            calls++;
+            return null;
+          },
+        }),
+      },
+    });
+    const clients = [make("one"), make("one", true), make("two")];
+    const runtime = makePaseoRuntime({
+      url: "ws://127.0.0.1:6767",
+      createClient: (() => clients.shift()!) as never,
+    });
+    expect(await run(runtime.host())).toBe("one");
+    connected = false;
+    expect((await flip(runtime.inspect("id"))).code).toBe("unavailable");
+    expect((await flip(runtime.inspect("id"))).code).toBe("conflict");
+    expect(calls).toBe(0);
+    await runtime.close();
+  });
+
+  test("await budget includes refresh and bounds an unresponsive finish wait", async () => {
+    for (const slowRefresh of [true, false]) {
+      let waited = 0;
+      const client = {
+        connect: async () => {},
+        close: async () => {},
+        getConnectionState: () => ({ status: "connected" }),
+        agents: {
+          ref: () => ({
+            refresh: async () => {
+              if (slowRefresh) await new Promise((resolve) => setTimeout(resolve, 65));
+              return {};
+            },
+            waitForFinish: async () => {
+              waited++;
+              return new Promise(() => {});
+            },
+          }),
+        },
+      };
+      const runtime = makePaseoRuntime({
+        url: "ws://127.0.0.1:6767",
+        createClient: (() => client) as never,
+      });
+      const start = Date.now();
+      expect(await run(runtime.awaitTurn("id", 20, null))).toEqual({ status: "running" });
+      expect(Date.now() - start).toBeLessThan(150);
+      expect(waited).toBe(slowRefresh ? 0 : 1);
+      await runtime.close();
+    }
+  });
+  test("refresh and tail reads cannot exceed the turn budget", async () => {
+    for (const slow of ["refresh", "tail"] as const) {
+      const client = {
+        connect: async () => {},
+        close: async () => {},
+        getConnectionState: () => ({ status: "connected" }),
+        agents: {
+          ref: () => ({
+            id: "a",
+            refresh: async () => {
+              if (slow === "refresh") await delay300();
+              return {};
+            },
+            waitForFinish: async () => ({ status: "idle", lastMessage: "unverified" }),
+            timeline: {
+              refetch: async () => {
+                await delay300();
+                throw new Error("late");
+              },
+            },
+          }),
+        },
+      };
+      const runtime = makePaseoRuntime({
+        url: "ws://127.0.0.1:6767",
+        createClient: (() => client) as never,
+      });
+      const started = Date.now();
+      expect(await run(runtime.awaitTurn("a", 20, "message"))).toEqual({ status: "running" });
+      expect(Date.now() - started).toBeLessThan(120);
+      await runtime.close();
+    }
+  });
+  test("await deadline covers reconnect host verification", async () => {
+    let connected = true;
+    let calls = 0;
+    let index = 0;
+    const clients = ["first", "replacement"].map((which) => ({
+      connect: async () => {},
+      close: async () => {},
+      getConnectionState: () => ({
+        status: which === "first" && !connected ? "disconnected" : "connected",
+      }),
+      hosts: {
+        list: async () => {
+          if (which === "replacement") await delay300();
+          return { self: { serverId: "one" } };
+        },
+      },
+      agents: {
+        ref: () => ({
+          refresh: async () => {
+            calls++;
+            return {};
+          },
+          waitForFinish: async () => ({ status: "timeout" }),
+        }),
+      },
+    }));
+    const runtime = makePaseoRuntime({
+      url: "ws://127.0.0.1:6767",
+      createClient: (() => clients[index++]!) as never,
+    });
+    expect(await run(runtime.host())).toBe("one");
+    connected = false;
+    const start = Date.now();
+    expect(await run(runtime.awaitTurn("id", 20, null))).toEqual({ status: "running" });
+    expect(Date.now() - start).toBeLessThan(120);
+    expect(calls).toBe(0);
+    await runtime.close();
+  });
+
+  test("paseo refuses a moved session before send", async () => {
+    let sent = 0;
+    const client = {
+      connect: async () => {},
+      close: async () => {},
+      getConnectionState: () => ({ status: "connected" }),
+      agents: {
+        ref: () => ({
+          refresh: async () => ({
+            agent: { cwd: "/other", pendingPermissions: [], status: "idle" },
+          }),
+          send: async () => {
+            sent++;
+          },
+        }),
+      },
+    };
+    const runtime = makePaseoRuntime({
+      url: "ws://127.0.0.1:6767",
+      createClient: (() => client) as never,
+    });
+    const error = await flip(
+      runtime.send({
+        agentId: "id",
+        prompt: "hi",
+        messageId: "m",
+        access: "read-only",
+        cwd: "/local",
+      }),
+    );
+    expect(error.code).toBe("conflict");
+    expect(sent).toBe(0);
+    await runtime.close();
+  });
   test("an unreachable daemon is reported as unavailable: nothing was sent", async () => {
     const runtime = makePaseoRuntime({ url: "ws://127.0.0.1:9/ws", connectTimeoutMs: 2_000 });
     const start = {
