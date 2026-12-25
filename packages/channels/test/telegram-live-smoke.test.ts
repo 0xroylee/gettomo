@@ -26,12 +26,18 @@ const steps = [
   "getWebhookInfo",
   "getChat",
   "sendMessage",
+  "setMessageReaction",
+  "setMessageReaction",
   "sendMessage",
+  "editMessageText",
   "deleteMessage",
   "deleteMessage",
 ];
+const stopMarkup = {
+  inline_keyboard: [[{ text: "Stop", callback_data: "friends_stop:1", style: "danger" }]],
+};
 
-function fixture(override?: (step: number, result: object) => Response | undefined) {
+function fixture(override?: (step: number, result: unknown) => Response | undefined) {
   const calls: { url: string; init: BunFetchRequestInit }[] = [];
   return {
     calls,
@@ -39,12 +45,22 @@ function fixture(override?: (step: number, result: object) => Response | undefin
       const index = calls.length;
       calls.push({ url, init });
       const text = init.body ? JSON.parse(String(init.body)).text : undefined;
-      const results = [
+      const results: unknown[] = [
         from,
         { url: "" },
         chat,
         { message_id: 61, from, chat, text },
-        { message_id: 62, from, chat, text, reply_to_message: { message_id: 61 } },
+        true,
+        true,
+        {
+          message_id: 62,
+          from,
+          chat,
+          text,
+          reply_to_message: { message_id: 61 },
+          reply_markup: { inline_keyboard: [[{ text: "Stop", callback_data: "friends_stop:1" }]] },
+        },
+        { message_id: 62, from, chat, text },
       ];
       return (
         override?.(index, results[index] ?? {}) ??
@@ -83,7 +99,7 @@ test.each(["0", "1"])(
     const base = "https://api.telegram.org/bot" + token + (flag === "1" ? "/test/" : "/");
     expect(marker).toMatch(/^GetTomo smoke [0-9a-f-]{36}$/);
     expect(api.calls.map(({ url, init }) => [init.method, url])).toEqual(
-      steps.slice(0, 5).map((step, i) => [i < 2 ? "GET" : "POST", base + step]),
+      steps.slice(0, 8).map((step, i) => [i < 2 ? "GET" : "POST", base + step]),
     );
     const quiet = {
       chat_id: "-222",
@@ -93,7 +109,21 @@ test.each(["0", "1"])(
     expect(api.calls.slice(2).map(({ init }) => JSON.parse(String(init.body)))).toEqual([
       { chat_id: "-222" },
       { ...quiet, text: marker },
-      { ...quiet, text: marker + " delivery check", reply_parameters: { message_id: 61 } },
+      { chat_id: "-222", message_id: 61, reaction: [{ type: "emoji", emoji: "👀" }] },
+      { chat_id: "-222", message_id: 61, reaction: [] },
+      {
+        ...quiet,
+        text: marker + " delivery check",
+        reply_parameters: { message_id: 61 },
+        reply_markup: stopMarkup,
+      },
+      {
+        chat_id: "-222",
+        message_id: 62,
+        text: marker + " updated check",
+        link_preview_options: { is_disabled: true },
+        reply_markup: { inline_keyboard: [] },
+      },
     ]);
     for (const { init } of api.calls)
       expect(init).toMatchObject({
@@ -104,8 +134,45 @@ test.each(["0", "1"])(
         keepalive: false,
         signal: expect.any(AbortSignal),
       });
-    coverage.checked(liveChecks.rest, liveChecks.delivery);
+    coverage.checked(liveChecks.rest, liveChecks.delivery, liveChecks.turnUx);
     if (flag === "1") coverage.checked(liveChecks.testBotApi);
+  },
+);
+
+test.each([400, 403])(
+  "Telegram degrades gracefully when setMessageReaction returns HTTP %i",
+  async (status) => {
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const base = fixture();
+      const methods: string[] = [];
+      const marker = await telegramLiveSmoke(env, (url, init) => {
+        const method = url.split("/").at(-1)!;
+        methods.push(method);
+        if (method === "setMessageReaction") {
+          base.calls.push({ url, init }, { url, init });
+          return Promise.resolve(
+            Response.json({ ok: false, description: "REACTION_INVALID" }, { status }),
+          );
+        }
+        return base.fetch(url, init);
+      });
+      expect(marker).toMatch(/^GetTomo smoke /);
+      expect(methods).toEqual([
+        "getMe",
+        "getWebhookInfo",
+        "getChat",
+        "sendMessage",
+        "setMessageReaction",
+        "sendMessage",
+        "editMessageText",
+      ]);
+      expect(warn).toHaveBeenCalledWith(
+        "Telegram reaction skipped (check chat reaction settings).",
+      );
+    } finally {
+      warn.mockRestore();
+    }
   },
 );
 
@@ -121,13 +188,22 @@ test.each([
   [3, { from: { id: 123, is_bot: false } }, "sendMessage"],
   [3, { from: { id: 124, is_bot: true } }, "sendMessage"],
   [3, { text: "private response body" }, "sendMessage"],
-  [4, { message_id: 61 }, "sendMessage"],
-  [4, { reply_to_message: { message_id: 60 } }, "sendMessage"],
+  [6, { message_id: 61 }, "sendMessage"],
+  [6, { reply_to_message: { message_id: 60 } }, "sendMessage"],
+  [6, { reply_markup: { inline_keyboard: [] } }, "sendMessage"],
+  [7, { text: "private response body" }, "editMessageText"],
+  [
+    7,
+    { reply_markup: { inline_keyboard: [[{ text: "Stop", callback_data: "friends_stop:1" }]] } },
+    "editMessageText",
+  ],
 ] as const)(
   "Telegram rejects contradictory evidence at step %i (%j)",
   async (step, patch, message) => {
     const api = fixture((i, result) =>
-      i === step ? Response.json({ ok: true, result: { ...result, ...patch } }) : undefined,
+      i === step && result && typeof result === "object"
+        ? Response.json({ ok: true, result: { ...result, ...patch } })
+        : undefined,
     );
     const error = String(
       await telegramLiveSmoke(env, api.fetch).catch((failure: unknown) => failure),
@@ -170,7 +246,7 @@ test.each([401, httpRefusal.error, 429, 200, 0])(
 
 test("Telegram cleanup is opt-in, reply first, and best effort", async () => {
   const api = fixture((index) =>
-    index === 5 ? Response.json({ ok: false, description: token }) : undefined,
+    index === 8 ? Response.json({ ok: false, description: token }) : undefined,
   );
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   try {
@@ -179,7 +255,7 @@ test("Telegram cleanup is opt-in, reply first, and best effort", async () => {
       api.fetch,
     );
     expect(api.calls.map(({ url }) => url.split("/").at(-1))).toEqual(steps);
-    expect(api.calls.slice(5).map(({ init }) => JSON.parse(String(init.body)))).toEqual([
+    expect(api.calls.slice(8).map(({ init }) => JSON.parse(String(init.body)))).toEqual([
       { chat_id: "-222", message_id: 62 },
       { chat_id: "-222", message_id: 61 },
     ]);

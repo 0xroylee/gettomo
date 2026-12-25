@@ -1,6 +1,8 @@
 import { record, type Data } from "../src/bot-api.ts";
 import { discordId } from "../src/state.ts";
+import { resolvePhaseReaction, stopCustomId } from "../src/turn-ux.ts";
 import {
+  hardenedFetchOptions,
   isEnabled,
   openLiveWebSocket,
   SmokeError,
@@ -182,6 +184,27 @@ const quietMessage = (content: string) => ({
   flags: (1 << 2) | (1 << 12), // SUPPRESS_EMBEDS and SUPPRESS_NOTIFICATIONS
 });
 
+const stopComponents = (customId: string) => [
+  {
+    type: 1,
+    components: [{ type: 2, style: 4, label: "Stop", custom_id: customId }],
+  },
+];
+
+function hasDiscordStopButton(components: unknown, customId: string): boolean {
+  if (!Array.isArray(components) || components.length !== 1) return false;
+  const row = record(components[0]);
+  const buttons = row["components"];
+  if (row["type"] !== 1 || !Array.isArray(buttons) || buttons.length !== 1) return false;
+  const button = record(buttons[0]);
+  return (
+    button["type"] === 2 &&
+    button["style"] === 4 &&
+    button["label"] === "Stop" &&
+    button["custom_id"] === customId
+  );
+}
+
 export async function discordLiveSmoke(
   env: SmokeEnv,
   fetchDiscord?: SmokeFetch,
@@ -207,19 +230,83 @@ export async function discordLiveSmoke(
 
   // A custom fetch alone keeps the legacy REST-only test entry point offline.
   const open = openWebSocket ?? (fetchDiscord === undefined ? openLiveWebSocket : undefined);
+  const fetchApi = fetchDiscord ?? fetch;
   const {
     marker,
     timing,
     fail,
     request: http,
     finish,
-  } = smokeSession("Discord", [token, friendToken ?? ""], fetchDiscord ?? fetch);
+  } = smokeSession("Discord", [token, friendToken ?? ""], fetchApi);
   const channel = "channels/" + channelId;
-  const request = (step: string, path: string, body?: Data, authorization = token) =>
-    http(step, body ? "POST" : "GET", "https://discord.com/api/v10/" + path, {
+  const request = (
+    step: string,
+    path: string,
+    body?: Data,
+    authorization = token,
+    method = body ? "POST" : "GET",
+  ) =>
+    http(step, method, "https://discord.com/api/v10/" + path, {
       authorization: "Bot " + authorization,
-      ...(body ? { body, write: true } : {}),
+      ...(body ? { body } : {}),
+      ...(method !== "GET" ? { write: true } : {}),
     });
+
+  const checkReactions = async (starterId: string) => {
+    const emoji = encodeURIComponent(resolvePhaseReaction("running", "discord"));
+    const reactionUrl =
+      "https://discord.com/api/v10/" +
+      channel +
+      "/messages/" +
+      starterId +
+      "/reactions/" +
+      emoji +
+      "/@me";
+    const added = await timing.time("Add phase reaction", "PUT", reactionUrl, async (entry) => {
+      const response = await fetchApi(reactionUrl, {
+        ...hardenedFetchOptions(),
+        method: "PUT",
+        headers: { Authorization: "Bot " + token },
+      }).catch(() =>
+        fail(
+          "Add phase reaction",
+          "No Discord API response. Check HTTPS connectivity and timeouts.",
+        ),
+      );
+      entry.status = response.status;
+      const requestId = response.headers.get("x-request-id");
+      if (requestId && /^[\w-]{1,80}$/.test(requestId)) entry.requestId = requestId;
+      void response.body?.cancel().catch(() => {});
+      if (response.status === 403) {
+        entry.note = "skipped";
+        console.warn(
+          "Discord reaction skipped (HTTP 403: grant Add Reactions to enable phase reactions).",
+        );
+        return false;
+      }
+      if (response.status !== 204) {
+        const advice: Record<number, string> = {
+          401: "Check the bot or app token.",
+          404: "Check IDs and bot access.",
+          429: "Wait before running again.",
+        };
+        return fail(
+          "Add phase reaction",
+          "Discord returned HTTP " +
+            response.status +
+            ". " +
+            (advice[response.status] ?? "Check API status."),
+        );
+      }
+      return true;
+    });
+    if (!added) return;
+    if (fetchDiscord === undefined) await Bun.sleep(275);
+    await http("Clear phase reaction", "DELETE", reactionUrl, {
+      authorization: "Bot " + token,
+      write: true,
+    });
+  };
 
   return finish(async () => {
     const bot = await request("Verify bot", "users/@me");
@@ -264,6 +351,7 @@ export async function discordLiveSmoke(
     ) {
       return fail("Verify starter", "Discord returned unexpected message evidence.");
     }
+    await checkReactions(starterId);
     const thread = await request(
       "Create public thread",
       channel + "/messages/" + starterId + "/threads",
@@ -281,14 +369,49 @@ export async function discordLiveSmoke(
       return fail("Verify public thread", "Discord returned unexpected thread evidence.");
     }
     const threadMessages = "channels/" + starterId + "/messages";
+    const stopId = stopCustomId(1);
     const content = marker + " delivery check";
-    const reply = await request("Post thread message", threadMessages, quietMessage(content));
+    const reply = await request("Post thread card", threadMessages, {
+      ...quietMessage(content),
+      components: stopComponents(stopId),
+    });
     const replyId = reply["id"];
-    if (!validId(replyId) || replyId === starterId || !matchesMessage(reply, starterId, content)) {
-      return fail("Verify thread message", "Discord returned unexpected message evidence.");
+    if (
+      !validId(replyId) ||
+      replyId === starterId ||
+      !matchesMessage(reply, starterId, content) ||
+      !hasDiscordStopButton(reply["components"], stopId)
+    ) {
+      return fail("Verify thread card", "Discord returned unexpected Stop card evidence.");
+    }
+    const updated = marker + " updated check";
+    const edited = await request(
+      "Edit thread card",
+      threadMessages + "/" + replyId,
+      {
+        content: updated,
+        flags: 4,
+        allowed_mentions: { parse: [], replied_user: false },
+        components: [],
+      },
+      token,
+      "PATCH",
+    );
+    if (
+      edited["id"] !== replyId ||
+      !matchesMessage(edited, starterId, updated) ||
+      !Array.isArray(edited["components"]) ||
+      edited["components"].length !== 0
+    ) {
+      return fail("Verify card edit", "Discord did not clear the Stop button component.");
     }
     const readback = await request("Read thread message", threadMessages + "/" + replyId);
-    if (readback["id"] !== replyId || !matchesMessage(readback, starterId, content)) {
+    if (
+      readback["id"] !== replyId ||
+      !matchesMessage(readback, starterId, updated) ||
+      !Array.isArray(readback["components"]) ||
+      readback["components"].length !== 0
+    ) {
       return fail("Verify readback", "Discord returned unexpected delivery evidence.");
     }
     if (isEnabled(env["GETTOMO_DISCORD_LIVE_CLEANUP"])) {

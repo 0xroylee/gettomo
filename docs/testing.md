@@ -35,7 +35,7 @@ Enable Socket Mode and give the app-level token `connections:write`. The bot nee
 - `bun run test:telegram:e2e` runs the built CLI and daemon against loopback Bot API polling and reply fixtures.
 - `bun --no-env-file run test:telegram:live` requires `GETTOMO_TELEGRAM_LIVE_TEST=1`, `TELEGRAM_BOT_TOKEN` and `GETTOMO_TELEGRAM_LIVE_CHAT_ID`. Set `GETTOMO_TELEGRAM_LIVE_TEST_ENV=1` to select the official `/test/` Bot API with a bot and chat from Telegram's test environment. Set `GETTOMO_TELEGRAM_LIVE_CLEANUP=1` to delete the reply and starter.
 
-Use a bot with an empty webhook URL and permission to send messages to the dedicated chat. Start the bot in a private chat or add it to an eligible group. The smoke checks the bot and chat, posts two silent messages and verifies the second references the first. Cleanup requires permission to delete those messages.
+Use a bot with an empty webhook URL and permission to send messages to the dedicated chat. Start the bot in a private chat or add it to an eligible group. The smoke checks the bot and chat, posts a silent starter, tests adding and clearing the `👀` phase reaction, and skips softly if the chat restricts reactions. It then posts a silent reply card with an inline Stop button and edits that card to clear the button. Cleanup requires permission to delete those messages.
 
 ### Discord
 
@@ -43,7 +43,7 @@ Use a bot with an empty webhook URL and permission to send messages to the dedic
 - `bun run test:discord:e2e` runs the built CLI and daemon against loopback Discord REST and Gateway fixtures.
 - `bun --no-env-file run test:discord:live` requires `GETTOMO_DISCORD_LIVE_TEST=1`, `DISCORD_BOT_TOKEN`, `GETTOMO_DISCORD_LIVE_GUILD_ID` and `GETTOMO_DISCORD_LIVE_CHANNEL_ID`. Optionally export `GETTOMO_DISCORD_LIVE_FRIEND_BOT_TOKEN` to verify a distinct Friend bot's Gateway identity. Set `GETTOMO_DISCORD_LIVE_CLEANUP=1` to delete the reply, thread and starter.
 
-Use a dedicated server text channel. Grant the primary bot **View Channel**, **Send Messages**, **Create Public Threads**, **Send Messages in Threads** and **Read Message History**, including channel overrides. Cleanup also requires permission to delete the thread (**Manage Threads**). The smoke verifies Gateway identify, heartbeat and resume before posting a quiet starter, creating a public thread and posting and reading back a reply. The optional Friend bot only authenticates and connects to the Gateway.
+Use a dedicated server text channel. Grant the primary bot **View Channel**, **Send Messages**, **Create Public Threads**, **Send Messages in Threads**, **Read Message History** and **Add Reactions**, including channel overrides. Cleanup also requires **Manage Threads** to delete the thread. The smoke verifies Gateway identify, heartbeat and resume before posting a quiet starter. It tests `👀` reaction add and clear, skipping softly on HTTP 403 when **Add Reactions** is absent, then creates a public thread, posts a Stop card component, edits the card to clear components, and reads back the updated card. The optional Friend bot only authenticates and connects to the Gateway.
 
 ## Terminal hosts
 
