@@ -588,6 +588,21 @@ describe("Slack CLI", () => {
       expect(finalTask).toMatchObject({ kind: "synthesis", parentId: 8 });
       expect(truncated["text"]).toContain("Full output locally: gettomo task 10, gettomo task 8");
       expect(truncated["text"]!.length).toBeLessThanOrEqual(3500);
+
+      // Switching home avatarStyle to Winkfold updates Slack icon_url for teammates without
+      // overrides while preserving explicit per-friend overrides, and builtin restores defaults.
+      s.setScenario({ replies: [{ match: "", text: "Private result" }] });
+      await command("slack", "bind", "C11", "nova", "--share-results");
+      writeFileSync(join(s.home, "config.yaml"), "runtime: rex\navatarStyle: winkfold:doodles\n");
+      const novaWinkfold = await reply("810.7", "Private result");
+      expect(novaWinkfold["username"]).toBe("Nova");
+      expect(novaWinkfold["icon_url"]).toMatch(
+        /^https:\/\/winkfold\.akoder\.xyz\/api\/avatar\?avatar=doodles\/[a-z0-9-]+&format=png&size=128$/,
+      );
+      expect(novaWinkfold).not.toHaveProperty("icon_emoji");
+      writeFileSync(join(s.home, "config.yaml"), "runtime: rex\n");
+      const novaRestored = await reply("810.8", "Private result");
+      expect(novaRestored).toMatchObject({ username: "Nova", icon_emoji: ":hammer_and_wrench:" });
     },
   );
 

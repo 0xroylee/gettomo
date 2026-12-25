@@ -12,15 +12,18 @@ import {
 import { join } from "node:path";
 import {
   FriendsError,
+  isAvatarStyle,
   isPaseoEndpoint,
   isRuntimeName,
   isValidHerdrSession,
   type HomeConfig,
 } from "@gettomo/core";
 import { Effect } from "effect";
-import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "./file-registry.ts";
 
 import { rejectDuplicateKeys } from "./yaml-guard.ts";
+
+export const PRIVATE_DIR_MODE = 0o700;
+export const PRIVATE_FILE_MODE = 0o600;
 
 const header =
   "# GetTomo home defaults. Flags and GETTOMO_* environment variables override these values.\n";
@@ -31,11 +34,13 @@ function validate(data: unknown): HomeConfig {
     typeof data !== "object" ||
     data === null ||
     Array.isArray(data) ||
-    Object.keys(data).some((key) => !["runtime", "paseoUrl", "herdrSession"].includes(key))
+    Object.keys(data).some(
+      (key) => !["runtime", "paseoUrl", "herdrSession", "avatarStyle"].includes(key),
+    )
   ) {
     throw new Error("Expected home defaults");
   }
-  const { runtime, paseoUrl, herdrSession } = data as Record<string, unknown>;
+  const { runtime, paseoUrl, herdrSession, avatarStyle } = data as Record<string, unknown>;
   if (typeof runtime !== "string" || !isRuntimeName(runtime)) throw new Error("Invalid runtime");
   if (
     paseoUrl !== undefined &&
@@ -52,10 +57,17 @@ function validate(data: unknown): HomeConfig {
   ) {
     throw new Error("Invalid Herdr session");
   }
+  if (
+    avatarStyle !== undefined &&
+    (typeof avatarStyle !== "string" || !isAvatarStyle(avatarStyle))
+  ) {
+    throw new Error("Invalid avatar style");
+  }
   return {
     runtime,
     ...(paseoUrl !== undefined ? { paseoUrl } : {}),
     ...(herdrSession !== undefined ? { herdrSession } : {}),
+    ...(avatarStyle !== undefined ? { avatarStyle } : {}),
   };
 }
 
@@ -83,13 +95,14 @@ export const writeHomeConfig = (
   Effect.try({
     try: () => {
       readHomeConfigSync(home);
-      const { runtime, paseoUrl, herdrSession } = config;
+      const { runtime, paseoUrl, herdrSession, avatarStyle } = config;
       const path = homeConfigPath(home);
       const temp = join(home, ".config-" + randomUUID());
       const data = {
         runtime,
         ...(runtime === "paseo" && paseoUrl !== undefined ? { paseoUrl } : {}),
         ...(runtime === "herdr" && herdrSession !== undefined ? { herdrSession } : {}),
+        ...(avatarStyle !== undefined && avatarStyle !== "builtin" ? { avatarStyle } : {}),
       };
       mkdirSync(home, { recursive: true, mode: PRIVATE_DIR_MODE });
       let created = false;

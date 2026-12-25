@@ -30,7 +30,10 @@ import {
 } from "@gettomo/core";
 import { Effect } from "effect";
 
+import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, readHomeConfig } from "./home-config.ts";
 import { rejectDuplicateKeys } from "./yaml-guard.ts";
+
+export { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE };
 
 type RegistryShape = (typeof FriendRegistry)["Service"];
 
@@ -187,8 +190,6 @@ const parseGroupConfig = (text: string, name: string): GroupConfig => {
 };
 
 /** New state is private to the user: directories 0700, files 0600 (POSIX; umask can only narrow it). */
-export const PRIVATE_DIR_MODE = 0o700;
-export const PRIVATE_FILE_MODE = 0o600;
 const privateFile = { flag: "wx", mode: PRIVATE_FILE_MODE } as const;
 
 const writeAtomic = (path: string, text: string): void => {
@@ -319,6 +320,7 @@ export const makeFileRegistry = (home: string): RegistryShape => {
     home,
     paths,
     groupPath,
+    readHomeConfig: () => readHomeConfig(home),
     listCommands: () =>
       Effect.sync((): ReadonlyArray<CommandEntry> => {
         try {

@@ -82,6 +82,68 @@ test("friend avatars are editable, visible and safely rejected when invalid", ()
   }
 });
 
+test("Winkfold avatars support collision-free friend overrides and optional team style", () => {
+  const s = sandbox();
+  s.setup();
+  const panelAgents = () =>
+    s.json<{ agents: { friends: Array<{ name: string; avatar?: string }> } }>(["panel", "--agents"])
+      .agents.friends;
+
+  // Create a custom friend with a Winkfold pack and assign another friend to the same pack.
+  const created = s.json<{ friend: { name: string; avatar?: string } }>([
+    "create",
+    "nova",
+    "--preset",
+    "engineer",
+    "--model",
+    "codex/gpt-6.2-sol",
+    "--avatar",
+    "winkfold:bloom",
+  ]);
+  expect(created.friend.avatar).toMatch(
+    /^https:\/\/winkfold\.akoder\.xyz\/api\/avatar\?avatar=bloom\/[a-z0-9-]+&format=png&size=128$/,
+  );
+
+  const maxSet = s.json<{ value: string }>(["set", "max", "avatar", "winkfold:bloom"]);
+  expect(maxSet.value).toMatch(
+    /^https:\/\/winkfold\.akoder\.xyz\/api\/avatar\?avatar=bloom\/[a-z0-9-]+&format=png&size=128$/,
+  );
+  expect(maxSet.value).not.toBe(created.friend.avatar);
+
+  // Pin a specific Winkfold character ID.
+  const pinned = s.json<{ value: string }>(["set", "max", "avatar", "winkfold:doodles/winking"]);
+  expect(pinned.value).toBe(
+    "https://winkfold.akoder.xyz/api/avatar?avatar=doodles/winking&format=png&size=128",
+  );
+
+  // Reject invalid Winkfold pack or character IDs without changing config.
+  const maxYaml = join(s.home, "friends", "max", "friend.yaml");
+  const before = readFileSync(maxYaml);
+  expect(s.run(["set", "max", "avatar", "winkfold:nope"]).status).toBe(2);
+  expect(s.run(["set", "max", "avatar", "winkfold:doodles/not-real"]).status).toBe(2);
+  expect(readFileSync(maxYaml)).toEqual(before);
+
+  // Team-wide avatarStyle applies to teammates without explicit overrides (e.g. alex)
+  // while preserving explicit per-friend overrides (max, nova).
+  const configPath = join(s.home, "config.yaml");
+  writeFileSync(configPath, "runtime: rex\navatarStyle: winkfold:blocks\n");
+  const alexShow = s.run(["show", "alex"]);
+  expect(alexShow.status).toBe(0);
+  expect(alexShow.stdout).toMatch(
+    /Avatar:\s+https:\/\/winkfold\.akoder\.xyz\/api\/avatar\?avatar=blocks\/[a-z0-9-]+&format=png&size=128 \(winkfold:blocks\)/,
+  );
+  // JSON show keeps FriendConfig clean (no synthetic avatar key written to alex/friend.yaml).
+  expect(s.json<{ friend: { avatar?: string } }>(["show", "alex"]).friend).not.toHaveProperty(
+    "avatar",
+  );
+  const agents = panelAgents();
+  expect(agents.find((f) => f.name === "alex")?.avatar).toMatch(
+    /^https:\/\/winkfold\.akoder\.xyz\/api\/avatar\?avatar=blocks\/[a-z0-9-]+&format=png&size=128$/,
+  );
+  expect(agents.find((f) => f.name === "max")?.avatar).toBe(pinned.value);
+  expect(agents.find((f) => f.name === "nova")?.avatar).toBe(created.friend.avatar);
+});
+
 describe("coordinated group work", () => {
   const plan = assignmentPlan([
     { member: "qa", instructions: "Verify the fix", dependsOn: ["max"] },

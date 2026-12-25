@@ -424,6 +424,14 @@ test("home defaults round-trip with private mode and only the active runtime's s
     });
     await run(writeHomeConfig(home, { runtime: "orca" }));
     expect(await run(readHomeConfig(home))).toEqual({ runtime: "orca" });
+    await run(writeHomeConfig(home, { runtime: "rex", avatarStyle: "winkfold:doodles" }));
+    expect(await run(readHomeConfig(home))).toEqual({
+      runtime: "rex",
+      avatarStyle: "winkfold:doodles",
+    });
+    await run(writeHomeConfig(home, { runtime: "rex", avatarStyle: "builtin" }));
+    expect(readFileSync(path, "utf8")).not.toMatch(/^avatarStyle:/m);
+    expect(await run(readHomeConfig(home))).toEqual({ runtime: "rex" });
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -452,6 +460,9 @@ test.each([
   "runtime: herdr\nherdrSession: '-leading-dash'",
   "runtime: herdr\nherdrSession: 123",
   "runtime: herdr\nherdrSession: " + "a".repeat(65),
+  "runtime: rex\navatarStyle: invalid",
+  "runtime: rex\navatarStyle: winkfold:all",
+  "runtime: rex\navatarStyle: 42",
   Buffer.from([0xff, 0xfe]),
 ])("damaged defaults cannot be read or overwritten (%p)", async (bytes) => {
   const home = temp();

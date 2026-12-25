@@ -2,7 +2,7 @@
 
 ## Saved runtime defaults
 
-`gettomo setup` writes `$GETTOMO_HOME/config.yaml` with the selected runtime and its optional `paseoUrl` or `herdrSession`. CLI flags take precedence over `GETTOMO_*` variables, followed by legacy `FRIENDS_*` variables, the YAML values, and built-in defaults. Paseo URLs must use WebSockets and omit credentials, query strings, and fragments. A damaged config blocks commands with exit status 4. Repair the file before rerunning setup.
+`gettomo setup` writes `$GETTOMO_HOME/config.yaml` with the selected runtime and its optional `paseoUrl`, `herdrSession`, or `avatarStyle`. CLI flags take precedence over `GETTOMO_*` variables, followed by legacy `FRIENDS_*` variables, the YAML values, and built-in defaults. Paseo URLs must use WebSockets and omit credentials, query strings, and fragments. A damaged config blocks commands with exit status 4. Repair the file before rerunning setup.
 
 New installations use `~/.gettomo`. GetTomo reuses an existing `~/.agent-friends` directory, including Slack pairing and session links. To override the location, use `--home`, `GETTOMO_HOME` or `FRIENDS_HOME`, in that order. See [upgrade and rollback](release.md#upgrade-and-roll-back).
 
@@ -10,7 +10,7 @@ The default runtime is Paseo at `ws://127.0.0.1:6767/ws`. Use `--paseo-url` or `
 
 ## How it works
 
-- **Friends** live in `friends/<name>/`: `friend.yaml` (preset, model, description and optional avatar), `ROLE.md` and `MEMORY.md`. Use `gettomo edit`, `gettomo set` and `gettomo remember`, or edit the files directly. A model change applies to new sessions only. Use `gettomo set <name> avatar` with an HTTPS image URL, a Slack `:emoji:` shortcode or `off` to clear the override.
+- **Friends** live in `friends/<name>/`: `friend.yaml` (preset, model, description and optional avatar), `ROLE.md` and `MEMORY.md`. Use `gettomo edit`, `gettomo set` and `gettomo remember`, or edit the files directly. A model change applies to new sessions only. Use `gettomo set <name> avatar` (or `gettomo create --avatar`) with an HTTPS image URL, a Slack `:emoji:` shortcode, `winkfold[:<doodles|blocks|profiles|bloom|stamps|pixels|blots|bauhaus|pack/character>]` for a collision-free Winkfold avatar, or `off` to clear the override. Set a team-wide default style in `config.yaml` with `gettomo setup --avatar-style <builtin|winkfold[:<pack>]>`.
 - **Models** depend on the active runtime. By default, `gettomo models` lists the providers Paseo reports. See [terminal model selection](terminal-runtimes.md#models-and-permissions) for Orca, Herdr and Rex.
 - **Asking** starts a new session on the selected runtime unless you request [session reuse](sessions.md#from-a-terminal). For a direct ask the opening prompt holds the friend's role and its own `MEMORY.md`; the CLI never puts one friend's memory file into another friend's prompt. A group lead's prompt leaves out the lead's memory, because the lead's reply becomes instructions for other members.
 - **Groups** (`groups/<name>.yaml`) send the request to the lead with the list of members. Assignments in the lead's reply become subtasks for valid members only. The CLI rejects and records an assignment to the lead itself, to a non-member, to a group or to the same member twice. Workers cannot delegate further.

@@ -15,6 +15,7 @@
   "dependencies": {
     "@chat-adapter/slack": "4.49.0",
     "@gettomo/core": "workspace:*",
+    "@winkfold/avatars": "2.6.1",
     "chat": "4.49.0",
     "effect": "4.2.1"
   }

@@ -11,6 +11,7 @@ import type {
   GroupConfig,
   GroupRun,
   GroupEntry,
+  HomeConfig,
   LiveSession,
   NoteEntry,
   ProjectNote,
@@ -40,6 +41,7 @@ export class FriendRegistry extends Context.Service<
     readonly init: () => Effect.Effect<ReadonlyArray<string>, FriendsError>;
     readonly paths: (name: string) => FriendPaths;
     readonly groupPath: (name: string) => string;
+    readonly readHomeConfig?: () => Effect.Effect<HomeConfig | null, FriendsError>;
     readonly listCommands?: () => Effect.Effect<ReadonlyArray<CommandEntry>, FriendsError>;
     readonly listFriends: () => Effect.Effect<ReadonlyArray<FriendEntry>, FriendsError>;
     readonly readFriend: (name: string) => Effect.Effect<FriendProfile, FriendsError>;
