@@ -21,6 +21,7 @@ export interface SessionSummary extends LiveSession {
 }
 
 const compact = (text: string) => text.replace(/\s+/gu, " ").trim().slice(0, 160);
+const inspectTaskAction = (taskId: number) => `Inspect: gettomo task ${taskId}`;
 
 const actionFor = (session: LiveSession, label: string, task?: Task): string | null => {
   if (session.status === "permission") return `Answer in ${label}`;
@@ -29,11 +30,62 @@ const actionFor = (session: LiveSession, label: string, task?: Task): string | n
     return `Check delivery: gettomo resume ${task.id}`;
   if (session.status === "running") return null;
   if (session.status === "error" || task?.status === "failed")
-    return task ? `Inspect: gettomo task ${task.id}` : `Inspect error in ${label}`;
+    return task ? inspectTaskAction(task.id) : `Inspect error in ${label}`;
   if (task?.status === "needs-attention" || task?.status === "running")
     return `Collect reply: gettomo resume ${task.id}`;
   return session.attention ? `Review in ${label}` : null;
 };
+
+export interface DispatchFailure {
+  readonly taskId: number;
+  readonly status: "failed";
+  readonly action: string;
+}
+
+export const discoverDispatchFailures = (
+  host: string,
+  visibleTaskIds: ReadonlySet<number> = new Set(),
+) =>
+  Effect.gen(function* () {
+    const runtime = yield* AgentRuntime;
+    if (!runtime.unclaimedStarts) return [];
+    const { cwd } = yield* HostEnv;
+    const starts = yield* runtime.unclaimedStarts(cwd);
+    if (!starts.length) return [];
+    const ledger = yield* Ledger;
+    const seen = new Set<number>();
+    const failures: DispatchFailure[] = [];
+    for (const start of starts) {
+      if (start.host !== host) continue;
+      const entries = yield* ledger.tasksForSession(start.agentId);
+      for (const entry of entries) {
+        if (entry._tag !== "Task") continue;
+        const task = entry.task;
+        if (
+          task.host !== host ||
+          task.status !== "failed" ||
+          visibleTaskIds.has(task.id) ||
+          seen.has(task.id)
+        )
+          continue;
+        const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
+        if (
+          receipt?.status === "failed" &&
+          receipt.taskId === task.id &&
+          receipt.agentId === task.agentId &&
+          receipt.messageId === start.messageId
+        ) {
+          seen.add(task.id);
+          failures.push({
+            taskId: task.id,
+            status: "failed",
+            action: inspectTaskAction(task.id),
+          });
+        }
+      }
+    }
+    return failures.toSorted((a, b) => a.taskId - b.taskId);
+  });
 
 export interface DirectoryOptions {
   readonly all: boolean;

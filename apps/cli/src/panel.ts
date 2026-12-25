@@ -7,6 +7,7 @@ import {
   FriendsError,
   HostEnv,
   Ledger,
+  discoverDispatchFailures,
   discoverSessions,
   isCollectableLead,
   isPresetId,
@@ -78,39 +79,6 @@ export interface PanelThread {
   readonly target: string;
   readonly turns: ReadonlyArray<ThreadTurn>;
 }
-
-const listDispatchFailures = (host: string) =>
-  Effect.gen(function* () {
-    const runtime = yield* AgentRuntime;
-    if (!runtime.unclaimedStarts) return [];
-    const { cwd } = yield* HostEnv;
-    const starts = yield* runtime.unclaimedStarts(cwd);
-    if (!starts.length) return [];
-    const ledger = yield* Ledger;
-    const failures = [];
-    for (const start of starts) {
-      const entries = yield* ledger.tasksForSession(start.agentId);
-      for (const entry of entries) {
-        if (entry._tag !== "Task") continue;
-        const task = entry.task;
-        if (task.host !== host || task.status !== "failed" || task.sessionMode !== "new") continue;
-        const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
-        if (
-          receipt?.status === "failed" &&
-          receipt.taskId === task.id &&
-          receipt.agentId === task.agentId &&
-          receipt.messageId === start.messageId
-        ) {
-          failures.push({
-            taskId: task.id,
-            status: task.status,
-            action: `Inspect: gettomo task ${task.id}`,
-          });
-        }
-      }
-    }
-    return failures.toSorted((a, b) => a.taskId - b.taskId);
-  });
 
 const loadAgents = Effect.gen(function* () {
   const providers = yield* Friends.listModels();
@@ -431,7 +399,10 @@ export function panel(host: string | undefined, action: PanelAction) {
           ]
         : [],
     );
-    const dispatchFailures = action.kind === "list" ? yield* listDispatchFailures(runtimeHost) : [];
+    const dispatchFailures =
+      action.kind === "list"
+        ? yield* discoverDispatchFailures(runtimeHost, new Set(sessions.map((s) => s.taskId)))
+        : [];
     return {
       targets,
       sessions,
