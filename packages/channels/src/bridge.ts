@@ -27,6 +27,7 @@ import { formatChat, splitChat } from "./format.ts";
 import { Effect } from "effect";
 import {
   parseCommand,
+  parseFreshDm,
   chatInvocation,
   resolveCommand,
   instantCommand,
@@ -341,6 +342,35 @@ export function receive(
   return enqueue(s, p, channel, ts, root, prompt, addressed);
 }
 
+function latestDmConversation(
+  s: Store,
+  p: Pairing,
+  channel: string,
+  revision: string,
+): Message | null {
+  const rows = s.db
+    .query<Message, [string, string, string]>(
+      "SELECT * FROM messages WHERE pairing=? AND channel=? AND revision=? ORDER BY id DESC",
+    )
+    .all(p.id, channel, revision);
+  for (const row of rows) {
+    if (row.command === "new") return null;
+    if (
+      row.state === "info" ||
+      row.state === "posting" ||
+      (row.state === "blocked" && row.task === null && row.previous === null) ||
+      (row.state === "queued" &&
+        (isInstantStoredCommand(row.command) ||
+          row.command === "suggest" ||
+          row.command === "invalid" ||
+          !!pendingSlash(row.command)))
+    )
+      continue;
+    return row;
+  }
+  return null;
+}
+
 // Every transport authenticates its own envelope before entering the shared queue.
 type DiscordIngress = {
   guild: string;
@@ -411,7 +441,9 @@ export function enqueue(
       let target = previous?.target;
       let command = previous?.command ?? null;
       let implicit = false;
+      let dmContinue = false;
       let midThread = false;
+      const autoContinueDm = dm && (s.network === "discord" || s.network === "telegram");
       if (previous) {
         // Process distinct replies in arrival order. Slack may redeliver an
         // older event after a newer one. The unique message key handles repeats.
@@ -433,40 +465,94 @@ export function enqueue(
           !native &&
           (s.network === "slack" ? root !== ts : midThreadSummon && root === ts);
         if ((root !== ts && !midThread) || (!dm && !addressed)) return;
-        const invocation =
-          !midThread && p.friend === undefined ? (native ?? chatInvocation(prompt, dm)) : null;
-        const parsed =
-          !midThread && !invocation && p.friend === undefined
-            ? parseCommand(prompt, dm, s.network === "slack")
-            : null;
-        if (invocation && p.friend === undefined) {
-          target = binding?.target;
-          command = (native ? "native:" : "slash:") + invocation.name;
-          prompt = invocation.args;
-        } else if (p.friend !== undefined) {
-          target = p.friend;
-        } else if (parsed) {
-          if (!dm) return;
-          command = parsed.command;
-          prompt = parsed.prompt;
-        } else if (dm) {
-          const explicit = parseChatTargetPrefix(prompt);
-          if (explicit) {
-            command = "address";
-            const label = explicit[1]!.toLowerCase();
-            if (validTarget(label)) {
-              target = label;
-              prompt = explicit[2]!.trim();
-            }
+        const freshDm = autoContinueDm && !native ? parseFreshDm(prompt) : null;
+        if (freshDm) {
+          if (!freshDm.prompt) {
+            command = "new";
+            prompt = "";
+            target = p.friend ?? "";
           } else {
-            if (discord && !readableSuggestions(paired.suggestions)) return;
-            implicit = true;
-            if (paired.suggestions === 1) command = "suggest";
-            else target = paired.dm ?? "";
+            prompt = freshDm.prompt;
+            if (p.friend !== undefined) {
+              target = p.friend;
+            } else {
+              const explicit = parseChatTargetPrefix(prompt);
+              if (explicit) {
+                command = "address";
+                const label = explicit[1]!.toLowerCase();
+                if (validTarget(label)) {
+                  target = label;
+                  prompt = explicit[2]!.trim();
+                }
+              } else {
+                if (discord && !readableSuggestions(paired.suggestions)) return;
+                target = paired.dm ?? "";
+              }
+            }
           }
         } else {
-          target = binding!.target;
-          if (p.friend === undefined && parseChatTargetPrefix(prompt)) command = "channel-address";
+          const invocation =
+            !midThread && p.friend === undefined ? (native ?? chatInvocation(prompt, dm)) : null;
+          const parsed =
+            !midThread && !invocation && p.friend === undefined
+              ? parseCommand(prompt, dm, s.network === "slack")
+              : null;
+          if (invocation && p.friend === undefined) {
+            target = binding?.target;
+            command = (native ? "native:" : "slash:") + invocation.name;
+            prompt = invocation.args;
+          } else if (parsed) {
+            if (!dm) return;
+            command = parsed.command;
+            prompt = parsed.prompt;
+          } else if (dm) {
+            const explicit = p.friend === undefined ? parseChatTargetPrefix(prompt) : null;
+            if (explicit) {
+              command = "address";
+              const label = explicit[1]!.toLowerCase();
+              if (validTarget(label)) {
+                target = label;
+                prompt = explicit[2]!.trim();
+              }
+            } else {
+              if (p.friend === undefined && discord && !readableSuggestions(paired.suggestions))
+                return;
+              if (p.friend === undefined && paired.suggestions === 1) {
+                implicit = true;
+                command = "suggest";
+              } else if (autoContinueDm) {
+                const current = latestDmConversation(s, p, channel, revision);
+                if (current) {
+                  if (
+                    current.state === "damaged" ||
+                    (discord && s.discordRoute(p, current).state !== "active")
+                  )
+                    return;
+                  root = current.root;
+                  previous = current;
+                  target = current.target;
+                  command = current.command;
+                  dmContinue = true;
+                } else if (p.friend !== undefined) {
+                  target = p.friend;
+                } else {
+                  implicit = true;
+                  target = paired.dm ?? "";
+                }
+              } else if (p.friend !== undefined) {
+                target = p.friend;
+              } else {
+                implicit = true;
+                target = paired.dm ?? "";
+              }
+            }
+          } else if (p.friend !== undefined) {
+            target = p.friend;
+          } else {
+            target = binding!.target;
+            if (p.friend === undefined && parseChatTargetPrefix(prompt))
+              command = "channel-address";
+          }
         }
       }
       const thread =
@@ -513,13 +599,15 @@ export function enqueue(
           ...args,
           Number(thread || discord.thread),
           discord.reference?.via ??
-            (discord.thread
-              ? "thread"
-              : discordChat && previous
-                ? "chat-thread"
-                : implicit
-                  ? "implicit"
-                  : "direct"),
+            (dmContinue
+              ? "dm-continue"
+              : discord.thread
+                ? "thread"
+                : discordChat && previous
+                  ? "chat-thread"
+                  : implicit
+                    ? "implicit"
+                    : "direct"),
           discord.reference?.stamp ?? null,
           discord.verifiedDM ?? null,
           discordChat,
@@ -1411,6 +1499,11 @@ export async function drain(
   if (previous?.state === "info" || previous?.state === "following")
     return finish("info", "Start a new DM with link #12 or resume #12 <prompt>.");
   if (previous?.state === "linked" && previous.task !== null) return damaged();
+  if (previous && (previous.state === "stopped" || s.turn(previous.id)?.stop_requested === 1))
+    return finish(
+      "blocked",
+      "Previous turn was stopped. Start a fresh session with /new or new: <request>.",
+    );
   if (
     previous &&
     previous.state !== "done" &&
@@ -1422,7 +1515,9 @@ export async function drain(
   )
     return finish(
       "blocked",
-      "Previous turn blocked. Check GetTomo locally and start a new thread.",
+      dm && (s.network === "discord" || s.network === "telegram")
+        ? "Previous turn blocked. Check GetTomo locally, or start a fresh session with /new or new: <request>."
+        : "Previous turn blocked. Check GetTomo locally and start a new thread.",
     );
   const base = m.task ? m : previous;
   let baseTask: Task | undefined;

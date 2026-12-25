@@ -28,6 +28,14 @@ import type { Message, Network, Pairing, Store } from "./state.ts";
 import { discordTaskEvidence } from "./discord-evidence.ts";
 import { formatChat } from "./format.ts";
 
+export function parseFreshDm(text: string): { readonly prompt: string } | null {
+  const slash = /^\/(?:tomo\s+)?new(?:\s+([\s\S]*))?$/i.exec(text);
+  if (slash) return { prompt: (slash[1] ?? "").trim() };
+  const prefix = /^new:(?:\s*([\s\S]*))?$/i.exec(text);
+  if (prefix) return { prompt: (prefix[1] ?? "").trim() };
+  return null;
+}
+
 export function chatInvocation(text: string, dm: boolean) {
   const match = /^(\/?[a-z][a-z0-9_-]*)(?:\s+([\s\S]*))?$/i.exec(text.trim());
   if (!match) return text.trimStart().startsWith("/") ? { name: "", args: "" } : null;
@@ -161,6 +169,7 @@ export function promptSlash(command: string | null) {
 export const argumentsRequired = (name: string) => "Provide arguments for /" + name + ".";
 
 export const instantStoredCommands = [
+  "new",
   "tasks",
   "sessions",
   "briefing",
@@ -177,7 +186,8 @@ export const validStoredCommand = (command: string | null, dm: boolean, network:
   (!!pendingSlash(command) && (!command.startsWith("native:") || network === "slack")) ||
   (!!promptSlash(command) && (!command.startsWith("native-") || network === "slack")) ||
   (dm &&
-    (command === "address" ||
+    (command === "new" ||
+      command === "address" ||
       command === "invalid" ||
       command === "suggest" ||
       parseCommand(command, true, network === "slack")?.command === command ||
@@ -303,6 +313,7 @@ async function runCommand(
 }
 
 export async function inspectCommand(command: string, prompt: string, execute: Execute) {
+  if (command === "new") return "Started a new conversation. Send your next message to begin.";
   if (command === "briefing") return briefingText(await execute(dailyBriefing));
   if (command === "suggest") {
     if (!prompt.trim() || /^@\S+$/.test(prompt)) return usage;
