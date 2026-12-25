@@ -12,7 +12,6 @@ import {
   FriendsError,
   Ledger,
   nameProblem,
-  resolveFriendAvatar,
   runtimeLabel,
   stripAssignmentBlocks,
   turnReportFromPlan,
@@ -23,6 +22,7 @@ import {
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { isPairingCodeDmText } from "./pairing-code.ts";
+import { resolveEffectiveAvatar } from "./avatars.ts";
 import { formatChat, splitChat } from "./format.ts";
 import { Effect } from "effect";
 import {
@@ -101,7 +101,22 @@ export async function resolveSlackIdentity(
   const profile = await execute(FriendRegistry.use((reg) => reg.readFriend(friend))).catch(
     () => null,
   );
-  const icon = resolveFriendAvatar(friend, profile?.preset, profile?.avatar);
+  const homeConfig = await execute(
+    FriendRegistry.use((reg) => (reg.readHomeConfig ? reg.readHomeConfig() : Effect.succeed(null))),
+  ).catch(() => null);
+  const roster =
+    !profile?.avatar && homeConfig?.avatarStyle && homeConfig.avatarStyle !== "builtin"
+      ? (await execute(FriendRegistry.use((reg) => reg.listFriends())).catch(() => [])).flatMap(
+          (entry) => (entry._tag === "Readable" ? [entry.friend] : []),
+        )
+      : [];
+  const icon = resolveEffectiveAvatar(
+    friend,
+    profile?.preset,
+    profile?.avatar,
+    homeConfig?.avatarStyle,
+    roster,
+  );
   const username = chatName(friend);
   return icon.startsWith(":") ? { username, iconEmoji: icon } : { username, iconUrl: icon };
 }

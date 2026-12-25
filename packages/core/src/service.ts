@@ -129,6 +129,7 @@ export interface CreateFriendInput {
   readonly role?: string | undefined;
   readonly model: string;
   readonly description?: string | undefined;
+  readonly avatar?: string | undefined;
 }
 
 export const createFriend = (input: CreateFriendInput) =>
@@ -152,6 +153,9 @@ export const createFriend = (input: CreateFriendInput) =>
       );
     }
     if (input.role?.trim() === "") return yield* failWith("invalid", "role text is empty");
+    if (input.avatar !== undefined && !isValidAvatar(input.avatar)) {
+      return yield* failWith("invalid", AVATAR_REQUIREMENT);
+    }
     const model = yield* validateModel(input.model);
     const preset =
       input.preset !== undefined && isPresetId(input.preset) ? presets[input.preset] : null;
@@ -160,6 +164,7 @@ export const createFriend = (input: CreateFriendInput) =>
       preset: preset?.id ?? "custom",
       model,
       description: input.description ?? preset?.description ?? "",
+      ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
       createdAt: host.now(),
       role: preset?.role ?? `${(input.role ?? "").trim()}\n`,
       memory: memoryHeader(input.name),

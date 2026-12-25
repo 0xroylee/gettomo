@@ -1,6 +1,8 @@
+import { resolveEffectiveAvatar } from "@gettomo/channels";
 import { Effect } from "effect";
 import {
   AgentRuntime,
+  FriendRegistry,
   Friends,
   FriendsError,
   HostEnv,
@@ -87,16 +89,32 @@ const loadAgents = Effect.gen(function* () {
     })),
   );
   const friendEntries = yield* Friends.listFriends;
+  const homeConfig = yield* FriendRegistry.use((reg) =>
+    reg.readHomeConfig ? reg.readHomeConfig() : Effect.succeed(null),
+  ).pipe(Effect.orElseSucceed(() => null));
+  const avatarStyle =
+    homeConfig?.avatarStyle && homeConfig.avatarStyle !== "builtin"
+      ? homeConfig.avatarStyle
+      : undefined;
+  const roster =
+    avatarStyle !== undefined
+      ? friendEntries.flatMap((entry) => (entry._tag === "Readable" ? [entry.friend] : []))
+      : [];
   const friends: Array<PanelAgents["friends"][number]> = [];
   for (const entry of friendEntries) {
     if (entry._tag === "Readable") {
       const { profile } = yield* Friends.showFriend(entry.friend.name);
+      const avatar =
+        profile.avatar ??
+        (avatarStyle !== undefined
+          ? resolveEffectiveAvatar(profile.name, profile.preset, undefined, avatarStyle, roster)
+          : undefined);
       friends.push({
         name: profile.name,
         preset: profile.preset,
         model: profile.model,
         description: profile.description,
-        ...(profile.avatar !== undefined ? { avatar: profile.avatar } : {}),
+        ...(avatar !== undefined ? { avatar } : {}),
         role: profile.role,
         readable: true,
       });
