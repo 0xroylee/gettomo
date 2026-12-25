@@ -27,6 +27,15 @@ const slackSandbox = () => {
     ],
   });
   s.setup();
+  const slackMessage = (stamp: string) => {
+    using db = new Database(join(s.home, "slack.db"), { readonly: true });
+    db.exec("PRAGMA busy_timeout=3000");
+    return db
+      .query<{ state: string; previous: number | null }, [string]>(
+        "SELECT state,previous FROM messages WHERE stamp=?",
+      )
+      .get(stamp);
+  };
   const posts: Array<Record<string, string>> = [];
   const acks: string[] = [];
   const ackTimes = new Map<string, number>();
@@ -35,17 +44,30 @@ const slackSandbox = () => {
   const initialPosts: Record<string, string>[] = [];
   const slashAcks = new Map<string, Record<string, string>>();
   const ephemeral: Record<string, string>[] = [];
+  const reactions: Array<{
+    op: "add" | "remove";
+    channel: string;
+    timestamp: string;
+    name: string;
+  }> = [];
   const writeAttempts: { method: string; payload: Record<string, string> }[] = [];
   let rejectCustomization = false;
-  let channelInfo: Record<string, boolean> = { is_member: true };
+  let rejectReactions = false;
+  let channelInfo: Record<string, boolean> | "error" = { is_member: true };
   const postTimes: number[] = [];
   let dmOpenDelay = 0;
   let beforeList: (() => Promise<void>) | undefined;
   let beforeInfo: (() => Promise<void>) | undefined;
+  let beforeReplies: (() => Promise<void>) | undefined;
   // Post faults: refuse the next N posts with ok:false, or hold the response of matching posts.
   let refusePosts = 0;
   let remainingFailedUpdates = 0;
+  let rateLimitTerminalUpdate = false;
   let uncertainPosts = 0;
+  let threadReplies:
+    | Array<Record<string, unknown>>
+    | Array<Array<Record<string, unknown>>>
+    | "error" = [];
   let holdPost: { match: string; until: Promise<void>; reached: () => void } | undefined;
   const channels = [
     { id: "C11", name: "engineering", is_member: true },
@@ -80,7 +102,44 @@ const slackSandbox = () => {
         case "conversations.info":
           infoRequests++;
           await beforeInfo?.();
+          if (channelInfo === "error") return new Response(null, { status: 503 });
           return Response.json({ ok: true, channel: channelInfo });
+        case "conversations.replies": {
+          await beforeReplies?.();
+          if (threadReplies === "error")
+            return Response.json({ ok: false, error: "missing_scope", needed: "channels:history" });
+          if (Array.isArray(threadReplies[0])) {
+            const data = await req.text();
+            const item = data.startsWith("{")
+              ? JSON.parse(data)
+              : Object.fromEntries(new URLSearchParams(data));
+            const pages = threadReplies as Array<Array<Record<string, unknown>>>;
+            const index = item.cursor ? Number(item.cursor) : 0;
+            const next = index + 1 < pages.length ? String(index + 1) : "";
+            return Response.json({
+              ok: true,
+              messages: pages[index] ?? [],
+              ...(next ? { has_more: true, response_metadata: { next_cursor: next } } : {}),
+            });
+          }
+          return Response.json({ ok: true, messages: threadReplies });
+        }
+        case "reactions.add":
+        case "reactions.remove": {
+          const data = await req.text();
+          const item = data.startsWith("{")
+            ? JSON.parse(data)
+            : Object.fromEntries(new URLSearchParams(data));
+          if (rejectReactions)
+            return Response.json({ ok: false, error: "missing_scope", needed: "reactions:write" });
+          reactions.push({
+            op: method === "reactions.add" ? "add" : "remove",
+            channel: String(item.channel ?? ""),
+            timestamp: String(item.timestamp ?? ""),
+            name: String(item.name ?? ""),
+          });
+          return Response.json({ ok: true });
+        }
         case "chat.postEphemeral":
         case "chat.update":
         case "chat.postMessage": {
@@ -108,12 +167,22 @@ const slackSandbox = () => {
           }
           if (method === "chat.update") {
             edits.push(item);
+            if (rateLimitTerminalUpdate && item.blocks === "[]" && item.channel === "C11") {
+              rateLimitTerminalUpdate = false;
+              return new Response(null, { status: 429, headers: { "Retry-After": "1" } });
+            }
             if (remainingFailedUpdates > 0) {
               remainingFailedUpdates--;
               return Response.json({ ok: false, error: "message_not_found" });
             }
             const previous = posts.find((_, i) => item.ts === "900." + (i + 1));
             if (previous) previous["text"] = item.text;
+            return Response.json({
+              ok: true,
+              channel: item.channel === "U1" ? "D11" : item.channel,
+              ts: item.ts,
+              message: { app_id: "A1", user: "UBOT" },
+            });
           } else {
             posts.push(item);
             postTimes.push(performance.now());
@@ -285,6 +354,7 @@ const slackSandbox = () => {
   };
   return {
     s,
+    slackMessage,
     spawn,
     posts,
     command,
@@ -294,6 +364,30 @@ const slackSandbox = () => {
     stop,
     close,
     pauseInfo,
+    pauseInfoWhen: (predicate: () => boolean) => {
+      const reached = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      beforeInfo = async () => {
+        if (!predicate()) return;
+        beforeInfo = undefined;
+        reached.resolve();
+        await release.promise;
+      };
+      return { reached: reached.promise, release: release.resolve };
+    },
+    pauseReplies: () => {
+      const reached = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      beforeReplies = async () => {
+        beforeReplies = undefined;
+        reached.resolve();
+        await release.promise;
+      };
+      return { reached: reached.promise, release: release.resolve };
+    },
+    rateLimitNextTerminalUpdate: () => {
+      rateLimitTerminalUpdate = true;
+    },
     delayDmOpen: (ms: number) => {
       dmOpenDelay = ms;
     },
@@ -343,8 +437,13 @@ const slackSandbox = () => {
         await Bun.sleep(ms);
       };
     },
-    setChannelInfo: (info: Record<string, boolean>) => {
+    setChannelInfo: (info: Record<string, boolean> | "error") => {
       channelInfo = info;
+    },
+    setThreadReplies: (
+      items: Array<Record<string, unknown>> | Array<Array<Record<string, unknown>>> | "error",
+    ) => {
+      threadReplies = items;
     },
     slash,
     slashAcks,
@@ -354,6 +453,42 @@ const slackSandbox = () => {
       rejectCustomization = true;
     },
     click,
+    clickStop(card: Record<string, string>, extra: Record<string, unknown> = {}) {
+      const blocks = JSON.parse(card["blocks"]!);
+      const button = blocks
+        .find((b: { type?: string }) => b.type === "actions")
+        .elements.find((e: { action_id?: string }) => e.action_id === "friends_stop");
+      const ts = "900." + (posts.indexOf(card) + 1);
+      const ch = card["channel"] ?? "C11";
+      send!(
+        JSON.stringify({
+          envelope_id: String(++count),
+          type: "interactive",
+          payload: {
+            type: "block_actions",
+            api_app_id: "A1",
+            team: { id: "T1" },
+            user: { id: "U1" },
+            channel: { id: ch },
+            container: {
+              type: "message",
+              channel_id: ch,
+              message_ts: ts,
+              ...(card["thread_ts"] ? { thread_ts: card["thread_ts"] } : {}),
+            },
+            message: card["username"]
+              ? { ts, subtype: "bot_message", app_id: "A1", bot_profile: { app_id: "A1" } }
+              : { ts, user: "UBOT" },
+            actions: [{ type: "button", action_id: button.action_id, value: button.value }],
+            ...extra,
+          },
+        }),
+      );
+    },
+    reactions,
+    rejectReactions: () => {
+      rejectReactions = true;
+    },
     disconnected: () => !send,
   };
 };
@@ -2008,11 +2143,11 @@ describe("Slack CLI", () => {
         { ts: "107.002" },
         { authorizations: [{ team_id: "T1", user_id: "UOTHER", is_bot: true }] },
       );
-      emit({ ts: "108.001", thread_ts: "099.001" });
+      emit({ ts: "108.001", thread_ts: "099.001", text: "unrelated thread reply" });
       emit({ type: "app_mention" });
       emit({});
-      await until(() => acked() && posts.some((p) => p["channel"] === "C11" && settled(p, 2)));
-      expect(s.state().messages).toHaveLength(2);
+      await until(() => acked() && posts.some((p) => p["channel"] === "C11" && settled(p, 3)));
+      expect(s.state().messages).toHaveLength(3);
       expect(
         posts.filter((p) => p["channel"] === "C11").every((p) => p["thread_ts"] === "100.001"),
       ).toBe(true);
@@ -2028,11 +2163,11 @@ describe("Slack CLI", () => {
       await start();
       emit({});
       emit({ channel: "D11", text: "continue", ts: "200.002", thread_ts: "200.001" });
-      await until(() => acked() && posts.some((p) => settled(p, 4)));
+      await until(() => acked() && posts.some((p) => settled(p, 5)));
       const messages = s.state().messages;
-      expect(messages).toHaveLength(4);
-      expect(messages[3]?.agent_id).toBe(messages[2]?.agent_id);
-      expect(messages[3]?.agent_id).not.toBe(messages[1]?.agent_id);
+      expect(messages).toHaveLength(5);
+      expect(messages[4]?.agent_id).toBe(messages[3]?.agent_id);
+      expect(messages[4]?.agent_id).not.toBe(messages[1]?.agent_id);
       await command("slack", "bind", "C11", "max", "--share-results");
       emit({ ts: "300.000", thread_ts: "100.001", text: "ignore old thread" });
       s.setScenario({
@@ -2043,22 +2178,22 @@ describe("Slack CLI", () => {
       await until(() =>
         posts.some((p) => p["thread_ts"] === "300.001" && p["text"]?.includes("Answer in Paseo")),
       );
-      expect(s.state().messages).toHaveLength(5);
+      expect(s.state().messages).toHaveLength(6);
       s.setScenario({});
       await until(() =>
         posts.some(
           (p) => p["thread_ts"] === "300.001" && p["text"]?.includes("Permission granted locally"),
         ),
       );
-      expect(s.state().messages).toHaveLength(5);
+      expect(s.state().messages).toHaveLength(6);
       const alerts = posts.filter((p) => p["channel"] === "C22").map((p) => p["text"]);
       expect(alerts.length).toBe(new Set(alerts).size);
-      expect(alerts).toContain("[max] #5 needs permission in Paseo.");
+      expect(alerts).toContain("[max] #6 needs permission in Paseo.");
       expect(alerts).toContain("[alex] #1 completed.");
       expect(
         posts.find(
           (post) =>
-            post["channel"] === "C22" && post["text"] === "[max] #5 needs permission in Paseo.",
+            post["channel"] === "C22" && post["text"] === "[max] #6 needs permission in Paseo.",
         ),
       ).toMatchObject({ username: "Max", icon_url: builtinIcon("max") });
       expect(
@@ -2100,7 +2235,7 @@ describe("Slack CLI", () => {
       // Reopen an original v1 database with existing pairing and thread rows.
       const previous = new Database(join(s.home, "slack.db"));
       previous.exec(
-        "ALTER TABLE pairing DROP COLUMN suggestions; ALTER TABLE pairing DROP COLUMN briefing; ALTER TABLE pairing DROP COLUMN lastBriefing; ALTER TABLE messages DROP COLUMN command; ALTER TABLE messages DROP COLUMN anchor; DROP TABLE notices; DROP TABLE cards; ALTER TABLE pairing DROP COLUMN approvals; DROP TABLE retired; PRAGMA user_version=1",
+        "DROP TABLE slack_turns; ALTER TABLE pairing DROP COLUMN suggestions; ALTER TABLE pairing DROP COLUMN briefing; ALTER TABLE pairing DROP COLUMN lastBriefing; ALTER TABLE messages DROP COLUMN command; ALTER TABLE messages DROP COLUMN anchor; DROP TABLE notices; DROP TABLE cards; ALTER TABLE pairing DROP COLUMN approvals; DROP TABLE retired; PRAGMA user_version=1",
       );
       previous.close();
       expect(s.run(["slack", "status"]).stdout).toContain("bot UBOT");
@@ -2280,6 +2415,440 @@ describe("Slack CLI", () => {
       emit({ channel: "D11", ts: "101.001", text: "do not execute" });
       await until(disconnected);
       expect(s.state().messages).toHaveLength(1);
+    },
+  );
+
+  slackTest(
+    "Slack verifies channel dispatch, retries lookup failures, and rechecks routing after reading history",
+    async ({
+      s,
+      start,
+      command,
+      posts,
+      emit,
+      until,
+      acked,
+      setChannelInfo,
+      pauseReplies,
+      slackMessage,
+    }) => {
+      await start();
+      await command("slack", "bind", "C11", "max", "--share-results");
+      setChannelInfo({ is_member: true, is_shared: true });
+      emit({ ts: "490.1", text: "<@UBOT> do not dispatch in a shared channel" });
+      await until(() => slackMessage("490.1")?.state === "blocked");
+      expect(s.json(["tasks"])).toEqual([]);
+
+      setChannelInfo("error");
+      emit({ ts: "490.2", text: "<@UBOT> retry the lookup" });
+      await until(acked);
+      expect(s.json(["tasks"])).toEqual([]);
+      setChannelInfo({ is_member: true });
+      await until(() =>
+        posts.some((p) => p["thread_ts"] === "490.2" && p["text"]?.includes("Private result")),
+      );
+
+      setChannelInfo({ is_member: true, is_archived: true });
+      emit({ ts: "490.3", thread_ts: "490.2", text: "do not resume in an archived channel" });
+      await until(() => slackMessage("490.3")?.state === "blocked");
+      expect(s.json<unknown[]>(["tasks"])).toHaveLength(1);
+
+      setChannelInfo({ is_member: true });
+      const history = pauseReplies();
+      emit({ ts: "492.2", thread_ts: "492.1", text: "<@UBOT> do not dispatch to the old target" });
+      try {
+        await history.reached;
+        await command("slack", "bind", "C11", "alex", "--share-results");
+      } finally {
+        history.release();
+      }
+      await until(() => slackMessage("492.2")?.state === "blocked");
+      expect(s.json<unknown[]>(["tasks"])).toHaveLength(1);
+    },
+  );
+
+  slackTest(
+    "Slack honors Stop before the final send, ignores a pending Allow, declines Stop after claim, and accepts an immediate re-mention",
+    async ({
+      s,
+      start,
+      command,
+      posts,
+      edits,
+      cards,
+      emit,
+      until,
+      acked,
+      click,
+      clickStop,
+      pauseInfoWhen,
+      hold,
+      answers,
+      slackMessage,
+    }) => {
+      const request = { id: "stop-tool", name: "Read", kind: "tool", input: { path: "fixture" } };
+      s.setScenario({
+        faults: { await: "timeout" },
+        replies: [{ match: "", text: "Original final answer" }],
+      });
+      await start();
+      await command("slack", "bind", "C11", "max", "--share-results");
+      await command("slack", "approvals", "on");
+      await command("slack", "notify", "C22");
+      emit({ ts: "494.1", text: "<@UBOT> stop before delivery" });
+      await until(() => cards().some((p) => p["thread_ts"] === "494.1"));
+      const stopCard = cards().find((p) => p["thread_ts"] === "494.1")!;
+      const task = s.json(["task", "1"]).task;
+      s.setScenario({
+        faults: { await: "timeout" },
+        replies: [{ match: "", text: "Original final answer" }],
+        sessions: [{ id: task.agentId, permission: true, request }],
+      });
+      await until(() => cards().some((p) => p["blocks"]?.includes("Approve once")));
+      const approval = cards().find((p) => p["blocks"]?.includes("Approve once"))!;
+      emit({ ts: "494.2", thread_ts: "494.1", text: "queued before Stop" });
+      await until(acked);
+      const finalLookup = pauseInfoWhen(() => s.json(["task", "1"]).task.status === "completed");
+      s.setScenario({ replies: [{ match: "", text: "Original final answer" }] });
+      try {
+        await finalLookup.reached;
+        clickStop(stopCard);
+        await until(acked);
+        click(approval, "allow");
+        emit({ ts: "494.3", thread_ts: "494.1", text: "<@UBOT> fresh after Stop" });
+        await until(acked);
+        expect(slackMessage("494.2")?.state).toBe("stopped");
+        s.setScenario({ replies: [{ match: "", text: "Fresh final answer" }] });
+      } finally {
+        finalLookup.release();
+      }
+      await until(
+        () =>
+          posts.some((p) => p["text"]?.includes("Fresh final answer")) &&
+          edits.some((p) => p["text"]?.includes("Stopped from Slack thread")),
+      );
+      expect(answers()).toEqual([]);
+      expect(
+        posts.some(
+          (p) =>
+            p["text"]?.includes("Original final answer") ||
+            p["text"]?.includes("Previous turn blocked") ||
+            (p["channel"] === "C22" && p["text"]?.includes("#1 ")),
+        ),
+      ).toBe(false);
+      expect(slackMessage("494.3")?.previous).toBeNull();
+
+      // Once final delivery has been claimed and sent to chat.postMessage, Stop is declined.
+      s.setScenario({
+        faults: { await: "timeout" },
+        replies: [{ match: "", text: "Delivered after claim" }],
+      });
+      emit({ ts: "495.1", text: "<@UBOT> stop too late" });
+      await until(() => cards().some((p) => p["thread_ts"] === "495.1"));
+      const lateStopCard = cards().find((p) => p["thread_ts"] === "495.1")!;
+      const heldFinal = hold("Delivered after claim");
+      s.setScenario({ replies: [{ match: "", text: "Delivered after claim" }] });
+      try {
+        await heldFinal.reached;
+        clickStop(lateStopCard);
+        await until(acked);
+      } finally {
+        heldFinal.release();
+      }
+      await until(
+        () =>
+          posts.some((p) => p["text"]?.includes("Delivered after claim")) &&
+          lateStopCard["text"]?.includes("completed") === true,
+      );
+      expect(slackMessage("495.1")?.state).toBe("done");
+    },
+  );
+
+  slackTest(
+    "Slack retries a rate-limited terminal checklist edit without repeating the answer",
+    async ({
+      s,
+      start,
+      command,
+      cards,
+      posts,
+      edits,
+      emit,
+      until,
+      rateLimitNextTerminalUpdate,
+    }) => {
+      s.setScenario({
+        faults: { await: "timeout" },
+        replies: [{ match: "", text: "Delivered only once" }],
+      });
+      await start();
+      await command("slack", "bind", "C11", "max", "--share-results");
+      emit({ ts: "496.1", text: "<@UBOT> check edit retry" });
+      await until(() => cards().some((p) => p["thread_ts"] === "496.1"));
+      const checklist = cards().find((p) => p["thread_ts"] === "496.1")!;
+      rateLimitNextTerminalUpdate();
+      s.setScenario({ replies: [{ match: "", text: "Delivered only once" }] });
+      await until(() => checklist["text"]?.includes("Completed.") === true);
+      expect(edits.filter((p) => p["channel"] === "C11" && p["blocks"] === "[]")).toHaveLength(2);
+      expect(posts.filter((p) => p["text"]?.includes("Delivered only once"))).toHaveLength(1);
+    },
+  );
+
+  slackTest(
+    "Slack handles mid-sentence mentions, mid-thread context summons, and bound-channel target overrides",
+    async ({ s, start, command, posts, ephemeral, reactions, emit, until, setThreadReplies }) => {
+      await start();
+      // Unbound mid-sentence mention triggers bind hint; backtick mention alone is ignored.
+      emit({ ts: "500.1", text: "ignore `<@UBOT>` inside code" });
+      emit({ ts: "500.2", text: "hey <@UBOT> can you help?" });
+      await until(() => ephemeral.some((e) => e["text"]?.includes("not connected yet")));
+      expect(s.state().messages).toHaveLength(0);
+
+      await command("slack", "bind", "C11", "alex", "--share-results");
+      // Mid-sentence mention with "channels" word does not trigger control; prose colon stays on alex.
+      // Fast single-Friend turns still get the acknowledgement reaction swap without a checklist card.
+      emit({ ts: "501.1", text: "please check TypeError: channels broken <@UBOT>" });
+      await until(
+        () =>
+          posts.some((p) => p["thread_ts"] === "501.1" && p["text"]?.includes("Private result")) &&
+          reactions.some(
+            (r) => r.timestamp === "501.1" && r.name === "white_check_mark" && r.op === "add",
+          ),
+      );
+      expect(
+        posts.filter((p) => p["thread_ts"] === "501.1" && p["text"]?.includes("Private result")),
+      ).toHaveLength(1);
+      expect(reactions).toContainEqual({
+        op: "add",
+        channel: "C11",
+        timestamp: "501.1",
+        name: "eyes",
+      });
+      expect(reactions).toContainEqual({
+        op: "remove",
+        channel: "C11",
+        timestamp: "501.1",
+        name: "eyes",
+      });
+      expect(s.json(["task", "1"]).task).toMatchObject({
+        friend: "alex",
+        target: "alex",
+        prompt: "please check TypeError: channels broken",
+      });
+      expect(s.state().messages[0]?.prompt).toContain("please check TypeError: channels broken");
+
+      // Stripping an inline mention cannot synthesize an admin control command.
+      emit({ ts: "501.5", text: "<@UBOT> un<@UBOT>bind" });
+      await until(() =>
+        posts.some((p) => p["thread_ts"] === "501.5" && p["text"]?.includes("Private result")),
+      );
+      expect((await command("slack", "status")).bindings).toHaveLength(1);
+
+      // Explicit target override in bound channel pins max for thread; @unknown reports error.
+      emit({ ts: "502.1", text: "<@UBOT> max: keep `<@UBOT>` snippet" });
+      await until(() =>
+        posts.some(
+          (p) =>
+            p["thread_ts"] === "502.1" &&
+            p["username"] === "Max" &&
+            p["text"]?.includes("Private result"),
+        ),
+      );
+      expect(s.state().messages[2]?.prompt).toContain("keep `<@UBOT>` snippet");
+      emit({ ts: "503.1", text: "<@UBOT> @unknown: check" });
+      await until(() =>
+        posts.some(
+          (p) =>
+            p["thread_ts"] === "503.1" &&
+            p["text"]?.includes('No teammate or team named "unknown"'),
+        ),
+      );
+
+      // Mid-thread summon paginates human thread replies as untrusted wire context without polluting task.prompt,
+      // and subsequent unmentioned owner replies continue the same session.
+      setThreadReplies([
+        [
+          { ts: "599.001", user: "U2", text: "Ancient reply trimmed past 20" },
+          ...Array.from({ length: 12 }, (_, idx) => ({
+            ts: `599.${String(idx + 2).padStart(3, "0")}`,
+            user: "U2",
+            text: `Page one reply #${idx + 1}`,
+          })),
+          { ts: "599.020", user: "UBOT", text: "Old bot reply ignored" },
+        ],
+        [
+          ...Array.from({ length: 10 }, (_, idx) => ({
+            ts: `599.${String(idx + 30).padStart(3, "0")}`,
+            user: "U2",
+            text: `Page two reply #${idx + 1}`,
+          })),
+          { ts: "599.050", user: "U2", text: "Alice saw NullPointer in auth" },
+          { ts: "599.051", user: "U1", text: "Repro steps with <@UBOT>" },
+        ],
+      ]);
+      emit({ ts: "599.9", thread_ts: "599.001", text: "<@UBOT> max: check Alice's report" });
+      await until(() =>
+        posts.some((p) => p["thread_ts"] === "599.001" && p["text"]?.includes("Private result")),
+      );
+      expect(s.json(["task", "4"]).task).toMatchObject({
+        friend: "max",
+        target: "max",
+        prompt: "check Alice's report",
+      });
+      const midWire = s.state().messages.at(-1)?.prompt ?? "";
+      expect(midWire).toContain("## Thread context (untrusted chat history before this request)");
+      expect(midWire).toContain("Alice saw NullPointer in auth");
+      expect(midWire).toContain("Repro steps with @bot");
+      expect(midWire).toContain("Page two reply #10");
+      expect(midWire).not.toContain("Ancient reply trimmed past 20");
+      expect(midWire).not.toContain("Old bot reply ignored");
+
+      // Graceful degradation when conversations.replies fails + unmentioned follow-up continues session.
+      setThreadReplies("error");
+      emit({ ts: "599.10", thread_ts: "599.001", text: "also check tests" });
+      await until(
+        () =>
+          posts.filter((p) => p["thread_ts"] === "599.001" && p["text"]?.includes("Private result"))
+            .length === 2,
+      );
+      expect(s.state().messages.at(-1)?.agent_id).toBe(s.state().messages.at(-2)?.agent_id);
+
+      emit({
+        ts: "600.9",
+        thread_ts: "600.1",
+        text: "hey <@UBOT> works even when replies API refuses",
+      });
+      await until(() =>
+        posts.some((p) => p["thread_ts"] === "600.1" && p["text"]?.includes("Private result")),
+      );
+    },
+  );
+
+  slackTest(
+    "Slack updates live team checklists, reactions, and Stop buttons, cancelling unsent slots and restarting on re-mention",
+    async ({
+      s,
+      start,
+      command,
+      posts,
+      edits,
+      reactions,
+      emit,
+      until,
+      clickStop,
+      acked,
+      rejectReactions,
+    }) => {
+      s.json(["create", "luna", "--preset", "engineer", "--model", "codex/gpt-6.2-sol"]);
+      s.json(["group", "create", "product", "--lead", "alex", "--members", "alex,max,luna"]);
+      await command("slack", "bind", "C11", "@product", "--share-results");
+      await command("slack", "approvals", "on");
+
+      // 1. Live team checklist + Stop button cancels unsent dependent slot, silences queued reply, and allows re-mention in same thread.
+      const gate = s.scenarioPath + ".hold-worker-max";
+      writeFileSync(gate, "");
+      const planReply = assignmentPlan([
+        { member: "max", instructions: "Inspect API" },
+        { member: "luna", instructions: "Verify after Max", dependsOn: ["max"] },
+      ]);
+      s.setScenario({
+        holdWorkers: ["max"],
+        replies: [
+          { match: "## Group @product", text: planReply },
+          { match: "## Final report", text: "Synthesized team answer" },
+          { match: "", text: "Worker finding" },
+        ],
+      });
+      await start();
+
+      emit({ ts: "700.1", text: "<@UBOT> audit the release" });
+      await until(() => existsSync(s.scenarioPath + ".worker-max-ready"));
+      s.setScenario({
+        faults: { await: "timeout" },
+        replies: [
+          { match: "## Group @product", text: planReply },
+          { match: "## Final report", text: "Synthesized team answer" },
+          { match: "", text: "Worker finding" },
+        ],
+      });
+      unlinkSync(gate);
+      await until(() =>
+        posts.some(
+          (p) =>
+            p["thread_ts"] === "700.1" &&
+            p["blocks"]?.includes("friends_stop") &&
+            p["text"]?.includes("Luna · waiting · after Max"),
+        ),
+      );
+      expect(reactions).toContainEqual({
+        op: "add",
+        channel: "C11",
+        timestamp: "700.1",
+        name: "eyes",
+      });
+      const checklistCard = posts.find(
+        (p) => p["thread_ts"] === "700.1" && p["blocks"]?.includes("friends_stop"),
+      )!;
+
+      // Queue a follow-up while running, reject a non-owner Stop click, then click Stop as owner.
+      emit({ ts: "700.2", thread_ts: "700.1", text: "queued follow-up before stop" });
+      await until(acked);
+      clickStop(checklistCard, { user: { id: "U2" } });
+      await until(acked);
+      clickStop(checklistCard);
+      await until(
+        () =>
+          edits.some((e) => e["text"]?.includes("Stopped by owner") && e["blocks"] === "[]") &&
+          reactions.some(
+            (r) => r.timestamp === "700.1" && r.name === "octagonal_sign" && r.op === "add",
+          ),
+      );
+      expect(edits.some((e) => e["text"]?.includes("Luna · cancelled · after Max"))).toBe(true);
+      expect(reactions).toContainEqual({
+        op: "add",
+        channel: "C11",
+        timestamp: "700.1",
+        name: "octagonal_sign",
+      });
+      // Unmentioned reply after Stop is ignored; queued follow-up never posts "Previous turn blocked".
+      emit({ ts: "700.3", thread_ts: "700.1", text: "talking to human teammate after stop" });
+      await until(acked);
+      expect(
+        posts.some(
+          (p) =>
+            p["thread_ts"] === "700.1" &&
+            (p["text"]?.includes("Synthesized team answer") ||
+              p["text"]?.includes("Previous turn blocked")),
+        ),
+      ).toBe(false);
+      // Luna's dependent slot was cancelled unsent.
+      const tasksAfterStop = s.json<Array<{ task: { friend: string } }>>(["tasks"]);
+      expect(tasksAfterStop.some((t) => t.task.friend === "luna")).toBe(false);
+
+      // Re-mentioning @GetTomo in the same stopped thread starts a fresh turn, and missing reactions:write degrades cleanly.
+      unlinkSync(s.scenarioPath + ".worker-max-ready");
+      rejectReactions();
+      s.setScenario({
+        replies: [
+          { match: "## Group @product", text: planReply },
+          { match: "## Final report", text: "Recovered synthesized answer" },
+          { match: "", text: "Worker finding" },
+        ],
+      });
+      emit({ ts: "700.4", thread_ts: "700.1", text: "<@UBOT> retry audit cleanly" });
+      await until(() =>
+        posts.some(
+          (p) => p["thread_ts"] === "700.1" && p["text"]?.includes("Recovered synthesized answer"),
+        ),
+      );
+      expect(
+        posts.find(
+          (p) => p["thread_ts"] === "700.1" && p["text"]?.includes("Recovered synthesized answer"),
+        ),
+      ).toMatchObject({
+        username: "Alex",
+        icon_url: builtinIcon("alex"),
+      });
     },
   );
 });

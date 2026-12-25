@@ -1,11 +1,27 @@
 import { SlackAdapter } from "@chat-adapter/slack";
+import type { ThreadContextMessage } from "@gettomo/core";
 import { ConsoleLogger } from "chat";
+import { clearTimeout as cancel, setTimeout as schedule } from "node:timers";
 
 import { record } from "./bot-api.ts";
 import { isPairingCodeDmText } from "./pairing-code.ts";
 import { formatChat } from "./format.ts";
 
 const slackApiUrl = "https://slack.com/api/";
+const slackStampPattern = /^\d{1,16}\.\d{1,9}$/;
+const slackRequestTimeout = 8000;
+const fitsThreadContext = (next: readonly ThreadContextMessage[]) =>
+  Buffer.byteLength(JSON.stringify(next), "utf8") <= 8192;
+
+export function compareSlackStamp(a: string, b: string): number {
+  if (!slackStampPattern.test(a) || !slackStampPattern.test(b)) return 0;
+  const [aSec = "0", aFrac = ""] = a.split(".");
+  const [bSec = "0", bFrac = ""] = b.split(".");
+  const secDiff = BigInt(aSec) - BigInt(bSec);
+  if (secDiff !== 0n) return secDiff < 0n ? -1 : 1;
+  const fracDiff = BigInt(aFrac.padEnd(9, "0")) - BigInt(bFrac.padEnd(9, "0"));
+  return fracDiff < 0n ? -1 : fracDiff > 0n ? 1 : 0;
+}
 
 const label = (text: string) => ({ type: "plain_text" as const, text });
 
@@ -25,6 +41,11 @@ type SlashListener = (body: Record<string, unknown>, ack: SlashAck) => Promise<v
 export interface PostedMessage {
   channel: string;
   stamp: string;
+  app?: string | undefined;
+}
+export interface SlackBlock {
+  readonly type: string;
+  readonly [key: string]: unknown;
 }
 
 export type SlackIdentity =
@@ -38,15 +59,14 @@ const authorship = (identity?: SlackIdentity) =>
       ? { username: identity.username, icon_url: identity.iconUrl }
       : { username: identity.username, icon_emoji: identity.iconEmoji };
 
-function missingCustomizeScope(error: unknown): "confirmed" | "ambiguous" | false {
+function missingScope(error: unknown, scope: string): "confirmed" | "ambiguous" | false {
   const detail = record(error);
   const data = record(detail["data"]);
   if (detail["code"] !== "slack_webapi_platform_error" || data["error"] !== "missing_scope")
     return false;
   const needed = data["needed"];
   if (needed === undefined || needed === "") return "ambiguous";
-  return typeof needed === "string" &&
-    needed.split(",").some((scope) => scope.trim() === "chat:write.customize")
+  return typeof needed === "string" && needed.split(",").some((item) => item.trim() === scope)
     ? "confirmed"
     : false;
 }
@@ -76,6 +96,7 @@ export interface Transport {
     discordDelivery?: DiscordDelivery,
     formatted?: boolean,
     identity?: SlackIdentity,
+    blocks?: readonly SlackBlock[],
   ): Promise<void | PostedMessage>;
   edit?(
     channel: string,
@@ -83,7 +104,15 @@ export interface Transport {
     text: string,
     authorized: () => boolean,
     formatted?: boolean,
+    blocks?: readonly SlackBlock[],
   ): Promise<boolean>;
+  react?(
+    channel: string,
+    stamp: string,
+    add: string | null,
+    remove: string | null,
+    authorized: () => boolean,
+  ): Promise<void>;
   ephemeral?(
     channel: string,
     user: string,
@@ -94,6 +123,14 @@ export interface Transport {
     identity?: SlackIdentity,
   ): Promise<void>;
   channelPrivate?(channel: string): Promise<boolean>;
+  channelAccessState?(channel: string): Promise<"private" | "non-private" | "error">;
+  threadReplies?(
+    channel: string,
+    root: string,
+    beforeStamp: string,
+    owner: string,
+    bot: string,
+  ): Promise<readonly ThreadContextMessage[]>;
   ownerDmChannel?(owner: string): Promise<string | null>;
   disconnect(): Promise<void>;
 }
@@ -105,6 +142,7 @@ export class SlackSocket extends SlackAdapter implements Transport {
   private slash?: SlashListener | undefined;
   private action?: (body: Record<string, unknown>) => void;
   private customizeUnsupported = false;
+  private reactionsUnsupported = false;
   constructor(tokens: Tokens) {
     super({
       appToken: tokens.appToken,
@@ -113,7 +151,7 @@ export class SlackSocket extends SlackAdapter implements Transport {
       apiUrl: slackApiUrl,
       logger: new ConsoleLogger("silent"),
       webClientOptions: {
-        timeout: 8000,
+        timeout: slackRequestTimeout,
         retryConfig: { retries: 0 },
         rejectRateLimitedCalls: true,
       },
@@ -306,6 +344,114 @@ export class SlackSocket extends SlackAdapter implements Transport {
     const { channel: info } = await this.webClient.conversations.info({ channel });
     return info?.is_member === true && !info.is_archived && !info.is_shared && !info.is_ext_shared;
   }
+  async channelAccessState(channel: string): Promise<"private" | "non-private" | "error"> {
+    if (channel.startsWith("D")) return "private";
+    try {
+      const { channel: info } = await this.webClient.conversations.info({ channel });
+      return info?.is_member === true && !info.is_archived && !info.is_shared && !info.is_ext_shared
+        ? "private"
+        : "non-private";
+    } catch (error) {
+      const detail = record(error);
+      const reason = record(detail["data"])["error"];
+      if (
+        detail["code"] === "slack_webapi_platform_error" &&
+        typeof reason === "string" &&
+        [
+          "channel_not_found",
+          "not_in_channel",
+          "is_archived",
+          "method_not_supported_for_channel_type",
+        ].includes(reason)
+      )
+        return "non-private";
+      return "error";
+    }
+  }
+  async threadReplies(
+    channel: string,
+    root: string,
+    beforeStamp: string,
+    owner: string,
+    bot: string,
+  ): Promise<readonly ThreadContextMessage[]> {
+    const botToken = new RegExp(
+      "<@!?" + bot.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(?:\\|[^<>]*)?>",
+      "g",
+    );
+    let timedOut = false;
+    let timer: ReturnType<typeof schedule> | undefined;
+    const expired = new Promise<null>((resolve) => {
+      timer = schedule(() => {
+        timedOut = true;
+        resolve(null);
+      }, slackRequestTimeout);
+    });
+    const cursors = new Set<string>();
+    let cursor: string | undefined;
+    let recent: ThreadContextMessage[] = [];
+    try {
+      for (;;) {
+        const response = await Promise.race([
+          this.webClient.conversations
+            .replies({
+              channel,
+              ts: root,
+              latest: beforeStamp,
+              inclusive: false,
+              limit: 100,
+              ...(cursor ? { cursor } : {}),
+            })
+            .catch(() => null),
+          expired,
+        ]);
+        if (!response?.messages || timedOut) return [];
+        const messages = new Map(recent.map((message) => [message.ts, message]));
+        for (const item of response.messages) {
+          if (
+            typeof item.ts !== "string" ||
+            !slackStampPattern.test(item.ts) ||
+            compareSlackStamp(item.ts, beforeStamp) >= 0 ||
+            typeof item.user !== "string" ||
+            !/^U[A-Z0-9]+$/.test(item.user) ||
+            item.user === bot ||
+            item.bot_id ||
+            item.app_id ||
+            item.bot_profile ||
+            record(item)["subtype"] ||
+            typeof item.text !== "string"
+          )
+            continue;
+          const text = item.text
+            .replace(botToken, "@bot")
+            .replace(/[^\P{Cc}\n\t]/gu, "")
+            .trim()
+            .slice(0, 1500);
+          if (text)
+            messages.set(item.ts, {
+              author: item.user === owner ? "owner" : "participant:" + item.user,
+              ts: item.ts,
+              text,
+            });
+        }
+        recent = [...messages.values()]
+          .toSorted((a, b) => compareSlackStamp(a.ts, b.ts))
+          .slice(-20);
+        cursor = response.response_metadata?.next_cursor?.trim();
+        if (!cursor) {
+          if (response.has_more) return [];
+          break;
+        }
+        if (cursors.has(cursor)) return [];
+        cursors.add(cursor);
+      }
+    } finally {
+      if (timer) cancel(timer);
+    }
+    if (timedOut) return [];
+    while (!fitsThreadContext(recent)) recent.shift();
+    return recent;
+  }
   private async sendWithIdentity<A>(
     send: (identity?: SlackIdentity) => Promise<A>,
     authorized: () => boolean,
@@ -315,7 +461,7 @@ export class SlackSocket extends SlackAdapter implements Transport {
     try {
       return await send(identity);
     } catch (error) {
-      const missing = missingCustomizeScope(error);
+      const missing = missingScope(error, "chat:write.customize");
       if (!missing) throw error;
       if (missing === "confirmed") this.customizeUnsupported = true;
       if (!authorized()) return undefined;
@@ -332,6 +478,7 @@ export class SlackSocket extends SlackAdapter implements Transport {
     _delivery?: DiscordDelivery,
     formatted = false,
     identity?: SlackIdentity,
+    blocks?: readonly SlackBlock[],
   ) {
     if (!(await this.channelPrivate(channel)))
       throw new Error("Channel no longer private to workspace");
@@ -342,6 +489,7 @@ export class SlackSocket extends SlackAdapter implements Transport {
       channel,
       ...(thread ? { thread_ts: thread } : {}),
       text: formatted ? text : formatChat(text, "slack"),
+      ...(blocks?.length ? { blocks: [...blocks] } : {}),
       unfurl_links: false,
       unfurl_media: false,
     };
@@ -350,7 +498,14 @@ export class SlackSocket extends SlackAdapter implements Transport {
       authorized,
       identity,
     );
-    return result?.channel && result.ts ? { channel: result.channel, stamp: result.ts } : undefined;
+    const app = result?.message?.app_id ?? result?.message?.bot_profile?.app_id;
+    return result?.channel && result.ts
+      ? {
+          channel: result.channel,
+          stamp: result.ts,
+          ...(typeof app === "string" && app ? { app } : {}),
+        }
+      : undefined;
   }
   async edit(
     channel: string,
@@ -358,15 +513,46 @@ export class SlackSocket extends SlackAdapter implements Transport {
     text: string,
     authorized: () => boolean,
     formatted = false,
+    blocks?: readonly SlackBlock[],
   ) {
-    if (!channel.startsWith("D") || !authorized()) return false;
+    if (!channel.startsWith("D")) {
+      const access = await this.channelAccessState(channel);
+      if (access === "error") throw new Error("Could not verify Slack channel");
+      if (access === "non-private") return false;
+    }
+    if (!authorized()) return false;
     const result = await this.webClient.chat.update({
       channel,
       ts: stamp,
       text: formatted ? text : formatChat(text, "slack"),
-      blocks: [],
+      blocks: blocks ? [...blocks] : [],
     });
     return result.ok === true;
+  }
+  async react(
+    channel: string,
+    stamp: string,
+    add: string | null,
+    remove: string | null,
+    authorized: () => boolean,
+  ) {
+    if (
+      this.reactionsUnsupported ||
+      channel.startsWith("D") ||
+      !slackStampPattern.test(stamp) ||
+      !authorized()
+    )
+      return;
+    if ((await this.channelAccessState(channel)) !== "private" || !authorized()) return;
+    const handleError = (error: unknown) => {
+      if (missingScope(error, "reactions:write")) this.reactionsUnsupported = true;
+    };
+    if (remove && remove !== add)
+      await this.webClient.reactions
+        .remove({ channel, timestamp: stamp, name: remove })
+        .catch(handleError);
+    if (this.reactionsUnsupported || !add || !authorized()) return;
+    await this.webClient.reactions.add({ channel, timestamp: stamp, name: add }).catch(handleError);
   }
   async ephemeral(
     channel: string,

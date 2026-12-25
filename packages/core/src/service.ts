@@ -39,6 +39,7 @@ import {
   assignmentKey,
   DEFAULT_LIMIT,
   MAX_LIMIT,
+  type ThreadContextMessage,
   type WorkerResult,
   synthesisPrompt,
   coordinatorPrompt,
@@ -1366,6 +1367,8 @@ export interface AskInput extends WaitOptions {
   readonly requestId?: string | undefined;
   /** Only the run queue sets it: the lead request then uses the queue's own scope. */
   readonly queued?: boolean;
+  /** Untrusted prior chat thread messages included only in the initial wire prompt. */
+  readonly threadContext?: ReadonlyArray<ThreadContextMessage> | undefined;
 }
 
 /** Both outcomes use the ask receipt. Never re-rank work on retry. */
@@ -1479,6 +1482,7 @@ export const ask = (input: AskInput) =>
           input.prompt,
           notes,
           input.limit ?? DEFAULT_LIMIT,
+          input.threadContext,
         ),
         access: "read-only",
         ...binding,
@@ -1496,7 +1500,10 @@ export const ask = (input: AskInput) =>
       target: friend.name,
       friend,
       prompt: input.prompt,
-      wire: binding.parentId === null ? directPrompt(friend, input.prompt, notes) : input.prompt,
+      wire:
+        binding.parentId === null
+          ? directPrompt(friend, input.prompt, notes, input.threadContext)
+          : input.prompt,
       access: input.edit ? "edit" : "read-only",
       ...binding,
     });

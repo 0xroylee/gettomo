@@ -156,6 +156,7 @@ test("the bundled Slack manifest matches docs/slack-manifest.yaml and Slack's sc
   expect(JSON.parse(SLACK_APP_MANIFEST_JSON)).toEqual(SLACK_APP_MANIFEST);
   const scopes = SLACK_APP_MANIFEST.oauth_config.scopes.bot;
   expect(scopes[scopes.indexOf("chat:write") + 1]).toBe("chat:write.customize");
+  expect(scopes).toContain("reactions:write");
   validateSlackManifestYaml(SLACK_APP_MANIFEST_YAML);
   const url = new URL(slackManifestCreateUrl());
   expect(slackManifestCreateUrl()).toBe("https://api.slack.com/apps?new_app=1");

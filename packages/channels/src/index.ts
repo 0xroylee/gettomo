@@ -16,7 +16,9 @@ export {
   discoverPairedChannels,
 } from "./config.ts";
 export { startSlack } from "./worker.ts";
-export { SlackSocket, type SlackIdentity } from "./socket.ts";
+export { SlackSocket, compareSlackStamp, type SlackIdentity } from "./socket.ts";
+export { renderSlackChecklist, scanSlackMention } from "./bridge.ts";
+export { openStore } from "./state.ts";
 export { summarize } from "./commands.ts";
 export * from "./discover.ts";
 export { generatePairingCode, matchesPairingCode, isPairingCodeDmText } from "./pairing-code.ts";
