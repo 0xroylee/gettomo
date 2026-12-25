@@ -78,6 +78,7 @@ test("Discord discovers only guild text channels and falls back to bot ID for th
       DISCORD_PRIMARY_PERMISSIONS,
     );
     expect(BigInt(DISCORD_PRIMARY_PERMISSIONS) & 16n).toBe(0n);
+    expect(BigInt(DISCORD_PRIMARY_PERMISSIONS) & 64n).toBe(64n);
     expect(await listDiscordChannels("fixture.bot")).toEqual([
       { id: "303", name: "text", guildId: "202", guildName: "Work" },
     ]);

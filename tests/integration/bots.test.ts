@@ -59,6 +59,12 @@ for (const network of ["telegram", "discord"] as const) {
     ]);
     const posts: Data[] = [];
     const edits: Data[] = [];
+    const reactions: Data[] = [];
+    const callbackAnswers: Data[] = [];
+    const threadMessages = new Map<string, Data[]>();
+    let rejectReactions = false;
+    let failCallbackAnswer = false;
+    let rateLimitNextTerminalEdit = false;
     const commands: Data[][] = [];
     const interactions = new Map<string, Data>();
     const interactionCallbacks: string[] = [];
@@ -95,8 +101,61 @@ for (const network of ["telegram", "discord"] as const) {
         if (!tg && !bot) return new Response(null, { status: 401 });
         if (tg && !url.pathname.includes(env.TELEGRAM_BOT_TOKEN))
           return new Response(null, { status: 401 });
-        const body = req.method === "GET" ? {} : ((await req.json()) as Data);
+        const rawBody = req.method === "GET" ? "" : await req.text();
+        const body = rawBody ? (JSON.parse(rawBody) as Data) : {};
         const json = (result: unknown) => Response.json(tg ? { ok: true, result } : result);
+        if (
+          !tg &&
+          (req.method === "PUT" || req.method === "DELETE") &&
+          url.pathname.includes("/reactions/") &&
+          method === "@me"
+        ) {
+          expect(req.headers.get("content-type")).toBeNull();
+          const segments = url.pathname.split("/");
+          reactions.push({
+            op: req.method === "PUT" ? "add" : "remove",
+            bot,
+            channel: segments.at(-6),
+            messageId: segments.at(-4),
+            emoji: decodeURIComponent(segments.at(-2) ?? ""),
+            at: Date.now(),
+          });
+          return new Response(null, { status: rejectReactions ? 403 : 204 });
+        }
+        if (tg && method === "setMessageReaction") {
+          reactions.push({
+            op: "set",
+            channel: String(body["chat_id"]),
+            messageId: String(body["message_id"]),
+            reaction: body["reaction"],
+          });
+          return rejectReactions
+            ? Response.json(
+                { ok: false, description: "Bad Request: REACTION_INVALID" },
+                { status: 400 },
+              )
+            : json(true);
+        }
+        if (tg && method === "answerCallbackQuery") {
+          callbackAnswers.push(body);
+          return failCallbackAnswer
+            ? Response.json(
+                { ok: false, description: "Bad Request: query is too old" },
+                { status: 400 },
+              )
+            : json(true);
+        }
+        if (
+          !tg &&
+          req.method === "GET" &&
+          method === "messages" &&
+          url.pathname.includes("/channels/")
+        ) {
+          const chId = url.pathname.split("/").at(-2)!;
+          const failure = channelFailures.get("messages:" + chId);
+          if (failure !== undefined) return new Response(null, { status: failure });
+          return json(threadMessages.get(chId) ?? []);
+        }
         if (method === "getMe") return json({ id: 123456, username: "FriendsBot", is_bot: true });
         if (method === "getWebhookInfo")
           return json({ url: webhook ? "https://example.invalid/in-use" : "" });
@@ -168,24 +227,44 @@ for (const network of ["telegram", "discord"] as const) {
           method === "editMessageText" ||
           (req.method === "PATCH" && url.pathname.includes("/messages/"))
         ) {
+          const isTerminalClear = tg
+            ? Array.isArray(body["reply_markup"]?.["inline_keyboard"]) &&
+              body["reply_markup"]["inline_keyboard"].length === 0
+            : Array.isArray(body["components"]) && body["components"].length === 0;
+          if (rateLimitNextTerminalEdit && isTerminalClear) {
+            rateLimitNextTerminalEdit = false;
+            return new Response(null, { status: 429 });
+          }
           const id = Number(tg ? body["message_id"] : method);
           const channel = String(tg ? body["chat_id"] : url.pathname.split("/").at(-3));
           const post = posts.find((p) => p["id"] === id && p["channel"] === channel);
           if (!post) return new Response(null, { status: 404 });
           post["text"] = body["content"] ?? body["text"];
-          edits.push({ id, channel, text: post["text"] });
+          if (body["components"] !== undefined) post["components"] = body["components"];
+          if (body["reply_markup"] !== undefined) post["reply_markup"] = body["reply_markup"];
+          edits.push({
+            id,
+            channel,
+            text: post["text"],
+            components: body["components"],
+            reply_markup: body["reply_markup"],
+          });
+          if (beforeAck) await beforeAck(post["text"]);
           return json(tg ? { message_id: id } : { id: String(id) });
         }
         if (method === "sendMessage" || method === "messages") {
           const id = 500 + posts.length;
+          const text = body["text"] ?? body["content"];
           posts.push({
             id,
             bot,
             channel: String(body["chat_id"] ?? url.pathname.split("/").at(-2)),
-            text: body["text"] ?? body["content"],
+            text,
             mentions: body["allowed_mentions"],
+            components: body["components"],
+            reply_markup: body["reply_markup"],
           });
-          if (beforeAck) await beforeAck(body["content"]);
+          if (beforeAck) await beforeAck(text);
           return json(tg ? { message_id: id } : { id: String(id) });
         }
         return new Response(null, { status: 404 });
@@ -478,6 +557,10 @@ for (const network of ["telegram", "discord"] as const) {
         const legacy = new Database(join(env.GETTOMO_HOME, "discord.db"), { readwrite: true });
         try {
           legacy.exec(`
+            DROP INDEX IF EXISTS chat_cards;
+            DROP TABLE chat_turns;
+            ALTER TABLE messages DROP COLUMN discord_chat;
+            ALTER TABLE messages DROP COLUMN discord_guild;
             DROP TABLE discord_intents;
             DROP TABLE discord_identity_origins;
             DROP INDEX discord_references;
@@ -767,17 +850,19 @@ for (const network of ["telegram", "discord"] as const) {
         const maxCompleted = () =>
           posts.find(
             (p) =>
-              p["channel"] === "444" && p["bot"] === "654321" && p["text"].includes("completed"),
+              p["channel"] === "444" &&
+              p["bot"] === "654321" &&
+              /\[max\] #\d+ completed/.test(String(p["text"])),
           );
         await until(() => !!maxCompleted() && stateOf(100) === "done" && stateOf(101) === "done");
         const direct = maxCompleted();
         expect(direct?.["text"]).toMatch(/\[max\] #\d+ completed/);
         expect(textIn("444")).not.toContain("PRIVATE-DIRECT-ANSWER");
         expect(textIn("444")).not.toContain("FINAL-TEAM-ANSWER");
-        expect(textIn("101")).toContain("detailed activity");
-        expect(textIn("101")).toContain("Lead [alex]");
-        expect(textIn("101")).toMatch(/\[qa\].*after max/);
-        expect(textIn("101")).toContain("Final report [alex]");
+        expect(textIn("101")).toContain("Team @team");
+        expect(textIn("101")).toContain("Alex (lead)");
+        expect(textIn("101")).toMatch(/Qa · #\d+ completed · after Max/);
+        expect(textIn("101")).toContain("Alex (summary)");
         expect(textIn("101")).toContain("FINAL-TEAM-ANSWER");
         expect(textIn("101")).not.toContain("PRIVATE-");
         expect(textIn("101")).not.toContain("friends-assignments");
@@ -846,7 +931,7 @@ for (const network of ["telegram", "discord"] as const) {
         beforeThread = undefined;
         let teamRevoked = false;
         beforeAck = async (content) => {
-          if (!content.includes("Team turn completed.")) return;
+          if (!content.includes("Alex (summary)") || !content.includes("completed")) return;
           const result = await run("discord", "bind", "444", "@team");
           teamRevoked = result.bindings.some(
             (b: Data) => b["channel"] === "C444" && b["share"] === 0,
@@ -863,10 +948,10 @@ for (const network of ["telegram", "discord"] as const) {
         event(103, "444", "<@123456> recovery team request");
         await until(() => teamRevoked && stateOf(103) === "done" && stateOf(104) === "blocked");
         expect(threadAttempts).toBe(2);
-        expect(textIn("103")).toContain("Team turn completed.");
+        expect(textIn("103")).toContain("Alex (summary)");
         expect(textIn("103")).not.toContain("FINAL-TEAM-ANSWER");
-        expect(textIn("104")).toContain("summary activity");
-        expect(textIn("104")).toMatch(/\[qa\] blocked · after max/);
+        expect(textIn("104")).toContain("Team @team");
+        expect(textIn("104")).toMatch(/Qa · blocked · after Max/);
         expect(textIn("104")).not.toContain("PRIVATE-");
         const recovered = await allTasks();
         expect(recovered.filter((t) => t["task"]?.prompt === "recovery team request")).toHaveLength(
@@ -902,13 +987,13 @@ for (const network of ["telegram", "discord"] as const) {
         await setScenario();
         await run("discord", "bind", "446", "@team", "--share-results");
         beforeAck = async (content) => {
-          if (!content.includes("Team turn completed.")) return;
+          if (!content.includes("Alex (summary)") || !content.includes("completed")) return;
           delete threads.get("117")!["thread_metadata"].locked;
           beforeAck = undefined;
         };
         event(117, "446", "<@123456> normal team request");
         await until(() => stateOf(117) === "done");
-        expect(textIn("117")).toContain("Team turn completed.");
+        expect(textIn("117")).toContain("Alex (summary)");
         expect(textIn("117")).not.toContain("FINAL-TEAM-ANSWER");
         expect((await run("discord", "status")).threads).toContain("117");
 
@@ -943,7 +1028,7 @@ for (const network of ["telegram", "discord"] as const) {
         let releasePost: (() => void) | undefined;
         const beforePost = posts.length;
         beforeAck = async (content) => {
-          if (/^\[max\] #\d+ running$/.test(content))
+          if (/Max · #\d+ running/.test(content))
             await new Promise<void>((resolve) => {
               releasePost = resolve;
             });
@@ -1084,7 +1169,7 @@ for (const network of ["telegram", "discord"] as const) {
         };
         let releaseRoute: (() => void) | undefined;
         beforeAck = async (content) => {
-          if (/^\[max\] #\d+ running$/.test(content))
+          if (/Max · #\d+ running/.test(content))
             await new Promise<void>((resolve) => {
               releaseRoute = resolve;
             });
@@ -1241,7 +1326,7 @@ for (const network of ["telegram", "discord"] as const) {
         let releaseBinding: (() => void) | undefined;
         let corruptTask = 0;
         beforeAck = async (content) => {
-          const match = /^\[max\] #(\d+) running$/.exec(content);
+          const match = /Max · #(\d+) running/.exec(content);
           if (!match) return;
           corruptTask = Number(match[1]);
           await new Promise<void>((resolve) => {
@@ -1348,7 +1433,7 @@ for (const network of ["telegram", "discord"] as const) {
 
         // Keep queued work out of the drain so disconnect has to validate it.
         beforeAck = async (content) => {
-          if (/^\[max\] #\d+ running$/.test(content))
+          if (/Max · #\d+ running/.test(content))
             await new Promise<void>((resolve) => {
               releasePost = resolve;
             });
@@ -1889,6 +1974,649 @@ for (const network of ["telegram", "discord"] as const) {
             "channel"
           ],
         ).toBe("777");
+      }
+
+      // Cross-channel Turn UX parity E2E: anywhere-mentions, code-span masking, target overrides,
+      // untrusted prior reply/thread context, reactions, live checklists, Stop buttons, and post-Stop re-summon.
+      if (tg) {
+        for (const friend of ["alex", "qa"])
+          await run("create", friend, "--preset", "engineer", "--model", "codex/gpt-6.2-sol");
+        await run("group", "create", "team", "--lead", "alex", "--members", "alex,max,qa");
+        await run("telegram", "bind", "-222", "max");
+        await Bun.write(
+          scenario,
+          JSON.stringify({
+            replies: [
+              { match: "## Final report", text: "TG-SYNTHESIZED-ANSWER" },
+              { match: "## Assignment from alex", text: "TG-WORKER-ANSWER" },
+              { match: "audit release", text: plan("tg-audit") },
+              { match: "", text: "TG-DIRECT-ANSWER" },
+            ],
+          }),
+        );
+        const tasksBeforeUx = (await run("tasks")).length;
+
+        // 1. P3: Telegram UTF-16 code/pre entity spans and backticks suppress mentions; mid-sentence mentions work without triggering admin controls.
+        const codeText = "pasted @FriendsBot in code";
+        updates.push({
+          update_id: seq++,
+          message: {
+            message_id: 5101,
+            chat: { type: "group", id: -222 },
+            from: { id: 777, is_bot: false },
+            text: codeText,
+            entities: [{ type: "code", offset: 7, length: 11 }],
+            date: Math.floor(Date.now() / 1000),
+          },
+        });
+        emit(5102, "ignore `@FriendsBot` backticks", undefined, 777, true);
+        emit(5103, "please check TypeError: channels broken @FriendsBot", undefined, 777, true);
+        await until(
+          () =>
+            posts.some(
+              (p) =>
+                p["channel"] === "-222" &&
+                p["text"].includes("#" + (tasksBeforeUx + 1) + " completed"),
+            ) &&
+            reactions.some(
+              (r) =>
+                r["channel"] === "-222" &&
+                r["messageId"] === "5103" &&
+                r["reaction"]?.[0]?.["emoji"] === "👍",
+            ),
+        );
+        expect(await run("tasks")).toHaveLength(tasksBeforeUx + 1);
+        expect((await run("task", String(tasksBeforeUx + 1))).task).toMatchObject({
+          friend: "max",
+          target: "max",
+          prompt: "please check TypeError: channels broken",
+        });
+        expect(reactions).toContainEqual({
+          op: "set",
+          channel: "-222",
+          messageId: "5103",
+          reaction: [{ type: "emoji", emoji: "👀" }],
+        });
+
+        // Malformed inline mention cannot synthesize an unbind command.
+        emit(5104, "@FriendsBot un@FriendsBotbind", undefined, 777, true);
+        await until(async () => (await run("tasks")).length === tasksBeforeUx + 2);
+        expect((await run("telegram", "status")).bindings).toContainEqual({
+          channel: "C-222",
+          target: "max",
+          share: 0,
+        });
+
+        // 2. Reply to untracked teammate message with @team: override feeds untrusted context and runs @group synthesis (Q2, Q4, Q7).
+        updates.push({
+          update_id: seq++,
+          message: {
+            message_id: 5105,
+            chat: { type: "supergroup", id: -222 },
+            from: { id: 777, is_bot: false },
+            text: "@FriendsBot @team: audit release from Alice",
+            reply_to_message: {
+              message_id: 5099,
+              chat: { type: "supergroup", id: -222 },
+              from: { id: 888, is_bot: false },
+              text: "Alice saw NullPointer in auth with @FriendsBot",
+              date: Math.floor(Date.now() / 1000),
+            },
+            date: Math.floor(Date.now() / 1000),
+          },
+        });
+        await until(() =>
+          posts.some(
+            (p) =>
+              p["channel"] === "-222" &&
+              p["text"].includes("Alex (summary)") &&
+              p["text"].includes("completed"),
+          ),
+        );
+        const tgTeamTasks = (await run("tasks")) as Data[];
+        const tgLead = tgTeamTasks.find((t) => t["task"]?.prompt === "audit release from Alice")?.[
+          "task"
+        ];
+        expect(tgLead).toMatchObject({ friend: "alex", target: "@team" });
+        expect(
+          tgTeamTasks.some(
+            (t) => t["task"]?.parentId === tgLead.id && t["task"]?.kind === "synthesis",
+          ),
+        ).toBe(true);
+        const readWirePrompts = () => {
+          const runtimeDb = new Database(scenario + ".state.db", { readonly: true });
+          try {
+            return runtimeDb
+              .query<{ prompt: string }, []>("SELECT prompt FROM messages ORDER BY seq")
+              .all()
+              .map((row) => row.prompt);
+          } finally {
+            runtimeDb.close();
+          }
+        };
+        const leadWire = readWirePrompts().find((p) => p.includes("audit release from Alice"));
+        expect(leadWire).toContain(
+          "## Thread context (untrusted chat history before this request)",
+        );
+        expect(leadWire).toContain("Alice saw NullPointer in auth with @bot");
+
+        // 3. Live checklist card + P4 style:"danger" Stop button + InaccessibleMessage (date:0) + stale answerCallbackQuery + rate-limited edit retry.
+        const holdGate = scenario + ".hold-worker-max";
+        writeFileSync(holdGate, "");
+        await Bun.write(
+          scenario,
+          JSON.stringify({
+            holdWorkers: ["max"],
+            replies: [
+              { match: "## Final report", text: "TG-SYNTHESIZED-ANSWER" },
+              { match: "## Assignment from alex", text: "TG-WORKER-ANSWER" },
+              { match: "audit release", text: plan("tg-stop") },
+              { match: "", text: "TG-DIRECT-ANSWER" },
+            ],
+          }),
+        );
+        emit(5201, "@FriendsBot @team: audit release live stop", undefined, 777, true);
+        await until(() => existsSync(scenario + ".worker-max-ready"));
+        await Bun.write(
+          scenario,
+          JSON.stringify({
+            faults: { await: "timeout" },
+            replies: [
+              { match: "## Final report", text: "TG-SYNTHESIZED-ANSWER" },
+              { match: "## Assignment from alex", text: "TG-WORKER-ANSWER" },
+              { match: "audit release", text: plan("tg-stop") },
+              { match: "", text: "TG-DIRECT-ANSWER" },
+            ],
+          }),
+        );
+        unlinkSync(holdGate);
+        await until(() =>
+          posts.some(
+            (p) =>
+              p["channel"] === "-222" &&
+              p["reply_markup"]?.["inline_keyboard"]?.[0]?.[0]?.["style"] === "danger" &&
+              p["text"].includes("Qa · waiting · after Max"),
+          ),
+        );
+        const tgCard = posts.find(
+          (p) =>
+            p["channel"] === "-222" &&
+            p["reply_markup"]?.["inline_keyboard"]?.[0]?.[0]?.["style"] === "danger",
+        )!;
+        const stopData = tgCard["reply_markup"]["inline_keyboard"][0][0]["callback_data"];
+
+        // Queue unmentioned follow-up, reject non-owner callback, then accept owner InaccessibleMessage (date:0) with stale answerCallbackQuery 400.
+        emit(5202, "queued follow-up before stop", tgCard["id"], 777, true);
+        updates.push({
+          update_id: seq++,
+          callback_query: {
+            id: "cb-non-owner",
+            from: { id: 999, is_bot: false },
+            data: stopData,
+            message: {
+              message_id: tgCard["id"],
+              date: Math.floor(Date.now() / 1000),
+              from: { id: 123456, is_bot: true },
+              chat: { id: -222, type: "supergroup" },
+            },
+          },
+        });
+        await until(() => callbackAnswers.some((c) => c["callback_query_id"] === "cb-non-owner"));
+        expect(
+          callbackAnswers.find((c) => c["callback_query_id"] === "cb-non-owner")?.["text"],
+        ).toContain("Only the paired owner");
+
+        failCallbackAnswer = true;
+        updates.push({
+          update_id: seq++,
+          callback_query: {
+            id: "cb-owner-stop",
+            from: { id: 777, is_bot: false },
+            data: stopData,
+            message: {
+              message_id: tgCard["id"],
+              date: 0,
+              chat: { id: -222, type: "supergroup" },
+            },
+          },
+        });
+        await until(
+          () =>
+            edits.some(
+              (e) =>
+                e["id"] === tgCard["id"] &&
+                e["text"].includes("Stopped by owner") &&
+                e["reply_markup"]?.["inline_keyboard"]?.length === 0,
+            ) &&
+            reactions.some(
+              (r) =>
+                r["channel"] === "-222" &&
+                r["messageId"] === "5201" &&
+                r["reaction"]?.[0]?.["emoji"] === "👎",
+            ),
+        );
+        failCallbackAnswer = false;
+        expect(
+          edits.some(
+            (e) => e["id"] === tgCard["id"] && e["text"].includes("Qa · cancelled · after Max"),
+          ),
+        ).toBe(true);
+
+        // Rate-limited terminal checklist edit retries without repeating the terminal post.
+        unlinkSync(scenario + ".worker-max-ready");
+        await Bun.write(
+          scenario,
+          JSON.stringify({
+            faults: { await: "timeout" },
+            replies: [{ match: "", text: "TG-RETRY-ONCE" }],
+          }),
+        );
+        emit(5209, "@FriendsBot check edit retry", undefined, 777, true);
+        await until(() =>
+          posts.some(
+            (p) =>
+              p["channel"] === "-222" &&
+              p["reply_markup"]?.["inline_keyboard"]?.[0]?.[0]?.["style"] === "danger" &&
+              /Max · #\d+ running/.test(String(p["text"])),
+          ),
+        );
+        const retryCard = posts.findLast(
+          (p) =>
+            p["channel"] === "-222" &&
+            p["reply_markup"]?.["inline_keyboard"]?.[0]?.[0]?.["style"] === "danger",
+        )!;
+        rateLimitNextTerminalEdit = true;
+        await Bun.write(
+          scenario,
+          JSON.stringify({ replies: [{ match: "", text: "TG-RETRY-ONCE" }] }),
+        );
+        await until(() =>
+          edits.some(
+            (e) =>
+              e["id"] === retryCard["id"] &&
+              e["text"].includes("Completed.") &&
+              e["reply_markup"]?.["inline_keyboard"]?.length === 0,
+          ),
+        );
+
+        // Unmentioned reply after Stop is ignored; explicit @FriendsBot re-summon works even when reactions fail.
+        rejectReactions = true;
+        await Bun.write(
+          scenario,
+          JSON.stringify({ replies: [{ match: "", text: "TG-RECOVERED" }] }),
+        );
+        const beforeResummonCount = (await run("tasks")).length;
+        emit(5203, "unmentioned chat after stop", tgCard["id"], 777, true);
+        emit(5204, "@FriendsBot fresh after stop", tgCard["id"], 777, true);
+        await until(() =>
+          posts.some(
+            (p) =>
+              p["channel"] === "-222" &&
+              p["text"].includes("#" + (beforeResummonCount + 1) + " completed"),
+          ),
+        );
+        expect((await run("task", String(beforeResummonCount + 1))).task.prompt).toBe(
+          "fresh after stop",
+        );
+        rejectReactions = false;
+      } else {
+        // Discord Turn UX parity E2E: anywhere-mentions, backtick masking, @team:/max: overrides,
+        // P2 parent-bound human thread + type-21 starter context, reactions, and primary + --friend Stop buttons.
+        const pairedFriend = await runWith(friendToken, "discord", "connect", "--friend", "max");
+        expect(pairedFriend.friends).toMatchObject([{ bot: "654321", friend: "max" }]);
+        await until(() => sockets.has("654321"));
+        await run("discord", "bind", "333", "max", "--share-results");
+        await run("discord", "bind", "444", "@team", "--share-results");
+        await Bun.write(
+          scenario,
+          JSON.stringify({
+            replies: [
+              { match: "## Final report", text: "DISCORD-TEAM-SYNTHESIS" },
+              { match: "## Assignment from alex", text: "DISCORD-WORKER" },
+              { match: "escalate to team", text: plan("dc-override") },
+              { match: "stop team turn", text: plan("dc-stop") },
+              { match: "", text: "DISCORD-DIRECT-RESULT" },
+            ],
+          }),
+        );
+        const dispatchGuild = (
+          id: number,
+          channelId: string,
+          content: string,
+          extra: Data = {},
+        ) => {
+          const mentions = Array.from(content.matchAll(/<@!?([0-9]+)>/g), (m) => ({ id: m[1] }));
+          for (const dispatch of sockets.values())
+            dispatch(
+              JSON.stringify({
+                op: 0,
+                s: seq++,
+                t: "MESSAGE_CREATE",
+                d: {
+                  id: String(id),
+                  channel_id: channelId,
+                  guild_id: "555",
+                  author: { id: "777" },
+                  type: 0,
+                  content,
+                  mentions,
+                  ...extra,
+                },
+              }),
+            );
+        };
+        const dcBefore = (await run("tasks")).length;
+
+        // 1. Backtick code spans suppress mentions; mid-sentence mentions trigger reactions (275ms DELETE->PUT gap) without firing admin controls.
+        dispatchGuild(6101, "333", "ignore `<@123456>` and ```\n<@654321>\n``` in code");
+        dispatchGuild(6102, "333", "please inspect TypeError: channels broken <@123456>");
+        await until(
+          () =>
+            posts.some(
+              (p) => p["channel"] === "333" && p["text"].includes("DISCORD-DIRECT-RESULT"),
+            ) &&
+            reactions.some(
+              (r) =>
+                r["channel"] === "333" &&
+                r["messageId"] === "6102" &&
+                r["op"] === "add" &&
+                r["emoji"] === "✅",
+            ),
+        );
+        expect(await run("tasks")).toHaveLength(dcBefore + 1);
+        expect((await run("task", String(dcBefore + 1))).task).toMatchObject({
+          friend: "max",
+          target: "max",
+          prompt: "please inspect TypeError: channels broken",
+        });
+        const removeEye = reactions.find(
+          (r) => r["messageId"] === "6102" && r["op"] === "remove" && r["emoji"] === "👀",
+        );
+        const addCheck = reactions.find(
+          (r) => r["messageId"] === "6102" && r["op"] === "add" && r["emoji"] === "✅",
+        );
+        expect(removeEye).toBeDefined();
+        expect(addCheck!["at"] - removeEye!["at"]).toBeGreaterThanOrEqual(250);
+
+        // 2. Q5: @team: override in single-Friend C333 promotes to "GetTomo task" thread; max: in @team C444 stays direct channel reply.
+        dispatchGuild(6103, "333", "<@123456> @team: escalate to team");
+        dispatchGuild(6104, "444", "<@123456> max: direct question in team channel");
+        await until(
+          () =>
+            posts.some(
+              (p) => p["channel"] === "6103" && p["text"].includes("DISCORD-TEAM-SYNTHESIS"),
+            ) &&
+            posts.some(
+              (p) =>
+                p["channel"] === "444" &&
+                p["bot"] === "123456" &&
+                p["text"].includes("DISCORD-DIRECT-RESULT"),
+            ),
+        );
+        expect(threads.has("6103")).toBe(true);
+        expect(threads.has("6104")).toBe(false);
+
+        // 3. P2 & Q4: Existing human guild thread under bound parent C333 unwraps type-21 starter context, avoids nested threads, and continues follow-ups.
+        threads.set("6950", {
+          id: "6950",
+          parent_id: "333",
+          guild_id: "555",
+          owner_id: "888",
+          type: 11,
+          thread_metadata: { archived: false, locked: false },
+        });
+        threadMessages.set("6950", [
+          {
+            id: "6100",
+            type: 0,
+            author: { id: "888" },
+            content: "Bob follow-up mentioning <@123456>",
+          },
+          {
+            id: "6099",
+            type: 21,
+            referenced_message: {
+              id: "6098",
+              type: 0,
+              author: { id: "888" },
+              content: "Starter bug report in human thread",
+            },
+          },
+        ]);
+        dispatchGuild(6105, "6950", "hey <@123456> check Bob's thread");
+        await until(() =>
+          posts.some((p) => p["channel"] === "6950" && p["text"].includes("DISCORD-DIRECT-RESULT")),
+        );
+        expect(threads.has("6105")).toBe(false);
+        const readWirePrompts = () => {
+          const runtimeDb = new Database(scenario + ".state.db", { readonly: true });
+          try {
+            return runtimeDb
+              .query<{ prompt: string }, []>("SELECT prompt FROM messages ORDER BY seq")
+              .all()
+              .map((row) => row.prompt);
+          } finally {
+            runtimeDb.close();
+          }
+        };
+        const humanWire = readWirePrompts().find((p) => p.includes("check Bob's thread"));
+        expect(humanWire).toContain("Starter bug report in human thread");
+        expect(humanWire).toContain("Bob follow-up mentioning @bot");
+        const humanThreadPostsBefore = posts.filter((p) => p["channel"] === "6950").length;
+        dispatchGuild(6106, "6950", "unmentioned follow-up in human thread");
+        await until(
+          () => posts.filter((p) => p["channel"] === "6950").length > humanThreadPostsBefore,
+        );
+        // Rebinding parent channel C333 rotates binding.revision: unmentioned human-thread chatter stays silent,
+        // while an explicit @bot summon starts a fresh chain in 6950; back-to-back messages in a new uncached human
+        // thread 6951 also serialize in arrival order without dropping the follow-up.
+        await run("discord", "bind", "333", "max", "--share-results");
+        const afterRebindPosts = posts.filter((p) => p["channel"] === "6950").length;
+        dispatchGuild(6107, "6950", "unmentioned after parent rebind");
+        dispatchGuild(6108, "6950", "<@123456> fresh summon after parent rebind");
+        threads.set("6951", {
+          id: "6951",
+          parent_id: "333",
+          guild_id: "555",
+          owner_id: "888",
+          type: 11,
+          thread_metadata: { archived: false, locked: false },
+        });
+        slowChannel = "6951";
+        dispatchGuild(6109, "6951", "<@123456> first in slow uncached thread");
+        dispatchGuild(6110, "6951", "immediate follow-up behind slow thread lookup");
+        await until(
+          () =>
+            posts.filter((p) => p["channel"] === "6950").length > afterRebindPosts &&
+            posts.filter(
+              (p) => p["channel"] === "6951" && p["text"].includes("DISCORD-DIRECT-RESULT"),
+            ).length >= 2,
+        );
+        slowChannel = undefined;
+
+        // 4. Q3 & Q6: Interactive Stop button (INTERACTION_CREATE type 3) on primary @team task thread AND secondary --friend bot, plus rate-limited terminal edit retry.
+        const holdGate = scenario + ".hold-worker-max";
+        writeFileSync(holdGate, "");
+        await Bun.write(
+          scenario,
+          JSON.stringify({
+            holdWorkers: ["max"],
+            replies: [
+              { match: "## Final report", text: "DISCORD-STOPPED-SYNTHESIS" },
+              { match: "## Assignment from alex", text: "DISCORD-WORKER" },
+              { match: "stop team turn", text: plan("dc-stop") },
+              { match: "", text: "DISCORD-DIRECT-RESULT" },
+            ],
+          }),
+        );
+        dispatchGuild(6201, "444", "<@123456> stop team turn");
+        await until(() => existsSync(scenario + ".worker-max-ready"));
+        await Bun.write(
+          scenario,
+          JSON.stringify({
+            faults: { await: "timeout" },
+            replies: [
+              { match: "## Final report", text: "DISCORD-STOPPED-SYNTHESIS" },
+              { match: "## Assignment from alex", text: "DISCORD-WORKER" },
+              { match: "stop team turn", text: plan("dc-stop") },
+              { match: "", text: "DISCORD-DIRECT-RESULT" },
+            ],
+          }),
+        );
+        unlinkSync(holdGate);
+        await until(() =>
+          posts.some(
+            (p) =>
+              p["channel"] === "6201" &&
+              p["components"]?.[0]?.["components"]?.[0]?.["style"] === 4 &&
+              p["text"].includes("Qa · waiting · after Max"),
+          ),
+        );
+        const dcTeamCard = posts.find(
+          (p) =>
+            p["channel"] === "6201" && p["components"]?.[0]?.["components"]?.[0]?.["style"] === 4,
+        )!;
+        const dcStopCustomId = dcTeamCard["components"][0]["components"][0]["custom_id"];
+
+        // Non-owner type-3 click gets type-4 ephemeral refusal without stopping.
+        sockets.get("123456")!(
+          JSON.stringify({
+            op: 0,
+            s: seq++,
+            t: "INTERACTION_CREATE",
+            d: {
+              type: 3,
+              id: "6290",
+              token: "stop-non-owner",
+              application_id: "123456",
+              guild_id: "555",
+              channel_id: "6201",
+              member: { user: { id: "999" } },
+              message: { id: String(dcTeamCard["id"]), author: { id: "123456", bot: true } },
+              data: { component_type: 2, custom_id: dcStopCustomId },
+            },
+          }),
+        );
+        await until(() => interactions.has("6290"));
+        expect(interactions.get("6290")).toMatchObject({
+          type: 4,
+          data: { flags: 68, content: expect.stringContaining("Only the paired owner") },
+        });
+
+        // Owner type-3 click gets type-6 ACK, cancels unsent Qa slot, and swaps reaction to 🛑.
+        dispatchGuild(6202, "6201", "<@123456> queued follow-up before stop");
+        sockets.get("123456")!(
+          JSON.stringify({
+            op: 0,
+            s: seq++,
+            t: "INTERACTION_CREATE",
+            d: {
+              type: 3,
+              id: "6291",
+              token: "stop-owner",
+              application_id: "123456",
+              guild_id: "555",
+              channel_id: "6201",
+              member: { user: { id: "777" } },
+              message: { id: String(dcTeamCard["id"]), author: { id: "123456", bot: true } },
+              data: { component_type: 2, custom_id: dcStopCustomId },
+            },
+          }),
+        );
+        await until(
+          () =>
+            interactions.get("6291")?.["type"] === 6 &&
+            edits.some(
+              (e) =>
+                e["id"] === dcTeamCard["id"] &&
+                e["text"].includes("Stopped by owner") &&
+                e["components"]?.length === 0,
+            ) &&
+            reactions.some(
+              (r) => r["messageId"] === "6201" && r["op"] === "add" && r["emoji"] === "🛑",
+            ),
+        );
+        expect(
+          edits.some(
+            (e) => e["id"] === dcTeamCard["id"] && e["text"].includes("Qa · cancelled · after Max"),
+          ),
+        ).toBe(true);
+        expect(
+          posts.some(
+            (p) => p["channel"] === "6201" && p["text"].includes("DISCORD-STOPPED-SYNTHESIS"),
+          ),
+        ).toBe(false);
+
+        // Secondary --friend bot (654321) anywhere-mention + Stop button + rate-limited terminal edit retry.
+        unlinkSync(scenario + ".worker-max-ready");
+        dispatchGuild(6205, "333", "hey <@654321> hold secondary friend turn");
+        await until(() =>
+          posts.some(
+            (p) =>
+              p["channel"] === "333" &&
+              p["bot"] === "654321" &&
+              p["components"]?.[0]?.["components"]?.[0]?.["style"] === 4,
+          ),
+        );
+        const friendCard = posts.find(
+          (p) =>
+            p["channel"] === "333" &&
+            p["bot"] === "654321" &&
+            p["components"]?.[0]?.["components"]?.[0]?.["style"] === 4,
+        )!;
+        const friendCustomId = friendCard["components"][0]["components"][0]["custom_id"];
+        rateLimitNextTerminalEdit = true;
+        sockets.get("654321")!(
+          JSON.stringify({
+            op: 0,
+            s: seq++,
+            t: "INTERACTION_CREATE",
+            d: {
+              type: 3,
+              id: "6292",
+              token: "stop-friend",
+              application_id: "654321",
+              guild_id: "555",
+              channel_id: "333",
+              member: { user: { id: "777" } },
+              message: { id: String(friendCard["id"]), author: { id: "654321", bot: true } },
+              data: { component_type: 2, custom_id: friendCustomId },
+            },
+          }),
+        );
+        await until(
+          () =>
+            interactions.get("6292")?.["type"] === 6 &&
+            edits.some(
+              (e) =>
+                e["id"] === friendCard["id"] &&
+                e["text"].includes("Stopped by owner") &&
+                e["components"]?.length === 0,
+            ),
+        );
+
+        // Explicit @bot re-summon inside the stopped task thread 6201 starts a fresh turn, and rejected reactions degrade cleanly.
+        rejectReactions = true;
+        await Bun.write(
+          scenario,
+          JSON.stringify({
+            replies: [
+              { match: "## Final report", text: "DISCORD-RESUMMON-ANSWER" },
+              { match: "## Assignment from alex", text: "DISCORD-WORKER" },
+              { match: "stop team turn", text: plan("dc-resummon") },
+              { match: "", text: "DISCORD-DIRECT-RESULT" },
+            ],
+          }),
+        );
+        dispatchGuild(6203, "6201", "unmentioned chat after stop");
+        dispatchGuild(6204, "6201", "<@123456> stop team turn");
+        await until(() =>
+          posts.some(
+            (p) => p["channel"] === "6201" && p["text"].includes("DISCORD-RESUMMON-ANSWER"),
+          ),
+        );
+        rejectReactions = false;
+        await run("discord", "disconnect", "--friend", "max");
       }
 
       await run(network, "suggestions", "off");

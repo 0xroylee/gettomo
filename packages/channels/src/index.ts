@@ -17,7 +17,27 @@ export {
 } from "./config.ts";
 export { startSlack } from "./worker.ts";
 export { SlackSocket, compareSlackStamp, type SlackIdentity } from "./socket.ts";
-export { renderSlackChecklist, scanSlackMention } from "./bridge.ts";
+export { renderSlackChecklist } from "./bridge.ts";
+export {
+  parseStopCustomId,
+  renderChecklist,
+  resolvePhaseReaction,
+  resolveReactionEmoji,
+  sanitizeThreadContext,
+  scanChatMention,
+  scanDiscordMention,
+  scanSlackMention,
+  scanTelegramMention,
+  sharedTurnAnswer,
+  STOP_ACTION_ID,
+  stopCustomId,
+  TELEGRAM_REACTION_EMOJIS,
+  telegramCodeRanges,
+  TURN_REACTION,
+  type RenderChecklistOptions,
+  type TurnNetwork,
+  type TurnPhase,
+} from "./turn-ux.ts";
 export { openStore } from "./state.ts";
 export { summarize } from "./commands.ts";
 export * from "./discover.ts";

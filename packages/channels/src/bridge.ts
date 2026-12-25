@@ -46,7 +46,7 @@ import {
 } from "./commands.ts";
 import { chatAccess, chatPairing } from "./chat-access.ts";
 import type { Execute } from "./config.ts";
-import type { SlackBlock, SlackIdentity, Transport } from "./socket.ts";
+import type { SlackIdentity, Transport } from "./socket.ts";
 import type { DiscordReplyRoute, Message, Pairing, Store } from "./state.ts";
 import {
   discordId,
@@ -55,45 +55,39 @@ import {
   validTarget,
   validThread,
 } from "./state.ts";
-import { BotRequestError, DiscordDMUnavailable, discordDMRetryMs, type api } from "./bot-api.ts";
-import { prepareThread, teamAnswer, teamUpdate, threadUpdate } from "./discord-turn.ts";
+import {
+  BotRequestError,
+  DeliveryPrecheckError,
+  DiscordDMUnavailable,
+  discordDMRetryMs,
+  inspectDiscordChannel,
+  inspectDiscordThread,
+  type api,
+} from "./bot-api.ts";
+import {
+  prepareThread,
+  teamAnswer,
+  teamUpdate,
+  threadUpdate,
+  verifyReadyDiscordThread,
+} from "./discord-turn.ts";
 import {
   discordRequestTask,
   discordTaskEvidence,
   withDiscordEvidence,
 } from "./discord-evidence.ts";
+import {
+  renderChecklist,
+  resolvePhaseReaction,
+  scanSlackMention,
+  sharedTurnAnswer,
+  type TurnPhase,
+} from "./turn-ux.ts";
+
+export { scanSlackMention };
 
 const stampPattern = /^\d{1,16}\.\d{1,9}$/;
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-/**
- * Detect and strip `<@BOT>` tokens outside backtick code spans. Preserves literal mentions inside
- * inline or fenced code snippets while reporting whether the message began with `<@BOT>`.
- */
-export function scanSlackMention(
-  text: string,
-  bot: string,
-): { prefixAddressed: boolean; addressed: boolean; prompt: string } {
-  const masked = text.replace(/```[\s\S]*?```|`[^`\n]+`/g, (span) => " ".repeat(span.length));
-  const pattern = new RegExp("<@" + escapeRegExp(bot) + "(?:\\|[^<>]*)?>", "g");
-  const ranges: Array<readonly [number, number]> = [];
-  for (const match of masked.matchAll(pattern)) {
-    ranges.push([match.index, match.index + match[0].length]);
-  }
-  if (!ranges.length) return { prefixAddressed: false, addressed: false, prompt: text.trim() };
-  const leading = text.length - text.trimStart().length;
-  const prefixAddressed = ranges[0]![0] === leading;
-  let cursor = 0;
-  let out = "";
-  for (const [start, end] of ranges) {
-    out += text.slice(cursor, start);
-    const left = out.endsWith(" ") || out.endsWith("\t");
-    const right = text[end] === " " || text[end] === "\t";
-    cursor = left && right ? end + 1 : end;
-  }
-  out += text.slice(cursor);
-  return { prefixAddressed, addressed: true, prompt: out.trim() };
-}
 const key = (s: Store, p: Pairing, m: Message) =>
   [s.network, p.team, p.bot, p.owner, m.channel, m.stamp].join(":");
 const active = (s: Store, p: Pairing, m: Message) => !!chatAccess(s, p, m.channel, m.revision);
@@ -202,9 +196,11 @@ export async function announceStall(
   if (
     !m ||
     m.discord_thread ||
+    m.discord_chat ||
     s.thread(m.root) ||
     turn.requestId !== key(s, p, m) ||
     turn.target !== m.target ||
+    s.taskStopped(p.id, turn.id) ||
     !(s.network === "discord"
       ? s.discordRoute(p, m).state === "active" &&
         ownsDiscordTask(p, turn, m.target, key(s, p, m)) &&
@@ -228,9 +224,8 @@ export async function announceStall(
     label +
     ".";
   const authorized = () =>
-    s.network === "discord"
-      ? s.discordRoute(p, m).state === "active"
-      : active(s, p, m) && !s.slackTaskStopped(p.id, turn.id);
+    !s.taskStopped(p.id, turn.id) &&
+    (s.network === "discord" ? s.discordRoute(p, m).state === "active" : active(s, p, m));
   const identity =
     s.network === "slack" ? await resolveSlackIdentity(execute, alert.friend) : undefined;
   if (privateSlackSlash(s, p, m)) {
@@ -304,11 +299,13 @@ export function receive(
     return;
   const dm = channel.startsWith("D");
   if (dm && thread === undefined && isPairingCodeDmText(text)) return;
-  const mention = "<@" + p.bot + ">";
   const trimmed = text.trim();
+  const leadingMention = new RegExp("^<@" + escapeRegExp(p.bot) + "(?:\\|[^<>]*)?>(?:\\s+|$)").exec(
+    trimmed,
+  );
   const scanned = dm ? null : scanSlackMention(text, p.bot);
-  const addressed = dm ? trimmed.startsWith(mention) : scanned!.addressed;
-  const controlAddressed = trimmed.startsWith(mention);
+  const addressed = dm ? !!leadingMention : scanned!.addressed;
+  const controlAddressed = !!leadingMention;
   const root =
     typeof thread === "string" && dm
       ? (s.db
@@ -317,8 +314,12 @@ export function receive(
           )
           .get(p.id, channel, thread)?.root ?? thread)
       : (thread ?? ts);
-  const prompt = dm ? (addressed ? trimmed.slice(mention.length) : trimmed) : scanned!.prompt;
-  const controlText = controlAddressed ? trimmed.slice(mention.length) : trimmed;
+  const prompt = dm
+    ? leadingMention
+      ? trimmed.slice(leadingMention[0].length)
+      : trimmed
+    : scanned!.prompt;
+  const controlText = leadingMention ? trimmed.slice(leadingMention[0].length) : trimmed;
   if (thread === undefined && control(channel, ts, controlText, addressed, controlAddressed))
     return;
   return enqueue(s, p, channel, ts, root, prompt, addressed);
@@ -328,6 +329,7 @@ export function receive(
 type DiscordIngress = {
   guild: string;
   thread: boolean;
+  chat?: string | undefined;
   reference?: { stamp: string; via: DiscordReplyRoute["via"] } | undefined;
   verifiedDM?: string | undefined;
 };
@@ -341,155 +343,177 @@ export function enqueue(
   addressed: boolean,
   discord?: DiscordIngress,
   native?: { name: string; args: string; revision: string },
+  midThreadSummon = false,
 ) {
-  const paired = chatPairing(s, p);
-  if (!paired) return;
-  if (
-    s.db
-      .query("SELECT 1 FROM retired WHERE team=? AND channel=? AND stamp=?")
-      .get(p.team, channel, ts)
-  )
-    return;
-  const dm = channel.startsWith("D");
-  const access = chatAccess(s, p, channel, native?.revision);
-  if (!access) return;
-  const binding = "binding" in access ? access.binding : undefined;
-  if (dm && s.damagedDM(p)) return;
-  if (
-    discord &&
-    (dm
-      ? !discordId(channel.slice(1)) ||
-        (discord.verifiedDM !== undefined && discord.verifiedDM !== channel.slice(1)) ||
-        !!discord.guild ||
-        !!s.binding("C" + channel.slice(1)) ||
-        !!s.thread(channel.slice(1))
-      : !discordId(discord.guild) || !binding)
-  )
-    return;
-  let prompt = text.trim();
-  if (!prompt && !native) return;
-  const revision = access.revision;
-  let previous = s.db
-    .query<Message, [string, string, string]>(
-      "SELECT * FROM messages WHERE pairing=? AND channel=? AND root=? ORDER BY id DESC LIMIT 1",
-    )
-    .get(p.id, channel, root);
-  if (
-    previous &&
-    (previous.state === "stopped" || s.slackTurn(previous.id)?.stop_requested === 1)
-  ) {
-    if (s.network !== "slack" || dm || !addressed || p.friend !== undefined || native) return;
-    previous = null;
-  }
-  let target = previous?.target;
-  let command = previous?.command ?? null;
-  let implicit = false;
-  let midThread = false;
-  if (previous) {
-    // Process distinct replies in arrival order. Slack may redeliver an
-    // older event after a newer one. The unique message key handles repeats.
-    if (
-      previous.revision !== revision ||
-      (discord && s.discordRoute(p, previous).state !== "active")
-    )
-      return;
-  } else {
-    // A reply in an unrelated thread must never start a new task unless explicitly summoned in Slack.
-    midThread =
-      s.network === "slack" && !dm && addressed && root !== ts && p.friend === undefined && !native;
-    if ((root !== ts && !midThread) || (!dm && !addressed)) return;
-    const invocation =
-      !midThread && p.friend === undefined ? (native ?? chatInvocation(prompt, dm)) : null;
-    const parsed =
-      !midThread && !invocation && p.friend === undefined
-        ? parseCommand(prompt, dm, s.network === "slack")
-        : null;
-    if (invocation && p.friend === undefined) {
-      target = binding?.target;
-      command = (native ? "native:" : "slash:") + invocation.name;
-      prompt = invocation.args;
-    } else if (p.friend !== undefined) {
-      target = p.friend;
-    } else if (parsed) {
-      if (!dm) return;
-      command = parsed.command;
-      prompt = parsed.prompt;
-    } else if (dm) {
-      const explicit = parseChatTargetPrefix(prompt);
-      if (explicit) {
-        command = "address";
-        const label = explicit[1]!.toLowerCase();
-        if (validTarget(label)) {
-          target = label;
-          prompt = explicit[2]!.trim();
-        }
-      } else {
-        if (discord && !readableSuggestions(paired.suggestions)) return;
-        implicit = true;
-        if (paired.suggestions === 1) command = "suggest";
-        else target = paired.dm ?? "";
-      }
-    } else {
-      target = binding!.target;
-      if (s.network === "slack" && p.friend === undefined && parseChatTargetPrefix(prompt))
-        command = "channel-address";
-    }
-  }
-  const thread = !!discord && !dm && !!target?.startsWith("@") && !previous && !command;
-  if (discord?.thread && (!previous || previous.discord_thread !== 1)) return;
-  const args = [
-    p.id,
-    channel,
-    ts,
-    root,
-    target ?? "",
-    revision,
-    prompt,
-    previous?.id ?? null,
-    command,
-    previous?.anchor ?? null,
-  ];
-  if (!discord) {
-    if (midThread)
-      return s.db
-        .transaction(() => {
-          const inserted = s.db.run(
-            `INSERT INTO messages(pairing,channel,stamp,root,target,revision,prompt,previous,command,anchor)
-          VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(pairing,channel,stamp) DO NOTHING`,
-            args,
-          );
-          if (!inserted.changes) return false;
-          s.db.run("INSERT INTO slack_turns(message,mid_thread) VALUES(?,1)", [
-            Number(inserted.lastInsertRowid),
-          ]);
-          return true;
-        })
-        .immediate();
-    return (
-      s.db.run(
-        `INSERT INTO messages(pairing,channel,stamp,root,target,revision,prompt,previous,command,anchor)
-      VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(pairing,channel,stamp) DO NOTHING`,
-        args,
-      ).changes > 0
-    );
-  }
   return s.db
     .transaction(() => {
+      const paired = chatPairing(s, p);
+      if (!paired) return;
+      if (
+        s.db
+          .query("SELECT 1 FROM retired WHERE team=? AND channel=? AND stamp=?")
+          .get(p.team, channel, ts)
+      )
+        return;
+      const dm = channel.startsWith("D");
+      const access = chatAccess(s, p, channel, native?.revision);
+      if (!access) return;
+      const binding = "binding" in access ? access.binding : undefined;
+      if (dm && s.damagedDM(p)) return;
+      if (
+        discord &&
+        (dm
+          ? !discordId(channel.slice(1)) ||
+            (discord.verifiedDM !== undefined && discord.verifiedDM !== channel.slice(1)) ||
+            !!discord.guild ||
+            !!discord.chat ||
+            !!s.binding("C" + channel.slice(1)) ||
+            !!s.thread(channel.slice(1))
+          : !discordId(discord.guild) ||
+            !binding ||
+            (discord.chat !== undefined && (!discordId(discord.chat) || discord.thread)))
+      )
+        return;
+      let prompt = text.trim();
+      if (!prompt && !native) return;
+      const revision = access.revision;
+      let previous = s.db
+        .query<Message, [string, string, string]>(
+          "SELECT * FROM messages WHERE pairing=? AND channel=? AND root=? ORDER BY id DESC LIMIT 1",
+        )
+        .get(p.id, channel, root);
+      if (previous && (previous.state === "stopped" || s.turn(previous.id)?.stop_requested === 1)) {
+        if (
+          dm ||
+          !addressed ||
+          native ||
+          (s.network === "slack" ? p.friend !== undefined : root !== ts)
+        )
+          return;
+        previous = null;
+      }
+      let target = previous?.target;
+      let command = previous?.command ?? null;
+      let implicit = false;
+      let midThread = false;
+      if (previous) {
+        // Process distinct replies in arrival order. Slack may redeliver an
+        // older event after a newer one. The unique message key handles repeats.
+        if (
+          previous.revision !== revision ||
+          (discord &&
+            ((previous.discord_chat ?? undefined) !== discord.chat ||
+              (previous.discord_guild != null &&
+                previous.discord_guild !== (dm ? null : discord.guild)) ||
+              s.discordRoute(p, previous).state !== "active"))
+        )
+          return;
+      } else {
+        // A reply in an unrelated thread must never start a new task unless explicitly summoned.
+        midThread =
+          !dm &&
+          addressed &&
+          p.friend === undefined &&
+          !native &&
+          (s.network === "slack" ? root !== ts : midThreadSummon && root === ts);
+        if ((root !== ts && !midThread) || (!dm && !addressed)) return;
+        const invocation =
+          !midThread && p.friend === undefined ? (native ?? chatInvocation(prompt, dm)) : null;
+        const parsed =
+          !midThread && !invocation && p.friend === undefined
+            ? parseCommand(prompt, dm, s.network === "slack")
+            : null;
+        if (invocation && p.friend === undefined) {
+          target = binding?.target;
+          command = (native ? "native:" : "slash:") + invocation.name;
+          prompt = invocation.args;
+        } else if (p.friend !== undefined) {
+          target = p.friend;
+        } else if (parsed) {
+          if (!dm) return;
+          command = parsed.command;
+          prompt = parsed.prompt;
+        } else if (dm) {
+          const explicit = parseChatTargetPrefix(prompt);
+          if (explicit) {
+            command = "address";
+            const label = explicit[1]!.toLowerCase();
+            if (validTarget(label)) {
+              target = label;
+              prompt = explicit[2]!.trim();
+            }
+          } else {
+            if (discord && !readableSuggestions(paired.suggestions)) return;
+            implicit = true;
+            if (paired.suggestions === 1) command = "suggest";
+            else target = paired.dm ?? "";
+          }
+        } else {
+          target = binding!.target;
+          if (p.friend === undefined && parseChatTargetPrefix(prompt)) command = "channel-address";
+        }
+      }
+      const thread =
+        !!discord && !dm && !discord.chat && !!target?.startsWith("@") && !previous && !command;
+      if (discord?.thread && (!previous || previous.discord_thread !== 1)) return;
+      const turnsTable = s.network === "slack" ? "slack_turns" : "chat_turns";
+      const args = [
+        p.id,
+        channel,
+        ts,
+        root,
+        target ?? "",
+        revision,
+        prompt,
+        previous?.id ?? null,
+        command,
+        previous?.anchor ?? null,
+      ];
+      if (!discord) {
+        const inserted = s.db.run(
+          `INSERT INTO messages(pairing,channel,stamp,root,target,revision,prompt,previous,command,anchor)
+        VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(pairing,channel,stamp) DO NOTHING`,
+          args,
+        );
+        if (!inserted.changes) return false;
+        if (midThread)
+          s.db.run(`INSERT INTO ${turnsTable}(message,mid_thread) VALUES(?,1)`, [
+            Number(inserted.lastInsertRowid),
+          ]);
+        return true;
+      }
       if (!s.db.run("INSERT OR IGNORE INTO discord_events VALUES(?)", [ts]).changes) return;
+      const discordChat = discord.chat ?? previous?.discord_chat ?? null;
+      const discordGuild = dm
+        ? null
+        : previous
+          ? (previous.discord_guild ?? null)
+          : discord.guild || null;
       const id = s.nextDiscordMessageId();
       const queued = s.db.run(
-        `INSERT INTO messages(id,pairing,channel,stamp,root,target,revision,prompt,previous,command,anchor,discord_thread,discord_via,discord_ref,discord_dm)
-      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(pairing,channel,stamp) DO NOTHING`,
+        `INSERT INTO messages(id,pairing,channel,stamp,root,target,revision,prompt,previous,command,anchor,discord_thread,discord_via,discord_ref,discord_dm,discord_chat,discord_guild)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(pairing,channel,stamp) DO NOTHING`,
         [
           id,
           ...args,
           Number(thread || discord.thread),
-          discord.reference?.via ?? (discord.thread ? "thread" : implicit ? "implicit" : "direct"),
+          discord.reference?.via ??
+            (discord.thread
+              ? "thread"
+              : discordChat && previous
+                ? "chat-thread"
+                : implicit
+                  ? "implicit"
+                  : "direct"),
           discord.reference?.stamp ?? null,
           discord.verifiedDM ?? null,
+          discordChat,
+          discordGuild,
         ],
       );
       if (queued.changes) s.rememberDiscordIntent(id);
+      if (midThread && queued.changes)
+        s.db.run("INSERT INTO chat_turns(message,mid_thread) VALUES(?,1)", [id]);
       if (thread && queued.changes)
         s.db.run(
           "INSERT INTO discord_threads(root,pairing,channel,guild,revision,activity) VALUES(?,?,?,?,?,?)",
@@ -586,19 +610,6 @@ async function dmStatus(report: TurnReport, state: string, label: string, execut
   return name + ", " + role + ", " + progress + " · task #" + task.id;
 }
 
-const checklistIcon = (status: string) =>
-  status === "completed"
-    ? "✓"
-    : status === "running" || status === "dispatching"
-      ? "⏳"
-      : status === "needs-attention"
-        ? "⚠"
-        : status === "stopped" || status === "cancelled"
-          ? "⏹"
-          : "✗";
-
-const SLACK_CHECKLIST_BUDGET = 2800;
-
 export function renderSlackChecklist(
   report: TurnReport,
   state: string,
@@ -606,134 +617,17 @@ export function renderSlackChecklist(
   label: string,
   approvalsEnabled: boolean,
 ): string {
-  const safeName = (friend: string) =>
-    members.has(friend) ? chatName(friend) : "unresolved Friend";
-  const isGroup = report.task.target.startsWith("@");
-  const footer =
-    state === "stopped"
-      ? "⏹ Stopped by owner."
-      : state === "attention"
-        ? approvalsEnabled
-          ? "Approval card sent to your DM, or Answer in " + label + " to continue."
-          : "Answer in " + label + " to continue."
-        : state === "blocked"
-          ? "Check this task locally with gettomo task " + report.task.id + "."
-          : "";
-  if (!isGroup) {
-    const status = state === "stopped" ? "stopped" : report.task.status;
-    return [
-      checklistIcon(status) +
-        " " +
-        safeName(report.task.friend) +
-        " · #" +
-        report.task.id +
-        " " +
-        status,
-      footer,
-    ]
-      .filter(Boolean)
-      .join("\n");
-  }
-  const header = "Team " + report.task.target;
-  const leadLine =
-    checklistIcon(report.task.status) +
-    " " +
-    safeName(report.task.friend) +
-    " (lead) · #" +
-    report.task.id +
-    " " +
-    report.task.status;
-  const workers = report.assignments.map((a) => {
-    const deps = a.dependsOn?.length ? " · after " + a.dependsOn.map(safeName).join(", ") : "";
-    if (a.child) {
-      return (
-        checklistIcon(a.child.task.status) +
-        " " +
-        safeName(a.member) +
-        " · #" +
-        a.child.task.id +
-        " " +
-        a.child.task.status +
-        deps
-      );
-    }
-    if (a.outcome === "waiting") return "☐ " + safeName(a.member) + " · waiting" + deps;
-    const cancelled = a.outcome === "rejected" && a.reason === "Cancelled by the owner.";
-    return (
-      (cancelled ? "⏹ " : "✗ ") +
-      safeName(a.member) +
-      " · " +
-      (cancelled ? "cancelled" : a.outcome === "rejected" ? "rejected" : "blocked") +
-      deps
-    );
+  return renderChecklist(report, state, members, label, {
+    approvalsEnabled,
+    detailed: true,
+    network: "slack",
   });
-  const summaryLine = report.synthesis
-    ? checklistIcon(report.synthesis.task.status) +
-      " " +
-      safeName(report.synthesis.task.friend) +
-      " (summary) · #" +
-      report.synthesis.task.id +
-      " " +
-      report.synthesis.task.status
-    : "";
-  const head = [header, leadLine];
-  const tail = [summaryLine, footer].filter(Boolean);
-  const full = [...head, ...workers, ...tail].join("\n");
-  if (formatChat(full, "slack").length <= SLACK_CHECKLIST_BUDGET) return full;
-  const kept = [...head];
-  let used = formatChat([...kept, ...tail].join("\n"), "slack").length;
-  for (const [index, line] of workers.entries()) {
-    const omitted = "… (+" + (workers.length - index - 1) + " more teammates)";
-    const next = used + formatChat(line, "slack").length + 1;
-    if (next + omitted.length + 1 > SLACK_CHECKLIST_BUDGET) break;
-    kept.push(line);
-    used = next;
-  }
-  const remaining = workers.length - (kept.length - head.length);
-  return [
-    ...kept,
-    ...(remaining > 0 ? ["… (+" + remaining + " more teammates)"] : []),
-    ...tail,
-  ].join("\n");
 }
 
-function checklistBlocks(
-  formattedText: string,
-  messageId: number,
-  showStop: boolean,
-): readonly SlackBlock[] {
-  if (!showStop) return [];
-  return [
-    { type: "section", text: { type: "mrkdwn", text: formattedText } },
-    {
-      type: "actions",
-      elements: [
-        {
-          type: "button",
-          action_id: "friends_stop",
-          value: String(messageId),
-          text: { type: "plain_text", text: "Stop" },
-          style: "danger",
-        },
-      ],
-    },
-  ];
-}
-
-function slackShareAnswer(report: TurnReport): string {
-  const primary = report.synthesis?.task ?? report.task;
-  const results = report.synthesis
-    ? [primary]
-    : [primary, ...report.assignments.flatMap((a) => (a.child ? [a.child.task] : []))];
-  const answer = results
-    .map((t) => t.result?.split("```" + ASSIGNMENT_FENCE)[0]?.trim())
-    .filter(Boolean)
-    .join("\n\n");
-  return answer || "[" + primary.friend + "] #" + primary.id + " completed";
-}
-
-/** Slack answered and refused the request, so the message was definitely not posted. */
+/** Platform answered and refused the request before posting, so no message was delivered. */
 const notPosted = (error: unknown) => {
+  if (error instanceof DeliveryPrecheckError) return error.kind === "transient";
+  if (error instanceof BotRequestError) return error.status === 429;
   const detail = error as { code?: unknown; data?: { error?: unknown } } | null;
   if (detail?.code === "slack_webapi_rate_limited_error") return true;
   // A server error can arrive after Slack accepted the message.
@@ -742,7 +636,12 @@ const notPosted = (error: unknown) => {
   return reason === "channel_not_found" || reason === "not_in_channel" || reason === "ratelimited";
 };
 
-async function updateSlackChecklist(
+const channelGone = (error: unknown) =>
+  (error instanceof DeliveryPrecheckError && error.kind === "blocked") ||
+  (error instanceof Error && error.message === "Channel no longer private to workspace") ||
+  (error instanceof BotRequestError && (error.status === 403 || error.status === 404));
+
+async function updateChecklist(
   s: Store,
   p: Pairing,
   m: Message,
@@ -750,27 +649,37 @@ async function updateSlackChecklist(
   text: string,
   showStop: boolean,
   digest: string,
+  canEdit: () => boolean,
+  fallbackChannel = m.channel,
 ) {
-  const turn = s.slackTurn(m.id);
+  const turnsTable = s.network === "slack" ? "slack_turns" : "chat_turns";
+  const turn = s.turn(m.id);
   if (turn?.card_state !== "active" || !turn.card_stamp) return;
-  const authorized = () =>
-    active(s, p, m) && (!showStop || s.slackTurn(m.id)?.stop_requested === 0);
+  const cardChannel =
+    turn.card_channel ??
+    (m.discord_thread === 1
+      ? "C" + m.root
+      : m.discord_chat
+        ? "C" + m.discord_chat
+        : fallbackChannel);
+  const authorized = () => canEdit() && (!showStop || s.turn(m.id)?.stop_requested === 0);
   let updated = false;
   try {
     if (authorized())
       updated =
         (await client.edit?.(
-          m.channel,
+          cardChannel,
           turn.card_stamp,
           text,
           authorized,
           true,
-          checklistBlocks(text, m.id, showStop),
+          showStop ? m.id : null,
         )) === true;
   } catch (error) {
     const reason = (error as { data?: { error?: unknown } } | null)?.data?.error;
     if (
       showStop ||
+      s.network !== "slack" ||
       ![
         "message_not_found",
         "cant_update_message",
@@ -782,7 +691,7 @@ async function updateSlackChecklist(
       return;
   }
   if (updated || !showStop)
-    s.db.run("UPDATE slack_turns SET card_state=?,card_digest=?,card_updated=? WHERE message=?", [
+    s.db.run(`UPDATE ${turnsTable} SET card_state=?,card_digest=?,card_updated=? WHERE message=?`, [
       showStop ? "active" : "final",
       digest,
       Date.now(),
@@ -790,10 +699,16 @@ async function updateSlackChecklist(
     ]);
 }
 
-async function retrySlackChecklist(s: Store, p: Pairing, client: Pick<Transport, "edit">) {
-  if (s.network !== "slack") return;
+async function retryChecklist(
+  s: Store,
+  p: Pairing,
+  client: Pick<Transport, "edit">,
+  discord?: ReturnType<typeof api>,
+) {
+  if (!client.edit) return;
+  const turnsTable = s.network === "slack" ? "slack_turns" : "chat_turns";
   const m = s.db
-    .query<Message, [string, number]>(`SELECT m.* FROM slack_turns t
+    .query<Message, [string, number]>(`SELECT m.* FROM ${turnsTable} t
     JOIN messages m ON m.id=t.message
     WHERE m.pairing=? AND m.due<=? AND m.state IN ('done','blocked','stopped')
     AND t.card_state='active' ORDER BY m.due,m.id LIMIT 1`)
@@ -806,13 +721,55 @@ async function retrySlackChecklist(s: Store, p: Pairing, client: Pick<Transport,
         ? "⚠ Blocked."
         : "⏹ Stopped by owner.") +
       (m.task ? " View details with gettomo task " + m.task + "." : ""),
-    "slack",
+    s.network,
   );
   s.db.run("UPDATE messages SET due=? WHERE id=? AND pairing=?", [Date.now() + 2000, m.id, p.id]);
+  if (s.network === "discord" && discord && m.discord_thread === 1) {
+    const thread = s.thread(m.root);
+    if (!thread || thread.state !== "ready") {
+      s.db.run(`UPDATE ${turnsTable} SET card_state='final' WHERE message=?`, [m.id]);
+      return;
+    }
+    const threadCheck = await verifyReadyDiscordThread(
+      s,
+      p,
+      thread,
+      discord,
+      () => s.discordRoute(p, m).state === "active",
+    );
+    if (threadCheck === "error") return;
+    if (threadCheck === "blocked") {
+      s.db.run(`UPDATE ${turnsTable} SET card_state='final' WHERE message=?`, [m.id]);
+      return;
+    }
+  } else if (s.network === "discord" && discord && m.discord_chat) {
+    const threadState = await inspectDiscordThread(
+      discord,
+      m.discord_chat,
+      m.discord_guild ?? undefined,
+    );
+    if (threadState.state === "error") return;
+    if (threadState.state !== "thread" || threadState.parentId !== m.channel.slice(1)) {
+      s.db.run(`UPDATE ${turnsTable} SET card_state='final' WHERE message=?`, [m.id]);
+      return;
+    }
+    const parentState = await inspectDiscordChannel(
+      discord,
+      threadState.parentId,
+      m.discord_guild ?? undefined,
+    );
+    if (parentState === "error") return;
+    if (parentState !== "text") {
+      s.db.run(`UPDATE ${turnsTable} SET card_state='final' WHERE message=?`, [m.id]);
+      return;
+    }
+  }
   const digest = createHash("sha256")
     .update(text + "|0")
     .digest("hex");
-  await updateSlackChecklist(s, p, m, client, text, false, digest);
+  const canEdit = () =>
+    s.network === "discord" ? s.discordRoute(p, m).state === "active" : active(s, p, m);
+  await updateChecklist(s, p, m, client, text, false, digest, canEdit);
 }
 
 // Only the daemon holding the coordinator lock drains this queue. Persist before
@@ -831,7 +788,7 @@ export async function drain(
   blockers: readonly Blocker[] = [],
   selected?: Message,
 ) {
-  if (!selected) await retrySlackChecklist(s, p, client);
+  if (!selected) await retryChecklist(s, p, client, connection?.call);
   const m = selected ?? nextChatMessage(s, p);
   if (!m) return;
   const discord = connection?.call;
@@ -841,6 +798,7 @@ export async function drain(
   const custom = promptSlash(m.command);
   const address = m.command === "address";
   const channelAddress = m.command === "channel-address";
+  const channelOverride = m.command === "channel-override";
   const native = custom?.[1] === "native" || queuedSlash?.[1] === "native";
   const slash = !!queuedSlash || !!custom || m.command?.startsWith("view:") === true;
   const requestId = key(s, p, m);
@@ -860,11 +818,13 @@ export async function drain(
       row.revision !== m.revision ||
       row.previous !== m.previous ||
       row.command !== m.command ||
-      ((!m.command || custom || address) && row.target !== m.target) ||
+      ((!m.command || channelOverride || custom || address) && row.target !== m.target) ||
       row.discord_thread !== m.discord_thread ||
       row.discord_ref !== m.discord_ref ||
       row.discord_dm !== m.discord_dm ||
-      row.discord_via !== m.discord_via
+      row.discord_via !== m.discord_via ||
+      (row.discord_chat ?? null) !== (m.discord_chat ?? null) ||
+      (row.discord_guild ?? null) !== (m.discord_guild ?? null)
     )
       return { state: "damaged" as const, share: false };
     return s.discordRoute(p, row);
@@ -907,9 +867,9 @@ export async function drain(
       now.activity === thread.activity &&
       !!binding &&
       readableBinding(binding) &&
-      binding.target === row.target &&
+      (row.command === "channel-override" || binding.target === row.target) &&
       binding.revision === now.revision &&
-      binding.activity === now.activity
+      (binding.activity ?? "detailed") === now.activity
     );
   };
   const authorized = () => live() && (!thread || threadDestination());
@@ -1005,12 +965,17 @@ export async function drain(
           continue;
         }
         const reference = threadStamp();
+        const targetChannel = m.discord_chat ? "C" + m.discord_chat : m.channel;
         const posted = await client.post(
-          m.channel,
+          targetChannel,
           part,
           allowed,
           reference,
-          verifyCompleted ? { verify: verifyCompleted } : undefined,
+          verifyCompleted
+            ? { ...(m.discord_chat ? { threadRoot: m.root } : {}), verify: verifyCompleted }
+            : m.discord_chat
+              ? { threadRoot: m.root, verify: async () => true }
+              : undefined,
           !fullDiscord,
           identity,
         );
@@ -1077,22 +1042,25 @@ export async function drain(
   };
   // A followed run is a top-level Slack `run #N` DM with no task of its own.
   const following = m.state === "following";
-  const slackMeta = s.network === "slack" ? s.slackTurn(m.id) : null;
-  const validSlackMidThread =
-    s.network === "slack" &&
+  const turnsTable = s.network === "slack" ? "slack_turns" : "chat_turns";
+  const validCardStamp = (stamp: string) =>
+    s.network === "slack" ? stampPattern.test(stamp) : discordId(stamp);
+  const turnMeta = s.turn(m.id);
+  const validMidThread =
     !dm &&
     m.previous === null &&
-    m.stamp !== m.root &&
-    (m.command === null || channelAddress) &&
-    slackMeta?.mid_thread === 1;
+    (s.network === "slack" ? m.stamp !== m.root : m.stamp === m.root) &&
+    (m.command === null || channelAddress || channelOverride) &&
+    turnMeta?.mid_thread === 1;
+  const validSlackMidThread = s.network === "slack" && validMidThread;
   if (
-    (slackMeta &&
-      ((slackMeta.mid_thread !== 0 && slackMeta.mid_thread !== 1) ||
-        (slackMeta.mid_thread === 1 && !validSlackMidThread) ||
-        (slackMeta.stop_requested !== 0 && slackMeta.stop_requested !== 1) ||
-        (slackMeta.card_stamp !== null && !stampPattern.test(slackMeta.card_stamp)) ||
-        !Number.isSafeInteger(slackMeta.card_updated) ||
-        slackMeta.card_updated < 0)) ||
+    (turnMeta &&
+      ((turnMeta.mid_thread !== 0 && turnMeta.mid_thread !== 1) ||
+        (turnMeta.mid_thread === 1 && !validMidThread) ||
+        (turnMeta.stop_requested !== 0 && turnMeta.stop_requested !== 1) ||
+        (turnMeta.card_stamp !== null && !validCardStamp(turnMeta.card_stamp)) ||
+        !Number.isSafeInteger(turnMeta.card_updated) ||
+        turnMeta.card_updated < 0)) ||
     (following &&
       (s.network !== "slack" ||
         !/^run #\d+$/.test(m.command ?? "") ||
@@ -1130,7 +1098,7 @@ export async function drain(
         !ownsDiscordTask(p, recovered, m.target, requestId) ||
         recovered.prompt !== m.prompt ||
         recovered.parentId !== parentId ||
-        (m.command && !custom && !address
+        (m.command && !custom && !address && !channelOverride
           ? !m.anchor ||
             !parentId ||
             (m.previous === null && reference?.kind === "link") ||
@@ -1187,13 +1155,35 @@ export async function drain(
       return finish("info", text ?? commandFailure);
     }
   }
-  if (
-    slash &&
-    !dm &&
-    s.network === "slack" &&
-    !(await client.channelPrivate?.(m.channel).catch(() => false))
-  )
-    return finish("blocked", "");
+  const slackChannelAccess = async (): Promise<"private" | "non-private" | "error"> =>
+    client.channelAccessState
+      ? client.channelAccessState(m.channel)
+      : client.channelPrivate
+        ? client.channelPrivate(m.channel).then(
+            (allowed) => (allowed ? ("private" as const) : ("non-private" as const)),
+            () => "error" as const,
+          )
+        : "error";
+  if (slash && !dm && s.network === "slack") {
+    const access = await slackChannelAccess();
+    if (access === "non-private") return finish("blocked", "");
+    if (access === "error") {
+      if (claimedInstant) {
+        s.db.run(
+          "UPDATE messages SET state='queued',due=? WHERE id=? AND pairing=? AND state='posting'",
+          [Date.now() + 2000, m.id, p.id],
+        );
+        claimedInstant = false;
+      } else {
+        s.db.run("UPDATE messages SET due=? WHERE id=? AND pairing=?", [
+          Date.now() + 2000,
+          m.id,
+          p.id,
+        ]);
+      }
+      return;
+    }
+  }
   if (following) {
     // One final reply in the same owner thread, then the follow ends.
     const text = await followRun(m.command!, execute).catch(() => undefined);
@@ -1227,7 +1217,12 @@ export async function drain(
     return;
   }
   // A queued top-level request can be resolved exactly once before any runtime call.
-  const pinRouting = (target: string, prompt: string, command: string | null) => {
+  const pinRouting = (
+    target: string,
+    prompt: string,
+    command: string | null,
+    promoteDiscordThread = false,
+  ) => {
     if (
       !live() ||
       (recovered && (!address || target !== recovered.target || prompt !== recovered.prompt))
@@ -1235,6 +1230,7 @@ export async function drain(
       return false;
     return s.db
       .transaction(() => {
+        if (!live()) return false;
         const rows = s.db
           .query<Message, [string, string, string]>(
             "SELECT * FROM messages WHERE pairing=? AND channel=? AND root=? ORDER BY id",
@@ -1249,14 +1245,35 @@ export async function drain(
             (!discord || s.discordRoute(p, row).state === "active"),
         );
         if (!valid.some((row) => row.id === m.id && row.prompt === m.prompt)) return false;
+        if (promoteDiscordThread) {
+          if (!storedBinding || !discordId(m.discord_guild)) return false;
+          s.db.run(
+            "INSERT OR IGNORE INTO discord_threads(root,pairing,channel,guild,revision,activity) VALUES(?,?,?,?,?,?)",
+            [
+              m.root,
+              p.id,
+              m.channel,
+              m.discord_guild,
+              m.revision,
+              storedBinding.activity ?? "detailed",
+            ],
+          );
+        }
         for (const row of valid) {
-          s.db.run("UPDATE messages SET target=?,command=?,prompt=? WHERE id=? AND pairing=?", [
-            target,
-            command,
-            row.id === m.id ? prompt : row.prompt,
-            row.id,
-            p.id,
-          ]);
+          if (promoteDiscordThread) {
+            s.db.run(
+              "UPDATE messages SET target=?,command=?,prompt=?,discord_thread=1 WHERE id=? AND pairing=?",
+              [target, command, row.id === m.id ? prompt : row.prompt, row.id, p.id],
+            );
+          } else {
+            s.db.run("UPDATE messages SET target=?,command=?,prompt=? WHERE id=? AND pairing=?", [
+              target,
+              command,
+              row.id === m.id ? prompt : row.prompt,
+              row.id,
+              p.id,
+            ]);
+          }
           if (discord) s.rememberDiscordIntent(row.id, true);
         }
         return true;
@@ -1297,23 +1314,37 @@ export async function drain(
     if (!command.enabled && !recovered)
       return finish("info", "Command /" + command.name + " is disabled.");
   }
-  const slackChannelAccess = async (): Promise<"private" | "non-private" | "error"> =>
-    client.channelAccessState
-      ? client.channelAccessState(m.channel)
-      : client.channelPrivate
-        ? client.channelPrivate(m.channel).then(
-            (allowed) => (allowed ? ("private" as const) : ("non-private" as const)),
-            () => "error" as const,
-          )
-        : "error";
-  if (!previous && !dm && s.network === "slack" && channelAddress) {
-    if (m.state !== "queued" || !storedBinding) return damaged();
+  const verifyChannelDestination = async (): Promise<"ok" | "blocked" | "error"> => {
+    if (s.network === "slack") {
+      const access = await slackChannelAccess();
+      return access === "private" ? "ok" : access === "non-private" ? "blocked" : "error";
+    }
+    if (discord && m.discord_chat) {
+      const threadState = await inspectDiscordThread(
+        discord,
+        m.discord_chat,
+        m.discord_guild ?? undefined,
+      );
+      if (threadState.state !== "thread")
+        return threadState.state === "error" ? "error" : "blocked";
+      if (threadState.parentId !== m.channel.slice(1)) return "blocked";
+      const parentState = await inspectDiscordChannel(
+        discord,
+        threadState.parentId,
+        m.discord_guild ?? undefined,
+      );
+      return parentState === "text" ? "ok" : parentState === "non-text" ? "blocked" : "error";
+    }
+    return "ok";
+  };
+  if (!previous && !dm && channelAddress) {
+    if (m.state !== "queued" || !storedBinding || p.friend !== undefined) return damaged();
     const resolved = await execute(resolveChannelTarget(m.prompt, storedBinding.target));
     if (!live()) return;
     if ("text" in resolved) {
-      const access = await slackChannelAccess();
-      if (!live() || access === "non-private") return finish("blocked", "");
-      if (access === "error") {
+      const dest = await verifyChannelDestination();
+      if (!live() || dest === "blocked") return finish("blocked", "");
+      if (dest === "error") {
         s.db.run("UPDATE messages SET due=? WHERE id=? AND pairing=?", [
           Date.now() + 2000,
           m.id,
@@ -1323,7 +1354,11 @@ export async function drain(
       }
       return finish("blocked", resolved.text);
     }
-    if (!pinRouting(resolved.target, resolved.prompt, null)) return damaged();
+    const nextCommand = resolved.target === storedBinding.target ? null : "channel-override";
+    const promoteDiscordThread = !!discord && !m.discord_chat && resolved.target.startsWith("@");
+    if (promoteDiscordThread && !discordId(m.discord_guild)) return damaged();
+    if (!pinRouting(resolved.target, resolved.prompt, nextCommand, promoteDiscordThread))
+      return damaged();
     return drain(s, p, client, run, connection, statuses, blockers);
   }
   if (!previous && dm && (address || (!m.target && !m.command))) {
@@ -1391,7 +1426,7 @@ export async function drain(
           (base === previous && task.status !== "completed")))
     )
       return damaged();
-    if (discord && (!base.command || custom)) {
+    if (discord && (!base.command || base.command === "channel-override" || custom)) {
       const parentId = (base === m ? previous : s.predecessor(p, base))?.task ?? null;
       const parent = conversation?.tasks.find((entry) => entry.id === parentId);
       const baseScope = parentId === null ? "ask:" + m.target : Friends.resumeScope(parentId);
@@ -1409,66 +1444,135 @@ export async function drain(
   const label = runtimeLabel(
     (await execute(AgentRuntime.use(Effect.succeed)).catch(() => ({ name: "" }))).name,
   );
-  const slackCardTurn = s.network === "slack" && !dm && !slash && m.command === null;
-  const stopRequested = () => slackCardTurn && s.slackTurn(m.id)?.stop_requested === 1;
-  const syncReaction = async (
-    desired: "eyes" | "white_check_mark" | "octagonal_sign" | "warning",
-  ) => {
-    if (!slackCardTurn || !client.react || !live()) return;
-    const prev = s.slackTurn(m.id)?.reaction ?? null;
+  const cardTurn =
+    !dm &&
+    !slash &&
+    (m.command === null || channelOverride) &&
+    (s.network === "slack" || !!client.edit);
+  const reactionChannel =
+    thread !== null
+      ? m.previous === null
+        ? m.channel
+        : "C" + thread.root
+      : m.discord_chat
+        ? "C" + m.discord_chat
+        : m.channel;
+  const deliveryChannel =
+    thread !== null ? "C" + thread.root : m.discord_chat ? "C" + m.discord_chat : m.channel;
+  const deliveryThread = thread !== null ? undefined : m.root;
+  const markDiscordThreadBlocked = () => {
+    if (thread)
+      s.db.run(
+        "UPDATE discord_threads SET state='blocked' WHERE root=? AND pairing=? AND revision=?",
+        [thread.root, thread.pairing, thread.revision],
+      );
+  };
+  const makeDiscordDelivery = (verifyCompleted?: () => Promise<boolean>) => {
+    if (!discord) return undefined;
+    if (thread) {
+      return {
+        threadRoot: thread.root,
+        verify: async () => {
+          const current = s.thread(thread.root);
+          if (!current || current.state !== "ready") throw new DeliveryPrecheckError("blocked");
+          const check = await verifyReadyDiscordThread(s, p, current, discord, authorized);
+          if (check === "error") throw new DeliveryPrecheckError("transient");
+          if (check === "blocked") throw new DeliveryPrecheckError("blocked");
+          return !verifyCompleted || (await verifyCompleted());
+        },
+      };
+    }
+    if (m.discord_chat) {
+      return {
+        threadRoot: m.root,
+        verify: async () => {
+          const dest = await verifyChannelDestination();
+          if (dest === "error") throw new DeliveryPrecheckError("transient");
+          if (dest === "blocked") throw new DeliveryPrecheckError("blocked");
+          return !verifyCompleted || (await verifyCompleted());
+        },
+      };
+    }
+    return verifyCompleted ? { threadRoot: m.root, verify: verifyCompleted } : undefined;
+  };
+  const stopRequested = () => cardTurn && s.turn(m.id)?.stop_requested === 1;
+  const syncReaction = async (phase: TurnPhase) => {
+    if (!cardTurn || !client.react || !live()) return;
+    const desired = resolvePhaseReaction(phase, s.network);
+    const prev = s.turn(m.id)?.reaction ?? null;
     if (prev === desired) return;
-    s.db.run("UPDATE slack_turns SET reaction=? WHERE message=?", [desired, m.id]);
-    await client.react(m.channel, m.stamp, desired, prev, () => active(s, p, m));
+    s.db.run(`UPDATE ${turnsTable} SET reaction=? WHERE message=?`, [desired, m.id]);
+    await client.react(reactionChannel, m.stamp, desired, prev, authorized);
   };
   const syncChecklistCard = async (
     formattedChecklist: string,
     showStop: boolean,
     digest: string,
     identity?: SlackIdentity,
+    verifyCompleted?: () => Promise<boolean>,
   ) => {
-    const turn = s.slackTurn(m.id);
+    const turn = s.turn(m.id);
     if (!turn || !live()) return;
+    if (verifyCompleted && !(await verifyCompleted())) return;
     if (turn.card_state === null) {
       const claimed = s.db.run(
-        "UPDATE slack_turns SET card_state='posting' WHERE message=? AND card_state IS NULL",
+        `UPDATE ${turnsTable} SET card_state='posting' WHERE message=? AND card_state IS NULL`,
         [m.id],
       );
       if (!claimed.changes) return;
       try {
         const posted = await client.post(
-          m.channel,
+          deliveryChannel,
           formattedChecklist,
-          () => active(s, p, m),
-          m.root,
-          undefined,
+          () => authorized() && (!showStop || !stopRequested()),
+          deliveryThread,
+          makeDiscordDelivery(verifyCompleted),
           true,
           identity,
-          checklistBlocks(formattedChecklist, m.id, showStop),
+          showStop ? m.id : null,
         );
-        if (posted?.stamp && stampPattern.test(posted.stamp)) {
-          const hasButton = showStop && typeof posted.app === "string" && posted.app.length > 0;
+        if (posted?.stamp && validCardStamp(posted.stamp)) {
+          const hasButton =
+            showStop &&
+            (s.network !== "slack" || (typeof posted.app === "string" && posted.app.length > 0));
           if (showStop && !hasButton) {
             await client
-              .edit?.(m.channel, posted.stamp, formattedChecklist, () => active(s, p, m), true, [])
+              .edit?.(deliveryChannel, posted.stamp, formattedChecklist, authorized, true, null)
               .catch(() => false);
           }
-          s.db.run(
-            "UPDATE slack_turns SET card_state=?,card_stamp=?,card_app=?,card_digest=?,card_updated=? WHERE message=?",
-            [
-              hasButton ? "active" : "final",
-              posted.stamp,
-              posted.app ?? null,
-              digest,
-              Date.now(),
-              m.id,
-            ],
-          );
+          if (s.network === "slack") {
+            s.db.run(
+              "UPDATE slack_turns SET card_state=?,card_stamp=?,card_app=?,card_digest=?,card_updated=? WHERE message=?",
+              [
+                hasButton ? "active" : "final",
+                posted.stamp,
+                posted.app ?? null,
+                digest,
+                Date.now(),
+                m.id,
+              ],
+            );
+          } else {
+            s.db.run(
+              "UPDATE chat_turns SET card_state=?,card_channel=?,card_stamp=?,card_app=?,card_digest=?,card_updated=? WHERE message=?",
+              [
+                hasButton ? "active" : "final",
+                deliveryChannel,
+                posted.stamp,
+                posted.app ?? null,
+                digest,
+                Date.now(),
+                m.id,
+              ],
+            );
+          }
         } else {
-          s.db.run("UPDATE slack_turns SET card_state='ambiguous' WHERE message=?", [m.id]);
+          s.db.run(`UPDATE ${turnsTable} SET card_state='ambiguous' WHERE message=?`, [m.id]);
         }
       } catch (error) {
-        s.db.run("UPDATE slack_turns SET card_state=? WHERE message=? AND card_state='posting'", [
-          notPosted(error) ? null : "ambiguous",
+        if (thread && channelGone(error) && authorized()) markDiscordThreadBlocked();
+        s.db.run(`UPDATE ${turnsTable} SET card_state=? WHERE message=? AND card_state='posting'`, [
+          notPosted(error) || channelGone(error) ? null : "ambiguous",
           m.id,
         ]);
       }
@@ -1476,7 +1580,8 @@ export async function drain(
     }
     if (turn.card_state !== "active" || !turn.card_stamp) return;
     if (turn.card_digest === digest) {
-      if (!showStop) s.db.run("UPDATE slack_turns SET card_state='final' WHERE message=?", [m.id]);
+      if (!showStop)
+        s.db.run(`UPDATE ${turnsTable} SET card_state='final' WHERE message=?`, [m.id]);
       return;
     }
     if (showStop && Date.now() - turn.card_updated < 1500) {
@@ -1489,9 +1594,29 @@ export async function drain(
       ]);
       return;
     }
-    await updateSlackChecklist(s, p, m, client, formattedChecklist, showStop, digest);
+    if (thread && discord) {
+      const current = s.thread(thread.root);
+      if (!current || current.state !== "ready") {
+        if (authorized()) markDiscordThreadBlocked();
+        return;
+      }
+      if ((await verifyReadyDiscordThread(s, p, current, discord, authorized)) !== "ok") return;
+    } else if (m.discord_chat && (await verifyChannelDestination()) !== "ok") {
+      return;
+    }
+    await updateChecklist(
+      s,
+      p,
+      m,
+      client,
+      formattedChecklist,
+      showStop,
+      digest,
+      authorized,
+      deliveryChannel,
+    );
   };
-  const finalizeSlackStop = async (stoppedReport?: TurnReport) => {
+  const finalizeStop = async (stoppedReport?: TurnReport) => {
     const leadTaskId = stoppedReport?.task.id ?? m.task;
     if (leadTaskId !== null && m.target.startsWith("@"))
       await execute(Friends.cancelPlan(leadTaskId)).catch(() => null);
@@ -1545,7 +1670,7 @@ export async function drain(
         )
         .catch(() => undefined);
     }
-    const turn = s.slackTurn(m.id);
+    const turn = s.turn(m.id);
     if (turn?.card_state === "active" && turn.card_stamp && live()) {
       const stopMembers = m.target.startsWith("@")
         ? await execute(Friends.showGroup(m.target.slice(1)))
@@ -1598,95 +1723,122 @@ export async function drain(
       const detachedNote = runningIds.length
         ? "\nRunning turn " + runningIds.join(", ") + " detached from this thread."
         : "";
+      const detailed = thread
+        ? thread.activity === "detailed"
+        : storedBinding?.activity !== "summary";
       const baseText = refreshedReport
-        ? renderSlackChecklist(refreshedReport, "stopped", stopMembers, label, p.approvals === 1)
+        ? renderChecklist(refreshedReport, "stopped", stopMembers, label, {
+            approvalsEnabled: s.network === "slack" && p.approvals === 1,
+            detailed,
+            network: s.network,
+          })
         : "⏹ Stopped by owner.";
-      const formatted = formatChat(baseText + detachedNote, "slack");
+      const formatted = formatChat(baseText + detachedNote, s.network);
       const digest = createHash("sha256")
         .update(formatted + "|0")
         .digest("hex");
       await syncChecklistCard(formatted, false, digest);
     }
-    await syncReaction("octagonal_sign");
+    await syncReaction("stopped");
   };
-  if (slackCardTurn) {
-    s.db.run("INSERT OR IGNORE INTO slack_turns(message) VALUES(?)", [m.id]);
-    if (stopRequested()) return finalizeSlackStop();
+  if (cardTurn) {
+    s.db.run(`INSERT OR IGNORE INTO ${turnsTable}(message) VALUES(?)`, [m.id]);
+    if (stopRequested()) return finalizeStop();
   }
-  const postSlackFinal = async (
+  const postFinal = async (
     state: "done" | "blocked",
     task: number | null,
     text: string,
     sharesFinal: boolean,
     identity?: SlackIdentity,
+    formatted = true,
+    verifyCompleted?: () => Promise<boolean>,
+    alreadyClaimed = false,
   ) => {
-    const saved = s.slackTurn(m.id);
+    const saved = s.turn(m.id);
     if (!saved || saved.stop_requested === 1) return false;
-    if (saved.final_state !== null) {
+    if (!alreadyClaimed && saved.final_state !== null) {
       if (saved.final_state === "posting")
-        s.db.run("UPDATE slack_turns SET final_state='ambiguous' WHERE message=?", [m.id]);
-      setState(state, task);
+        s.db.run(`UPDATE ${turnsTable} SET final_state='ambiguous' WHERE message=?`, [m.id]);
+      if (readMessage()?.state !== "damaged") setState(state, task);
       return true;
     }
-    let claimed = false;
+    let claimed = alreadyClaimed;
     const claim = () => {
-      if (!live() || (sharesFinal && !sharing())) return false;
+      if (stopRequested() || !authorized() || (sharesFinal && !sharing())) return false;
       claimed ||=
         s.db.run(
-          "UPDATE slack_turns SET final_state='posting' WHERE message=? AND final_state IS NULL AND stop_requested=0",
+          `UPDATE ${turnsTable} SET final_state='posting' WHERE message=? AND final_state IS NULL AND stop_requested=0`,
           [m.id],
         ).changes === 1;
       return claimed;
     };
     try {
-      const posted = await client.post(m.channel, text, claim, m.root, undefined, true, identity);
+      const posted = await client.post(
+        deliveryChannel,
+        text,
+        claim,
+        deliveryThread,
+        makeDiscordDelivery(verifyCompleted),
+        formatted,
+        identity,
+      );
       if (stopRequested()) return false;
       if (claimed)
-        s.db.run("UPDATE slack_turns SET final_state=? WHERE message=?", [
+        s.db.run(`UPDATE ${turnsTable} SET final_state=? WHERE message=?`, [
           posted ? "sent" : "ambiguous",
           m.id,
         ]);
     } catch (error) {
       if (stopRequested()) return false;
+      if (thread && channelGone(error) && authorized()) markDiscordThreadBlocked();
       if (!claimed) {
-        if (error instanceof Error && error.message === "Channel no longer private to workspace") {
-          setState("blocked", task);
-          return false;
+        if (channelGone(error)) {
+          setState(thread ? state : "blocked", task);
+          return !!thread;
         }
         if (task !== null) {
           setState("waiting", task);
           return false;
         }
       }
+      if (claimed && channelGone(error)) {
+        if (thread && alreadyClaimed) {
+          s.db.run(`UPDATE ${turnsTable} SET final_state='ambiguous' WHERE message=?`, [m.id]);
+          if (readMessage()?.state !== "damaged") setState(state, task);
+          return true;
+        }
+        s.db.run(`UPDATE ${turnsTable} SET final_state=NULL WHERE message=?`, [m.id]);
+        setState("blocked", task);
+        return false;
+      }
       if (claimed && notPosted(error) && task !== null) {
-        s.db.run("UPDATE slack_turns SET final_state=NULL WHERE message=?", [m.id]);
+        s.db.run(`UPDATE ${turnsTable} SET final_state=NULL WHERE message=?`, [m.id]);
         setState("waiting", task);
         return false;
       }
       if (claimed)
-        s.db.run("UPDATE slack_turns SET final_state='ambiguous' WHERE message=?", [m.id]);
+        s.db.run(`UPDATE ${turnsTable} SET final_state='ambiguous' WHERE message=?`, [m.id]);
     }
-    setState(state, task);
+    if (readMessage()?.state !== "damaged") setState(state, task);
     return true;
   };
   let expectedSession = baseTask;
   let report: TurnReport;
   try {
-    const team = !!discord && m.target.startsWith("@");
-    const synthesize =
-      team || (s.network === "slack" && m.target.startsWith("@")) || custom ? true : undefined;
+    const synthesize = (!dm && m.target.startsWith("@")) || custom ? true : undefined;
     if (thread && discord) {
       if (!(await prepareThread(s, p, thread, discord, live))) return finish("blocked", "");
-      if (m.previous === null && m.task === null)
+      if (!cardTurn && m.previous === null && m.task === null)
         await postThread("start", "Team request queued · " + thread.activity + " activity.");
     }
     if (!live()) return finish("blocked", "");
     if (thread && !authorized()) return finish("blocked", "");
-    if (slackCardTurn) {
-      const access = await slackChannelAccess();
-      if (stopRequested()) return finalizeSlackStop();
-      if (!authorized() || access === "non-private") return finish("blocked", "");
-      if (access === "error") {
+    if (cardTurn) {
+      const dest = await verifyChannelDestination();
+      if (stopRequested()) return finalizeStop();
+      if (!authorized() || dest === "blocked") return finish("blocked", "");
+      if (dest === "error") {
         s.db.run("UPDATE messages SET due=? WHERE id=? AND pairing=?", [
           Date.now() + 2000,
           m.id,
@@ -1694,11 +1846,11 @@ export async function drain(
         ]);
         return;
       }
-      if (m.state === "queued") await syncReaction("eyes");
-      if (stopRequested()) return finalizeSlackStop();
+      if (m.state === "queued") await syncReaction("running");
+      if (stopRequested()) return finalizeStop();
       if (!authorized()) return finish("blocked", "");
     }
-    if (m.command && !custom) {
+    if (m.command && !custom && !channelOverride) {
       if (!m.channel.startsWith("D")) return damaged();
       const command = continueCommand(s, p, m, previous, execute, requestId, live);
       const outcome = await (discord ? command : command.catch(() => null));
@@ -1741,9 +1893,16 @@ export async function drain(
           Friends.resume({ taskId: task.id, wait: true, timeoutMs: 250, synthesize }),
         );
       } else {
-        const threadContext = validSlackMidThread
-          ? await client.threadReplies?.(m.channel, m.root, m.stamp, p.owner, p.bot)
+        const threadContext = validMidThread
+          ? await client.threadReplies?.(
+              m.discord_chat ? "C" + m.discord_chat : m.channel,
+              m.root,
+              m.stamp,
+              p.owner,
+              p.bot,
+            )
           : undefined;
+        if (stopRequested()) return finalizeStop();
         if (!authorized()) return finish("blocked", "");
         report = await execute(
           previous?.task
@@ -1757,20 +1916,20 @@ export async function drain(
       }
     }
   } catch (error) {
-    if (stopRequested()) return finalizeSlackStop();
+    if (stopRequested()) return finalizeStop();
     if (discord && error instanceof FriendsError && error.code === "blocked") return damaged();
-    if (slackCardTurn) {
+    if (cardTurn) {
       const failureText =
         "Could not confirm this turn. Check gettomo tasks and " + label + " before retrying.";
-      const formattedFailure = formatChat(failureText, "slack");
+      const formattedFailure = formatChat(failureText, s.network);
       const digest = createHash("sha256")
         .update(formattedFailure + "|0")
         .digest("hex");
-      if (await postSlackFinal("blocked", m.task, formattedFailure, false)) {
-        if (s.slackTurn(m.id)?.card_state === "active")
+      if (await postFinal("blocked", m.task, formattedFailure, false)) {
+        if (s.turn(m.id)?.card_state === "active")
           await syncChecklistCard(formattedFailure, false, digest);
-        await syncReaction("warning");
-      } else if (stopRequested()) return finalizeSlackStop();
+        await syncReaction("blocked");
+      } else if (stopRequested()) return finalizeStop();
       return;
     }
     return finish(
@@ -1779,15 +1938,16 @@ export async function drain(
     );
   }
   if (stopRequested()) {
-    return finalizeSlackStop(report);
+    return finalizeStop(report);
   }
   if (discord) {
     const task = report.task;
-    const target = m.command && !custom ? (readMessage()?.target ?? "") : m.target;
+    const target =
+      m.command && !custom && !channelOverride ? (readMessage()?.target ?? "") : m.target;
     const final = report.synthesis?.task;
     if (
       !ownsDiscordTask(p, task, target, requestId) ||
-      ((!m.command || custom) &&
+      ((!m.command || channelOverride || custom) &&
         (task.requestScope !== scope || task.parentId !== (previous?.task ?? null))) ||
       (m.task !== null && task.id !== m.task) ||
       (expectedSession && !sameSession(expectedSession, task)) ||
@@ -1818,12 +1978,17 @@ export async function drain(
         return verified;
       }
     : undefined;
-  const members = team
-    ? await execute(Friends.showGroup(report.task.target.slice(1)))
-        .then(({ group }) => new Set(group.members.filter((name) => !nameProblem("friend", name))))
-        .catch(() => new Set<string>())
-    : new Set<string>();
-  if (thread) {
+  const members =
+    team || (cardTurn && report.task.target.startsWith("@"))
+      ? await execute(Friends.showGroup(report.task.target.slice(1)))
+          .then(
+            ({ group }) => new Set(group.members.filter((name) => !nameProblem("friend", name))),
+          )
+          .catch(() => new Set<string>())
+      : cardTurn
+        ? new Set([report.task.friend].filter((name) => !nameProblem("friend", name)))
+        : new Set<string>();
+  if (thread && !cardTurn) {
     if (!live()) return finish("blocked", "", report.task.id);
     // Persist the runtime task first, then attempt updates. On restart a
     // settled task can reproduce its report without re-dispatching its prompt.
@@ -1853,57 +2018,100 @@ export async function drain(
     ...tasks.filter((task) => task.id !== finalTask.id).map((task) => task.id),
   ];
   const commands = localTaskIds.map((id) => "gettomo task " + id).join(", ");
-  if (slackCardTurn) {
-    const slackMembers = report.task.target.startsWith("@")
-      ? await execute(Friends.showGroup(report.task.target.slice(1)))
-          .then(
-            ({ group }) => new Set(group.members.filter((name) => !nameProblem("friend", name))),
-          )
-          .catch(() => new Set<string>())
-      : new Set([report.task.friend].filter((name) => !nameProblem("friend", name)));
-    const checklistText = renderSlackChecklist(
-      report,
-      state,
-      slackMembers,
-      label,
-      p.approvals === 1,
-    );
-    const formattedChecklist = formatChat(checklistText, "slack");
+  if (cardTurn) {
+    const detailed = thread
+      ? thread.activity === "detailed"
+      : storedBinding?.activity !== "summary";
+    const checklistText = renderChecklist(report, state, members, label, {
+      approvalsEnabled: s.network === "slack" && p.approvals === 1,
+      detailed,
+      network: s.network,
+    });
+    const formattedChecklist = formatChat(checklistText, s.network);
     const showStop = state === "waiting" || state === "attention";
     const digest = createHash("sha256")
       .update(formattedChecklist + "|" + Number(showStop))
       .digest("hex");
     if (showStop) {
-      if (stopRequested()) return finalizeSlackStop(report);
-      await syncReaction(state === "attention" ? "warning" : "eyes");
-      if (stopRequested()) return finalizeSlackStop(report);
+      if (stopRequested()) return finalizeStop(report);
+      await syncReaction(state === "attention" ? "attention" : "running");
+      if (stopRequested()) return finalizeStop(report);
       setState(state, report.task.id);
-      await syncChecklistCard(formattedChecklist, true, digest, identity);
+      await syncChecklistCard(formattedChecklist, true, digest, identity, verifyCompleted);
+    } else if (thread) {
+      if (stopRequested()) return finalizeStop(report);
+      if (verifyCompleted && !(await verifyCompleted())) return;
+      const saved = s.turn(m.id);
+      let claimed = false;
+      if (saved?.final_state === null) {
+        claimed =
+          s.db.run(
+            `UPDATE ${turnsTable} SET final_state='posting' WHERE message=? AND final_state IS NULL AND stop_requested=0`,
+            [m.id],
+          ).changes === 1;
+        if (!claimed && stopRequested()) return finalizeStop(report);
+      }
+      setState("waiting", report.task.id);
+      await syncChecklistCard(formattedChecklist, false, digest, identity, verifyCompleted);
+      if (readMessage()?.state === "damaged") return;
+      if (state === "done" && share) {
+        const answerText = sharedTurnAnswer(report);
+        if (answerText) {
+          const delivered = await postFinal(
+            "done",
+            report.task.id,
+            answerText,
+            true,
+            undefined,
+            false,
+            verifyCompleted,
+            claimed,
+          );
+          if (stopRequested()) return finalizeStop(report);
+          if (!delivered) return;
+        } else if (claimed) {
+          s.db.run(`UPDATE ${turnsTable} SET final_state='sent' WHERE message=?`, [m.id]);
+        }
+      } else if (claimed) {
+        s.db.run(`UPDATE ${turnsTable} SET final_state='sent' WHERE message=?`, [m.id]);
+      }
+      if (readMessage()?.state !== "damaged") setState(state, report.task.id);
+      await syncReaction(state === "done" ? "done" : "blocked");
     } else {
-      const rawFinal = state === "blocked" ? text : share ? slackShareAnswer(report) : text;
-      const parts = splitChat(
-        formatChat(rawFinal, "slack"),
-        3500,
-        1,
-        "… Full output locally: " + commands.slice(0, 500),
-      );
-      const delivered = await postSlackFinal(
+      const fullDiscord = s.network === "discord" && share;
+      const useSharedAnswer =
+        state === "done" && share && (s.network === "slack" || report.task.target.startsWith("@"));
+      const rawFinal =
+        state === "blocked" ? text : useSharedAnswer ? sharedTurnAnswer(report) : text;
+      const limit = s.network === "slack" ? 3500 : s.network === "telegram" ? 2000 : 1900;
+      const parts = fullDiscord
+        ? [rawFinal]
+        : splitChat(
+            formatChat(rawFinal, s.network),
+            limit,
+            1,
+            "… Full output locally: " + commands.slice(0, 500),
+          );
+      const delivered = await postFinal(
         state === "done" ? "done" : "blocked",
         report.task.id,
         parts[0] ?? "",
         state === "done" && share,
         identity,
+        !fullDiscord,
+        verifyCompleted,
       );
-      if (stopRequested()) return finalizeSlackStop(report);
+      if (stopRequested()) return finalizeStop(report);
       if (!delivered) return;
-      const turn = s.slackTurn(m.id);
+      if (readMessage()?.state === "damaged") return;
+      const turn = s.turn(m.id);
       if (
         turn?.card_state === "active" ||
         (turn?.card_state === null && state === "done" && report.task.target.startsWith("@"))
       ) {
-        await syncChecklistCard(formattedChecklist, false, digest, identity);
+        await syncChecklistCard(formattedChecklist, false, digest, identity, verifyCompleted);
       }
-      await syncReaction(state === "done" ? "white_check_mark" : "warning");
+      await syncReaction(state === "done" ? "done" : "blocked");
     }
   } else {
     await finish(

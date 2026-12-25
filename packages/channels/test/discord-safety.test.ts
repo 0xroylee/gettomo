@@ -244,6 +244,28 @@ function discordFixture(home: string) {
   const registry = {
     home,
     groupPath: (name) => join(home, name),
+    listGroups: () =>
+      Effect.succeed([
+        {
+          _tag: "Readable" as const,
+          group: { name: "team", lead: "max", members: ["max", "qa", "dev"], createdAt: "" },
+        },
+      ]),
+    listFriends: () =>
+      Effect.succeed(
+        (["max", "qa", "dev"] as const).map((name) => ({
+          _tag: "Readable" as const,
+          friend: {
+            name,
+            preset: "engineer",
+            model: "test/model",
+            description: friendDescriptions.get(name) ?? "",
+            role: "",
+            memory: "",
+            createdAt: "",
+          },
+        })),
+      ),
     readGroup: (name) =>
       Effect.succeed({ name, lead: "max", members: ["max", "qa", "dev"], createdAt: "" }),
     readFriend: (name) =>
@@ -1328,3 +1350,326 @@ test.each([403, 429, 503])(
       expect(posts).toEqual([]);
     }),
 );
+
+test("Discord channel target overrides preserve intent hashes, promote @team threads, and detect tampering", () =>
+  withDiscord(async ({ store, p, bind, accept, message, connection, tick, runtimeSends }) => {
+    // 1. @team: override in a single-Friend channel promotes to a verified Discord task thread.
+    expect(accept("201", "C222", "@team: escalate to team")).toBe(true);
+    expect(message("201")).toMatchObject({
+      command: "channel-address",
+      target: "max",
+      discord_thread: 0,
+    });
+    expect(store.thread("201")).toBeNull();
+    const threadClient = {
+      ...connection,
+      call: async () => ({
+        id: "201",
+        parent_id: "222",
+        guild_id: "555",
+        owner_id: "1234",
+        type: 11,
+        thread_metadata: { archived: false, locked: false },
+      }),
+    };
+    await tick(threadClient);
+    expect(message("201")).toMatchObject({
+      command: "channel-override",
+      target: "@team",
+      discord_thread: 1,
+    });
+    expect(store.thread("201")?.state).toBe("ready");
+    expect(store.discordRoute(p, message("201")!).state).toBe("active");
+
+    // Tampering with target on a channel-override message is still detected via discord_intents.
+    store.db.run("UPDATE messages SET target='qa' WHERE stamp='201'");
+    expect(store.discordRoute(p, message("201")!).state).toBe("damaged");
+    store.db.run("UPDATE messages SET target='@team' WHERE stamp='201'");
+    expect(store.discordRoute(p, message("201")!).state).toBe("active");
+
+    // 2. max: override in a @team-bound channel stays a direct channel reply without creating a thread.
+    bind("C333", "@team");
+    expect(accept("202", "C333", "max: direct question")).toBe(true);
+    expect(store.thread("202")).toBeNull();
+    await tick();
+    expect(message("202")).toMatchObject({
+      command: "channel-override",
+      target: "max",
+      discord_thread: 0,
+    });
+    expect(store.thread("202")).toBeNull();
+    expect(runtimeSends.length).toBeGreaterThanOrEqual(2);
+  }));
+
+test("Discord human-thread routes and requestStop preserve readable envelopes and reply links", () =>
+  withDiscord(async ({ store, p, message }) => {
+    expect(
+      enqueue(
+        store,
+        p,
+        "C222",
+        "301",
+        "301",
+        "investigate inside human thread",
+        true,
+        { guild: "555", thread: false, chat: "999" },
+        undefined,
+        true,
+      ),
+    ).toBe(true);
+    const root = message("301")!;
+    expect(root).toMatchObject({
+      channel: "C222",
+      discord_chat: "999",
+      discord_guild: "555",
+      discord_thread: 0,
+    });
+    expect(store.turn(root.id)?.mid_thread).toBe(1);
+    expect(store.discordRoute(p, root).state).toBe("active");
+
+    // Reply recorded in the human thread channel C999 validates cleanly against C222 + discord_chat=999.
+    store.recordDiscordReply(p, "C999", "601", "301");
+    expect(store.readableReply(p, store.reply(p, "C999", "601")!)).toBe(true);
+    expect(store.status().damagedReplies).toEqual([]);
+
+    // Queue two follow-ups in the human thread (one plain chat-thread, one reply) and stop the turn.
+    expect(
+      enqueue(store, p, "C222", "302", "301", "first follow-up", false, {
+        guild: "555",
+        thread: false,
+        chat: "999",
+      }),
+    ).toBe(true);
+    expect(
+      enqueue(store, p, "C222", "303", "301", "second follow-up", false, {
+        guild: "555",
+        thread: false,
+        chat: "999",
+        reference: { stamp: "601", via: "reply" },
+      }),
+    ).toBe(true);
+    store.db.run(
+      "UPDATE chat_turns SET card_state='active',card_channel='C999',card_stamp='600',card_app='1234',card_digest='d',card_updated=1 WHERE message=?",
+      [root.id],
+    );
+    // Wrong card channel or wrong app is rejected.
+    expect(store.requestStop(p.id, "C222", root, "600", "1234", "C222")).toBe(false);
+    expect(store.requestStop(p.id, "C222", root, "600", "9999", "C999")).toBe(false);
+    // Exact owner card channel and app claims Stop and cancels queued follow-ups without damaging intents.
+    expect(store.requestStop(p.id, "C222", root, "600", "1234", "C999")).toBe(true);
+    expect(store.requestStop(p.id, "C222", root, "600", "1234", "C999")).toBe(false);
+    expect(message("302")).toMatchObject({ state: "stopped", prompt: "" });
+    expect(message("303")).toMatchObject({ state: "stopped", prompt: "" });
+    expect(store.status().damagedItems).toEqual([]);
+  }));
+
+test("Discord post-upgrade replies continue pre-v13 null-guild channel and @team thread chains while rejecting cross-guild mismatches", () =>
+  withDiscord(async ({ store, p, bind, accept, message }) => {
+    // Simulate pre-v13 migrated rows whose discord_guild is NULL and discord_intents hash is the 12-tuple.
+    expect(accept("401", "C222", "pre-v13 channel root")).toBe(true);
+    const channelRoot = message("401")!;
+    store.db.run(
+      "UPDATE messages SET discord_guild=NULL,state='done',task=1,prompt='' WHERE id=?",
+      [channelRoot.id],
+    );
+    store.rememberDiscordIntent(channelRoot.id, true);
+    store.recordDiscordReply(p, "C222", "701", "401");
+
+    expect(
+      enqueue(store, p, "C222", "402", "401", "post-upgrade channel follow-up", false, {
+        guild: "555",
+        thread: false,
+        reference: { stamp: "701", via: "reply" },
+      }),
+    ).toBe(true);
+    expect(message("402")?.discord_guild).toBeNull();
+    expect(store.discordRoute(p, message("402")!).state).toBe("active");
+
+    // Pre-v13 @team task thread root with discord_guild=NULL also accepts post-upgrade thread replies.
+    bind("C333", "@team");
+    expect(accept("411", "C333", "pre-v13 team root")).toBe(true);
+    const teamRoot = message("411")!;
+    store.db.run(
+      "UPDATE messages SET discord_guild=NULL,state='done',task=2,prompt='' WHERE id=?",
+      [teamRoot.id],
+    );
+    store.db.run("UPDATE discord_threads SET state='ready' WHERE root='411'");
+    store.rememberDiscordIntent(teamRoot.id, true);
+
+    expect(
+      enqueue(store, p, "C333", "412", "411", "post-upgrade team thread follow-up", false, {
+        guild: "555",
+        thread: true,
+      }),
+    ).toBe(true);
+    expect(message("412")?.discord_guild).toBeNull();
+    expect(store.discordRoute(p, message("412")!).state).toBe("active");
+
+    // New v13 chain rejects cross-guild follow-up and detects contradictory discord_guild vs discord_threads.guild.
+    expect(accept("421", "C222", "v13 root")).toBe(true);
+    store.recordDiscordReply(p, "C222", "721", "421");
+    expect(
+      enqueue(store, p, "C222", "422", "421", "wrong guild follow-up", false, {
+        guild: "999",
+        thread: false,
+        reference: { stamp: "721", via: "reply" },
+      }),
+    ).toBeUndefined();
+    expect(store.status().damagedItems).toEqual([]);
+  }));
+
+test("requestStop cancels only healthy queued follow-ups and preserves tampered rows and discord_intents evidence", () =>
+  withDiscord(async ({ store, p, accept, message }) => {
+    expect(accept("501", "C222", "running root")).toBe(true);
+    const root = message("501")!;
+    store.recordDiscordReply(p, "C222", "801", "501");
+    expect(
+      enqueue(store, p, "C222", "502", "501", "healthy follow-up", false, {
+        guild: "555",
+        thread: false,
+        reference: { stamp: "801", via: "reply" },
+      }),
+    ).toBe(true);
+    expect(
+      enqueue(store, p, "C222", "503", "501", "tampered follow-up", false, {
+        guild: "555",
+        thread: false,
+        reference: { stamp: "502", via: "inbound" },
+      }),
+    ).toBe(true);
+    // Tamper with 503's prompt and target in SQLite without re-blessing discord_intents.
+    store.db.run("UPDATE messages SET prompt='FORGED PROMPT',target='qa' WHERE stamp='503'");
+    const originalIntent = store.db
+      .query("SELECT * FROM discord_intents WHERE message=?")
+      .get(message("503")!.id);
+
+    store.db.run(
+      "INSERT INTO chat_turns(message,card_state,card_channel,card_stamp,card_app,card_digest,card_updated) VALUES(?,'active','C222','800','1234','d',1)",
+      [root.id],
+    );
+    expect(store.requestStop(p.id, "C222", root, "800", "1234", "C222")).toBe(true);
+
+    // Healthy 502 is cancelled; tampered 503 retains its exact tampered fields and remains flagged damaged.
+    expect(message("502")).toMatchObject({ state: "stopped", prompt: "" });
+    expect(store.discordRoute(p, message("502")!).state).toBe("active");
+    expect(message("503")).toMatchObject({
+      state: "queued",
+      prompt: "FORGED PROMPT",
+      target: "qa",
+    });
+    expect(
+      store.db.query("SELECT * FROM discord_intents WHERE message=?").get(message("503")!.id),
+    ).toEqual(originalIntent);
+    expect(store.status().damagedItems).toEqual([{ id: message("503")!.id, stamp: "503" }]);
+  }));
+
+test("Discord task-thread and human-thread card turns retry transient 429/503 errors without blocking or dropping answers", () =>
+  withDiscord(async ({ store, p, bind, accept, seedTeam, seedCompleted, message, execute }) => {
+    bind("C333", "@team");
+    accept("601", "C333", "Run team with transient 429");
+    seedTeam("601", "healthy");
+
+    let failThreadGetOnce = true;
+    let rateLimitAnswerOnce = true;
+    const delivered: Array<{ channel: string; text: string }> = [];
+    const editableTransport: Pick<Transport, "post" | "edit"> = {
+      async post(channel, text, authorized, _root, delivery) {
+        if (!authorized()) return;
+        if (delivery && !(await delivery.verify())) return;
+        if (text === "Final team answer" && rateLimitAnswerOnce) {
+          rateLimitAnswerOnce = false;
+          throw new BotRequestError(429);
+        }
+        delivered.push({ channel, text });
+        return { channel, stamp: String(900 + delivered.length), app: "1234" };
+      },
+      async edit(_channel, _stamp, _text, authorized) {
+        return authorized();
+      },
+    };
+    const transientClient = {
+      dmChannel: async () => "777",
+      call: async (method: string) => {
+        if (method === "channels/601" && failThreadGetOnce) {
+          failThreadGetOnce = false;
+          throw new BotRequestError(503);
+        }
+        if (method === "channels/601") {
+          return {
+            id: "601",
+            parent_id: "333",
+            guild_id: "555",
+            owner_id: "1234",
+            type: 11,
+            thread_metadata: { archived: false, locked: false },
+          };
+        }
+        if (method === "channels/999") {
+          return {
+            id: "999",
+            parent_id: "222",
+            guild_id: "555",
+            type: 11,
+            thread_metadata: { archived: false, locked: false },
+          };
+        }
+        if (method === "channels/222") {
+          return { id: "222", guild_id: "555", type: 0 };
+        }
+        throw new Error("Unexpected method " + method);
+      },
+    };
+
+    // Tick 1: initial prepareThread passes, then makeDiscordDelivery hits 503 on card post and 429 on final post -> thread stays ready!
+    failThreadGetOnce = false;
+    await drain(store, p, editableTransport, execute, transientClient);
+    expect(store.thread("601")?.state).toBe("ready");
+    expect(message("601")?.state).toBe("waiting");
+    expect(store.turn(message("601")!.id)?.final_state).toBeNull();
+
+    // Tick 2: retry succeeds and delivers Final team answer!
+    store.db.run("UPDATE messages SET due=0 WHERE stamp='601'");
+    await drain(store, p, editableTransport, execute, transientClient);
+    expect(store.thread("601")?.state).toBe("ready");
+    expect(message("601")?.state).toBe("done");
+    expect(delivered.some((d) => d.channel === "C601" && d.text === "Final team answer")).toBe(
+      true,
+    );
+
+    // Human thread (discord_chat=999): transient 503 during postFinal precheck defers instead of marking ambiguous+done.
+    enqueue(
+      store,
+      p,
+      "C222",
+      "610",
+      "610",
+      "human thread transient precheck",
+      true,
+      { guild: "555", thread: false, chat: "999" },
+      undefined,
+      true,
+    );
+    seedCompleted("610", 10);
+    store.db.run("UPDATE messages SET state='waiting',task=10,prompt='' WHERE stamp='610'");
+    let humanLookups = 0;
+    const flakyHumanClient = {
+      dmChannel: async () => "777",
+      call: async (method: string) => {
+        if (method === "channels/999") {
+          humanLookups++;
+          // Pass initial drain precheck (lookup 1), fail postFinal delivery precheck (lookup 2) with 503, then recover.
+          if (humanLookups === 2) throw new BotRequestError(503);
+        }
+        return transientClient.call(method);
+      },
+    };
+    await drain(store, p, editableTransport, execute, flakyHumanClient);
+    expect(message("610")?.state).toBe("waiting");
+    expect(store.turn(message("610")!.id)?.final_state).toBeNull();
+
+    store.db.run("UPDATE messages SET due=0 WHERE stamp='610'");
+    await drain(store, p, editableTransport, execute, flakyHumanClient);
+    expect(message("610")?.state).toBe("done");
+    expect(store.turn(message("610")!.id)?.final_state).toBe("sent");
+    expect(delivered.some((d) => d.channel === "C999" && d.text.includes("Result 610"))).toBe(true);
+  }));

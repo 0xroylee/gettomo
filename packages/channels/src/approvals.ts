@@ -11,6 +11,7 @@ import { chatAccess, chatPairing } from "./chat-access.ts";
 import type { Execute } from "./config.ts";
 import type { Transport } from "./socket.ts";
 import type { Message, Pairing, Store } from "./state.ts";
+import { parseStopCustomId, STOP_ACTION_ID } from "./turn-ux.ts";
 
 type Watch = () => readonly Blocker[] | null;
 type Card = {
@@ -43,12 +44,11 @@ export async function slackTaskStopCheck(
   execute: Execute,
   taskId: number,
 ): Promise<() => boolean> {
-  if (s.slackTaskStopped(p.id, taskId)) return () => true;
+  if (s.taskStopped(p.id, taskId)) return () => true;
   const work = await execute(Ledger.use((l) => l.conversation(taskId))).catch(() => null);
   const task = work?.tasks.find((entry) => entry.id === taskId);
   const parent = task?.kind === "delegated" || task?.kind === "synthesis" ? task.parentId : null;
-  return () =>
-    s.slackTaskStopped(p.id, taskId) || (parent != null && s.slackTaskStopped(p.id, parent));
+  return () => s.taskStopped(p.id, taskId) || (parent != null && s.taskStopped(p.id, parent));
 }
 
 // Claim synchronously before acknowledging the socket. Only the daemon drains
@@ -79,12 +79,13 @@ export function acceptAction(s: Store, p: Pairing, body: Record<string, unknown>
     token = action["value"],
     id = action["action_id"];
   if (action["type"] !== "button" || typeof token !== "string") return false;
-  if (id === "friends_stop") {
+  if (id === STOP_ACTION_ID) {
+    const messageId = parseStopCustomId(token);
     if (
       s.network !== "slack" ||
       p.friend !== undefined ||
       !/^[CG][A-Z0-9]+$/.test(channel) ||
-      !/^[1-9]\d*$/.test(token) ||
+      messageId === null ||
       !chatPairing(s, p)
     )
       return false;
@@ -92,8 +93,6 @@ export function acceptAction(s: Store, p: Pairing, body: Record<string, unknown>
     const fromThisBot =
       message["user"] === p.bot || (message["subtype"] === "bot_message" && msgApp === app);
     if (!fromThisBot) return false;
-    const messageId = Number(token);
-    if (!Number.isSafeInteger(messageId)) return false;
     return s.db
       .transaction(() => {
         const row = s.db
@@ -103,36 +102,12 @@ export function acceptAction(s: Store, p: Pairing, body: Record<string, unknown>
           .get(messageId, p.id, channel);
         if (
           !row ||
-          row.command !== null ||
+          (row.command !== null && row.command !== "channel-override") ||
           !["queued", "waiting", "attention"].includes(row.state) ||
           !chatAccess(s, p, channel, row.revision)
         )
           return false;
-        const turn = s.slackTurn(messageId);
-        if (
-          !turn ||
-          turn.card_state !== "active" ||
-          turn.card_stamp !== stamp ||
-          turn.card_app !== app ||
-          turn.stop_requested !== 0 ||
-          turn.final_state !== null
-        )
-          return false;
-        s.db.run("UPDATE slack_turns SET stop_requested=1 WHERE message=? AND stop_requested=0", [
-          messageId,
-        ]);
-        s.db.run("UPDATE messages SET due=0 WHERE id=? AND pairing=?", [messageId, p.id]);
-        s.db.run(
-          `WITH RECURSIVE followups(id) AS (
-            SELECT id FROM messages WHERE previous=? AND pairing=? AND channel=? AND root=? AND revision=? AND state='queued'
-            UNION ALL
-            SELECT m.id FROM messages m JOIN followups f ON m.previous=f.id AND m.id>f.id
-            WHERE m.pairing=? AND m.channel=? AND m.root=? AND m.revision=? AND m.state='queued'
-          )
-          UPDATE messages SET state='stopped',prompt='' WHERE id IN (SELECT id FROM followups)`,
-          [messageId, p.id, channel, row.root, row.revision, p.id, channel, row.root, row.revision],
-        );
-        return true;
+        return s.requestStop(p.id, channel, row, stamp, app, channel);
       })
       .immediate();
   }

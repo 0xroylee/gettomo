@@ -146,7 +146,7 @@ export async function createSlackAppFromManifest(configToken: string, apiUrl = s
   });
 }
 
-export const DISCORD_PRIMARY_PERMISSIONS = "309237713920";
+export const DISCORD_PRIMARY_PERMISSIONS = "309237713984";
 export const discordInviteUrl = (applicationId: string): string =>
   "https://discord.com/oauth2/authorize?client_id=" +
   applicationId +
