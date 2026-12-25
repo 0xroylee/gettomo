@@ -79,6 +79,39 @@ export interface PanelThread {
   readonly turns: ReadonlyArray<ThreadTurn>;
 }
 
+const listDispatchFailures = (host: string) =>
+  Effect.gen(function* () {
+    const runtime = yield* AgentRuntime;
+    if (!runtime.unclaimedStarts) return [];
+    const { cwd } = yield* HostEnv;
+    const starts = yield* runtime.unclaimedStarts(cwd);
+    if (!starts.length) return [];
+    const ledger = yield* Ledger;
+    const failures = [];
+    for (const start of starts) {
+      const entries = yield* ledger.tasksForSession(start.agentId);
+      for (const entry of entries) {
+        if (entry._tag !== "Task") continue;
+        const task = entry.task;
+        if (task.host !== host || task.status !== "failed" || task.sessionMode !== "new") continue;
+        const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
+        if (
+          receipt?.status === "failed" &&
+          receipt.taskId === task.id &&
+          receipt.agentId === task.agentId &&
+          receipt.messageId === start.messageId
+        ) {
+          failures.push({
+            taskId: task.id,
+            status: task.status,
+            action: `Inspect: gettomo task ${task.id}`,
+          });
+        }
+      }
+    }
+    return failures.toSorted((a, b) => a.taskId - b.taskId);
+  });
+
 const loadAgents = Effect.gen(function* () {
   const providers = yield* Friends.listModels();
   const models = providers.filter(Friends.isUsable).flatMap((p) =>
@@ -398,10 +431,12 @@ export function panel(host: string | undefined, action: PanelAction) {
           ]
         : [],
     );
+    const dispatchFailures = action.kind === "list" ? yield* listDispatchFailures(runtimeHost) : [];
     return {
       targets,
       sessions,
       receipt: report ? { id: report.task.id, status: report.task.status } : null,
+      ...(dispatchFailures.length ? { dispatchFailures } : {}),
       ...(thread ? { thread } : {}),
       ...(agents ? { agents } : {}),
     };

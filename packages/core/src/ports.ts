@@ -276,6 +276,13 @@ export class AgentRuntime extends Context.Service<
     /** Ask the monitor to reconcile on directory changes. Release only its own subscription. */
     readonly subscribe?: (notify: () => void) => Promise<() => Promise<void>>;
     readonly discover: () => Effect.Effect<ReadonlyArray<LiveSession>, FriendsError>;
+    /** Revoked first-turn handoffs on this host in the requested directory. */
+    readonly unclaimedStarts?: (
+      cwd: string,
+    ) => Effect.Effect<
+      ReadonlyArray<{ readonly agentId: string; readonly messageId: string }>,
+      FriendsError
+    >;
     /** Omit when this runtime cannot verify one-time decisions against a live turn. */
     readonly pendingTool?: (turn: TurnRef) => Effect.Effect<ToolPermission | null, FriendsError>;
     readonly decideTool?: (

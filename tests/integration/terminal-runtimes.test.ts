@@ -63,7 +63,7 @@ function setup(runtime: string) {
   const launch=host==="rex"?args.slice(args.indexOf("--")+1):["/bin/sh","-c",host==="orca"?flag("--command"):args.at(-1)];
   const swap=process.env.REPLACE_DURING_CLAIM;let held;
   if(swap){held=new (await import("bun:sqlite")).Database(launch[5]);held.exec("BEGIN IMMEDIATE")}
-  Bun.spawn(launch,{env:{...process.env},stdout:"ignore",stderr:"ignore",stdin:"ignore"}).unref();
+  if(!process.env.UNCLAIMED)Bun.spawn(launch,{env:{...process.env},stdout:"ignore",stderr:"ignore",stdin:"ignore"}).unref();
   if(held){const fs=await import("node:fs");await Bun.sleep(800);fs.renameSync(swap,swap+".old");fs.cpSync(swap+".old",swap,{recursive:true});held.exec("COMMIT");held.close()}
   if(process.env.REPEAT)Bun.spawn(launch,{stdout:"ignore",stderr:"ignore",stdin:"ignore"}).unref();
   console.log(JSON.stringify({ok:true,result:{terminal:{handle:"term_example"}},session_id:"session:test"}));
@@ -180,6 +180,53 @@ test("terminal failure before launch is retryable and unreadable state is preser
   read.close();
   unlinkSync(join(s.dir, "rex"));
 }, 40000);
+
+test("orca panel shows an unclaimed handoff in its workspace until the same request succeeds", () => {
+  const s = setup("orca");
+  const panel = ["panel"];
+  const ask = ["ask", "max", "private handoff prompt", "--request-id", "unclaimed"];
+  try {
+    s.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"]);
+    const empty = s.ok(panel);
+    expect(empty).toEqual({
+      targets: [{ name: "max", detail: "codex/test-model" }],
+      sessions: [],
+      receipt: null,
+    });
+
+    // The fixture acknowledges terminal creation without running the worker.
+    const failed = s.run(ask, { UNCLAIMED: "1" });
+    expect(failed.exitCode).toBe(6);
+    expect(failed.stdout.toString()).toContain("No worker started.");
+    const task = s.ok(["task", "1"]);
+    expect(task.task).toMatchObject({ id: 1, status: "failed" });
+    expect(task.receipt).toMatchObject({ status: "failed", attempts: 1 });
+    expect(s.ok(["briefing"]).failed).toMatchObject([{ id: 1, status: "failed" }]);
+    expect(s.ok(["inbox", "--all"])).toEqual([]);
+    expect(s.run(["panel", "--thread", "1"]).exitCode).toBe(5);
+
+    const launches = readFileSync(s.log, "utf8");
+    const snapshot = s.ok(panel);
+    expect(snapshot).toEqual({
+      ...empty,
+      dispatchFailures: [{ taskId: 1, status: "failed", action: "Inspect: gettomo task 1" }],
+    });
+    expect(JSON.stringify(snapshot)).not.toContain(ask[2]!);
+    expect(JSON.stringify(snapshot)).not.toContain(s.dir);
+    const otherWorkspace = join(s.dir, "other-workspace");
+    mkdirSync(otherWorkspace);
+    expect(s.ok(panel, {}, otherWorkspace)).toEqual(empty);
+    expect(s.ok(panel, { ORCA_USER_DATA_PATH: otherWorkspace })).toEqual(empty);
+    expect(readFileSync(s.log, "utf8")).toBe(launches);
+
+    expect(s.ok(ask).task).toMatchObject({ id: 1, status: "completed" });
+    expect(s.ok(["task", "1"]).receipt).toMatchObject({ status: "delivered", attempts: 2 });
+    expect(s.ok(panel)).not.toHaveProperty("dispatchFailures");
+    expect(s.calls()).toHaveLength(1);
+  } finally {
+    rmSync(s.dir, { recursive: true, force: true });
+  }
+}, 45000);
 
 test("detached coordinator keeps an explicit runtime override without sending prompts", async () => {
   const s = setup("orca");
