@@ -117,7 +117,7 @@ export function makeTerminalRuntime({
   async function dispatch(s: TerminalStore, input: StartSession | SendMessage) {
     const { db, host } = s;
     const first = "idempotencyKey" in input;
-    const message = first ? input.idempotencyKey : input.messageId;
+    if (first) s.clearUnclaimedStart(input.agentId, input.idempotencyKey);
     let tree: WorktreeRecord | null;
     try {
       tree = prepare(s, input);
@@ -132,6 +132,7 @@ export function makeTerminalRuntime({
     const job = db
       .transaction(() => {
         const prior = s.latest(input.agentId);
+        const message = first ? input.idempotencyKey : input.messageId;
         if (prior?.message === message && prior.state !== "queued") return null;
         if (first && prior) throw problem("conflict", "Session already exists.");
         if ((s.worktree(input.agentId)?.path ?? null) !== (tree?.path ?? null))
@@ -192,14 +193,7 @@ export function makeTerminalRuntime({
         return { turn, bin };
       })
       .immediate();
-    if (!job) {
-      try {
-        db.transaction(() => s.clearUnclaimedStart(input.agentId, message)).immediate();
-      } catch {
-        // Preserve damaged panel bookkeeping without disrupting a claimed turn.
-      }
-      return;
-    }
+    if (!job) return;
     const { turn, bin } = job;
     const worker = [
       process.execPath,
@@ -231,26 +225,16 @@ export function makeTerminalRuntime({
       await Bun.sleep(50);
     }
     s.verify();
-    const revoked = db
-      .transaction(() => {
-        const current = s.ticket(turn.ticket);
-        if (!current) throw invalidStore();
-        if (current.state !== "queued") return null;
-        // Revoke only an unclaimed handoff under the same lock as worker startup.
-        // A delayed terminal cannot race a later explicit retry.
-        db.run("DELETE FROM turns WHERE ticket=? AND state='queued'", [turn.ticket]);
-        return current;
-      })
-      .immediate();
-    try {
-      db.transaction(() => {
-        if (revoked) s.recordUnclaimedStart(revoked);
-        else s.clearUnclaimedStart(turn.agent, turn.message);
-      }).immediate();
-    } catch {
-      // Preserve damaged panel bookkeeping without rolling back handoff revocation.
-    }
-    if (revoked) {
+    db.transaction(() => {
+      const current = s.ticket(turn.ticket);
+      if (!current) throw invalidStore();
+      if (current.state !== "queued") return;
+      // Revoke only an unclaimed handoff under the same lock as worker startup.
+      // A delayed terminal cannot race a later explicit retry.
+      db.run("DELETE FROM turns WHERE ticket=? AND state='queued'", [turn.ticket]);
+      if (first) s.recordUnclaimedStart(current);
+    }).immediate();
+    if (!s.ticket(turn.ticket)) {
       // The worker refuses a worktree that changed after this process checked it.
       if (tree)
         try {
