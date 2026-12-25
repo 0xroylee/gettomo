@@ -25,6 +25,7 @@ import {
   makePaseoRuntime,
   probeTerminalHost,
 } from "@gettomo/runtimes";
+import { gettomoEnv } from "@gettomo/platform";
 import { readHomeConfigSync, inspectProjectNotes, writeHomeConfig } from "@gettomo/storage";
 import { Effect } from "effect";
 import { UsageError, type Parsed } from "../args.ts";
@@ -44,16 +45,11 @@ import {
 } from "./theme.ts";
 
 export const resolveRuntime = (parsed: Parsed, io: CliIo, config: HomeConfig | null) =>
-  parsed.values.get("runtime") ??
-  io.env["GETTOMO_RUNTIME"] ??
-  io.env["FRIENDS_RUNTIME"] ??
-  config?.runtime ??
-  "paseo";
+  parsed.values.get("runtime") ?? gettomoEnv(io.env, "RUNTIME") ?? config?.runtime ?? "paseo";
 
 export const resolvePaseoUrl = (parsed: Parsed, io: CliIo, config: HomeConfig | null) =>
   parsed.values.get("paseo-url") ??
-  io.env["GETTOMO_PASEO_URL"] ??
-  io.env["FRIENDS_PASEO_URL"] ??
+  gettomoEnv(io.env, "PASEO_URL") ??
   config?.paseoUrl ??
   DEFAULT_PASEO_URL;
 
@@ -169,8 +165,7 @@ export async function setupHome(
   if (runtime === "herdr") {
     herdrSession =
       parsed.values.get("herdr-session") ??
-      io.env["GETTOMO_HERDR_SESSION"] ??
-      io.env["FRIENDS_HERDR_SESSION"] ??
+      gettomoEnv(io.env, "HERDR_SESSION") ??
       saved?.herdrSession;
     if (prompts && !parsed.values.has("herdr-session"))
       herdrSession = await prompts.text("Herdr session", {

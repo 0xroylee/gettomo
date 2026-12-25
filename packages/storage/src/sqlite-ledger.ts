@@ -1,6 +1,4 @@
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import {
   type Decision,
   type DeliveryReceipt,
@@ -15,6 +13,12 @@ import {
   taskOrigin,
   taskStatuses,
 } from "@gettomo/core";
+import {
+  createPrivateDatabaseFile,
+  enableSqliteWal,
+  isSqliteBusy,
+  openExistingDatabase,
+} from "@gettomo/platform";
 import { Effect } from "effect";
 
 type LedgerShape = (typeof Ledger)["Service"];
@@ -166,15 +170,6 @@ const toDecision = (row: Row): Decision => ({
 /** Carries a refusal to touch an unreadable database through synchronous helpers. */
 class Unreadable extends Error {}
 
-const isBusy = (error: unknown): boolean => {
-  const code = String((error as { code?: unknown }).code ?? "");
-  return (
-    code.startsWith("SQLITE_BUSY") ||
-    code.startsWith("SQLITE_LOCKED") ||
-    /database is (locked|busy)/i.test((error as Error).message ?? "")
-  );
-};
-
 const normalizeSchema = (sql: string) =>
   sql
     .trim()
@@ -220,7 +215,7 @@ const verify = (handle: Database): number => {
       .deferred();
   } catch (error) {
     // Contention is not damage: let the caller report a retryable storage error.
-    if (isBusy(error)) throw error;
+    if (isSqliteBusy(error)) throw error;
     throw new Unreadable((error as Error).message);
   }
   if (version > SCHEMA_VERSION) {
@@ -458,19 +453,10 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
 
   const open = (): Database => {
     if (db !== null) return db;
-    const fresh = !existsSync(path);
-    if (fresh) {
-      // Create the file 0600 first; SQLite gives its -wal and -shm files the same mode.
-      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      try {
-        writeFileSync(path, "", { flag: "wx", mode: 0o600 });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-    }
+    createPrivateDatabaseFile(path);
     let handle: Database;
     try {
-      handle = new Database(path, { create: false, readwrite: true, strict: true });
+      handle = openExistingDatabase(path);
     } catch (error) {
       throw new Unreadable((error as Error).message);
     }
@@ -489,28 +475,14 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
               try {
                 backfillMetadata(handle);
               } catch (error) {
-                if (isBusy(error)) throw error;
+                if (isSqliteBusy(error)) throw error;
                 throw new Unreadable("invalid v1 task metadata or retry lineage");
               }
             }
             handle.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
           })
           .immediate();
-      // SQLite does not wait on busy_timeout while switching journal modes, so
-      // two first launches can collide here. Retry only this idempotent switch.
-      for (let deadline = Date.now() + 10000; ; ) {
-        try {
-          if (
-            (handle.query("PRAGMA journal_mode").get() as { journal_mode: string }).journal_mode !==
-            "wal"
-          )
-            handle.run("PRAGMA journal_mode = WAL");
-          break;
-        } catch (error) {
-          if (!isBusy(error) || Date.now() >= deadline) throw error;
-          Bun.sleepSync(20);
-        }
-      }
+      enableSqliteWal(handle, 10000);
     } catch (error) {
       handle.close();
       throw error;

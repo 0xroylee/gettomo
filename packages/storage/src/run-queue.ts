@@ -1,6 +1,5 @@
-import { Database } from "bun:sqlite";
-import { existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import type { Database } from "bun:sqlite";
+import { lstatSync } from "node:fs";
 import {
   FriendsError,
   type GroupRun,
@@ -9,6 +8,7 @@ import {
   type RunState,
   runStates,
 } from "@gettomo/core";
+import { createPrivateDatabaseFile, openExistingDatabase } from "@gettomo/platform";
 import { Effect } from "effect";
 
 type RunQueueShape = (typeof RunQueue)["Service"];
@@ -102,20 +102,13 @@ export const makeRunQueue = (path: string): RunQueueShape & { readonly close: ()
   let db: Database | null = null;
   const open = () => {
     if (db) return db;
-    if (!existsSync(path)) {
-      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      try {
-        writeFileSync(path, "", { flag: "wx", mode: 0o600 });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-      }
-    }
+    createPrivateDatabaseFile(path);
     const st = lstatSync(path);
     if (!st.isFile() || (st.mode & 0o077) !== 0)
       throw new Unreadable("it must be a private regular file (mode 0600)");
     let handle: Database;
     try {
-      handle = new Database(path, { create: false, readwrite: true, strict: true });
+      handle = openExistingDatabase(path);
     } catch (error) {
       throw new Unreadable((error as Error).message);
     }

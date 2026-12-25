@@ -13,7 +13,7 @@ import { parseSync } from "oxc-parser";
 
 export const SCOPE = "@gettomo/";
 
-export type Layer = "core" | "adapter" | "app";
+export type Layer = "core" | "platform" | "adapter" | "app";
 
 export type ViolationRule =
   | "workspace-manifest"
@@ -58,8 +58,9 @@ export const CORE_EXTERNAL_ALLOWLIST: ReadonlySet<string> = new Set(["effect"]);
 /** Workspace layers each layer may depend on. Adapters never depend on each other. */
 const ALLOWED_LAYERS: Record<Layer, ReadonlySet<Layer>> = {
   core: new Set(),
-  adapter: new Set(["core"]),
-  app: new Set(["core", "adapter"]),
+  platform: new Set(),
+  adapter: new Set(["core", "platform"]),
+  app: new Set(["core", "platform", "adapter"]),
 };
 
 const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx"];
@@ -71,7 +72,8 @@ const readJson = (path: string): Manifest => JSON.parse(readFileSync(path, "utf8
 const layerOf = (root: string, dir: string, name: string): Layer => {
   const rel = relative(root, dir).split(sep);
   if (rel[0] === "apps") return "app";
-  return name === `${SCOPE}core` ? "core" : "adapter";
+  if (name === `${SCOPE}core`) return "core";
+  return name === `${SCOPE}platform` ? "platform" : "adapter";
 };
 
 /** Expands the root `workspaces` globs. Only the `<dir>/*` form is supported. */

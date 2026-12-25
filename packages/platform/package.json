@@ -1,0 +1,15 @@
+{
+  "name": "@gettomo/platform",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Local platform operations shared by GetTomo adapters.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build": "bun build ./src/index.ts --outdir dist --target=bun --packages=external",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "bun test ./test"
+  }
+}

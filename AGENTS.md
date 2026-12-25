@@ -1,6 +1,6 @@
 # gettomo agent guide
 
-Bun monorepo for the `gettomo` CLI. Six private workspaces: `apps/cli` and `packages/{core,runtimes,storage,channels,daemon}`, all `@gettomo/*`. Bun 1.4.4, TypeScript 7 strict, Effect 4, Oxlint, Biome.
+Bun monorepo for the `gettomo` CLI. Seven private workspaces: `apps/cli` and `packages/{core,platform,runtimes,storage,channels,daemon}`, all `@gettomo/*`. Bun 1.4.4, TypeScript 7 strict, Effect 4, Oxlint, Biome.
 
 ## Commands
 
@@ -15,8 +15,8 @@ Focused checks: `bun run test`, `bun run test:architecture`, `bun run test:smoke
 
 ## Boundaries
 
-- Core depends on `effect` only. No `node:`/`bun:` imports, no `process` or `Bun` globals. Bun-specific code such as `bun:sqlite` goes in an adapter.
-- Adapters (`runtimes`, `storage`, `channels`, `daemon`) depend on core only, never on each other.
+- Core depends on `effect` only. No `node:`/`bun:` imports, no `process` or `Bun` globals. Adapter-specific database logic lives in adapters and shared Bun or Node operations live in platform.
+- Adapters (`runtimes`, `storage`, `channels`, `daemon`) depend on core and platform only, never on each other. Platform depends on no other workspace.
 - Import other workspaces by package name through the `"."` export. No subpath or cross-workspace relative imports, and no non-literal `import()`/`require()`.
 - Declare every imported package, including type-only imports, in that workspace's `package.json`.
 

@@ -1,7 +1,8 @@
-import { Database } from "bun:sqlite";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import type { Database } from "bun:sqlite";
+import { realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { FriendsError, nameProblem, type Blocker, type SessionSummary } from "@gettomo/core";
+import { createPrivateDatabaseFile, openExistingDatabase } from "@gettomo/platform";
 
 export function canonicalCwd(cwd: string): string {
   const absolute = resolve(cwd);
@@ -16,12 +17,8 @@ export const validCwd = (cwd: unknown) =>
   cwd === null || (typeof cwd === "string" && isAbsolute(cwd) && !/\p{Cc}/u.test(cwd));
 
 export function privateDatabase(file: string) {
-  try {
-    writeFileSync(file, "", { flag: "wx", mode: 0o600 });
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-  }
-  const db = new Database(file, { readwrite: true, strict: true });
+  createPrivateDatabaseFile(file);
+  const db = openExistingDatabase(file);
   db.run("PRAGMA busy_timeout=3000");
   return db;
 }
@@ -152,7 +149,6 @@ const nullableTime = (value: unknown) =>
   value === null || (typeof value === "number" && Number.isFinite(value));
 
 export const openState = (home: string) => {
-  mkdirSync(home, { recursive: true, mode: 0o700 });
   const db = privateDatabase(join(home, "coordinator.db"));
   const control = () => {
     const row = db

@@ -32,15 +32,17 @@ const validRepo = (): Files => ({
     'import { Effect } from "effect";\nexport const ok = Effect.void;\n',
   "packages/core/src/internal.ts": "export const internal = 1;\n",
   "packages/core/test/core.test.ts": 'import { test } from "bun:test";\ntest("x", () => {});\n',
+  "packages/platform/package.json": manifest("@gettomo/platform"),
+  "packages/platform/src/index.ts": 'export { readFileSync } from "node:fs";\n',
   "packages/runtimes/package.json": manifest("@gettomo/runtimes", {
     "@gettomo/core": "workspace:*",
   }),
   "packages/runtimes/src/index.ts": 'export { ok } from "@gettomo/core";\n',
   "packages/storage/package.json": manifest("@gettomo/storage", {
     "@gettomo/core": "workspace:*",
+    "@gettomo/platform": "workspace:*",
   }),
-  "packages/storage/src/index.ts":
-    'import { readFileSync } from "node:fs";\nexport { readFileSync };\n',
+  "packages/storage/src/index.ts": 'export { readFileSync } from "@gettomo/platform";\n',
   "apps/cli/package.json": manifest("@gettomo/cli", {
     "@gettomo/core": "workspace:*",
     "@gettomo/runtimes": "workspace:*",
@@ -94,6 +96,28 @@ describe("architecture boundaries", () => {
       }),
     });
     expect(rules(violations)).toContain("forbidden-dependency");
+  });
+
+  test("rejects core depending on platform", () => {
+    const violations = check({
+      "packages/core/package.json": manifest("@gettomo/core", {
+        effect: "4.2.1",
+        "@gettomo/platform": "workspace:*",
+      }),
+    });
+    expect(rules(violations)).toEqual(["forbidden-dependency"]);
+  });
+
+  test("rejects platform depending on any other workspace layer", () => {
+    for (const target of ["@gettomo/core", "@gettomo/runtimes", "@gettomo/other-app"] as const) {
+      const violations = check({
+        "apps/other/package.json": manifest("@gettomo/other-app"),
+        "packages/platform/package.json": manifest("@gettomo/platform", {
+          [target]: "workspace:*",
+        }),
+      });
+      expect(rules(violations)).toEqual(["forbidden-dependency"]);
+    }
   });
 
   test("rejects an import of a package that is not declared", () => {
@@ -173,7 +197,7 @@ describe("architecture boundaries", () => {
     const violations = check({
       "packages/storage/package.json": JSON.stringify({
         name: "@gettomo/storage",
-        dependencies: { "@gettomo/core": "workspace:*" },
+        dependencies: { "@gettomo/core": "workspace:*", "@gettomo/platform": "workspace:*" },
       }),
     });
     expect(rules(violations)).toEqual(["workspace-manifest", "workspace-manifest"]);

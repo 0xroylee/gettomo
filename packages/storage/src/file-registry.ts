@@ -5,7 +5,6 @@ import {
   lstatSync,
   readdirSync,
   readFileSync,
-  renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -29,9 +28,10 @@ import {
   parseTarget,
   parseModelRef,
 } from "@gettomo/core";
+import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, writePrivateFileAtomic } from "@gettomo/platform";
 import { Effect } from "effect";
 
-import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, readHomeConfig } from "./home-config.ts";
+import { readHomeConfig } from "./home-config.ts";
 import { rejectDuplicateKeys } from "./yaml-guard.ts";
 
 export { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE };
@@ -192,12 +192,6 @@ const parseGroupConfig = (text: string, name: string): GroupConfig => {
 
 /** New state is private to the user: directories 0700, files 0600 (POSIX; umask can only narrow it). */
 const privateFile = { flag: "wx", mode: PRIVATE_FILE_MODE } as const;
-
-const writeAtomic = (path: string, text: string): void => {
-  const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, text, privateFile);
-  renameSync(temp, path);
-};
 
 const friendYaml = (config: FriendConfig): string =>
   CONFIG_HEADER +
@@ -398,12 +392,12 @@ export const makeFileRegistry = (home: string): RegistryShape => {
       }),
     writeConfig: (config) =>
       Effect.try({
-        try: () => writeAtomic(paths(config.name).config, friendYaml(config)),
+        try: () => writePrivateFileAtomic(paths(config.name).config, friendYaml(config)),
         catch: (error) => storageError(`update friend "${config.name}"`, error),
       }),
     writeRole: (name, role) =>
       Effect.try({
-        try: () => writeAtomic(paths(name).role, role),
+        try: () => writePrivateFileAtomic(paths(name).role, role),
         catch: (error) => storageError(`update the role of "${name}"`, error),
       }),
     appendMemory: (name, line) =>
