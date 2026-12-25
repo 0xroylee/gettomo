@@ -1,10 +1,10 @@
 # Telegram and Discord
 
-Pair a dedicated bot with your numeric owner ID. Discord also supports separate bot accounts for individual Friends under the same owner. An owner can start work in the directory where the GetTomo daemon runs. These requests can run local tools and consume provider credits. Keep bot tokens in your shell's secret store and out of chat, shell history and the repository.
+Pair a dedicated Telegram or Discord bot with your numeric owner ID to use that chat app as headquarters. Each bot token configures a chat bridge between headquarters and your local GetTomo coordinator, separate from your teammates, models, and runtime. Discord also supports optional separate bot accounts for individual teammates via `--friend` under the same owner. An owner can start work in the directory where the GetTomo daemon runs. These requests can run local tools and consume provider credits. Keep bot tokens in your shell's secret store and out of chat, shell history, and the repository. See the [glossary](../GLOSSARY.md).
 
 ## Guided pairing
 
-After running `gettomo setup` (or creating Friends from the [quick start](quick-start.md)), pair Telegram or Discord interactively from your trusted project directory:
+After running `gettomo setup` or creating teammates from the [quick start](quick-start.md), pair Telegram or Discord interactively from your trusted project directory:
 
 ```sh
 gettomo telegram setup
@@ -12,9 +12,9 @@ gettomo discord setup
 gettomo daemon start
 ```
 
-- **Telegram (`gettomo telegram setup`):** Create a bot with `@BotFather` (`/newbot`), paste the token into the masked prompt, open the printed `https://t.me/<bot>` link and press **Start**, then pick your discovered numeric user ID (or enter it manually) and check any groups the bot has joined.
-- **Discord (`gettomo discord setup`):** Create an app and bot in the [Discord Developer Portal](https://discord.com/developers/applications), paste the bot token into the masked prompt, open the generated OAuth2 invite URL (`View Channel`, `Send Messages`, `Read Message History`, `Add Reactions`, `Create Public Threads`, `Send Messages in Threads`) to add the bot to your server, enter your numeric Discord user ID (enable **User Settings → Advanced → Developer Mode**), and select server text channels to bind.
-- **Scripted one-liner:** Export `TELEGRAM_BOT_TOKEN` or `DISCORD_BOT_TOKEN` and pass `--yes --owner <id>` with repeatable status-only `--bind <channel>=<target>`, for example `gettomo telegram setup --yes --owner 123456789 --dm @engineering --bind '-1001234567890=@engineering'`. Add `--replace` to replace an existing pairing.
+- **Telegram via `gettomo telegram setup`.** Create a bot with `@BotFather` using `/newbot`, paste the token into the masked prompt, open the printed `https://t.me/<bot>` link and press **Start**, then pick your discovered numeric user ID or enter it manually and check any Telegram group chats the bot has joined.
+- **Discord via `gettomo discord setup`.** Create an app and bot in the [Discord Developer Portal](https://discord.com/developers/applications), paste the bot token into the masked prompt, open the generated OAuth2 invite URL with `View Channel`, `Send Messages`, `Read Message History`, `Add Reactions`, `Create Public Threads`, and `Send Messages in Threads` to add the bot to your server, enter your numeric Discord user ID after enabling **User Settings → Advanced → Developer Mode**, and select server text channels to bind.
+- **Scripted one-liner.** Export `TELEGRAM_BOT_TOKEN` or `DISCORD_BOT_TOKEN` and pass `--yes --owner <id>` with repeatable status-only `--bind <channel>=<target>`, for example `gettomo telegram setup --yes --owner 123456789 --dm @engineering --bind '-1001234567890=@engineering'`. Add `--replace` to replace an existing pairing.
 
 ## Telegram
 
@@ -26,11 +26,11 @@ gettomo telegram status
 gettomo telegram bind -1001234567890 @engineering
 ```
 
-The last command is optional. Invite the bot to your group and use its negative chat ID. Mention `@YourBot` anywhere in a message to start a request, for example `the login page fails again @YourBot`. See [requests in channels and groups](#requests-in-channels-and-groups). The adapter uses [long polling](https://core.telegram.org/bots/api#getupdates). It refuses a bot with a configured webhook. Stop any other poller first. A fresh pairing ignores messages dated before setup.
+The last command is optional. Invite the bot to your Telegram group chat and use its negative chat ID. Mention `@YourBot` anywhere in a message to start a request, for example `the login page fails again @YourBot`. See [requests in channels and groups](#requests-in-channels-and-groups). The adapter uses [long polling](https://core.telegram.org/bots/api#getupdates). It refuses a bot with a configured webhook. Stop any other poller first. A fresh pairing ignores messages dated before setup.
 
 ## Discord
 
-Create an application and bot in the [Discord Developer Portal](https://discord.com/developers/applications). Set `DISCORD_BOT_TOKEN` in the environment for connect. Enable Developer Mode in Discord to copy your own user ID and a channel ID. Invite the bot with View Channel, Send Messages, Read Message History and Add Reactions for that channel.
+Create an application and bot in the [Discord Developer Portal](https://discord.com/developers/applications). Set `DISCORD_BOT_TOKEN` in the environment for connect. Enable Developer Mode in Discord to copy your own user ID and a channel ID. Invite the bot with View Channel, Send Messages, Read Message History, and Add Reactions for that channel.
 
 ```sh
 gettomo discord connect --owner 123456789012345678 --dm max
@@ -40,39 +40,39 @@ gettomo discord bind 234567890123456789 @engineering
 
 The adapter uses the [Gateway](https://docs.discord.com/developers/events/gateway) and bot REST API. It requests direct and guild message events. Select the bot from Discord's mention menu anywhere in a message to start a channel request. Mention the bot again on a channel reply if Discord omits message content. Outgoing messages suppress mention notifications.
 
-### Give a Friend its own Discord account
+### <a name="give-a-friend-its-own-discord-account"></a>Give a teammate its own Discord account
 
-Connect the primary bot first. Create and invite a separate Discord application and bot for the Friend. Give it View Channel, Send Messages, Read Message History and Add Reactions in the channels where the owner will mention it. Load that bot's token as `DISCORD_BOT_TOKEN` for this command.
+Connect the primary chat bridge bot first. Create and invite a separate Discord application and bot for the teammate. Give it View Channel, Send Messages, Read Message History, and Add Reactions in the channels where the owner will mention it. Load that bot's token as `DISCORD_BOT_TOKEN` for this command; the CLI flag remains `--friend`.
 
 ```sh
 gettomo discord connect --friend max
 gettomo discord status
 ```
 
-Select the Friend's bot from Discord's mention menu in a bound channel. The request goes to that Friend, and the reply comes from its bot account. A Friend's bot always sends work to its own Friend, even when the message starts with another name. Reply to that account's message to continue the same session. A private DM to the Friend's bot goes directly to that Friend. Use the primary bot's DM for cross-session commands such as `link #12`.
+Select the teammate's bot from Discord's mention menu in a bound channel. The request goes to that teammate, and the reply comes from its bot account. A teammate's bot always sends work to its own teammate, even when the message starts with another name. Reply to that account's message to continue the same session. A private DM to the teammate's bot goes directly to that teammate. Use the primary bot's DM in headquarters for cross-session commands such as `link #12`.
 
 ### Team task threads
 
-Bind the channel to a group and mention the primary GetTomo bot. Give the primary bot Create Public Threads and Send Messages in Threads in addition to its channel permissions. Use a server text channel that supports creating a thread from a message.
+Bind the channel to a `@team` and mention the primary GetTomo bot. Give the primary bot Create Public Threads and Send Messages in Threads in addition to its channel permissions. Use a server text channel that supports creating a thread from a message.
 
 ```sh
 gettomo discord bind 234567890123456789 @engineering --activity detailed
 ```
 
-GetTomo opens a thread named `GetTomo task` on your request and keeps one [checklist](#live-checklist-and-stop) in it, edited as the lead assigns work, teammates finish and prerequisites hand off. Mention the primary bot in a new message inside the thread or reply to a message GetTomo recognizes as part of that task. Include a real mention in your reply if Discord omits the content. Detailed activity lists every teammate as the work moves. Use `--activity summary` to show only the lead while the turn runs and list the teammates when it ends. The activity setting appears in `gettomo discord status`.
+GetTomo opens a thread named `GetTomo task` on your request and keeps one [checklist](#live-checklist-and-stop) in it, edited as the team leader assigns work, teammates finish, and prerequisites hand off. Mention the primary bot in a new message inside the thread or reply to a message GetTomo recognizes as part of that task. Include a real mention in your reply if Discord omits the content. Detailed activity lists every teammate as the work moves. Use `--activity summary` to show only the leader while the turn runs and list the teammates when it ends. The activity setting appears in `gettomo discord status`.
 
-To share the team's final answer, add `--share-results` to the group binding. Everyone who can see the thread can read the shared answer. Assignment instructions, worker replies and tool output are excluded from status updates. If the thread cannot be created or verified, GetTomo blocks the turn. Check `gettomo discord status` for the affected thread before submitting a fresh request.
+To share the team's final answer, add `--share-results` to the team binding. Everyone who can see the thread can read the shared answer. Assignment instructions, individual teammate replies, and tool output are excluded from status updates. If the thread cannot be created or verified, GetTomo blocks the turn. Check `gettomo discord status` for the affected thread before submitting a fresh request.
 
 ### Show answers in a trusted Discord channel
 
-Discord bindings created from the CLI show task status by default. To include Max’s answers in a channel, replace the example ID with the channel ID and run the following command.
+Discord bindings created from the CLI show task status by default. To include Max's answers in a channel, replace the example ID with the channel ID and run the following command.
 
 ```sh
 gettomo discord bind 234567890123456789 max --share-results
 gettomo discord status
 ```
 
-Check for `(share results)` next to the channel. Start a fresh message by selecting the bot from Discord’s mention menu. Only the paired owner can send work. **Everyone who can read the channel can see the answers**, which may include private project details. A Friend account can share its answer only when the binding explicitly shares results for that same Friend. Discord delivers long answers in multiple replies with mention notifications suppressed.
+Check for `share results` next to the channel in status output. Start a fresh message by selecting the bot from Discord's mention menu. Only the paired owner can send work. **Everyone who can read the channel can see the answers**, which may include private project details. A dedicated teammate Discord account can share its answer only when the binding explicitly shares results for that same teammate. Discord delivers long answers in multiple replies with mention notifications suppressed.
 
 To return to status only, run `gettomo discord bind 234567890123456789 max`. Changing the binding invalidates older reply chains. Use a new mention after changing it. Already posted messages remain visible.
 
@@ -127,17 +127,17 @@ GetTomo keeps up to the newest 20 messages from people, within 8 KB, and leaves 
 
 ## Continue a conversation
 
-Start `gettomo daemon start` in your trusted project directory. An already running coordinator picks up new pairings. Each bot accepts messages only from its configured owner. The optional `--dm` names the default Friend or group. In a DM, send `max: investigate the login issue` or `@engineering: plan the fix`. Reply to a bot response to continue the same session. An unrelated reply does not start work.
+Start `gettomo daemon start` in your trusted project directory. An already running coordinator picks up new pairings. Each chat bridge accepts messages only from its configured owner. The optional `--dm` names the default teammate or `@team`. In a headquarters DM, send `max: investigate the login issue` or `@engineering: plan the fix`. Reply to a bot response to continue the same session. An unrelated reply does not start work.
 
-Send `tasks`, `sessions`, `status #12`, `suggest login redirect` or `briefing` as a fresh DM. To move work from another channel, send `link #12` and reply to its confirmation, or send `resume #12 check the fix`. Use a completed task on the same host. A link sends no prompt. It continues the session with its current history, including work done elsewhere. Discord team continuations in the bot's verified DM include the final report after successful assignments. DM results may include private project context. Telegram groups show status only. Discord channels can [opt into full answers](#show-answers-in-a-trusted-discord-channel). Handle permissions in the configured runtime.
+Send `tasks`, `sessions`, `status #12`, `suggest login redirect`, or `briefing` as a fresh DM. To move work from another channel, send `link #12` and reply to its confirmation, or send `resume #12 check the fix`. Use a completed task on the same host. A link sends no prompt. It continues the session with its current history, including work done elsewhere. Discord team continuations in the bot's verified DM include the leader's final report after successful assignments. DM results may include private project context. Telegram group chats show status only. Discord channels can [opt into full answers](#show-answers-in-a-trusted-discord-channel). Handle permissions in the configured runtime.
 
-Both services support `suggestions on|off` and `briefing HH:MM|off` with the same [owner DM behavior](slack.md#suggestions-and-daily-briefings). Settings are independent. For example, `gettomo telegram briefing 09:00` enables the daily Telegram DM. The bot needs an existing private chat. No schedule is enabled automatically.
+Both services support `suggestions on|off` and `briefing HH:MM|off` with the same [owner DM behavior](slack.md#suggestions-and-daily-briefings). Settings are independent. For example, `gettomo telegram briefing 09:00` enables the daily Telegram briefing in headquarters. The bot needs an existing private chat. No schedule is enabled automatically.
 
-Use `gettomo discord unbind 234567890123456789` or `gettomo telegram unbind -1001234567890` to retire a binding. Use `gettomo discord disconnect --friend max` to remove a Friend pairing. `gettomo discord disconnect` removes the primary pairing and its readable Friend pairings and queued work. Use `gettomo telegram disconnect` to remove its bot pairing and queue. Revoke compromised tokens at the provider. Existing tasks and sessions remain available.
+Use `gettomo discord unbind 234567890123456789` or `gettomo telegram unbind -1001234567890` to retire a binding. Use `gettomo discord disconnect --friend max` to remove a teammate Discord pairing. `gettomo discord disconnect` removes the primary pairing and its readable teammate pairings and queued work. Use `gettomo telegram disconnect` to remove its bot pairing and queue. Revoke compromised tokens at the provider. Existing tasks and sessions remain available.
 
 ## Delivery and recovery
 
-Treat `telegram.db` and `discord.db` in the GetTomo home as secrets. They contain plaintext credentials, pending prompts and thread links in owner-only files. Version 0.3.5 upgrades both files the first time GetTomo opens them. If a file fails the pre-upgrade check, GetTomo leaves it byte for byte unchanged and refuses to open it. Telegram persists each update offset with the accepted message. Discord can resume an interrupted Gateway session in process and remembers accepted messages across restarts. Messages sent during downtime can be missed. Outgoing posts are best effort. Check local tasks before resubmitting a request. If a store is unreadable, stop the GetTomo daemon, preserve the file and repair it before reconnecting. Discord status identifies unreadable Friend pairings, messages, reply links, bindings and preferences that need repair. Healthy Friends can continue while a damaged briefing preference disables scheduled briefings. If the primary bot's suggestions setting needs repair, use an explicit Friend or group name in new DMs.
+Treat `telegram.db` and `discord.db` in the GetTomo home as secrets. They contain plaintext credentials, pending prompts, and thread links in owner-only files. Version 0.3.5 upgrades both files the first time GetTomo opens them. If a file fails the pre-upgrade check, GetTomo leaves it byte for byte unchanged and refuses to open it. Telegram persists each update offset with the accepted message. Discord can resume an interrupted Gateway session in process and remembers accepted messages across restarts. Messages sent during downtime can be missed. Outgoing posts are best effort. Check local tasks before resubmitting a request. If a store is unreadable, stop the GetTomo daemon, preserve the file, and repair it before reconnecting. Discord status identifies unreadable teammate pairings, messages, reply links, bindings, and preferences that need repair. Healthy teammates can continue while a damaged briefing preference disables scheduled briefings. If the primary bot's suggestions setting needs repair, use an explicit teammate or `@team` name in new DMs.
 
 If GetTomo cannot verify the owner's Discord DM, status identifies the deferred request. GetTomo retains it for retry while processing eligible server requests. A failed reply delivery appears separately, and its task remains available in GetTomo.
 
@@ -145,20 +145,11 @@ If a Discord pairing disagrees with its saved identity, GetTomo pauses that pair
 
 ## Chat commands
 
-Use `/whats-going-on`, `/daily-review`, `/team`, `/tasks`, or `/help` for
-instant views. Telegram's menu uses underscores, for example `/daily_review` or
-`/daily_review@YourBot`. Discord registers native commands on the primary bot.
-Discord native channel responses are private to the owner unless the binding
-shares results. Telegram groups only show status and task metadata.
+Use `/whats-going-on`, `/daily-review`, `/team`, `/tasks`, or `/help` for instant views in headquarters. Telegram's menu uses underscores, for example `/daily_review` or `/daily_review@YourBot`. Discord registers native commands on the primary bot. Discord native channel responses are private to the owner unless the binding shares results. Telegram group chats only show status and task metadata.
 
-Start a new DM with `engineering: <request>`, `@engineering: <request>`, or
-`max: <request>` to pick a team or teammate. With no configured DM target,
-GetTomo prefers `@engineering`, then a sole team or teammate, and asks you to
-pick if the target is ambiguous. Reply to the bot's updated DM to continue.
+Start a new DM with `engineering: <request>`, `@engineering: <request>`, or `max: <request>` to pick a team or teammate. With no configured DM target, GetTomo prefers `@engineering`, then a sole team or teammate, and asks you to pick if the target is ambiguous. Reply to the bot's updated DM to continue.
 
-Create `$GETTOMO_HOME/commands.yaml` to change menu descriptions, disable entries,
-or add read-only commands. On POSIX, keep this file private with mode `0600`. Changes apply when you invoke a command. The native
-menus refresh when the bot connects.
+Create `$GETTOMO_HOME/commands.yaml` to change menu descriptions, disable entries, or add read-only commands. On POSIX, keep this file private with mode `0600`. Changes apply when you invoke a command. The native menus refresh when the bot connects.
 
 ```yaml
 daily-review:
@@ -171,14 +162,12 @@ review-api:
   prompt: Review the API for $ARGUMENTS
 ```
 
-Run `/tomo review-api authentication` or select the custom entry. The full
-argument text replaces `$ARGUMENTS`. If the template has no placeholder,
-GetTomo appends any arguments. Repair invalid settings locally before setup.
+Run `/tomo review-api authentication` or select the custom entry. The full argument text replaces `$ARGUMENTS`. If the template has no placeholder, GetTomo appends any arguments. Repair invalid settings locally before setup.
 
 ## Bind from chat
 
-Mention the primary bot with `bind` or use `/tomo bind` in the channel or group. GetTomo uses your DM default or the team's default target. Discord shares replies with everyone who can read the channel. Add `status` for status-only updates. Telegram group bindings always show status only. Use `unbind` after the mention to disconnect the channel or group. These confirmations go to the owner privately.
+Mention the primary bot with `bind` or use `/tomo bind` in the Discord channel or Telegram group chat. GetTomo uses your DM default or the team's default target. Discord shares replies with everyone who can read the channel. Add `status` for status-only updates. Telegram group bindings always show status only. Use `unbind` after the mention to disconnect the channel or Telegram group chat. These confirmations go to the owner privately.
 
-Mention the primary bot with `channels` in a channel or group, or send `channels` in its DM, to see available channels and saved bindings privately. Send `bind <channel> [target] [status|share]` or `unbind <channel>`. Use a Discord channel mention, name or numeric ID, or a Telegram group's negative numeric ID.
+Mention the primary bot with `channels` in a channel or Telegram group chat, or send `channels` in its DM, to see available channels and saved bindings privately. Send `bind <channel> [target] [status|share]` or `unbind <channel>`. Use a Discord channel mention, name, or numeric ID, or a Telegram group chat's negative numeric ID.
 
 Chat `bind` and `unbind` run once on receipt, so send the command again if the daemon stops before confirming.

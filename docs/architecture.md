@@ -18,7 +18,7 @@ apps/cli ──► adapters ──► core ──► effect
 
 Platform owns private SQLite file creation and opening, atomic private file writes, Git invocation and environment lookup. Each adapter owns its database schema, migrations, file validation and transaction order.
 
-Core defines ports as Effect services and implements the orchestration (`Friends.*` in `packages/core/src/service.ts`) against them:
+Core defines ports as Effect services and implements the orchestration (`Friends.*` in `packages/core/src/service.ts`) against them. In domain prose, `Friend*` records correspond to **teammates**, `Group*` records correspond to **teams**, `lead` corresponds to the team **leader**, and paired chat workspaces serve as **headquarters**; see [GLOSSARY.md](../GLOSSARY.md).
 
 | Port             | Responsibility                                                                     | Adapter                                        |
 | ---------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------- |

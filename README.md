@@ -22,17 +22,17 @@
 
 ---
 
-[![GetTomo — your coding agents in one thread. Watch the 44-second demo.](brand/applications/gettomo-readme.png)](https://raw.githubusercontent.com/0xroylee/gettomo/develop/brand/demo/GetTomo.mp4)
+[![GetTomo: your coding teammates in one thread. Watch the 44-second demo.](brand/applications/gettomo-readme.png)](https://raw.githubusercontent.com/0xroylee/gettomo/develop/brand/demo/GetTomo.mp4)
 
-[44s launch demo](brand/demo/README.md) · [supported runtimes today](docs/terminal-runtimes.md)
+[44-second demo · 100+ sessions. One Headquarters.](brand/demo/README.md) · [supported runtimes](docs/terminal-runtimes.md) · [glossary](GLOSSARY.md)
 
-**bridge your local coding agents to Slack, Discord, and Telegram.**
+**bridge your local coding teammates to a chat headquarters in Slack, Discord, and Telegram.**
 
-- <a name="slack"></a><a name="telegram-and-discord"></a>**one chat headquarters with teammate avatars.** Pair [Slack](docs/slack.md) and [Discord](docs/bots.md#discord) with live `pair <CODE>` DM verification or [Telegram](docs/bots.md#telegram) with `/start`, bind channels with `@GetTomo bind`, and read Slack replies under each teammate's name and avatar (`gettomo set <name> avatar`).
-- **native `/` commands and instant views.** Type `/` in Slack, Discord, or Telegram for zero-token `/whats-going-on`, `/daily-review`, `/team`, `/tasks`, and `/tomo help` (underscores on Telegram), or add custom read-only `$ARGUMENTS` templates in `commands.yaml`.
-- <a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>**ask a `@team` or pick up an existing session.** Give `@engineering` one prompt so Alex delegates to Max and synthesizes one report, or DM `suggest <topic>`, `link #12`, and `resume #12` to move between terminal and chat. [groups →](docs/groups.md) · [sessions →](docs/sessions.md)
-- <a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>**switch projects and monitor stalls in the background.** Run `gettomo daemon start` in any project folder to switch active watching automatically, bound concurrent group runs, and catch stalled sessions or permission prompts. [coordinator →](docs/coordinator.md)
-- <a name="share-project-notes"></a><a name="how-it-works"></a><a name="other-execution-hosts"></a>**local roles, memory, and isolated worktree delivery.** Give each teammate a model, role, and memory locally. Paseo follows its own tool permission mode; on terminal runtimes (Orca, Herdr, and Rex), sessions stay read-only unless you pass local `--edit` for an isolated Git worktree and previewed PR delivery. [local data →](docs/configuration.md) · [terminal runtimes →](docs/terminal-runtimes.md)
+- <a name="slack"></a><a name="telegram-and-discord"></a>**one chat headquarters with teammate avatars.** Pair [Slack](docs/slack.md) and [Discord](docs/bots.md#discord) with live `pair <CODE>` DM verification or [Telegram](docs/bots.md#telegram) with `/start`, bind channels with `@GetTomo bind`, and read Slack replies under each teammate's name and avatar via `gettomo set <name> avatar`.
+- **native `/` commands and instant views.** Type `/` in Slack, Discord, or Telegram for zero-token `/whats-going-on`, `/daily-review`, `/team`, `/tasks`, and `/tomo help`, using underscores on Telegram, or add custom read-only `$ARGUMENTS` templates in `commands.yaml`.
+- <a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>**assign a `@team` leader to manage sessions.** Give `@engineering` one prompt from headquarters so leader `alex` delegates across teammates, coordinates parallel sessions, and synthesizes one report, or DM `suggest <topic>`, `link #12`, and `resume #12` to move between terminal and chat. [teams →](docs/groups.md) · [sessions →](docs/sessions.md)
+- <a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>**switch projects and monitor stalls in the background.** Run `gettomo daemon start` in any project folder to switch active watching automatically, bound concurrent team runs, and catch stalled sessions or permission prompts. [coordinator →](docs/coordinator.md)
+- <a name="share-project-notes"></a><a name="how-it-works"></a><a name="other-execution-hosts"></a>**local roles, memory, and isolated worktree delivery.** Give each teammate a model, role, and memory locally. Paseo follows its own tool permission mode; on terminal runtimes such as Orca, Herdr, and Rex, sessions stay read-only unless you pass local `--edit` for an isolated Git worktree and previewed PR delivery. [local data →](docs/configuration.md) · [terminal runtimes →](docs/terminal-runtimes.md)
 
 ---
 
@@ -58,17 +58,32 @@ gettomo setup
 gettomo ask @engineering "Have max inspect the repository root and summarize the stack and test commands. Inspect files only; do not run commands."
 ```
 
-when Paseo is running locally, `gettomo setup` selects it automatically, asks only for your provider and model, and creates the `alex` and `max` `@engineering` starter team on a fresh home. existing homes keep their current team, so substitute the group or Friend names printed by `setup`; each `ask` turn uses your provider quota. connect chat anytime with `gettomo slack setup`, `gettomo telegram setup` or `gettomo discord setup`. [quick start →](docs/quick-start.md) · [AI agent setup →](docs/agent-setup.md)
+when Paseo is running locally, `gettomo setup` selects it automatically, asks only for your provider and model, and creates the `@engineering` starter team on a fresh home with `alex` as leader and `max` as teammate. existing homes keep their current team, so substitute the team or teammate names printed by `setup`; each `ask` turn uses your provider quota. connect headquarters in chat anytime with `gettomo slack setup`, `gettomo telegram setup` or `gettomo discord setup`. [quick start →](docs/quick-start.md) · [AI agent setup →](docs/agent-setup.md)
 
 ## how it works and data boundaries
 
-**why a bridge instead of another agent CLI?** GetTomo bridges Slack, Discord, or Telegram to your local agent host so chat becomes your command headquarters. Paseo manages agent sessions natively, while Orca, Herdr, and Rex host the terminals where GetTomo runs Claude Code or Codex. Start work in chat or link an existing task on that host, then follow up with the same teammate or `@team` lead in one thread.
+![From Headquarters in Slack, Telegram, or Discord, Alex leads @engineering and assigns Max and Luna separate local sessions. Alex sends one summary back to chat.](brand/applications/gettomo-diagram.png)
 
-**where does my data go?** GetTomo runs no hosted backend or relay of its own and writes local state as POSIX `0600` files, including SQLite databases holding plaintext bot tokens. Only the services you connect see traffic: your model provider receives prompts and local context, your chat app sees prompts, status updates, and replies in DMs or shared channels (status-only channels omit agent replies), and `gettomo deliver` talks to GitHub. GetTomo adds no filesystem sandbox of its own. See [permissions and privacy](docs/configuration.md#what-is-not-protected).
+**how do headquarters, teams, and sessions fit together?** From your paired chat, send `@engineering: Why does login redirect to /home?` In this example, Alex asks Max to trace the redirect and Luna to review the login screen. They work in parallel on your machine. Alex brings both findings back to **Headquarters** in one reply.
+
+The starter team includes Alex and Max. This example [adds Luna](docs/groups.md). You can also message a teammate directly with `max: Which test failed?`
+
+[Choose one runtime](docs/terminal-runtimes.md#choose-a-host) for your local sessions. Paseo is the default. Orca, Herdr, and Rex are also supported. The CLI and local files keep the names `group`, `--lead`, and `friends/` for compatibility. See the [glossary](GLOSSARY.md).
+
+**teammate vs model vs runtime vs chat bridge.** Calling every layer a "bot" blurs four separate choices:
+
+| Layer | Canonical term | Examples | What it is |
+| --- | --- | --- | --- |
+| Chat connection | **Chat bridge** | Slack app, Discord bot, Telegram bot | Connects **headquarters** in chat to the local GetTomo **coordinator**. |
+| Agent persona | **Teammate**, **team**, **leader** | `alex`, `max`, `@engineering` | Named profile with its own role, private memory, and chosen model. |
+| LLM brain | **Model** | Grok, Claude, Codex | The provider and model powering a teammate, not a separate bot app. |
+| Execution host | **Runtime** | Paseo, Orca, Herdr, Rex | The local host where live **sessions** run on your machine, not an LLM or chat bot. |
+
+**where does my data go?** GetTomo runs no hosted backend or relay of its own and writes local state as POSIX `0600` files, including SQLite databases holding plaintext bot tokens. Only the services you connect see traffic: your model provider receives prompts and local context, your chat app sees prompts, status updates, and replies in DMs or shared channels while status-only channels omit agent replies, and `gettomo deliver` talks to GitHub. GetTomo adds no filesystem sandbox of its own. See [permissions and privacy](docs/configuration.md#what-is-not-protected).
 
 ## docs
 
-[all guides](docs/README.md) · [quick start](docs/quick-start.md) · <a name="find-the-right-friend" href="docs/sessions.md#find-the-right-friend">suggestions</a> · [session reuse](docs/sessions.md) · [groups](docs/groups.md) · [scheduling](docs/coordinator.md#queue-work-explicitly) · [configuration](docs/configuration.md) · <a name="what-is-not-protected" href="docs/configuration.md#what-is-not-protected">permissions and privacy</a> · [Slack](docs/slack.md) · [Telegram](docs/bots.md#telegram) · [Discord](docs/bots.md#discord) · [GitHub delivery](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [changelog](CHANGELOG.md)
+[all guides](docs/README.md) · [glossary](GLOSSARY.md) · [quick start](docs/quick-start.md) · <a name="find-the-right-friend" href="docs/sessions.md#find-the-right-friend">suggestions</a> · [session reuse](docs/sessions.md) · [teams](docs/groups.md) · [scheduling](docs/coordinator.md#queue-work-explicitly) · [configuration](docs/configuration.md) · <a name="what-is-not-protected" href="docs/configuration.md#what-is-not-protected">permissions and privacy</a> · [Slack](docs/slack.md) · [Telegram](docs/bots.md#telegram) · [Discord](docs/bots.md#discord) · [GitHub delivery](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [changelog](CHANGELOG.md)
 
 ## milestones
 

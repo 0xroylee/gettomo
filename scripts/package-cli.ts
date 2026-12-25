@@ -60,7 +60,7 @@ try {
     [
       "# GetTomo",
       "",
-      `Version ${version} of the \`gettomo\` command-line tool from [GetTomo](${docs("README.md")}). It coordinates local coding agents across [Paseo](https://paseo.sh) and [terminal runtimes](${docs("docs/terminal-runtimes.md")}) such as Orca, Herdr, and Rex from the terminal, Slack, Telegram, and Discord.`,
+      `Version ${version} of the \`gettomo\` command-line tool from [GetTomo](${docs("README.md")}). It bridges a chat headquarters in Slack, Telegram, and Discord to teams, leaders, and teammates running local sessions across [Paseo](https://paseo.sh) and [terminal runtimes](${docs("docs/terminal-runtimes.md")}) such as Orca, Herdr, and Rex.`,
       "",
       "## Install",
       "",
@@ -75,7 +75,7 @@ try {
       "",
       "## Quick start",
       "",
-      "Start Paseo and sign in to Codex. In a trusted project with a package.json, use setup to choose your runtime and create the starter team. Each agent turn uses your provider quota or incurs charges.",
+      "Start Paseo and sign in to a model provider, or choose a terminal runtime. In a trusted project with a `package.json`, run `gettomo setup` to select your runtime and create the `@engineering` starter team with `alex` as leader and `max` as teammate. Each model turn uses your provider quota or incurs charges.",
       "",
       "```sh",
       "gettomo setup",
@@ -85,7 +85,7 @@ try {
       "",
       "`gettomo --help` lists every command, and `gettomo <command> --help` explains one.",
       "",
-      `[Documentation](${docs("README.md")}) · [AI agent setup](${docs("docs/agent-setup.md")}) · [Slack](${docs("docs/slack.md")}) · [Telegram and Discord](${docs("docs/bots.md")}) · [Terminal runtimes](${docs("docs/terminal-runtimes.md")}) · [Releases](${docs("docs/release.md")})`,
+      `[Documentation](${docs("README.md")}) · [Glossary](${docs("GLOSSARY.md")}) · [AI agent setup](${docs("docs/agent-setup.md")}) · [Slack](${docs("docs/slack.md")}) · [Telegram and Discord](${docs("docs/bots.md")}) · [Terminal runtimes](${docs("docs/terminal-runtimes.md")}) · [Releases](${docs("docs/release.md")})`,
       "",
     ].join("\n"),
   );

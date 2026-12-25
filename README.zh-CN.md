@@ -22,17 +22,17 @@
 
 ---
 
-[![GetTomo — 在同一个会话串里和编程智能体协作。点击观看 44 秒演示。](brand/applications/gettomo-readme.png)](https://raw.githubusercontent.com/0xroylee/gettomo/develop/brand/demo/GetTomo.mp4)
+[![GetTomo：在同一个会话串里和编程成员协作。点击观看 44 秒演示。](brand/applications/gettomo-readme.png)](https://raw.githubusercontent.com/0xroylee/gettomo/develop/brand/demo/GetTomo.mp4)
 
-[44 秒发布演示和字幕](brand/demo/README.md) · [当前支持的运行环境](docs/terminal-runtimes.md)
+[44 秒演示 · 100 多个会话，一个指挥部](brand/demo/README.md) · [当前支持的运行环境](docs/terminal-runtimes.md) · [术语表](GLOSSARY.md)
 
-**把本地编程智能体桥接到 Slack、Discord 和 Telegram，把聊天窗口变成你的指挥部。**
+**把本机编程成员桥接到 Slack、Discord 和 Telegram，把聊天窗口变成你的指挥部。**
 
-- **统一聊天入口与成员头像。** 通过一次性配对码 `pair <CODE>` 连接 [Slack](docs/slack.md) 和 [Discord](docs/bots.md#discord)，或通过 `/start` 连接 [Telegram](docs/bots.md#telegram)，在频道里发 `@GetTomo bind` 即可绑定，Slack 回复会直接以对应成员的名字和头像发出，并支持 `gettomo set <name> avatar` 自定义。
-- **原生 `/` 斜杠命令与零 token 视图。** 在 Slack、Discord 和 Telegram 中输入 `/` 即可调出 `/whats-going-on`、`/daily-review`、`/team`、`/tasks` 和 `/tomo help`（Telegram 使用下划线格式），还可以在 `commands.yaml` 中扩展只读 `$ARGUMENTS` 模板命令。
-- **团队协作与会话接力。** 向 `@engineering` 发送任务，由 Alex 分派给 Max 并汇总最终报告；也可以通过 `suggest <主题>`、`link #12` 和 `resume #12` 在终端和聊天之间无缝接力。[团队协作 →](docs/groups.md) · [会话管理 →](docs/sessions.md)
-- **自动切换项目与后台卡顿监控。** 在任意项目目录运行 `gettomo daemon start` 即可自动切换当前项目，限制团队并发数，并在终端关闭后继续跟踪卡顿与权限请求。[后台运行 →](docs/coordinator.md)
-- **本地角色、记忆与隔离工作树交付。** 为每个成员在本地配置模型、角色和记忆。Paseo 遵循其自身的工具权限模式；在终端运行环境（Orca、Herdr 和 Rex）中，会话默认只读，仅在本地显式传入 `--edit` 时于独立 Git 工作树中修改代码并在创建 PR 前预览校验。[本地数据 →](docs/configuration.md) · [终端运行环境 →](docs/terminal-runtimes.md)
+- **统一聊天指挥部与成员头像。** 通过一次性配对码 `pair <CODE>` 连接 [Slack](docs/slack.md) 和 [Discord](docs/bots.md#discord)，或通过 `/start` 连接 [Telegram](docs/bots.md#telegram)，在频道里发 `@GetTomo bind` 即可绑定，Slack 回复会直接以对应成员的名字和头像发出，并支持 `gettomo set <name> avatar` 自定义。
+- **原生 `/` 斜杠命令与零 token 视图。** 在 Slack、Discord 和 Telegram 中输入 `/` 即可调出 `/whats-going-on`、`/daily-review`、`/team`、`/tasks` 和 `/tomo help`，Telegram 使用下划线格式，还可以在 `commands.yaml` 中扩展只读 `$ARGUMENTS` 模板命令。
+- **负责人调度团队与多会话管理。** 在指挥部向 `@engineering` 发送一条任务，由团队负责人 `alex` 拆解分派给 `max` 等成员、统筹多个本地会话并向指挥部汇报汇总结果；也可以通过 `suggest <主题>`、`link #12` 和 `resume #12` 在终端和聊天之间接力。[团队协作 →](docs/groups.md) · [会话管理 →](docs/sessions.md)
+- **自动切换项目与后台卡顿监控。** 在任意项目目录运行 `gettomo daemon start` 即可自动切换当前项目，限制团队并发运行数，并在终端关闭后继续跟踪卡顿与权限请求。[协调器 →](docs/coordinator.md)
+- **本地角色、记忆与隔离工作树交付。** 为每位成员在本地配置模型、角色和记忆。Paseo 遵循其自身的工具权限模式；在 Orca、Herdr 和 Rex 等终端运行环境中，会话默认只读，仅在本地显式传入 `--edit` 时于独立 Git 工作树中修改代码并在创建 PR 前预览校验。[本地数据 →](docs/configuration.md) · [终端运行环境 →](docs/terminal-runtimes.md)
 
 ---
 
@@ -58,17 +58,32 @@ gettomo setup
 gettomo ask @engineering "Have max inspect the repository root and summarize the stack and test commands. Inspect files only; do not run commands."
 ```
 
-本地运行 Paseo 时，`gettomo setup` 会自动选中它，只需选择服务商和模型，即可在全新环境中创建由 `alex` 与 `max` 组成的 `@engineering` 初始团队；已有环境会保留现有团队，请替换为 `setup` 输出的实际团队或成员名称，且每次 `ask` 都会消耗模型服务商额度。需要接入聊天工具时，再运行 `gettomo slack setup`、`gettomo telegram setup` 或 `gettomo discord setup`。[快速开始 →](docs/quick-start.md) · [AI 自动配置指南 →](docs/agent-setup.md)
+本地运行 Paseo 时，`gettomo setup` 会自动选中它，只需选择服务商和模型，即可在全新环境中创建 `@engineering` 初始团队，其中 `alex` 担任负责人、`max` 作为成员；已有环境会保留现有团队，请替换为 `setup` 输出的实际团队或成员名称，且每次 `ask` 都会消耗模型服务商额度。需要接入聊天指挥部时，运行 `gettomo slack setup`、`gettomo telegram setup` 或 `gettomo discord setup`。[快速开始 →](docs/quick-start.md) · [AI 自动配置指南 →](docs/agent-setup.md)
 
 ## 工作方式与数据边界
 
-**为什么做桥接，而不是再造一个智能体 CLI？** GetTomo 把 Slack、Discord 或 Telegram 桥接到你本机的智能体宿主，让聊天工具成为指挥中心。Paseo 原生管理智能体会话，Orca、Herdr 和 Rex 则提供终端宿主，让 GetTomo 在其中运行 Claude Code 或 Codex。你可以在聊天里发起任务或关联宿主上已有的任务，然后在同一条线程里持续跟进同一位成员或 `@team` 负责人。
+![在 Slack、Telegram 或 Discord 指挥部向 @engineering 分派任务。负责人 Alex 让 Max 和 Luna 分别在本地会话中处理任务，再将结果汇总回指挥部。](brand/applications/gettomo-diagram.zh-CN.png)
 
-**我的数据会流向哪里？** GetTomo 本身没有托管后端或云端中继，新建的本地状态文件在 POSIX 上默认使用 `0600` 权限，其中包括保存明文机器人令牌的 SQLite 数据库。外部流量只流向你自己接入的服务：模型服务商会收到提示词和本地上下文，聊天平台会看到你发出的提示词、状态更新，以及私信或共享频道中的回复（status-only 频道不包含智能体回复内容），`gettomo deliver` 会与 GitHub 通信。GetTomo 自身不额外提供文件系统沙箱，详情见[权限与隐私](docs/configuration.md#what-is-not-protected)。
+**指挥部、团队负责人与本地会话如何协作？** 在已配对的聊天窗口里发送 `@engineering: 为什么登录后跳转到了 /home？`。图中，负责人 Alex 让 Max 排查跳转逻辑，让 Luna 检查登录界面。两人在本机的不同会话里同时处理任务，Alex 再把两人的发现汇总成一条消息发回**指挥部**。
+
+初始团队只有 Alex 和 Max。图中的示例团队[增加了 Luna](docs/groups.md)。你也可以直接发消息给单个成员，例如 `max: 哪个测试失败了？`。
+
+为本地会话[选择一个运行环境](docs/terminal-runtimes.md#choose-a-host)。默认使用 Paseo，也可以选择 Orca、Herdr 或 Rex。为保持兼容，命令行和本地文件仍沿用 `group`、`--lead` 和 `friends/` 等名称，详见[术语表](GLOSSARY.md)。
+
+**成员、模型、运行环境与聊天桥接有什么区别？** 把所有层级都叫做“bot”容易混淆四个完全不同的概念：
+
+| 层级 | 规范术语 | 示例 | 实际作用 |
+| --- | --- | --- | --- |
+| 聊天接入 | **聊天桥接 / Chat bridge** | Slack 应用、Discord 机器人、Telegram 机器人 | 把聊天里的**指挥部**连接到本机的 GetTomo **协调器**。 |
+| 协作角色 | **成员 / 团队 / 负责人** | `alex`、`max`、`@engineering` | 拥有独立职责、私有记忆与指定模型的智能体身份。 |
+| 大脑引擎 | **模型 / Model** | Grok、Claude、Codex | 驱动成员思考的模型服务商与具体模型，本身不是独立的机器人软件。 |
+| 执行宿主 | **运行环境 / Runtime** | Paseo、Orca、Herdr、Rex | 在本机启动和托管实时**会话**的本地环境，不是大模型也不是聊天机器人。 |
+
+**我的数据会流向哪里？** GetTomo 本身没有托管后端或云端中继，新建的本地状态文件在 POSIX 上默认使用 `0600` 权限，其中包括保存明文机器人令牌的 SQLite 数据库。外部流量只流向你自己接入的服务：模型服务商会收到提示词和本地上下文，聊天平台会看到你发出的提示词、状态更新，以及私信或共享频道中的回复，仅同步状态的频道不包含智能体回复内容，`gettomo deliver` 会与 GitHub 通信。GetTomo 自身不额外提供文件系统沙箱，详情见[权限与隐私](docs/configuration.md#what-is-not-protected)。
 
 ## 文档
 
-[全部指南](docs/README.md) · [快速开始](docs/quick-start.md) · [推荐合适的智能体](docs/sessions.md#find-the-right-friend) · [复用会话](docs/sessions.md) · [团队](docs/groups.md) · [定时任务](docs/coordinator.md#queue-work-explicitly) · [配置](docs/configuration.md) · [权限与隐私](docs/configuration.md#what-is-not-protected) · [Slack](docs/slack.md) · [Telegram](docs/bots.md#telegram) · [Discord](docs/bots.md#discord) · [GitHub 交付](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [更新日志](CHANGELOG.md)
+[全部指南](docs/README.md) · [术语表](GLOSSARY.md) · [快速开始](docs/quick-start.md) · [推荐合适的成员](docs/sessions.md#find-the-right-friend) · [复用会话](docs/sessions.md) · [团队](docs/groups.md) · [定时任务](docs/coordinator.md#queue-work-explicitly) · [配置](docs/configuration.md) · [权限与隐私](docs/configuration.md#what-is-not-protected) · [Slack](docs/slack.md) · [Telegram](docs/bots.md#telegram) · [Discord](docs/bots.md#discord) · [GitHub 交付](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [更新日志](CHANGELOG.md)
 
 ## 里程碑
 

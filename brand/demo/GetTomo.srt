@@ -1,15 +1,15 @@
 1
-00:00:00,280 --> 00:00:02,344
-I had twelve coding sessions open.
+00:00:00,220 --> 00:00:03,560
+Imagine over a hundred coding sessions
+running at once.
 
 2
-00:00:02,450 --> 00:00:05,906
-Somewhere in there, Max had figured out
-why login was broken.
+00:00:03,620 --> 00:00:05,240
+Messages keep piling up.
 
 3
-00:00:05,980 --> 00:00:07,329
-Which session was it?
+00:00:05,320 --> 00:00:07,240
+Which session found the login bug?
 
 4
 00:00:07,550 --> 00:00:09,450
@@ -28,16 +28,16 @@ It’s a layer between my chat apps
 and the coding sessions running on my machine.
 
 8
-00:00:15,880 --> 00:00:18,470
-I can use Slack, Telegram, or Discord
+00:00:15,880 --> 00:00:19,160
+I message my agents from Slack, Telegram, or Discord.
 
 9
-00:00:18,510 --> 00:00:20,529
-to talk to my agents in Paseo.
+00:00:19,410 --> 00:00:21,160
+Max codes, Luna designs,
 
 10
-00:00:20,670 --> 00:00:23,547
-Lark, Orca, Herdr, and Rex are coming next.
+00:00:21,180 --> 00:00:22,610
+and Alex leads the team.
 
 11
 00:00:24,000 --> 00:00:25,490
