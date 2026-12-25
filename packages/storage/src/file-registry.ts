@@ -26,6 +26,7 @@ import {
   isValidAvatar,
   memoryHeader,
   nameProblem,
+  parseTarget,
   parseModelRef,
 } from "@gettomo/core";
 import { Effect } from "effect";
@@ -113,7 +114,7 @@ function parseCommands(source: string): CommandEntry[] {
     else {
       if (
         typeof target !== "string" ||
-        nameProblem(target.startsWith("@") ? "group" : "friend", target.replace(/^@/, "")) ||
+        parseTarget(target).problem ||
         typeof prompt !== "string" ||
         !prompt.trim() ||
         [...prompt].length > 8000

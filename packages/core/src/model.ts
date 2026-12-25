@@ -398,8 +398,10 @@ export const ADAPTER_REQUEST_PREFIXES = [
   "panel:",
 ] as const;
 
-export const isAdapterRequestId = (requestId: string): boolean =>
-  ADAPTER_REQUEST_PREFIXES.some((prefix) => requestId.startsWith(prefix));
+export const taskOrigin = (requestId: string): string =>
+  ADAPTER_REQUEST_PREFIXES.find((prefix) => requestId.startsWith(prefix))?.slice(0, -1) ?? "local";
+
+export const isAdapterRequestId = (requestId: string): boolean => taskOrigin(requestId) !== "local";
 
 export const runtimeNames = ["paseo", "orca", "herdr", "rex"] as const;
 export type RuntimeName = (typeof runtimeNames)[number];

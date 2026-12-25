@@ -176,6 +176,13 @@ export class Ledger extends Context.Service<
       exceptTaskId: number | null,
     ) => Effect.Effect<Task | null, FriendsError>;
     readonly listTasks: () => Effect.Effect<ReadonlyArray<TaskEntry>, FriendsError>;
+    /** Complete per-session history, newest task ID first. Origin is internal routing metadata. */
+    readonly tasksForSession: (
+      agentId: string,
+    ) => Effect.Effect<ReadonlyArray<TaskEntry & { readonly local: boolean }>, FriendsError>;
+    /** Latest task IDs, newest first, including unreadable rows. */
+    readonly recentTasks: (limit: number) => Effect.Effect<ReadonlyArray<TaskEntry>, FriendsError>;
+    readonly retryAfter: (task: Task) => Effect.Effect<Task | null, FriendsError>;
     readonly children: (parentId: number) => Effect.Effect<ReadonlyArray<Task>, FriendsError>;
     /** Inserts once per agent ID and returns the stored link. */
     readonly linkSession: (link: SessionLink) => Effect.Effect<SessionLink, FriendsError>;

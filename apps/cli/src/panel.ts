@@ -6,10 +6,10 @@ import {
   Friends,
   FriendsError,
   HostEnv,
+  Ledger,
   discoverSessions,
-  isGroupTarget,
+  isCollectableLead,
   isPresetId,
-  parseAssignments,
   runtimeLabel,
   failWith,
   type FriendPreset,
@@ -375,18 +375,13 @@ export function panel(host: string | undefined, action: PanelAction) {
     ];
     // A completed lead may still have workers to collect, dependencies to
     // release or synthesis to start. Settlement is idempotent for this turn.
-    const leads = new Set(
-      (yield* Friends.listTasks).flatMap((e) => {
-        if (e._tag !== "Task") return [];
-        const t = e.task;
-        return t.status === "completed" &&
-          t.kind !== "synthesis" &&
-          isGroupTarget(t.target) &&
-          parseAssignments(t.result ?? "")._tag === "Found"
-          ? [t.id]
-          : [];
-      }),
-    );
+    const ledger = yield* Ledger;
+    const leads = new Set<number>();
+    for (const session of sessionsSnapshot ?? []) {
+      if (!session.friend || !session.taskId || session.taskStatus !== "completed") continue;
+      const task = yield* ledger.getTask(session.taskId);
+      if (isCollectableLead(task)) leads.add(task.id);
+    }
     const sessions = (sessionsSnapshot ?? []).flatMap((s) =>
       s.friend && s.taskId && s.taskStatus
         ? [

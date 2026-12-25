@@ -540,6 +540,7 @@ test("instant views fall back to recorded work and redact private content", asyn
           Ledger.of({
             ...({} as (typeof Ledger)["Service"]),
             listTasks: () => Effect.succeed([{ _tag: "Task", task: { ...task, prompt } }]),
+            recentTasks: () => Effect.succeed([{ _tag: "Task", task: { ...task, prompt } }]),
           }),
         ),
         Effect.provideService(
