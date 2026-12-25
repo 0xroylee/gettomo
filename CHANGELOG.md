@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-25
+
+### Added
+
+- Added Slack anywhere-mention detection outside backticks and mid-thread summoning (`conversations.replies` paginated history up to the newest 20 human messages within 8 KB as untrusted JSON background context, degrading to prompt-only on readback failure). (#81)
+- Added bound-channel target overrides (`max:`, `@engineering:`) without misfiring on prose colons such as `TypeError: ...`, pinning the chosen target to the thread. (#81)
+- Added `reactions:write` to `docs/slack-manifest.yaml` (with automatic `missing_scope` fallback) for `:eyes:` to `:white_check_mark:`, `:octagonal_sign:`, or `:warning:` status reactions on Slack channel prompts. (#81)
+- Added live in-place Slack thread checklist cards with an owner-only **Stop** button that synchronously cancels queued follow-ups before ACK, cancels unsent group assignments, revokes or suppresses DM approvals and `#notify` alerts for stopped turns, and allows explicit `@GetTomo` re-summons in the same thread. (#81)
+- Added an MIT `LICENSE` and refreshed `README.md` and `README.zh-CN.md`. (#80)
+
+### Changed
+
+- Defaulted Slack channel `@group` turns to synthesized final answers posted under the lead's Slack identity, verified channel privacy before runtime dispatch with retry on transient lookup failures and rebind checks after history readback, retried rate-limited terminal checklist edits without reposting answers, and added atomic pre-v6 validation to `slack.db` migration (`user_version = 6`). (#81)
+
 ## [0.3.3] - 2026-12-24
 
 ### Added
