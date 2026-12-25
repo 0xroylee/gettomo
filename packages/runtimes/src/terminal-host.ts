@@ -1,14 +1,15 @@
 import { existsSync, readlinkSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { FriendsError, isValidHerdrSession, type ProviderInfo } from "@gettomo/core";
+import { findExecutable, gettomoEnv, type Environment } from "@gettomo/platform";
+
+export type { Environment } from "@gettomo/platform";
 
 export const terminalHosts = ["orca", "herdr", "rex"] as const;
 export type TerminalHost = (typeof terminalHosts)[number];
 export const isTerminalHost = (kind: string): kind is TerminalHost =>
   terminalHosts.some((name) => name === kind);
-export type Environment = Readonly<Record<string, string | undefined>>;
-export const herdrSession = (env: Environment) =>
-  env["GETTOMO_HERDR_SESSION"] ?? env["FRIENDS_HERDR_SESSION"];
+export const herdrSession = (env: Environment) => gettomoEnv(env, "HERDR_SESSION");
 export const problem = (code: FriendsError["code"], message: string) =>
   new FriendsError({ code, message });
 const bundles = {
@@ -16,10 +17,9 @@ const bundles = {
   rex: "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",
 };
 function executable(name: TerminalHost | "codex" | "claude", env: Environment) {
-  const override =
-    env["GETTOMO_" + name.toUpperCase() + "_BIN"] ?? env["FRIENDS_" + name.toUpperCase() + "_BIN"];
+  const override = gettomoEnv(env, name.toUpperCase() + "_BIN");
   if (override) return isAbsolute(override) && existsSync(override) ? override : null;
-  const path = Bun.which(name, { PATH: env["PATH"] ?? "" });
+  const path = findExecutable(env, name);
   if (name === "orca" || name === "rex") {
     // The macOS launcher can be missing or unable to resolve its own symlink.
     if (!path && existsSync(bundles[name])) return bundles[name];
@@ -47,9 +47,7 @@ export async function providers(env: Environment): Promise<ProviderInfo[]> {
   const result: ProviderInfo[] = [];
   for (const id of ["codex", "claude"] as const) {
     const bin = executable(id, env);
-    const configured =
-      env["GETTOMO_" + id.toUpperCase() + "_MODELS"] ??
-      env["FRIENDS_" + id.toUpperCase() + "_MODELS"];
+    const configured = gettomoEnv(env, id.toUpperCase() + "_MODELS");
     let models =
       configured?.split(",").map((m) => m.trim()) ??
       (id === "claude" ? ["sonnet", "opus", "haiku"] : []);

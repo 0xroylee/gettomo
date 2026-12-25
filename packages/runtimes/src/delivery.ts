@@ -1,9 +1,16 @@
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Workspace } from "@gettomo/core";
-import { type Environment, problem } from "./terminal-host.ts";
-import { withoutGitLocation } from "./worktree.ts";
+import {
+  findExecutable,
+  gettomoEnv,
+  PRIVATE_DIR_MODE,
+  withoutGitLocation,
+  writePrivateFileAtomic,
+  type Environment,
+} from "@gettomo/platform";
+import { problem } from "./terminal-host.ts";
 
 /** What the owner asked to publish. Every field that decides the result is in the approval code. */
 export interface DeliveryRequest {
@@ -103,7 +110,7 @@ const run = (
   try {
     const result = Bun.spawnSync([...argv], {
       cwd,
-      env: { ...withoutGitLocation({ ...env }), GIT_TERMINAL_PROMPT: "0", ...extra },
+      env: { ...withoutGitLocation(env), GIT_TERMINAL_PROMPT: "0", ...extra },
       stdin: "ignore",
       stdout: "pipe",
       stderr: "ignore",
@@ -122,7 +129,7 @@ const lines = (text: string) => text.split("\n").filter((line) => line.trim() !=
 const trimmed = (text: string) => text.replace(/\n$/, "");
 
 const gitBin = (env: Environment) => {
-  const bin = Bun.which("git", { PATH: env["PATH"] ?? "" });
+  const bin = findExecutable(env, "git");
   if (!bin) throw problem("unavailable", "Install Git to deliver work. Nothing was published.");
   return bin;
 };
@@ -221,10 +228,8 @@ const remoteHead = (env: Environment, cwd: string, remote: string, branch: strin
 };
 
 const ghBin = (env: Environment) => {
-  const configured = env["GETTOMO_GH_BIN"] ?? env["FRIENDS_GH_BIN"];
-  const bin = configured?.startsWith("/")
-    ? configured
-    : Bun.which("gh", { PATH: env["PATH"] ?? "" });
+  const configured = gettomoEnv(env, "GH_BIN");
+  const bin = configured?.startsWith("/") ? configured : findExecutable(env, "gh");
   if (!bin)
     throw problem(
       "unavailable",
@@ -690,11 +695,9 @@ const readEvidence = (dir: string | undefined, repo: string, branch: string): Ev
 
 const writeEvidence = (dir: string | undefined, evidence: Evidence) => {
   if (!dir) return;
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
   const path = evidencePath(dir, evidence.repo, evidence.branch);
-  const temp = `${path}.${process.pid}.tmp`;
-  writeFileSync(temp, JSON.stringify(evidence), { mode: 0o600 });
-  renameSync(temp, path);
+  writePrivateFileAtomic(path, JSON.stringify(evidence));
 };
 
 /** Runs each check in a disposable worktree of the exact commit, then removes it. */
@@ -716,7 +719,7 @@ function runChecks(env: Environment, source: string, commit: string, checks: rea
     for (const command of checks) {
       const result = Bun.spawnSync(["/bin/sh", "-c", command], {
         cwd: tree,
-        env: withoutGitLocation({ ...env }),
+        env: withoutGitLocation(env),
         stdin: "ignore",
         stdout: "pipe",
         stderr: "pipe",

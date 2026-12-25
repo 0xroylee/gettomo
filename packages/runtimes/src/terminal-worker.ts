@@ -2,7 +2,8 @@ import { hostname } from "node:os";
 import { isTerminalHost } from "./terminal-host.ts";
 import { isAbsolute } from "node:path";
 import { checksum, openTerminalStore, uuid, handoffMs, type Turn } from "./terminal-store.ts";
-import { verifyWorktree, withoutGitLocation } from "./worktree.ts";
+import { withoutGitLocation } from "@gettomo/platform";
+import { verifyWorktree } from "./worktree.ts";
 
 export const profileScope = (settings: string) =>
   new Bun.CryptoHasher("sha256")

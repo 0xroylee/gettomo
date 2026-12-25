@@ -1,8 +1,9 @@
 import { Database } from "bun:sqlite";
-import { lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { nameProblem } from "@gettomo/core";
+import { createPrivateDatabaseFile, openExistingDatabase } from "@gettomo/platform";
 import type { Tokens } from "./socket.ts";
 import { taskLinkReference, validStoredCommand } from "./commands.ts";
 
@@ -809,14 +810,7 @@ export type Network = "slack" | "telegram" | "discord";
 export const pathFor = (home: string, network: Network = "slack") => join(home, network + ".db");
 export function openStore(home: string, network: Network = "slack", inspect = false) {
   const path = pathFor(home, network);
-  if (!inspect) {
-    mkdirSync(home, { recursive: true, mode: 0o700 });
-    try {
-      writeFileSync(path, "", { flag: "wx", mode: 0o600 });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    }
-  }
+  if (!inspect) createPrivateDatabaseFile(path);
   const stat = inspect
     ? lstatSync(path, { bigint: false, throwIfNoEntry: false })
     : lstatSync(path, { bigint: false, throwIfNoEntry: true });
@@ -831,7 +825,7 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
     if (now.dev !== stat.dev || now.ino !== stat.ino || !secure(now))
       throw new Error(network + " store replaced or insecure");
   };
-  let db = new Database(stat ? path : ":memory:", { readonly: inspect && !!stat, strict: true });
+  let db = stat ? openExistingDatabase(path, inspect) : new Database(":memory:", { strict: true });
   try {
     assertFile();
     db.exec("PRAGMA busy_timeout=3000;");

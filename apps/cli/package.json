@@ -21,6 +21,7 @@
   "dependencies": {
     "@gettomo/channels": "workspace:*",
     "@gettomo/core": "workspace:*",
+    "@gettomo/platform": "workspace:*",
     "@gettomo/runtimes": "workspace:*",
     "@gettomo/storage": "workspace:*",
     "effect": "4.2.1",

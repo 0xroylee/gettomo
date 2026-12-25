@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { gettomoEnv, type Environment } from "@gettomo/platform";
 import {
   descriptor as channels,
   configureChannel,
@@ -101,7 +102,7 @@ export interface CliResult {
 }
 
 export interface CliIo {
-  readonly env: Readonly<Record<string, string | undefined>>;
+  readonly env: Environment;
   readonly cwd: string;
   readonly entry?: string;
   readonly isTTY?: boolean;
@@ -140,8 +141,7 @@ const dataHome = (parsed: Parsed, io: CliIo) => {
   const defaultHome = io.env["HOME"];
   const configured =
     parsed.values.get("home") ??
-    io.env["GETTOMO_HOME"] ??
-    io.env["FRIENDS_HOME"] ??
+    gettomoEnv(io.env, "HOME") ??
     (defaultHome
       ? join(
           defaultHome,
@@ -165,9 +165,7 @@ const makeContext = (
   const runtimeKind = selected?.runtime ?? resolveRuntime(parsed, io, homeConfig);
   const herdrSession =
     selected?.herdrSession ??
-    (io.env["GETTOMO_HERDR_SESSION"] === undefined && io.env["FRIENDS_HERDR_SESSION"] === undefined
-      ? homeConfig?.herdrSession
-      : undefined);
+    (gettomoEnv(io.env, "HERDR_SESSION") === undefined ? homeConfig?.herdrSession : undefined);
   const runtimeEnv =
     runtimeKind === "herdr" && herdrSession !== undefined
       ? { ...io.env, GETTOMO_HERDR_SESSION: herdrSession }
@@ -178,7 +176,7 @@ const makeContext = (
   const notes = makeProjectNotes(join(home, "projects.db"), io.env);
   let runtime: ReturnType<typeof makePaseoRuntime>;
   if (runtimeKind === "scripted") {
-    const scenario = io.env["GETTOMO_SCRIPTED_SCENARIO"] ?? io.env["FRIENDS_SCRIPTED_SCENARIO"];
+    const scenario = gettomoEnv(io.env, "SCRIPTED_SCENARIO");
     if (!scenario) throw new UsageError("GETTOMO_RUNTIME=scripted needs GETTOMO_SCRIPTED_SCENARIO");
     runtime = makeScriptedRuntime(resolve(io.cwd, scenario));
   } else if (isTerminalHost(runtimeKind)) {

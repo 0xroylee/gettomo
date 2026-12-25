@@ -22,6 +22,7 @@
         "@gettomo/channels": "workspace:*",
         "@gettomo/core": "workspace:*",
         "@gettomo/daemon": "workspace:*",
+        "@gettomo/platform": "workspace:*",
         "@gettomo/runtimes": "workspace:*",
         "@gettomo/storage": "workspace:*",
         "effect": "4.2.1",
@@ -33,6 +34,7 @@
       "dependencies": {
         "@chat-adapter/slack": "4.49.0",
         "@gettomo/core": "workspace:*",
+        "@gettomo/platform": "workspace:*",
         "@winkfold/avatars": "2.6.1",
         "chat": "4.49.0",
         "effect": "4.2.1",
@@ -50,8 +52,13 @@
       "version": "0.0.0",
       "dependencies": {
         "@gettomo/core": "workspace:*",
+        "@gettomo/platform": "workspace:*",
         "effect": "4.2.1",
       },
+    },
+    "packages/platform": {
+      "name": "@gettomo/platform",
+      "version": "0.0.0",
     },
     "packages/runtimes": {
       "name": "@gettomo/runtimes",
@@ -59,6 +66,7 @@
       "dependencies": {
         "@getpaseo/client": "0.22.1",
         "@gettomo/core": "workspace:*",
+        "@gettomo/platform": "workspace:*",
         "effect": "4.2.1",
       },
     },
@@ -67,6 +75,7 @@
       "version": "0.0.0",
       "dependencies": {
         "@gettomo/core": "workspace:*",
+        "@gettomo/platform": "workspace:*",
         "effect": "4.2.1",
       },
     },
@@ -113,6 +122,8 @@
     "@gettomo/core": ["@gettomo/core@workspace:packages/core"],
 
     "@gettomo/daemon": ["@gettomo/daemon@workspace:packages/daemon"],
+
+    "@gettomo/platform": ["@gettomo/platform@workspace:packages/platform"],
 
     "@gettomo/runtimes": ["@gettomo/runtimes@workspace:packages/runtimes"],
 
