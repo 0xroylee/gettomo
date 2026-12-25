@@ -382,18 +382,14 @@ describe("formatTurn, formatTaskDetail, formatRun, and formatDirectory", () => {
     expect(dir).toContain(`${truecolorPalette.signal}1 running${truecolorPalette.reset}`);
     expect(dir).toContain(`${truecolorPalette.signal}1 needs attention${truecolorPalette.reset}`);
 
-    // Coordinator daemon status prose remains identical even when passed tcTheme
+    // Chat bridge daemon status prose remains identical even when passed tcTheme
     const statusData = {
       running: true,
       pid: 42,
       cwd: "/tmp/proj",
-      group: "engineering",
-      monitored: 2,
-      active: 1,
-      stalled: 0,
-      attention: 0,
-      pending: 0,
+      started: 1_700_000_000_000,
       lastScan: 1_700_000_000_000,
+      problem: null,
     };
     expect(formatCoordinator(statusData, tcTheme)).toBe(formatCoordinator(statusData, plainTheme));
 

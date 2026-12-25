@@ -42,28 +42,17 @@ export const directoryCommand = (inbox: boolean): Command => ({
   },
 });
 
-export const daemonCommand = (first: "watch" | "daemon"): Command => ({
-  flags:
-    first === "watch"
-      ? { booleans: ["all"] }
-      : { values: ["every", "after", "interval", "stall-after"] },
+export const bridgeCommand = (first: "bridge" | "daemon"): Command => ({
+  flags: { values: ["interval"] },
   help: first,
   run: (parsed, io, exec, reset, themes) => {
-    if (first === "watch" && parsed.booleans.has("all") && parsed.positionals.length)
-      throw new UsageError("Use a group name or --all.");
-    const args =
-      first === "watch"
-        ? ["watch", ...(parsed.booleans.has("all") ? ["--all"] : parsed.positionals)]
-        : parsed.positionals;
-    if (first === "daemon" && args[0] === "watch")
-      throw new UsageError("Use gettomo watch @group.");
     const execute = executor(exec);
     return coordinator(
       {
-        args,
-        startChannels: (home, next, blockers) => {
+        args: parsed.positionals,
+        startChannels: (home, blockers) => {
           const stops = [
-            startSlack(home, execute, next, blockers),
+            startSlack(home, execute, blockers),
             startBot("telegram", home, execute, blockers),
             startBot("discord", home, execute, blockers),
           ];
@@ -76,9 +65,6 @@ export const daemonCommand = (first: "watch" | "daemon"): Command => ({
         runtime: parsed.values.get("runtime"),
         url: parsed.values.get("paseo-url"),
         interval: parsed.values.get("interval"),
-        stallAfter: parsed.values.get("stall-after"),
-        after: parsed.values.get("after"),
-        every: parsed.values.get("every"),
         reset,
       },
       execute,
@@ -124,11 +110,9 @@ export const channelCommand = (network: "slack" | "telegram" | "discord"): Comma
                     data.owner +
                     (data.active
                       ? " • worker active"
-                      : " • worker inactive (see gettomo daemon status)"),
+                      : " • worker inactive (see gettomo bridge status)"),
                   "DM default: " +
                     (data.dm ?? "use name: prompt") +
-                    " • notifications: " +
-                    (data.notify ?? "off") +
                     " • private approvals: " +
                     (data.approvals ? "on" : "off") +
                     " • suggestions: " +

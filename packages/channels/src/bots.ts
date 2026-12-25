@@ -26,13 +26,7 @@ import {
   runPromptCommand,
   argumentsRequired,
 } from "./commands.ts";
-import {
-  announceStall,
-  drain,
-  drainInstant,
-  nextChatMessage,
-  type LiveStatuses,
-} from "./bridge.ts";
+import { drain, drainInstant, nextChatMessage, type LiveStatuses } from "./bridge.ts";
 import { chatAccess, chatPairing } from "./chat-access.ts";
 import type { Execute } from "./config.ts";
 import {
@@ -580,8 +574,6 @@ function botWorker(
       );
       if (!stopped && nextChatMessage(s, p)) pending = true;
       if (stopped || !s.paired(p) || p.friend !== undefined) return;
-      for (const alert of blockers() ?? [])
-        if (alert.kind === "stalled") await announceStall(s, p, client, execute, alert);
       await sendBriefing(s, p, client, execute, () => stopped);
     } catch (error) {
       if (error instanceof DiscordDMUnavailable) return;

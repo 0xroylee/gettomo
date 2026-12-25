@@ -80,7 +80,6 @@ export const CHANNEL_COMMANDS = {
     connect: { argc: 1, options: ["--owner", "--dm"] },
     disconnect: { argc: 1, options: [] },
     bind: { argc: 3, options: ["--share-results"] },
-    notify: { argc: 2, options: [] },
     approvals: { argc: 2, options: [] },
   },
   telegram: {
@@ -275,10 +274,6 @@ async function configure(options: Options, execute: Execute) {
       return status();
     }
     if (target && !reductionOnly) await checkTarget(execute, target);
-    if (action === "notify" && channel === "off") {
-      db.run("UPDATE pairing SET notify=NULL WHERE id=?", [p.id]);
-      return status();
-    }
     const id =
       network !== "slack"
         ? (network === "telegram" ? /^-[1-9]\d{0,18}$/ : /^[1-9]\d{0,19}$/).test(channel)
@@ -309,9 +304,7 @@ async function configure(options: Options, execute: Execute) {
       if (action === "bind" && !reductionOnly && store.damagedPairing()) throw damaged(network);
       const pairing = reductionOnly ? store.routingPairing() : current();
       if (pairing?.id !== p.id) invalid("Pairing changed. Try again.");
-      if (action === "notify")
-        db.run("UPDATE pairing SET notify=?,since=?,cursor=0", [id, Date.now()]);
-      else if (action === "unbind") db.run("DELETE FROM bindings WHERE channel=?", [id]);
+      if (action === "unbind") db.run("DELETE FROM bindings WHERE channel=?", [id]);
       else if (reductionOnly) {
         if (
           !existing ||

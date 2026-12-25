@@ -3,26 +3,12 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { openState } from "../src/state.ts";
-import { nextDue } from "../src/coordinator.ts";
 import { Database } from "bun:sqlite";
 import { Effect } from "effect";
 import { FriendRegistry, HostEnv } from "@gettomo/core";
-import { coordinator, type Execute, duration } from "../src/index.ts";
+import { coordinator, type Execute } from "../src/index.ts";
 
-describe("coordinator state", () => {
-  test("coalesce missed runs and preserve the original cadence", () => {
-    expect(duration("1m", 60000)).toBe(60000);
-    expect(duration("1d", 60000)).toBe(86400000);
-    for (const raw of ["-1s", "1", "24.5h", "59s", "366d"])
-      expect(() => duration(raw, 60000)).toThrow();
-    const period = 60000;
-    for (const offset of [0, 1, period - 1, period, period * 100 + 4]) {
-      const next = nextDue(42, period, 42 + offset);
-      expect((next - 42) % period).toBe(0);
-      expect(next).toBeGreaterThan(42 + offset);
-      expect(next).toBeLessThanOrEqual(42 + offset + period);
-    }
-  });
+describe("daemon control state", () => {
   test("an unreadable database is preserved", () => {
     const dir = mkdtempSync(join(tmpdir(), "coordinator-test-"));
     const path = join(dir, "coordinator.db");
@@ -36,7 +22,7 @@ describe("coordinator state", () => {
   });
 });
 
-test("coordinator upgrades both older schema versions and preserves unreadable cwd bytes", async () => {
+test("daemon upgrades older v1 and v2 control tables and preserves unreadable cwd bytes", async () => {
   for (const version of [1, 2]) {
     const home = mkdtempSync(join(tmpdir(), "coordinator-cwd-"));
     const file = join(home, "coordinator.db");
@@ -59,9 +45,6 @@ test("coordinator upgrades both older schema versions and preserves unreadable c
       await run("status");
       const seed = new Database(file);
       seed.exec("ALTER TABLE control DROP COLUMN cwd; PRAGMA user_version=" + version);
-      if (version === 1)
-        for (const col of ["progress", "quietSince", "changed"])
-          seed.exec("ALTER TABLE snapshot DROP COLUMN " + col);
       seed.run("UPDATE control SET instance='legacy', pid=123");
       seed.close();
       const lock = new Database(join(home, "coordinator.lock"));
@@ -87,8 +70,6 @@ test("coordinator upgrades both older schema versions and preserves unreadable c
 });
 
 test.each([
-  [1, "DROP TABLE jobs"],
-  [2, "DROP TABLE jobs"],
   [1, "ALTER TABLE control DROP COLUMN stopped"],
   [2, "ALTER TABLE control DROP COLUMN stopped"],
   [3, "ALTER TABLE control DROP COLUMN stopped"],
@@ -97,7 +78,7 @@ test.each([
   [3, "UPDATE control SET instance=''"],
   [3, "UPDATE control SET pid=12"],
   [3, "UPDATE control SET instance='active', pid=0"],
-  [3, "UPDATE control SET groupName='INVALID!'"],
+  [3, "ALTER TABLE control ADD COLUMN groupName TEXT; UPDATE control SET groupName='INVALID!'"],
   [3, "UPDATE control SET stopped=2"],
   [3, "UPDATE control SET cwd='/orphan'"],
   [2, "UPDATE control SET instance='active', pid=NULL"],
@@ -111,16 +92,13 @@ test.each([
   ],
   [3, "UPDATE control SET instance='active', pid=123, cwd='/project' || char(27) || '[2J'"],
   [3, "UPDATE control SET instance='active', pid=123, cwd='/project' || char(133)"],
-] as const)("coordinator v%i refuses %s without changing bytes", (version, corrupt) => {
+] as const)("daemon v%i refuses %s without changing bytes", (version, corrupt) => {
   const home = mkdtempSync(join(tmpdir(), "coordinator-corrupt-"));
   const file = join(home, "coordinator.db");
   try {
     const state = openState(home);
     try {
       if (version < 3) state.db.exec("ALTER TABLE control DROP COLUMN cwd");
-      if (version === 1)
-        for (const column of ["progress", "quietSince", "changed"])
-          state.db.exec("ALTER TABLE snapshot DROP COLUMN " + column);
       state.db.exec("PRAGMA user_version=" + version);
       state.db.exec(corrupt);
     } finally {
@@ -155,7 +133,7 @@ test("control reads refuse damage introduced after opening the database", () => 
   }
 });
 
-test("status probes a held coordinator lock without waiting for its owner", () => {
+test("status probes a held daemon lock without waiting for its owner", () => {
   const home = mkdtempSync(join(tmpdir(), "coordinator-probe-"));
   const state = openState(home);
   const lock = new Database(join(home, "coordinator.lock"));

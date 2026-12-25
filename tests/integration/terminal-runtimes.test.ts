@@ -239,7 +239,7 @@ test("detached coordinator keeps an explicit runtime override without sending pr
       await Bun.sleep(150);
       status = s.ok(["daemon", "status"]);
     }
-    expect(status).toMatchObject({ running: true, monitored: 1, active: 0, problem: null });
+    expect(status).toMatchObject({ running: true, problem: null });
     expect(s.calls()).toHaveLength(1);
   } finally {
     s.run(["daemon", "stop"]);

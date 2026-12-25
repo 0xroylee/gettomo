@@ -247,13 +247,13 @@ export interface LiveSession {
   readonly workspace?: Workspace | undefined;
 }
 
-/** A transition requiring attention in the current watch. Contains no prompt or tool arguments. */
+/** A live session blocker requiring attention. Contains no prompt or tool arguments. */
 export interface Blocker {
   readonly agent: string;
   readonly host: string;
   readonly friend: string;
   readonly task: number;
-  readonly kind: "permission" | "error" | "unavailable" | "blocked" | "stalled";
+  readonly kind: "permission" | "error" | "unavailable" | "blocked";
   readonly message: string;
   readonly at: number;
 }
