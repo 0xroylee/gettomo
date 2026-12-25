@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [0.3.8] - 2026-12-25
+
+### Added
+
+- Added persistent `gettomo rpc [--host-id <id>]` stdio NDJSON JSON-RPC 2.0 worker (`catalog`, `ask`, `resume`, `thread`, `stop`) with single-workspace session visibility, SQLite workspace provenance, durable host pinning, deadline-bounded resets, and output redaction, alongside the zero-dependency `@gettomo/sdk` TypeScript client and messenger helpers for Node 20+ and Bun 1.4.4+. (#107)
+
+### Changed
+
+- Slimmed `@gettomo/daemon` to the local chat bridge listener (`gettomo bridge`, with `gettomo daemon` kept as a compatibility alias), removed scheduled job and stall-timer features that belong in runtimes, preserved cached live blockers across transient refresh failures, and updated `GLOSSARY.md` and docs to distinguish headquarters, chat bridge, teammates, models, and runtimes. (#104, #105)
+
 ## [0.3.7] - 2026-12-25
 
 ### Added

@@ -14,7 +14,7 @@
     },
     "apps/cli": {
       "name": "@gettomo/cli",
-      "version": "0.3.7",
+      "version": "0.3.8",
       "bin": {
         "gettomo": "./dist/gettomo.js",
       },
