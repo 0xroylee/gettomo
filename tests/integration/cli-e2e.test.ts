@@ -99,11 +99,13 @@ test("v1 ledger upgrades once across concurrent CLI opens, preserving public vie
   expect(s.json(["ask", "max", "fix login redirect", "--reuse"]).task.parentId).toBeNull();
 }, 60000);
 
-test("the CLI refuses a foreign v1 layout and future ledger without changing either file", () => {
+test("the CLI refuses foreign and future task database layouts without changing their bytes", () => {
   for (const schema of [
     "CREATE TABLE not_friends(value); PRAGMA user_version=1",
     "CREATE TABLE tasks(x); CREATE TABLE receipts(x); CREATE TABLE sessions(x); CREATE TABLE decisions(x); PRAGMA user_version=1",
     "CREATE TABLE tasks(x); CREATE TABLE receipts(x); CREATE TABLE sessions(x); CREATE TABLE decisions(x); PRAGMA user_version=2",
+    "CREATE TABLE tasks(origin TEXT,retry_of_id INTEGER); CREATE TABLE receipts(x); CREATE TABLE sessions(x); CREATE TABLE decisions(x); PRAGMA user_version=2",
+    "CREATE VIEW unrelated AS SELECT 42 AS x",
     "PRAGMA user_version=3",
   ]) {
     const s = sandbox();

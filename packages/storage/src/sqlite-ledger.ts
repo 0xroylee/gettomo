@@ -85,8 +85,6 @@ CREATE INDEX tasks_updated ON tasks(updated_at);
 CREATE UNIQUE INDEX tasks_retry ON tasks(retry_of_id) WHERE retry_of_id IS NOT NULL;
 `;
 
-const TABLES = ["decisions", "receipts", "sessions", "tasks"];
-
 type Row = Record<string, unknown>;
 
 const str = (row: Row, key: string): string => {
@@ -177,23 +175,46 @@ const isBusy = (error: unknown): boolean => {
   );
 };
 
+const normalizeSchema = (sql: string) =>
+  sql
+    .trim()
+    .replace(/\s+/gu, " ")
+    .replace(/\s*([(),])\s*/gu, "$1")
+    .toLowerCase();
+
+const readSchema = (handle: Database) =>
+  handle
+    .query<{ sql: string }, []>(
+      "SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' AND sql IS NOT NULL",
+    )
+    .all()
+    .map((row) => normalizeSchema(row.sql))
+    .toSorted();
+
+const expectedV1 = SCHEMA_V1.split(";").map(normalizeSchema).filter(Boolean).toSorted();
+let expectedV2: readonly string[] | undefined;
+
+const currentSchema = () => {
+  if (expectedV2 === undefined) {
+    using reference = new Database(":memory:");
+    reference.exec(SCHEMA_V1);
+    reference.exec(ADD_TASK_METADATA);
+    expectedV2 = readSchema(reference);
+  }
+  return expectedV2;
+};
+
 const verify = (handle: Database): number => {
   let version: number;
-  let tables: Array<string>;
+  let schema: string[];
   try {
-    // One snapshot, so a concurrent first initialization cannot fall between the two reads.
-    [version, tables] = handle
+    // Keep version and schema in one snapshot across concurrent first opens.
+    [version, schema] = handle
       .transaction(
         () =>
           [
-            (handle.query("PRAGMA user_version").get() as { user_version: number }).user_version,
-            (
-              handle
-                .query(
-                  "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
-                )
-                .all() as Array<{ name: string }>
-            ).map((t) => t.name),
+            handle.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version,
+            readSchema(handle),
           ] as const,
       )
       .deferred();
@@ -205,19 +226,15 @@ const verify = (handle: Database): number => {
   if (version > SCHEMA_VERSION) {
     throw new Unreadable(`schema version ${version} is newer than supported ${SCHEMA_VERSION}`);
   }
-  if (version === 0 && tables.length > 0) throw new Unreadable("not a friends database");
   if (version < 0) throw new Unreadable("invalid schema version");
-  if (version > 0 && TABLES.some((t) => !tables.includes(t))) {
-    throw new Unreadable("friends tables are missing");
+  if (version === 0) {
+    if (schema.length > 0) throw new Unreadable("not a friends database");
+    return version;
   }
-  if (version === SCHEMA_VERSION) {
-    try {
-      handle.query("SELECT origin, retry_of_id FROM tasks LIMIT 0").all();
-    } catch (error) {
-      if (isBusy(error)) throw error;
-      throw new Unreadable("task metadata columns are missing");
-    }
-  }
+  // Backfill and journal changes require the constraints written by GetTomo.
+  const expected = version === 1 ? expectedV1 : currentSchema();
+  if (schema.length !== expected.length || schema.some((sql, i) => sql !== expected[i]))
+    throw new Unreadable(`unrecognized v${version} task schema`);
   return version;
 };
 
@@ -232,32 +249,6 @@ const taskEntry = (row: Row): TaskEntry => {
     };
   }
 };
-
-// Only upgrade a schema written by the v1 ledger. In particular, backfill UPDATEs
-// must never run against unexpected triggers or a table missing its unique keys.
-const normalizeSchema = (sql: string) =>
-  sql
-    .trim()
-    .replace(/\s+/gu, " ")
-    .replace(/\s*([(),])\s*/gu, "$1")
-    .toLowerCase();
-
-function verifyV1(handle: Database) {
-  const expected = SCHEMA_V1.trim()
-    .split(";")
-    .filter((sql) => sql.trim())
-    .map(normalizeSchema)
-    .toSorted();
-  const actual = handle
-    .query<{ sql: string }, []>(
-      "SELECT sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' AND sql IS NOT NULL",
-    )
-    .all()
-    .map((row) => normalizeSchema(row.sql))
-    .toSorted();
-  if (expected.length !== actual.length || expected.some((sql, i) => sql !== actual[i]))
-    throw new Unreadable("unrecognized v1 task schema");
-}
 
 // Linking a failed attempt can change its session, but the receipt still identifies
 // the original send. The owner-created link is evidence for reading history only.
@@ -493,7 +484,6 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
             const version = verify(handle);
             if (version === SCHEMA_VERSION) return;
             if (version === 0) handle.exec(SCHEMA_V1);
-            else verifyV1(handle);
             handle.exec(ADD_TASK_METADATA);
             if (version === 1) {
               try {
