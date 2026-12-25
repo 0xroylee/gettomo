@@ -185,7 +185,18 @@ export type AssignmentParse =
       readonly synthesize?: true;
     };
 
-const FENCE = new RegExp("```" + ASSIGNMENT_FENCE + "[^\\n]*\\n([\\s\\S]*?)```", "g");
+const FENCE = new RegExp("```" + ASSIGNMENT_FENCE + "[^\\n]*\\n([\\s\\S]*?)```", "gu");
+// Chat redaction closes a block only on its own fence line.
+const CHAT_FENCE = new RegExp(
+  "```" +
+    ASSIGNMENT_FENCE +
+    "(?![a-z0-9-])(?:[^\\n]*\\n[\\s\\S]*?^[\\t ]*```[\\t ]*(?=\\r?$)|[\\s\\S]*$)",
+  "gmu",
+);
+
+/** Removes `friends-assignments` blocks, optionally dropping any truncated trailing fence. */
+export const stripAssignmentBlocks = (reply: string, stripTrailing = true): string =>
+  reply.replace(stripTrailing ? CHAT_FENCE : FENCE, "").trim();
 
 /** Reads the last assignment block in a coordinator reply. */
 export const parseAssignments = (reply: string): AssignmentParse => {

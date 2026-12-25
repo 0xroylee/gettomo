@@ -1,15 +1,22 @@
 import { describe, expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
 import {
+  ADAPTER_REQUEST_PREFIXES,
   AgentRuntime,
   AVATAR_REQUIREMENT,
   BUILTIN_FRIEND_AVATARS,
+  CANCELLED,
   expandCommandPrompt,
   FriendRegistry,
   HostEnv,
+  isAdapterRequestId,
+  isCancelledAssignment,
   Ledger,
+  type PlanView,
   renderInstantView,
+  stripAssignmentBlocks,
   type Task,
+  turnReportFromPlan,
   normalizeCommandLookup,
   resolveChannelTarget,
   resolveChatTarget,
@@ -282,6 +289,79 @@ describe("prompts", () => {
     expect(
       parseAssignments(block('{"assignments":[{"member":"max","instructions":""}]}'))._tag,
     ).toBe("Malformed");
+  });
+
+  test("stripAssignmentBlocks keeps prose around closed blocks and drops truncated trailing fences", () => {
+    const closed = `Intro\n${block('{"assignments":[{"member":"max","instructions":"go"}]}')}\nOutro`;
+    expect(stripAssignmentBlocks(closed)).toBe("Intro\n\nOutro");
+    expect(stripAssignmentBlocks(closed, false)).toBe("Intro\n\nOutro");
+    const truncated = 'Summary before cut\n```friends-assignments\n{"assignments":[{"member":"max"';
+    expect(stripAssignmentBlocks(truncated)).toBe("Summary before cut");
+    expect(stripAssignmentBlocks(truncated, false)).toBe(truncated);
+  });
+
+  test("isAdapterRequestId and turnReportFromPlan share core prefixes and CANCELLED reason", () => {
+    for (const prefix of ADAPTER_REQUEST_PREFIXES) {
+      expect(isAdapterRequestId(`${prefix}req-1`)).toBe(true);
+    }
+    expect(isAdapterRequestId("cli-req-1")).toBe(false);
+    expect(isAdapterRequestId("discord_other:1")).toBe(false);
+
+    const leadTask: Task = {
+      id: 1,
+      kind: "group",
+      target: "@engineering",
+      friend: "alex",
+      parentId: null,
+      prompt: "review",
+      status: "completed",
+      agentId: "a1",
+      host: "h1",
+      sessionMode: "new",
+      requestScope: "ask:@engineering",
+      requestId: "r1",
+      result: "plan",
+      error: null,
+      createdAt: "",
+      updatedAt: "",
+    };
+    const plan: PlanView = {
+      lead: leadTask,
+      problem: null,
+      synthesis: null,
+      synthesisRequested: false,
+      slots: [
+        {
+          ordinal: 1,
+          key: "max",
+          member: "max",
+          planned: "max",
+          capability: null,
+          dependsOn: [],
+          instructions: "audit",
+          state: "cancelled",
+          taskId: null,
+          attempts: [],
+          reason: CANCELLED,
+        },
+        {
+          ordinal: 2,
+          key: "luna",
+          member: "luna",
+          planned: "luna",
+          capability: null,
+          dependsOn: ["max"],
+          instructions: "verify",
+          state: "rejected",
+          taskId: null,
+          attempts: [],
+          reason: "not a member",
+        },
+      ],
+    };
+    const projected = turnReportFromPlan(plan, [leadTask]);
+    expect(isCancelledAssignment(projected.assignments[0]!)).toBe(true);
+    expect(isCancelledAssignment(projected.assignments[1]!)).toBe(false);
   });
 });
 
