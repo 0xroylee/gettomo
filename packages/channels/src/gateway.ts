@@ -19,7 +19,8 @@ export function gateway(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const dispatch = (type: string, data: Record<string, unknown>) => {
     if (type === "MESSAGE_CREATE") receive(data);
-    if (type === "INTERACTION_CREATE" && data?.["type"] === 2) interaction?.(data);
+    if (type === "INTERACTION_CREATE" && (data?.["type"] === 2 || data?.["type"] === 3))
+      interaction?.(data);
   };
   function connect() {
     if (signal.aborted) return;

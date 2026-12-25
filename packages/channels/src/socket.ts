@@ -3,15 +3,32 @@ import type { ThreadContextMessage } from "@gettomo/core";
 import { ConsoleLogger } from "chat";
 import { clearTimeout as cancel, setTimeout as schedule } from "node:timers";
 
-import { record } from "./bot-api.ts";
+import { DeliveryPrecheckError, record } from "./bot-api.ts";
 import { isPairingCodeDmText } from "./pairing-code.ts";
 import { formatChat } from "./format.ts";
+import { sanitizeThreadContext, STOP_ACTION_ID } from "./turn-ux.ts";
 
 const slackApiUrl = "https://slack.com/api/";
 const slackStampPattern = /^\d{1,16}\.\d{1,9}$/;
 const slackRequestTimeout = 8000;
-const fitsThreadContext = (next: readonly ThreadContextMessage[]) =>
-  Buffer.byteLength(JSON.stringify(next), "utf8") <= 8192;
+
+function slackStopBlocks(formattedText: string, stopMessageId: number): readonly SlackBlock[] {
+  return [
+    { type: "section", text: { type: "mrkdwn", text: formattedText } },
+    {
+      type: "actions",
+      elements: [
+        {
+          type: "button",
+          action_id: STOP_ACTION_ID,
+          value: String(stopMessageId),
+          text: { type: "plain_text", text: "Stop" },
+          style: "danger",
+        },
+      ],
+    },
+  ];
+}
 
 export function compareSlackStamp(a: string, b: string): number {
   if (!slackStampPattern.test(a) || !slackStampPattern.test(b)) return 0;
@@ -96,7 +113,7 @@ export interface Transport {
     discordDelivery?: DiscordDelivery,
     formatted?: boolean,
     identity?: SlackIdentity,
-    blocks?: readonly SlackBlock[],
+    stopMessageId?: number | null,
   ): Promise<void | PostedMessage>;
   edit?(
     channel: string,
@@ -104,7 +121,7 @@ export interface Transport {
     text: string,
     authorized: () => boolean,
     formatted?: boolean,
-    blocks?: readonly SlackBlock[],
+    stopMessageId?: number | null,
   ): Promise<boolean>;
   react?(
     channel: string,
@@ -422,21 +439,16 @@ export class SlackSocket extends SlackAdapter implements Transport {
             typeof item.text !== "string"
           )
             continue;
-          const text = item.text
-            .replace(botToken, "@bot")
-            .replace(/[^\P{Cc}\n\t]/gu, "")
-            .trim()
-            .slice(0, 1500);
-          if (text)
-            messages.set(item.ts, {
-              author: item.user === owner ? "owner" : "participant:" + item.user,
-              ts: item.ts,
-              text,
-            });
+          messages.set(item.ts, {
+            author: item.user === owner ? "owner" : "participant:" + item.user,
+            ts: item.ts,
+            text: item.text,
+          });
         }
-        recent = [...messages.values()]
-          .toSorted((a, b) => compareSlackStamp(a.ts, b.ts))
-          .slice(-20);
+        recent = sanitizeThreadContext(
+          [...messages.values()].toSorted((a, b) => compareSlackStamp(a.ts, b.ts)),
+          botToken,
+        );
         cursor = response.response_metadata?.next_cursor?.trim();
         if (!cursor) {
           if (response.has_more) return [];
@@ -449,7 +461,6 @@ export class SlackSocket extends SlackAdapter implements Transport {
       if (timer) cancel(timer);
     }
     if (timedOut) return [];
-    while (!fitsThreadContext(recent)) recent.shift();
     return recent;
   }
   private async sendWithIdentity<A>(
@@ -478,17 +489,21 @@ export class SlackSocket extends SlackAdapter implements Transport {
     _delivery?: DiscordDelivery,
     formatted = false,
     identity?: SlackIdentity,
-    blocks?: readonly SlackBlock[],
+    stopMessageId?: number | null,
   ) {
-    if (!(await this.channelPrivate(channel)))
-      throw new Error("Channel no longer private to workspace");
+    const access = await this.channelAccessState(channel);
+    if (access === "error") throw new DeliveryPrecheckError("transient");
+    if (access === "non-private") throw new Error("Channel no longer private to workspace");
     // The owner may have revoked sharing while Slack checked membership.
     if (!authorized()) return undefined;
     const { postMessage: send } = this.webClient.chat;
+    const rendered = formatted ? text : formatChat(text, "slack");
+    const blocks =
+      typeof stopMessageId === "number" ? slackStopBlocks(rendered, stopMessageId) : undefined;
     const payload = {
       channel,
       ...(thread ? { thread_ts: thread } : {}),
-      text: formatted ? text : formatChat(text, "slack"),
+      text: rendered,
       ...(blocks?.length ? { blocks: [...blocks] } : {}),
       unfurl_links: false,
       unfurl_media: false,
@@ -513,7 +528,7 @@ export class SlackSocket extends SlackAdapter implements Transport {
     text: string,
     authorized: () => boolean,
     formatted = false,
-    blocks?: readonly SlackBlock[],
+    stopMessageId?: number | null,
   ) {
     if (!channel.startsWith("D")) {
       const access = await this.channelAccessState(channel);
@@ -521,11 +536,14 @@ export class SlackSocket extends SlackAdapter implements Transport {
       if (access === "non-private") return false;
     }
     if (!authorized()) return false;
+    const rendered = formatted ? text : formatChat(text, "slack");
+    const blocks =
+      typeof stopMessageId === "number" ? slackStopBlocks(rendered, stopMessageId) : [];
     const result = await this.webClient.chat.update({
       channel,
       ts: stamp,
-      text: formatted ? text : formatChat(text, "slack"),
-      blocks: blocks ? [...blocks] : [],
+      text: rendered,
+      blocks: [...blocks],
     });
     return result.ok === true;
   }
@@ -563,7 +581,7 @@ export class SlackSocket extends SlackAdapter implements Transport {
     formatted = false,
     identity?: SlackIdentity,
   ) {
-    if (!(await this.channelPrivate(channel))) return;
+    if ((await this.channelAccessState(channel)) !== "private") return;
     if (!authorized()) return;
     const payload = {
       channel,

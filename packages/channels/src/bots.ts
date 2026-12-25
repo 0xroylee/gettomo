@@ -21,6 +21,7 @@ import {
   chatCommands,
   telegramCommandName,
   type Blocker,
+  type ThreadContextMessage,
 } from "@gettomo/core";
 import {
   chatInvocation,
@@ -51,11 +52,12 @@ import {
 } from "./state.ts";
 import { sendBriefing, within } from "./worker.ts";
 import { gateway } from "./gateway.ts";
-import type { DiscordDelivery } from "./socket.ts";
+import type { DiscordDelivery, SlackIdentity } from "./socket.ts";
 
 import {
   identify,
   inspectDiscordChannel,
+  inspectDiscordThread,
   api,
   record,
   numeric,
@@ -65,8 +67,19 @@ import {
   DiscordDMUnavailable,
   discordDMRetryMs,
 } from "./bot-api.ts";
-import type { DiscordThread, Message } from "./state.ts";
+import type { Binding, DiscordThread, Message } from "./state.ts";
+import {
+  parseStopCustomId,
+  sanitizeThreadContext,
+  scanDiscordMention,
+  scanTelegramMention,
+  STOP_ACTION_ID,
+  stopCustomId,
+  telegramCodeRanges,
+} from "./turn-ux.ts";
 type Bot = Exclude<Network, "slack">;
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 function replyRoot(s: Store, p: Pairing, channel: string, stamp: string) {
   return s.db
     .query<{ root: string }, [string, string, string, string, string, string]>(
@@ -74,6 +87,30 @@ function replyRoot(s: Store, p: Pairing, channel: string, stamp: string) {
     )
     .get(p.id, channel, stamp, p.id, channel, stamp)?.root;
 }
+
+function isStoppedChain(s: Store, p: Pairing, channel: string, root: string): boolean {
+  const last = s.db
+    .query<Message, [string, string, string]>(
+      "SELECT * FROM messages WHERE pairing=? AND channel=? AND root=? ORDER BY id DESC LIMIT 1",
+    )
+    .get(p.id, channel, root);
+  return !!last && (last.state === "stopped" || s.turn(last.id)?.stop_requested === 1);
+}
+
+function isContinuableChain(s: Store, p: Pairing, channel: string, root: string): boolean {
+  const last = s.db
+    .query<Message, [string, string, string]>(
+      "SELECT * FROM messages WHERE pairing=? AND channel=? AND root=? ORDER BY id DESC LIMIT 1",
+    )
+    .get(p.id, channel, root);
+  if (!last || last.state === "stopped" || s.turn(last.id)?.stop_requested === 1) return false;
+  if (!["queued", "waiting", "attention", "done"].includes(last.state)) return false;
+  return s.network === "discord"
+    ? s.discordRoute(p, last).state === "active"
+    : !!chatAccess(s, p, channel, last.revision);
+}
+
+type ContextWriter = (key: string, entries: readonly ThreadContextMessage[]) => void;
 
 type ControlHandler = (
   channel: string,
@@ -88,6 +125,7 @@ function receiveTelegram(
   username: string,
   msg: Data,
   handle: ControlHandler,
+  rememberContext?: ContextWriter,
 ): boolean | (() => Promise<void>) | undefined {
   const author = record(msg["from"]);
   const user = numeric(author["id"]);
@@ -120,25 +158,148 @@ function receiveTelegram(
   )
     channel = "C" + chat["id"];
   else return;
+  const dm = channel.startsWith("D");
   const stamp = numeric(msg["message_id"]);
   if (!stamp) return;
-  const reply = msg["reply_to_message"];
-  const root = reply ? replyRoot(s, p, channel, numeric(record(reply)["message_id"])) : stamp;
-  if (!root) return;
   const input = text.trim();
-  const mention = new RegExp("^@" + username + "(?:\\s+|$)", "i");
-  let prompt = input.replace(mention, "");
-  const suffix = /^(\/[a-z0-9_-]+)@(\w+)(?=\s|$)/i.exec(prompt);
-  if (suffix && suffix[2]!.toLowerCase() !== username.toLowerCase()) return;
-  if (suffix) prompt = suffix[1]! + prompt.slice(suffix[0].length);
-  const addressed = mention.test(input);
+  const codeRanges = telegramCodeRanges(text, msg["entities"]);
+  const leadingOffset = text.length - text.trimStart().length;
+  const leadingInCode = codeRanges.some(
+    ([start, end]) => start <= leadingOffset && leadingOffset < end,
+  );
+  const leadingMention = !leadingInCode
+    ? new RegExp("^@" + escapeRegExp(username) + "(?:\\s+|$)", "i").exec(input)
+    : null;
+  const scanned = dm ? null : scanTelegramMention(text, username, msg["entities"]);
+  const addressed = dm ? !!leadingMention : scanned!.addressed;
+  const controlAddressed = !!leadingMention;
+  const normalizeSlash = (raw: string) => {
+    const trimmed = raw.trim();
+    const suffix = /^(\/[a-z0-9_-]+)@(\w+)(?=\s|$)/i.exec(trimmed);
+    if (!suffix) return { ok: true as const, value: trimmed };
+    if (suffix[2]!.toLowerCase() !== username.toLowerCase())
+      return { ok: false as const, value: "" };
+    return { ok: true as const, value: suffix[1]! + trimmed.slice(suffix[0].length) };
+  };
+  const normalizedPrompt = normalizeSlash(
+    dm ? (leadingMention ? input.slice(leadingMention[0].length) : input) : scanned!.prompt,
+  );
+  if (!normalizedPrompt.ok) return;
+  const prompt = normalizedPrompt.value;
+  const reply = msg["reply_to_message"];
   if (reply === undefined) {
-    const control = ingressControl(s, p, channel, stamp, prompt, addressed, (action) =>
-      handle(channel, action),
+    const normalizedControl = normalizeSlash(
+      leadingMention ? input.slice(leadingMention[0].length) : input,
+    );
+    if (!normalizedControl.ok) return;
+    const control = ingressControl(
+      s,
+      p,
+      channel,
+      stamp,
+      normalizedControl.value,
+      addressed,
+      (action) => handle(channel, action),
+      controlAddressed,
     );
     if (control) return control;
+    return enqueue(s, p, channel, stamp, stamp, prompt, addressed || prompt.startsWith("/"));
   }
-  return enqueue(s, p, channel, stamp, root, prompt, addressed || prompt.startsWith("/"));
+  const replyObj = record(reply);
+  const replyStamp = numeric(replyObj["message_id"]);
+  const tracked = replyStamp ? replyRoot(s, p, channel, replyStamp) : undefined;
+  if (tracked) {
+    if (!dm && isStoppedChain(s, p, channel, tracked)) {
+      const last = s.db
+        .query<Message, [string, string, string]>(
+          "SELECT * FROM messages WHERE pairing=? AND channel=? AND root=? ORDER BY id DESC LIMIT 1",
+        )
+        .get(p.id, channel, tracked);
+      if (!addressed || !last || !chatAccess(s, p, channel, last.revision)) return;
+      return enqueue(s, p, channel, stamp, stamp, prompt, true, undefined, undefined, true);
+    }
+    return enqueue(s, p, channel, stamp, tracked, prompt, addressed || prompt.startsWith("/"));
+  }
+  if (dm || !addressed) return;
+  if (rememberContext && replyStamp && replyObj["forum_topic_created"] === undefined) {
+    const replyFrom = record(replyObj["from"]);
+    const replyUser = numeric(replyFrom["id"]);
+    const replyText =
+      typeof replyObj["text"] === "string"
+        ? replyObj["text"]
+        : typeof replyObj["caption"] === "string"
+          ? replyObj["caption"]
+          : "";
+    if (
+      replyUser &&
+      replyUser !== p.bot &&
+      !replyFrom["is_bot"] &&
+      !replyFrom["bot"] &&
+      !replyObj["sender_chat"] &&
+      replyText.trim()
+    ) {
+      const botPattern = new RegExp("(?<![\\w@/])@" + escapeRegExp(username) + "(?!\\w)", "gi");
+      rememberContext(
+        channel + ":" + stamp,
+        sanitizeThreadContext(
+          [
+            {
+              author: replyUser === p.owner ? "owner" : "participant:" + replyUser,
+              ts: replyStamp,
+              text: replyText,
+            },
+          ],
+          botPattern,
+        ),
+      );
+    }
+  }
+  return enqueue(s, p, channel, stamp, stamp, prompt, true, undefined, undefined, true);
+}
+
+function captureDiscordReplyContext(
+  msg: Data,
+  replyId: string,
+  channelId: string,
+  guild: string,
+  stamp: string,
+  owner: string,
+  bot: string,
+  rememberContext?: ContextWriter,
+) {
+  if (!rememberContext || msg["referenced_message"] == null) return;
+  const posted = record(msg["referenced_message"]);
+  const refAuthor = record(posted["author"]);
+  const refUser = snowflake(refAuthor["id"]);
+  const content = posted["content"];
+  if (
+    posted["id"] !== replyId ||
+    posted["channel_id"] !== channelId ||
+    (posted["guild_id"] !== undefined && posted["guild_id"] !== guild) ||
+    posted["webhook_id"] ||
+    posted["application_id"] ||
+    !refUser ||
+    refUser === bot ||
+    refAuthor["bot"] ||
+    refAuthor["is_bot"] ||
+    refAuthor["system"] ||
+    typeof content !== "string" ||
+    !content.trim()
+  )
+    return;
+  rememberContext(
+    "C" + channelId + ":" + stamp,
+    sanitizeThreadContext(
+      [
+        {
+          author: refUser === owner ? "owner" : "participant:" + refUser,
+          ts: replyId,
+          text: content,
+        },
+      ],
+      new RegExp("<@!?" + escapeRegExp(bot) + ">", "g"),
+    ),
+  );
 }
 
 function receiveDiscord(
@@ -147,6 +308,9 @@ function receiveDiscord(
   msg: Data,
   verifiedDM: string | undefined,
   handle: ControlHandler,
+  call?: ReturnType<typeof api>,
+  kick?: () => void,
+  rememberContext?: ContextWriter,
 ): boolean | (() => Promise<void>) | undefined {
   if (!s.paired(p)) return;
   const author = record(msg["author"]);
@@ -171,15 +335,32 @@ function receiveDiscord(
     return;
   if (isStandaloneDiscordDm(msg) && isPairingCodeDmText(content)) return;
   const input = content.trim();
-  const mention = /^<@!?([1-9]\d{0,19})>/.exec(input);
-  if (mention && mention[1] !== p.bot) return;
   const mentions = msg["mentions"];
-  const addressed =
-    !!mention &&
-    Array.isArray(mentions) &&
-    mentions.some((m) => snowflake(record(m)["id"]) === p.bot);
-  if (mention && !addressed) return;
-  const prompt = addressed ? input.slice(mention![0].length) : input;
+  const hasBotMention =
+    Array.isArray(mentions) && mentions.some((m) => snowflake(record(m)["id"]) === p.bot);
+  let addressed = false;
+  let controlAddressed = false;
+  let prompt = input;
+  let controlPrompt = input;
+  if (!guild) {
+    const leading = /^<@!?([1-9]\d{0,19})>(?:\s+|$)/.exec(input);
+    if (leading && leading[1] !== p.bot) return;
+    if (leading && !hasBotMention) return;
+    addressed = !!leading && hasBotMention;
+    controlAddressed = addressed;
+    prompt = addressed ? input.slice(leading![0].length) : input;
+    controlPrompt = prompt;
+  } else {
+    const scanned = scanDiscordMention(content, p.bot);
+    if (scanned.addressed && !hasBotMention) return;
+    addressed = scanned.addressed && hasBotMention;
+    prompt = addressed ? scanned.prompt : input;
+    const leading = hasBotMention
+      ? new RegExp("^<@!?" + escapeRegExp(p.bot) + ">(?:\\s+|$)").exec(input)
+      : null;
+    controlAddressed = !!leading;
+    controlPrompt = leading ? input.slice(leading[0].length) : input;
+  }
   const ref = record(msg["message_reference"]);
   const reply = snowflake(ref["message_id"]);
   if (msg["type"] === 19 || msg["message_reference"]) {
@@ -194,33 +375,285 @@ function receiveDiscord(
   }
   const channel = (guild ? "C" : "D") + id;
   if (!guild && (s.binding("C" + id) || s.thread(id) || (verifiedDM && id !== verifiedDM))) return;
-  const thread = guild ? s.thread(id) : null;
-  if (!thread && !reply && msg["message_reference"] === undefined) {
-    const control = ingressControl(s, p, channel, stamp, prompt, addressed, (action) =>
-      handle(channel, action, guild || undefined, record(msg["channel"])["type"]),
-    );
-    if (control) return control;
+
+  const activeHumanThread =
+    guild && p.friend === undefined
+      ? s.db
+          .query<Message, [string, string, string]>(
+            "SELECT * FROM messages WHERE pairing=? AND discord_chat=? AND discord_guild=? ORDER BY id DESC LIMIT 1",
+          )
+          .get(p.id, id, guild)
+      : null;
+  if (activeHumanThread) {
+    const parentChannel = activeHumanThread.channel;
+    const continuable = isContinuableChain(s, p, parentChannel, activeHumanThread.root);
+    if (!continuable) {
+      if (!addressed || !chatAccess(s, p, parentChannel)) return;
+      if (reply) {
+        const route = discordReplyRoot(
+          s,
+          p,
+          channel,
+          guild,
+          reply,
+          msg["referenced_message"],
+          undefined,
+          parentChannel,
+        );
+        if (route) {
+          if (
+            !isStoppedChain(s, p, parentChannel, route.root) ||
+            !chatAccess(s, p, parentChannel, activeHumanThread.revision)
+          )
+            return;
+        } else {
+          const hadReplyEvidence =
+            !!s.reply(p, channel, reply) ||
+            !!s.replyOrigin(reply) ||
+            !!s.db
+              .query("SELECT 1 FROM messages WHERE pairing=? AND channel=? AND stamp=?")
+              .get(p.id, parentChannel, reply);
+          if (hadReplyEvidence) return;
+          captureDiscordReplyContext(msg, reply, id, guild, stamp, p.owner, p.bot, rememberContext);
+        }
+      }
+      return enqueue(
+        s,
+        p,
+        parentChannel,
+        stamp,
+        stamp,
+        prompt,
+        true,
+        { guild, thread: false, chat: id },
+        undefined,
+        true,
+      );
+    }
+    if (reply) {
+      const route = discordReplyRoot(
+        s,
+        p,
+        channel,
+        guild,
+        reply,
+        msg["referenced_message"],
+        undefined,
+        parentChannel,
+      );
+      if (route) {
+        if (route.root !== activeHumanThread.root) return;
+        return enqueue(s, p, parentChannel, stamp, activeHumanThread.root, prompt, addressed, {
+          guild,
+          thread: false,
+          chat: id,
+          reference: { stamp: reply, via: route.via },
+        });
+      }
+      if (!addressed) return;
+      const hadReplyEvidence =
+        !!s.reply(p, channel, reply) ||
+        !!s.replyOrigin(reply) ||
+        !!s.db
+          .query("SELECT 1 FROM messages WHERE pairing=? AND channel=? AND stamp=?")
+          .get(p.id, parentChannel, reply);
+      if (hadReplyEvidence) return;
+      captureDiscordReplyContext(msg, reply, id, guild, stamp, p.owner, p.bot, rememberContext);
+      return enqueue(
+        s,
+        p,
+        parentChannel,
+        stamp,
+        stamp,
+        prompt,
+        true,
+        { guild, thread: false, chat: id },
+        undefined,
+        true,
+      );
+    }
+    return enqueue(s, p, parentChannel, stamp, activeHumanThread.root, prompt, addressed, {
+      guild,
+      thread: false,
+      chat: id,
+    });
   }
-  const route = reply
-    ? discordReplyRoot(s, p, channel, guild, reply, msg["referenced_message"], thread ?? undefined)
-    : undefined;
-  if (reply && !route) return;
-  const reference = route ? { stamp: reply, via: route.via } : undefined;
+
+  const thread = guild ? s.thread(id) : null;
   if (thread) {
     if (
       !readableThread(thread) ||
       thread.pairing !== p.id ||
       thread.guild !== guild ||
-      thread.state !== "ready" ||
-      (route ? route.root !== thread.root : !addressed)
+      thread.state !== "ready"
     )
       return;
+    if (isStoppedChain(s, p, thread.channel, thread.root)) {
+      if (!addressed || p.friend !== undefined) return;
+      if (reply)
+        captureDiscordReplyContext(msg, reply, id, guild, stamp, p.owner, p.bot, rememberContext);
+      return enqueue(
+        s,
+        p,
+        thread.channel,
+        stamp,
+        stamp,
+        prompt,
+        true,
+        { guild, thread: false, chat: id },
+        undefined,
+        true,
+      );
+    }
+    const route = reply
+      ? discordReplyRoot(s, p, channel, guild, reply, msg["referenced_message"], thread)
+      : undefined;
+    if ((reply && !route) || (route ? route.root !== thread.root : !addressed)) return;
+    const reference = route ? { stamp: reply, via: route.via } : undefined;
     return enqueue(s, p, thread.channel, stamp, thread.root, prompt, addressed, {
       guild,
       thread: true,
       reference,
     });
   }
+
+  const directBinding = guild ? s.binding(channel) : null;
+  if (guild && !directBinding) {
+    const parsedControl =
+      !reply && msg["message_reference"] === undefined && p.friend === undefined
+        ? parseChatControl(controlPrompt, {
+            dm: false,
+            addressed: controlAddressed,
+            network: "discord",
+          })
+        : null;
+    const hasReadableBinding =
+      !parsedControl &&
+      addressed &&
+      p.friend === undefined &&
+      !!call &&
+      s.db
+        .query<Binding, []>("SELECT * FROM bindings")
+        .all()
+        .some((row) => readableBinding(row, "discord"));
+    if (hasReadableBinding) {
+      return async () => {
+        if (!s.paired(p)) return;
+        const threadCheck = await inspectDiscordThread(call!, id, guild);
+        if (threadCheck.state === "thread") {
+          const parentChannel = "C" + threadCheck.parentId;
+          const parentBinding = s.binding(parentChannel);
+          if (parentBinding && readableBinding(parentBinding, "discord")) {
+            if ((await inspectDiscordChannel(call!, threadCheck.parentId, guild)) !== "text")
+              return;
+            if (reply)
+              captureDiscordReplyContext(
+                msg,
+                reply,
+                id,
+                guild,
+                stamp,
+                p.owner,
+                p.bot,
+                rememberContext,
+              );
+            const queued = enqueue(
+              s,
+              p,
+              parentChannel,
+              stamp,
+              stamp,
+              prompt,
+              true,
+              { guild, thread: false, chat: id },
+              undefined,
+              true,
+            );
+            if (queued) kick?.();
+            return;
+          }
+        }
+        if (
+          threadCheck.state === "non-thread" &&
+          !reply &&
+          msg["message_reference"] === undefined
+        ) {
+          const control = ingressControl(
+            s,
+            p,
+            channel,
+            stamp,
+            controlPrompt,
+            addressed,
+            (action) => handle(channel, action, guild || undefined, record(msg["channel"])["type"]),
+            controlAddressed,
+          );
+          if (control) await control();
+        }
+      };
+    }
+  }
+
+  if (!reply && msg["message_reference"] === undefined) {
+    const control = ingressControl(
+      s,
+      p,
+      channel,
+      stamp,
+      controlPrompt,
+      addressed,
+      (action) => handle(channel, action, guild || undefined, record(msg["channel"])["type"]),
+      controlAddressed,
+    );
+    if (control) return control;
+  }
+  const route = reply
+    ? discordReplyRoot(s, p, channel, guild, reply, msg["referenced_message"])
+    : undefined;
+  if (reply && !route) {
+    if (!guild || !addressed || p.friend !== undefined) return;
+    const hadReplyEvidence =
+      !!s.reply(p, channel, reply) ||
+      !!s.replyOrigin(reply) ||
+      !!s.db
+        .query("SELECT 1 FROM messages WHERE pairing=? AND channel=? AND stamp=?")
+        .get(p.id, channel, reply);
+    if (hadReplyEvidence) return;
+    captureDiscordReplyContext(msg, reply, id, guild, stamp, p.owner, p.bot, rememberContext);
+    return enqueue(
+      s,
+      p,
+      channel,
+      stamp,
+      stamp,
+      prompt,
+      true,
+      { guild, thread: false },
+      undefined,
+      true,
+    );
+  }
+  if (route && guild && isStoppedChain(s, p, channel, route.root)) {
+    const last = s.db
+      .query<Message, [string, string, string]>(
+        "SELECT * FROM messages WHERE pairing=? AND channel=? AND root=? ORDER BY id DESC LIMIT 1",
+      )
+      .get(p.id, channel, route.root);
+    if (!addressed || !last || !chatAccess(s, p, channel, last.revision)) return;
+    return enqueue(
+      s,
+      p,
+      channel,
+      stamp,
+      stamp,
+      prompt,
+      true,
+      { guild, thread: false },
+      undefined,
+      true,
+    );
+  }
+  const reference = route ? { stamp: reply, via: route.via } : undefined;
   const root = route?.root ?? stamp;
   if (!route || !s.thread(root))
     return enqueue(s, p, channel, stamp, root, prompt, addressed, {
@@ -240,15 +673,18 @@ function discordReplyRoot(
   stamp: string,
   embedded: unknown,
   thread?: DiscordThread,
+  parentChannel?: string,
 ): DiscordReplyRoute | undefined {
+  const messageChannel = parentChannel ?? thread?.channel ?? channel;
   const inbound = (id: string) => {
     const row = s.db
       .query<Message, [string, string, string]>(
         "SELECT * FROM messages WHERE pairing=? AND channel=? AND stamp=?",
       )
-      .get(p.id, thread?.channel ?? channel, id);
+      .get(p.id, messageChannel, id);
     if (!row || !s.readableMessage(p, row)) return undefined;
     if (thread && (row.root !== thread.root || row.discord_thread !== 1)) return undefined;
+    if (parentChannel && row.discord_chat !== channel.slice(1)) return undefined;
     return row.root;
   };
   const mapping = s.reply(p, channel, stamp);
@@ -297,6 +733,66 @@ function discordReplyRoot(
   return restored && s.readableReply(p, restored) ? { root: originalId, via: "reply" } : undefined;
 }
 
+function receiveTelegramCallback(
+  s: Store,
+  p: Pairing,
+  cb: Data,
+): { callbackId: string; stopped: boolean; toast?: string | undefined } {
+  const callbackId = typeof cb["id"] === "string" ? cb["id"] : "";
+  const from = record(cb["from"]);
+  const clicker = numeric(from["id"]);
+  if (!clicker || from["is_bot"] || from["bot"]) return { callbackId, stopped: false };
+  if (clicker !== p.owner)
+    return {
+      callbackId,
+      stopped: false,
+      toast: "Only the paired owner can stop GetTomo tasks.",
+    };
+  const data = cb["data"];
+  if (typeof data !== "string" || !data.startsWith(STOP_ACTION_ID + ":"))
+    return { callbackId, stopped: false };
+  const messageId = parseStopCustomId(data);
+  const message = record(cb["message"]);
+  const chat = record(message["chat"]);
+  const chatId = chat["id"];
+  const cardStamp = numeric(message["message_id"]);
+  const msgDate = message["date"];
+  if (
+    messageId === null ||
+    !cardStamp ||
+    typeof msgDate !== "number" ||
+    msgDate < 0 ||
+    (chat["type"] !== "group" && chat["type"] !== "supergroup") ||
+    typeof chatId !== "number" ||
+    !Number.isSafeInteger(chatId) ||
+    chatId >= 0 ||
+    !chatPairing(s, p)
+  )
+    return { callbackId, stopped: false, toast: "Turn already settled." };
+  if (msgDate > 0) {
+    const msgFrom = record(message["from"]);
+    if (numeric(msgFrom["id"]) !== p.bot || msgFrom["is_bot"] !== true)
+      return { callbackId, stopped: false };
+  }
+  const channel = "C" + chatId;
+  const row = s.db
+    .query<Message, [number, string, string]>(
+      "SELECT * FROM messages WHERE id=? AND pairing=? AND channel=?",
+    )
+    .get(messageId, p.id, channel);
+  const stopped =
+    !!row &&
+    (row.command === null || row.command === "channel-override") &&
+    ["queued", "waiting", "attention"].includes(row.state) &&
+    !!chatAccess(s, p, channel, row.revision) &&
+    s.requestStop(p.id, channel, row, cardStamp, p.bot, channel);
+  return {
+    callbackId,
+    stopped,
+    toast: stopped ? "Stopping turn…" : "Turn already settled.",
+  };
+}
+
 async function poll(
   s: Store,
   p: Pairing,
@@ -305,21 +801,51 @@ async function poll(
   signal: AbortSignal,
   wake: () => void,
   handle: ControlHandler,
+  rememberContext?: ContextWriter,
 ) {
   let offset =
     s.db.query<{ offset: number }, [string]>("SELECT offset FROM polling WHERE bot=?").get(p.bot)
       ?.offset ?? 0;
   while (!signal.aborted) {
-    const results = await call("getUpdates", { offset, timeout: 15, allowed_updates: ["message"] });
+    const results = await call("getUpdates", {
+      offset,
+      timeout: 15,
+      allowed_updates: ["message", "callback_query"],
+    });
     if (signal.aborted || s.current()?.id !== p.id) return;
     if (!Array.isArray(results)) throw new Error("Invalid updates");
     for (const item of results) {
       const update = record(item),
         id = update["update_id"];
       if (typeof id !== "number" || !Number.isSafeInteger(id) || id < offset) continue;
+      if (update["callback_query"] !== undefined) {
+        const outcome = s.db
+          .transaction(() => {
+            const handled = receiveTelegramCallback(s, p, record(update["callback_query"]));
+            s.db.run("INSERT OR REPLACE INTO polling VALUES(?,?)", [p.bot, id + 1]);
+            return handled;
+          })
+          .immediate();
+        if (outcome.callbackId) {
+          await call("answerCallbackQuery", {
+            callback_query_id: outcome.callbackId,
+            ...(outcome.toast ? { text: outcome.toast } : {}),
+          }).catch(() => undefined);
+        }
+        if (outcome.stopped) wake();
+        offset = id + 1;
+        continue;
+      }
       const queued = s.db
         .transaction(() => {
-          const accepted = receiveTelegram(s, p, username, record(update["message"]), handle);
+          const accepted = receiveTelegram(
+            s,
+            p,
+            username,
+            record(update["message"]),
+            handle,
+            rememberContext,
+          );
           s.db.run("INSERT OR REPLACE INTO polling VALUES(?,?)", [p.bot, id + 1]);
           return accepted;
         })
@@ -361,11 +887,37 @@ function discordDM(call: ReturnType<typeof api>, owner: string) {
   return { resolve, verified: () => verified };
 }
 
+const discordStopComponents = (stopMessageId?: number | null) =>
+  typeof stopMessageId === "number"
+    ? [
+        {
+          type: 1,
+          components: [
+            {
+              type: 2,
+              style: 4,
+              label: "Stop",
+              custom_id: stopCustomId(stopMessageId),
+            },
+          ],
+        },
+      ]
+    : [];
+
+const telegramStopMarkup = (stopMessageId?: number | null) => ({
+  inline_keyboard:
+    typeof stopMessageId === "number"
+      ? [[{ text: "Stop", callback_data: stopCustomId(stopMessageId), style: "danger" }]]
+      : [],
+});
+
 function output(
   s: Store,
   p: Pairing,
   call: ReturnType<typeof api>,
   dmChannel: () => Promise<string>,
+  getApplication: () => string = () => p.bot,
+  takeContext?: (key: string) => readonly ThreadContextMessage[] | undefined,
 ) {
   const tg = s.network === "telegram";
   async function post(
@@ -375,15 +927,28 @@ function output(
     root?: string,
     discordDelivery?: DiscordDelivery,
     formatted = false,
+    _identity?: SlackIdentity,
+    stopMessageId?: number | null,
   ) {
     const chat = channel.slice(1);
     const chunks = formatted ? [text] : splitChat(formatChat(text, s.network), tg ? 2000 : 1900);
+    const attachStop = typeof stopMessageId === "number" && channel.startsWith("C");
     let posted;
     for (const [i, part] of chunks.entries()) {
       if (i && !tg && channel.startsWith("C")) await sleep(1100);
-      if (!authorized()) return;
-      if (!tg && channel.startsWith("D") && (chat !== (await dmChannel()) || !authorized())) return;
-      if (discordDelivery && (!(await discordDelivery.verify()) || !authorized())) return;
+      if (!authorized()) return posted;
+      if (!tg && channel.startsWith("D") && (chat !== (await dmChannel()) || !authorized()))
+        return posted;
+      if (discordDelivery) {
+        let verified: boolean;
+        try {
+          verified = await discordDelivery.verify();
+        } catch (error) {
+          if (posted) return posted;
+          throw error;
+        }
+        if (!verified || !authorized()) return posted;
+      }
       const response = record(
         tg
           ? await call("sendMessage", {
@@ -391,12 +956,16 @@ function output(
               text: part,
               link_preview_options: { is_disabled: true },
               ...(root ? { reply_parameters: { message_id: Number(root) } } : {}),
+              ...(i === 0 && attachStop ? { reply_markup: telegramStopMarkup(stopMessageId) } : {}),
             })
           : await call("channels/" + chat + "/messages", {
               content: part,
               allowed_mentions: { parse: [], replied_user: false },
               flags: 4,
               ...(root ? { message_reference: { message_id: root } } : {}),
+              ...(i === 0 && attachStop
+                ? { components: discordStopComponents(stopMessageId) }
+                : {}),
             }).catch((error: unknown) => {
               if (channel.startsWith("D")) throw new DiscordDMUnavailable();
               throw error;
@@ -409,7 +978,7 @@ function output(
       }
       // A multipart answer can occupy the worker longer than the normal heartbeat interval.
       if (chunks.length > 1) markActive(s, p);
-      posted ??= { channel, stamp };
+      posted ??= { channel, stamp, app: tg ? p.bot : getApplication() };
       const route = discordDelivery?.threadRoot ?? root;
       if (route && s.paired(p)) {
         if (tg)
@@ -427,10 +996,12 @@ function output(
       text: string,
       authorized: () => boolean,
       formatted = false,
+      stopMessageId?: number | null,
     ) => {
       const chat = channel.slice(1);
-      if (!channel.startsWith("D") || !authorized()) return false;
-      if (!tg && (chat !== (await dmChannel()) || !authorized())) return false;
+      const dm = channel.startsWith("D");
+      if ((!dm && !channel.startsWith("C")) || !authorized()) return false;
+      if (!tg && dm && (chat !== (await dmChannel()) || !authorized())) return false;
       try {
         const content = formatted ? text : formatChat(text, s.network);
         if (tg)
@@ -439,6 +1010,7 @@ function output(
             message_id: Number(stamp),
             text: content,
             link_preview_options: { is_disabled: true },
+            ...(!dm ? { reply_markup: telegramStopMarkup(stopMessageId) } : {}),
           });
         else
           await call(
@@ -447,18 +1019,136 @@ function output(
               content,
               flags: 4,
               allowed_mentions: { parse: [], replied_user: false },
+              ...(!dm ? { components: discordStopComponents(stopMessageId) } : {}),
             },
             "PATCH",
           );
         return true;
       } catch (error) {
-        return (
+        if (
           tg &&
           error instanceof BotRequestError &&
           error.status === 400 &&
           !!error.description?.includes("message is not modified")
-        );
+        )
+          return true;
+        if (dm) return false;
+        if (
+          error instanceof BotRequestError &&
+          (error.status === 400 || error.status === 403 || error.status === 404)
+        )
+          return false;
+        throw error;
       }
+    },
+    react: async (
+      channel: string,
+      stamp: string,
+      add: string | null,
+      remove: string | null,
+      authorized: () => boolean,
+    ) => {
+      if (!channel.startsWith("C") || !authorized()) return;
+      const chat = channel.slice(1);
+      if (tg) {
+        if (!/^[1-9]\d{0,19}$/.test(stamp)) return;
+        await call("setMessageReaction", {
+          chat_id: chat,
+          message_id: Number(stamp),
+          reaction: add ? [{ type: "emoji", emoji: add }] : [],
+        }).catch(() => undefined);
+        return;
+      }
+      if (!snowflake(chat) || !snowflake(stamp)) return;
+      let removed = false;
+      if (remove && remove !== add) {
+        await call(
+          "channels/" +
+            chat +
+            "/messages/" +
+            stamp +
+            "/reactions/" +
+            encodeURIComponent(remove) +
+            "/@me",
+          undefined,
+          "DELETE",
+        ).catch(() => undefined);
+        removed = true;
+      }
+      if (!add || !authorized()) return;
+      if (removed) await sleep(275);
+      if (!authorized()) return;
+      await call(
+        "channels/" +
+          chat +
+          "/messages/" +
+          stamp +
+          "/reactions/" +
+          encodeURIComponent(add) +
+          "/@me",
+        undefined,
+        "PUT",
+      ).catch(() => undefined);
+    },
+    threadReplies: async (
+      channel: string,
+      _root: string,
+      beforeStamp: string,
+      owner: string,
+      bot: string,
+    ): Promise<readonly ThreadContextMessage[]> => {
+      const cached = takeContext?.(channel + ":" + beforeStamp) ?? [];
+      if (tg || !channel.startsWith("C")) return cached;
+      const chatId = channel.slice(1);
+      if (
+        !snowflake(chatId) ||
+        !snowflake(beforeStamp) ||
+        !s.db
+          .query("SELECT 1 FROM messages WHERE pairing=? AND discord_chat=? AND stamp=?")
+          .get(p.id, chatId, beforeStamp)
+      )
+        return cached;
+      const fetched = await within(
+        call("channels/" + chatId + "/messages?before=" + beforeStamp + "&limit=50").catch(
+          () => null,
+        ),
+        8000,
+      );
+      if (!Array.isArray(fetched)) return cached;
+      const byStamp = new Map(cached.map((entry) => [entry.ts, entry]));
+      const beforeId = BigInt(beforeStamp);
+      for (const raw of fetched) {
+        const outer = record(raw);
+        const item = outer["type"] === 21 ? record(outer["referenced_message"]) : outer;
+        const msgId = snowflake(item["id"]);
+        const itemAuthor = record(item["author"]);
+        const authorId = snowflake(itemAuthor["id"]);
+        const content = item["content"];
+        if (
+          !msgId ||
+          BigInt(msgId) >= beforeId ||
+          (item["type"] !== 0 && item["type"] !== 19) ||
+          !authorId ||
+          authorId === bot ||
+          itemAuthor["bot"] ||
+          itemAuthor["is_bot"] ||
+          itemAuthor["system"] ||
+          item["webhook_id"] ||
+          item["application_id"] ||
+          typeof content !== "string"
+        )
+          continue;
+        byStamp.set(msgId, {
+          author: authorId === owner ? "owner" : "participant:" + authorId,
+          ts: msgId,
+          text: content,
+        });
+      }
+      const ordered = [...byStamp.values()].toSorted((a, b) => {
+        const diff = BigInt(a.ts) - BigInt(b.ts);
+        return diff === 0n ? 0 : diff < 0n ? -1 : 1;
+      });
+      return sanitizeThreadContext(ordered, new RegExp("<@!?" + escapeRegExp(bot) + ">", "g"));
     },
     sendOwnerDm: async (text: string) => {
       try {
@@ -565,13 +1255,14 @@ async function discordInteraction(
   app: string,
   dmChannel: () => Promise<string>,
   enqueueControl: ControlQueue,
+  kick?: () => void,
 ) {
   if (!connected() || !chatPairing(s, p)) return;
   const id = snowflake(d["id"]);
   const token = d["token"];
   if (!id || typeof token !== "string" || !/^[\w.-]+$/.test(token)) return;
-  const callback = (type: number, data: Data) =>
-    call("interactions/" + id + "/" + token + "/callback", { type, data });
+  const callback = (type: number, data?: Data) =>
+    call("interactions/" + id + "/" + token + "/callback", data ? { type, data } : { type });
   const reply = async (text: string, share = false) => {
     await callback(4, interactionMessage(text, share ? 4 : 68));
   };
@@ -583,6 +1274,55 @@ async function discordInteraction(
     );
   const member = record(d["member"]);
   const user = record(member["user"] ?? d["user"]);
+  if (d["type"] === 3) {
+    const data = record(d["data"]);
+    const customId = data["custom_id"];
+    if (
+      data["component_type"] !== 2 ||
+      typeof customId !== "string" ||
+      !customId.startsWith(STOP_ACTION_ID + ":")
+    )
+      return;
+    if (snowflake(user["id"]) !== p.owner || user["bot"] === true || user["system"] === true)
+      return reply("Only the paired owner can stop GetTomo tasks.");
+    const metadata = record(d["channel"]);
+    const chat = snowflake(d["channel_id"] ?? metadata["id"]);
+    const guild = snowflake(d["guild_id"]);
+    const msg = record(d["message"]);
+    const msgAuthor = record(msg["author"]);
+    const cardStamp = snowflake(msg["id"]);
+    const messageId = parseStopCustomId(customId);
+    if (
+      !guild ||
+      !chat ||
+      !cardStamp ||
+      messageId === null ||
+      snowflake(msgAuthor["id"]) !== p.bot ||
+      msgAuthor["bot"] !== true ||
+      (d["application_id"] !== undefined && snowflake(d["application_id"]) !== app)
+    )
+      return;
+    const stopped = s.db
+      .transaction(() => {
+        const row = s.db
+          .query<Message, [number, string]>("SELECT * FROM messages WHERE id=? AND pairing=?")
+          .get(messageId, p.id);
+        if (
+          !row ||
+          (row.command !== null && row.command !== "channel-override") ||
+          !["queued", "waiting", "attention"].includes(row.state) ||
+          !chatAccess(s, p, row.channel, row.revision) ||
+          s.discordRoute(p, row).state !== "active"
+        )
+          return false;
+        return s.requestStop(p.id, row.channel, row, cardStamp, app, "C" + chat);
+      })
+      .immediate();
+    await callback(6);
+    if (stopped) kick?.();
+    return;
+  }
+  if (p.friend !== undefined) return;
   if (snowflake(user["id"]) !== p.owner || user["bot"] === true || user["system"] === true)
     return reply("Only the paired owner can run GetTomo commands.");
   const metadata = record(d["channel"]);
@@ -721,6 +1461,27 @@ function botWorker(
   let busy = false;
   let pending = false;
   let instant: Promise<void> | undefined;
+  let retryAt = 0;
+  const statuses: LiveStatuses = new Map();
+  const pendingContext = new Map<string, readonly ThreadContextMessage[]>();
+  const rememberContext: ContextWriter = (key, entries) => {
+    if (!entries.length) return;
+    if (pendingContext.size >= 128) {
+      const oldest = pendingContext.keys().next().value;
+      if (oldest !== undefined) pendingContext.delete(oldest);
+    }
+    pendingContext.set(key, entries);
+  };
+  const takeContext = (key: string) => {
+    const entries = pendingContext.get(key);
+    pendingContext.delete(key);
+    return entries;
+  };
+  let commandDigest = "";
+  let application = original.bot;
+  const enqueueIngress = makeControlQueue();
+  const makeClient = (p: Pairing, call: ReturnType<typeof api>, dmChannel: () => Promise<string>) =>
+    output(s, p, call, dmChannel, () => application, takeContext);
   const kick = () => {
     if (!busy) {
       wake();
@@ -732,7 +1493,7 @@ function botWorker(
     instant = drainInstant(
       s,
       original,
-      output(s, original, connected.call, connected.dmChannel),
+      makeClient(original, connected.call, connected.dmChannel),
       execute,
       blockers() ?? [],
       () => !stopped && connection === connected,
@@ -743,18 +1504,22 @@ function botWorker(
         instant = undefined;
       });
   };
-  let retryAt = 0;
-  const statuses: LiveStatuses = new Map();
-  let commandDigest = "";
-  let application = original.bot;
-  const syncCommands = async (call: ReturnType<typeof api>, connected: () => boolean) => {
-    const configs = await execute(chatCommands);
-    const commands = [umbrella, ...configs.filter((c) => c.enabled)].slice(0, 100);
+  const syncApplication = async (call: ReturnType<typeof api>) => {
     const app =
       network === "discord"
         ? record(await call("oauth2/applications/@me").catch(() => undefined))
         : {};
     application = snowflake(app["id"]) || original.bot;
+    return app;
+  };
+  const syncCommands = async (
+    call: ReturnType<typeof api>,
+    connected: () => boolean,
+    initialApp?: Data,
+  ) => {
+    const configs = await execute(chatCommands);
+    const commands = [umbrella, ...configs.filter((c) => c.enabled)].slice(0, 100);
+    const app = initialApp ?? (await syncApplication(call));
     const userInstall = !!record(app["integration_types_config"])["1"];
     const payload =
       network === "telegram"
@@ -788,6 +1553,7 @@ function botWorker(
     connection?.abort.abort();
     connection = undefined;
     statuses.clear();
+    pendingContext.clear();
   };
   const updateProblem = (problem: string | null) => {
     if (s.paired(original))
@@ -809,12 +1575,13 @@ function botWorker(
         });
         const me = await identify(network, p.botToken, abort.signal);
         if (me.id !== p.bot) throw new Error("Bot identity changed");
+        const initialApp = network === "discord" ? await syncApplication(call) : {};
         if (stopped || !s.paired(p)) return;
         const connected = () => !stopped && connection === c;
         const failed = () => {
           c.failed = true;
         };
-        const client = output(s, p, call, dm.resolve);
+        const client = makeClient(p, call, dm.resolve);
         const handleControl: ControlHandler = (channel, control, guild, channelType) =>
           enqueueControl(async () => {
             if (!connected() || !chatPairing(s, p)) return;
@@ -851,10 +1618,16 @@ function botWorker(
         if (network === "telegram") {
           c.ready = true;
           void syncCommands(call, connected).catch(() => undefined);
-          void poll(s, p, me.username, call, abort.signal, kick, handleControl).then(
-            failed,
-            failed,
-          );
+          void poll(
+            s,
+            p,
+            me.username,
+            call,
+            abort.signal,
+            kick,
+            handleControl,
+            rememberContext,
+          ).then(failed, failed);
         } else
           gateway(
             p,
@@ -863,36 +1636,47 @@ function botWorker(
               c.ready = ready;
               if (ready) kick();
               if (ready && p.friend === undefined)
-                void syncCommands(call, connected).catch(() => undefined);
+                void syncCommands(call, connected, initialApp).catch(() => undefined);
             },
             (msg) => {
-              if (!connected()) return;
-              const accepted = receiveDiscord(s, p, msg, dm.verified(), handleControl);
-              if (typeof accepted === "function") void accepted().catch(() => undefined);
-              else if (accepted) kick();
+              void enqueueIngress(async () => {
+                if (!connected()) return;
+                const accepted = receiveDiscord(
+                  s,
+                  p,
+                  msg,
+                  dm.verified(),
+                  handleControl,
+                  call,
+                  kick,
+                  rememberContext,
+                );
+                if (typeof accepted === "function") await accepted();
+                else if (accepted) kick();
+              }).catch(() => undefined);
             },
             failed,
             (d) => {
-              if (p.friend === undefined)
-                void discordInteraction(
-                  s,
-                  p,
-                  call,
-                  execute,
-                  d,
-                  blockers() ?? [],
-                  connected,
-                  application,
-                  dm.resolve,
-                  enqueueControl,
-                ).catch(() => undefined);
+              void discordInteraction(
+                s,
+                p,
+                call,
+                execute,
+                d,
+                blockers() ?? [],
+                connected,
+                application,
+                dm.resolve,
+                enqueueControl,
+                kick,
+              ).catch(() => undefined);
             },
           );
       }
       if (connection.failed) throw new Error("Connection ended");
       if (!connection.ready || !s.paired(p)) return;
       if (Date.now() - p.heartbeat > 5000) markActive(s, p);
-      const client = output(s, p, connection.call, connection.dmChannel);
+      const client = makeClient(p, connection.call, connection.dmChannel);
       await drain(
         s,
         p,

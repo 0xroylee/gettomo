@@ -139,16 +139,19 @@ export interface Message {
   discord_via?: string;
   discord_ref?: string | null;
   discord_dm?: string | null;
+  discord_chat?: string | null;
+  discord_guild?: string | null;
 }
 export interface DiscordReplyRoute {
   root: string;
   via: "inbound" | "reply" | "embedded";
 }
-export interface SlackTurn {
+export interface ChatTurn {
   message: number;
   mid_thread: number;
   stop_requested: number;
   card_state: "posting" | "active" | "final" | "ambiguous" | null;
+  card_channel?: string | null;
   card_stamp: string | null;
   card_app: string | null;
   card_digest: string | null;
@@ -156,6 +159,7 @@ export interface SlackTurn {
   final_state: "posting" | "sent" | "ambiguous" | null;
   reaction: string | null;
 }
+export type SlackTurn = ChatTurn;
 interface DiscordMessage extends Message {
   pairing: string;
 }
@@ -170,13 +174,20 @@ const discordIntent = (pairing: string, row: Message) =>
       row.revision,
       row.previous,
       row.command,
-      row.command === null || row.command === "address" || row.command.startsWith("slash-prompt:")
+      row.command === null ||
+      row.command === "address" ||
+      row.command === "channel-address" ||
+      row.command === "channel-override" ||
+      row.command.startsWith("slash-prompt:")
         ? row.target
         : null,
       row.discord_thread,
       row.discord_ref,
       row.discord_dm,
       row.discord_via,
+      ...(row.discord_chat != null || row.discord_guild != null
+        ? [row.discord_chat ?? null, row.discord_guild ?? null]
+        : []),
     ]),
   );
 interface Reply {
@@ -391,6 +402,7 @@ function validateSlackMigrationState(db: Database, version: number) {
       (dm ? row.revision !== row.pairing : !discordRevision(row.revision)) ||
       (!(dm && row.target === "") && !validTarget(row.target)) ||
       command === "channel-address" ||
+      command === "channel-override" ||
       (!validStoredCommand(command, dm, "slack") &&
         !/^view:(whats-going-on|daily-review|team|tasks|help)$/.test(command ?? "")) ||
       !validSlackMigrationAnchor(command, dm, row.target, anchor) ||
@@ -495,6 +507,459 @@ function validateSlackMigrationState(db: Database, version: number) {
     throw new Error("Invalid slack approval card");
 }
 
+const telegramChannel = /^(?:D[1-9]\d{0,19}|C-[1-9]\d{0,18})$/;
+
+function validateBaseTables(
+  db: Database,
+  expectedTables: Map<string, readonly string[]>,
+  optionalTables: Map<string, readonly string[]> = new Map(),
+) {
+  const tables = db
+    .query<{ name: string }, []>(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+    )
+    .all()
+    .map((row) => row.name);
+  for (const name of tables) {
+    if (!expectedTables.has(name) && !optionalTables.has(name))
+      throw new Error("Invalid channel schema tables");
+  }
+  for (const [table, expectedCols] of expectedTables) {
+    if (!tables.includes(table)) throw new Error("Missing channel table " + table);
+    const cols = db
+      .query<{ name: string }, []>("PRAGMA table_info(" + table + ")")
+      .all()
+      .map((row) => row.name);
+    if (cols.length !== expectedCols.length || cols.some((col, i) => col !== expectedCols[i]))
+      throw new Error("Invalid channel table " + table);
+  }
+  for (const [table, expectedCols] of optionalTables) {
+    if (!tables.includes(table)) continue;
+    const cols = db
+      .query<{ name: string }, []>("PRAGMA table_info(" + table + ")")
+      .all()
+      .map((row) => row.name);
+    if (cols.length !== expectedCols.length || cols.some((col, i) => col !== expectedCols[i]))
+      throw new Error("Invalid channel table " + table);
+  }
+}
+
+const validLinkOnlyAnchor = (
+  command: string | null,
+  dm: boolean,
+  target: string,
+  anchor: string | null,
+) =>
+  anchor === null ||
+  (!command?.startsWith("native-prompt:") &&
+    validSlackMigrationAnchor(command, dm, target, anchor));
+
+function validateTelegramMigrationState(db: Database, version: number) {
+  const expectedTables = new Map<string, readonly string[]>([
+    [
+      "pairing",
+      [
+        "singleton",
+        "id",
+        "team",
+        "bot",
+        "owner",
+        "botToken",
+        "appToken",
+        "dm",
+        "notify",
+        "since",
+        "cursor",
+        "heartbeat",
+        "problem",
+        ...(version >= 3 ? ["approvals"] : []),
+        ...(version >= 5 ? ["suggestions", "briefing", "lastBriefing"] : []),
+      ],
+    ],
+    ["bindings", ["channel", "target", "share", "revision"]],
+    [
+      "messages",
+      [
+        "id",
+        "pairing",
+        "channel",
+        "stamp",
+        "root",
+        "target",
+        "revision",
+        "prompt",
+        "task",
+        "previous",
+        "state",
+        "due",
+        ...(version >= 4 ? ["command", "anchor"] : []),
+      ],
+    ],
+    ...(version >= 2 ? ([["retired", ["team", "channel", "stamp"]]] as const) : []),
+    ...(version >= 3
+      ? ([
+          ["notices", ["pairing", "task", "at", "channel"]],
+          [
+            "cards",
+            [
+              "token",
+              "pairing",
+              "host",
+              "agent",
+              "task",
+              "request",
+              "fingerprint",
+              "expires",
+              "channel",
+              "stamp",
+              "app",
+              "state",
+            ],
+          ],
+        ] as const)
+      : []),
+  ]);
+  const optionalTables = new Map<string, readonly string[]>([
+    ["replies", ["pairing", "channel", "stamp", "root"]],
+    ["polling", ["bot", "offset"]],
+  ]);
+  validateBaseTables(db, expectedTables, optionalTables);
+  const pairings = db.query<Pairing & { singleton: number }, []>("SELECT * FROM pairing").all();
+  const p = pairings[0];
+  if (
+    pairings.length > 1 ||
+    (p &&
+      (p.singleton !== 1 ||
+        !discordRevision(p.id) ||
+        !/^\d+:[A-Za-z0-9_-]+$/.test(p.botToken) ||
+        !discordId(p.bot) ||
+        p.team !== p.bot ||
+        !discordId(p.owner) ||
+        p.bot === p.owner ||
+        (p.dm !== null && !validTarget(p.dm)) ||
+        p.notify !== null ||
+        !counter(p.since) ||
+        !counter(p.cursor) ||
+        !counter(p.heartbeat) ||
+        (version >= 3 && p.approvals !== 0) ||
+        (version >= 5 &&
+          (!readableSuggestions(p.suggestions) ||
+            (p.briefing !== null && !validTime(p.briefing)) ||
+            (p.lastBriefing !== null && !validDay(p.lastBriefing))))))
+  )
+    throw new Error("Invalid telegram pairing");
+  if (
+    db
+      .query<Binding, []>("SELECT * FROM bindings")
+      .all()
+      .some((row) => !readableBinding(row, "telegram"))
+  )
+    throw new Error("Invalid telegram binding");
+  const messages = db
+    .query<Message & { pairing: string; due: number }, []>("SELECT * FROM messages ORDER BY id")
+    .all();
+  const lastByThread = new Map<string, Message>();
+  for (const row of messages) {
+    const dm = row.channel.startsWith("D");
+    const key = row.channel + ":" + row.root;
+    const previous = lastByThread.get(key);
+    const command = row.command ?? null;
+    const anchor = row.anchor ?? null;
+    if (
+      row.pairing !== p?.id ||
+      !positiveId(row.id) ||
+      !telegramChannel.test(row.channel) ||
+      !discordId(row.stamp) ||
+      !discordId(row.root) ||
+      (dm ? row.revision !== row.pairing : !discordRevision(row.revision)) ||
+      (!(dm && row.target === "") && !validTarget(row.target)) ||
+      command === "channel-address" ||
+      command === "channel-override" ||
+      (!validStoredCommand(command, dm, "telegram") &&
+        !/^view:(whats-going-on|daily-review|team|tasks|help)$/.test(command ?? "")) ||
+      !validLinkOnlyAnchor(command, dm, row.target, anchor) ||
+      !counter(row.due) ||
+      !["queued", "waiting", "attention", "done", "blocked", "info", "linked", "posting"].includes(
+        row.state,
+      ) ||
+      (row.task !== null && !positiveId(row.task)) ||
+      (["waiting", "attention", "done"].includes(row.state) && row.task === null) ||
+      (["queued", "linked"].includes(row.state) && row.task !== null) ||
+      (row.previous === null
+        ? row.root !== row.stamp || previous !== undefined
+        : row.root === row.stamp ||
+          previous?.id !== row.previous ||
+          previous.revision !== row.revision ||
+          previous.target !== row.target ||
+          (previous.command ?? null) !== command ||
+          (previous.anchor ?? null) !== anchor)
+    )
+      throw new Error("Invalid telegram message");
+    lastByThread.set(key, row);
+  }
+  if (version >= 3 && db.query("SELECT 1 FROM cards LIMIT 1").get())
+    throw new Error("Invalid telegram approval card");
+  if (
+    db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='replies'").get() &&
+    db
+      .query<Reply, []>("SELECT * FROM replies")
+      .all()
+      .some(
+        (row) =>
+          row.pairing !== p?.id ||
+          !telegramChannel.test(row.channel) ||
+          !discordId(row.stamp) ||
+          !discordId(row.root),
+      )
+  )
+    throw new Error("Invalid telegram reply");
+  if (
+    db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='polling'").get() &&
+    db
+      .query<{ bot: string; offset: number }, []>("SELECT * FROM polling")
+      .all()
+      .some((row) => !discordId(row.bot) || !counter(row.offset))
+  )
+    throw new Error("Invalid telegram polling cursor");
+}
+
+function validateDiscordMigrationState(db: Database, version: number) {
+  const expectedTables = new Map<string, readonly string[]>([
+    [
+      "pairing",
+      [
+        "singleton",
+        "id",
+        "team",
+        "bot",
+        "owner",
+        "botToken",
+        "appToken",
+        "dm",
+        "notify",
+        "since",
+        "cursor",
+        "heartbeat",
+        "problem",
+        ...(version >= 3 ? ["approvals"] : []),
+        ...(version >= 5 ? ["suggestions", "briefing", "lastBriefing"] : []),
+      ],
+    ],
+    ["bindings", ["channel", "target", "share", "revision", ...(version >= 6 ? ["activity"] : [])]],
+    [
+      "messages",
+      [
+        "id",
+        "pairing",
+        "channel",
+        "stamp",
+        "root",
+        "target",
+        "revision",
+        "prompt",
+        "task",
+        "previous",
+        "state",
+        "due",
+        ...(version >= 4 ? ["command", "anchor"] : []),
+        ...(version >= 6 ? ["discord_thread"] : []),
+        ...(version >= 8 ? ["discord_via", "discord_ref", "discord_dm"] : []),
+        ...(version >= 9 ? ["discord_dm_blocked"] : []),
+        ...(version >= 10 ? ["discord_dm_delivery_failed"] : []),
+      ],
+    ],
+    ...(version >= 2 ? ([["retired", ["team", "channel", "stamp"]]] as const) : []),
+    ...(version >= 3
+      ? ([
+          ["notices", ["pairing", "task", "at", "channel"]],
+          [
+            "cards",
+            [
+              "token",
+              "pairing",
+              "host",
+              "agent",
+              "task",
+              "request",
+              "fingerprint",
+              "expires",
+              "channel",
+              "stamp",
+              "app",
+              "state",
+            ],
+          ],
+        ] as const)
+      : []),
+    ...(version >= 6
+      ? ([
+          ["identities", ["bot", "friend", "id", "pairing", "botToken", "heartbeat", "problem"]],
+          ["discord_events", ["stamp"]],
+          [
+            "discord_threads",
+            ["root", "pairing", "channel", "guild", "revision", "activity", "state"],
+          ],
+          ["discord_updates", ["message", "event"]],
+        ] as const)
+      : []),
+    ...(version >= 7
+      ? ([["discord_reply_conflicts", ["pairing", "channel", "stamp", "root"]]] as const)
+      : []),
+    ...(version >= 9
+      ? ([["discord_reply_origins", ["stamp", "pairing", "channel", "root"]]] as const)
+      : []),
+    ...(version >= 11
+      ? ([["discord_identity_origins", ["id", "bot", "owner", "parent", "friend"]]] as const)
+      : []),
+    ...(version >= 12 ? ([["discord_intents", ["message", "envelope", "prompt"]]] as const) : []),
+  ]);
+  const optionalTables = new Map<string, readonly string[]>([
+    ["replies", ["pairing", "channel", "stamp", "root"]],
+    ["polling", ["bot", "offset"]],
+  ]);
+  validateBaseTables(db, expectedTables, optionalTables);
+  const pairings = db.query<Pairing & { singleton: number }, []>("SELECT * FROM pairing").all();
+  const p = pairings[0];
+  if (
+    pairings.length > 1 ||
+    (p &&
+      (p.singleton !== 1 ||
+        !discordRevision(p.id) ||
+        !/^[A-Za-z0-9_.-]+$/.test(p.botToken) ||
+        !discordId(p.bot) ||
+        p.team !== p.bot ||
+        !discordId(p.owner) ||
+        p.bot === p.owner ||
+        (p.dm !== null && !validTarget(p.dm)) ||
+        p.notify !== null ||
+        !counter(p.since) ||
+        !counter(p.cursor) ||
+        !counter(p.heartbeat) ||
+        (version >= 3 && p.approvals !== 0) ||
+        (version >= 5 &&
+          (!readableSuggestions(p.suggestions) ||
+            (p.briefing !== null && !validTime(p.briefing)) ||
+            (p.lastBriefing !== null && !validDay(p.lastBriefing))))))
+  )
+    throw new Error("Invalid discord pairing");
+  if (
+    db
+      .query<Binding, []>("SELECT * FROM bindings")
+      .all()
+      .some(
+        (row) => !readableBinding(version < 6 ? { ...row, activity: "detailed" } : row, "discord"),
+      )
+  )
+    throw new Error("Invalid discord binding");
+  const validPairings = new Set<string>(p ? [p.id] : []);
+  if (version >= 6) {
+    for (const row of db.query<Identity, []>("SELECT * FROM identities").all()) {
+      if (
+        !p ||
+        !discordId(row.bot) ||
+        row.bot === p.bot ||
+        row.bot === p.owner ||
+        row.pairing !== p.id ||
+        row.id === p.id ||
+        !discordRevision(row.id) ||
+        nameProblem("friend", row.friend) !== null ||
+        !/^[A-Za-z0-9_.-]+$/.test(row.botToken) ||
+        !counter(row.heartbeat)
+      )
+        throw new Error("Invalid discord friend identity");
+      validPairings.add(row.id);
+    }
+    if (
+      db
+        .query<DiscordThread, []>("SELECT * FROM discord_threads")
+        .all()
+        .some(
+          (row) => row.pairing !== p?.id || !discordRevision(row.revision) || !readableThread(row),
+        )
+    )
+      throw new Error("Invalid discord thread");
+  }
+  const intents =
+    version >= 12
+      ? new Map(
+          db
+            .query<{ message: number; envelope: string; prompt: string }, []>(
+              "SELECT * FROM discord_intents",
+            )
+            .all()
+            .map((row) => [row.message, row]),
+        )
+      : null;
+  const messages = db
+    .query<DiscordMessage & { due: number }, []>("SELECT * FROM messages ORDER BY id")
+    .all();
+  const lastByThread = new Map<string, Message>();
+  for (const row of messages) {
+    const dm = row.channel.startsWith("D");
+    const key = row.pairing + ":" + row.channel + ":" + row.root;
+    const previous = lastByThread.get(key);
+    const command = row.command ?? null;
+    const anchor = row.anchor ?? null;
+    if (
+      !validPairings.has(row.pairing) ||
+      !positiveId(row.id) ||
+      !discordChannel(row.channel) ||
+      !discordId(row.stamp) ||
+      !discordId(row.root) ||
+      (dm ? row.revision !== row.pairing : !discordRevision(row.revision)) ||
+      (!(dm && row.target === "") && !validTarget(row.target)) ||
+      command === "channel-address" ||
+      command === "channel-override" ||
+      (!validStoredCommand(command, dm, "discord") &&
+        !/^view:(whats-going-on|daily-review|team|tasks|help)$/.test(command ?? "")) ||
+      !validLinkOnlyAnchor(command, dm, row.target, anchor) ||
+      !counter(row.due) ||
+      !["queued", "waiting", "attention", "done", "blocked", "info", "linked", "posting"].includes(
+        row.state,
+      ) ||
+      (row.task !== null && !positiveId(row.task)) ||
+      (["waiting", "attention", "done"].includes(row.state) && row.task === null) ||
+      (["queued", "linked"].includes(row.state) && row.task !== null) ||
+      (row.previous === null
+        ? row.root !== row.stamp || previous !== undefined
+        : row.root === row.stamp ||
+          previous?.id !== row.previous ||
+          previous.revision !== row.revision ||
+          previous.target !== row.target ||
+          (previous.command ?? null) !== command ||
+          (previous.anchor ?? null) !== anchor)
+    )
+      throw new Error("Invalid discord message");
+    if (intents) {
+      const intent = intents.get(row.id);
+      if (
+        !intent ||
+        intent.envelope !== discordIntent(row.pairing, row) ||
+        ((row.state === "queued" || row.state === "posting") &&
+          intent.prompt !== digest(row.prompt))
+      )
+        throw new Error("Invalid discord intent");
+    }
+    lastByThread.set(key, row);
+  }
+  if (version >= 3 && db.query("SELECT 1 FROM cards LIMIT 1").get())
+    throw new Error("Invalid discord approval card");
+  if (
+    db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='replies'").get() &&
+    db
+      .query<Reply, []>("SELECT * FROM replies")
+      .all()
+      .some(
+        (row) =>
+          !validPairings.has(row.pairing) ||
+          !discordChannel(row.channel) ||
+          !discordId(row.stamp) ||
+          !discordId(row.root),
+      )
+  )
+    throw new Error("Invalid discord reply");
+}
+
 export type Network = "slack" | "telegram" | "discord";
 export const pathFor = (home: string, network: Network = "slack") => join(home, network + ".db");
 export function openStore(home: string, network: Network = "slack", inspect = false) {
@@ -525,7 +990,7 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
   try {
     assertFile();
     db.exec("PRAGMA busy_timeout=3000;");
-    const latest = network === "discord" ? 12 : network === "slack" ? 6 : 5;
+    const latest = network === "discord" ? 13 : 6;
     const storedVersion = db
       .query<{ user_version: number }, []>("PRAGMA user_version")
       .get()!.user_version;
@@ -546,6 +1011,8 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
         else if (!version || version < 1 || version > latest)
           throw new Error("Unknown " + network + " store");
         else if (network === "slack" && version < 6) validateSlackMigrationState(db, version);
+        else if (network === "telegram" && version < 6) validateTelegramMigrationState(db, version);
+        else if (network === "discord" && version < 13) validateDiscordMigrationState(db, version);
         if (version === 0 || version === 1)
           db.exec(`
         CREATE TABLE retired(team TEXT NOT NULL, channel TEXT NOT NULL, stamp TEXT NOT NULL,
@@ -597,6 +1064,25 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
           db.exec(`
         CREATE TABLE IF NOT EXISTS replies(pairing TEXT,channel TEXT,stamp TEXT,root TEXT,PRIMARY KEY(pairing,channel,stamp)) STRICT;
         CREATE TABLE IF NOT EXISTS polling(bot TEXT PRIMARY KEY,offset INTEGER NOT NULL) STRICT;`);
+        if (network === "telegram" && version < 6)
+          db.exec(`
+        CREATE TABLE chat_turns(
+          message INTEGER PRIMARY KEY,
+          mid_thread INTEGER NOT NULL DEFAULT 0 CHECK(mid_thread IN (0, 1)),
+          stop_requested INTEGER NOT NULL DEFAULT 0 CHECK(stop_requested IN (0, 1)),
+          card_state TEXT CHECK(card_state IN ('posting', 'active', 'final', 'ambiguous')),
+          card_channel TEXT,
+          card_stamp TEXT,
+          card_app TEXT,
+          card_digest TEXT,
+          card_updated INTEGER NOT NULL DEFAULT 0,
+          final_state TEXT CHECK(final_state IN ('posting', 'sent', 'ambiguous')),
+          reaction TEXT,
+          CHECK((card_stamp IS NOT NULL) = (card_state IN ('active', 'final'))),
+          CHECK(card_digest IS NULL OR card_stamp IS NOT NULL)
+        ) STRICT;
+        CREATE INDEX chat_cards ON chat_turns(card_stamp) WHERE card_stamp IS NOT NULL;
+        PRAGMA user_version=6;`);
         if (network === "discord" && version < 6)
           db.exec(`
         ALTER TABLE bindings ADD COLUMN activity TEXT NOT NULL DEFAULT 'detailed'
@@ -667,6 +1153,28 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
               digest(row.prompt),
             ]);
           db.exec("PRAGMA user_version=12;");
+        }
+        if (network === "discord" && version < 13) {
+          db.exec(`
+          ALTER TABLE messages ADD COLUMN discord_chat TEXT;
+          ALTER TABLE messages ADD COLUMN discord_guild TEXT;
+          CREATE TABLE chat_turns(
+            message INTEGER PRIMARY KEY,
+            mid_thread INTEGER NOT NULL DEFAULT 0 CHECK(mid_thread IN (0, 1)),
+            stop_requested INTEGER NOT NULL DEFAULT 0 CHECK(stop_requested IN (0, 1)),
+            card_state TEXT CHECK(card_state IN ('posting', 'active', 'final', 'ambiguous')),
+            card_channel TEXT,
+            card_stamp TEXT,
+            card_app TEXT,
+            card_digest TEXT,
+            card_updated INTEGER NOT NULL DEFAULT 0,
+            final_state TEXT CHECK(final_state IN ('posting', 'sent', 'ambiguous')),
+            reaction TEXT,
+            CHECK((card_stamp IS NOT NULL) = (card_state IN ('active', 'final'))),
+            CHECK(card_digest IS NULL OR card_stamp IS NOT NULL)
+          ) STRICT;
+          CREATE INDEX chat_cards ON chat_turns(card_stamp) WHERE card_stamp IS NOT NULL;
+          PRAGMA user_version=13;`);
         }
       }).immediate();
     const damagedPreferences = (p: Pairing) =>
@@ -821,17 +1329,17 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
         : null;
     const binding = (channel: string) =>
       db.query<Binding, [string]>("SELECT * FROM bindings WHERE channel=?").get(channel);
-    const slackTurn = (message: number) =>
-      network === "slack"
-        ? db.query<SlackTurn, [number]>("SELECT * FROM slack_turns WHERE message=?").get(message)
-        : null;
-    const slackTaskStopped = (pairing: string, task?: number) =>
-      network === "slack" &&
+    const turnsTable = network === "slack" ? "slack_turns" : "chat_turns";
+    const turn = (message: number) =>
+      db.query<ChatTurn, [number]>("SELECT * FROM " + turnsTable + " WHERE message=?").get(message);
+    const taskStopped = (pairing: string, task?: number) =>
       !!db
-        .query(`SELECT 1 FROM messages m LEFT JOIN slack_turns t ON t.message=m.id
+        .query(`SELECT 1 FROM messages m LEFT JOIN ${turnsTable} t ON t.message=m.id
         WHERE m.pairing=? AND (m.state='stopped' OR t.stop_requested=1)
         AND (? IS NULL OR m.task=?) LIMIT 1`)
         .get(pairing, task ?? null, task ?? null);
+    const slackTurn = turn;
+    const slackTaskStopped = taskStopped;
     const predecessor = (p: Pairing, m: Message) =>
       db
         .query<Message, [string, string, string, number]>(
@@ -885,6 +1393,7 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
           "attention",
           "done",
           "blocked",
+          "stopped",
           "info",
           "linked",
         ].includes(m.state) ||
@@ -900,16 +1409,27 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
         (dm && (m.revision !== p.id || !!thread(m.channel.slice(1)))) ||
         (m.discord_dm !== null &&
           (!dm || m.discord_via === "legacy" || m.discord_dm !== m.channel.slice(1))) ||
+        (m.discord_chat != null &&
+          (dm ||
+            m.discord_thread === 1 ||
+            !discordId(m.discord_chat) ||
+            !discordId(m.discord_guild))) ||
+        (m.discord_guild != null &&
+          (dm || !discordId(m.discord_guild) || (!!route && m.discord_guild !== route.guild))) ||
         (m.discord_via === "implicit" && (!dm || p.friend !== undefined)) ||
         (p.friend === undefined &&
           currentBinding?.revision === m.revision &&
           currentBinding.target !== m.target &&
-          !m.command?.startsWith("slash-prompt:")) ||
+          !m.command?.startsWith("slash-prompt:") &&
+          m.command !== "channel-address" &&
+          m.command !== "channel-override") ||
         (route &&
           currentBinding?.revision === m.revision &&
           route.activity !== currentBinding.activity) ||
         (m.command !== null &&
           !dm &&
+          m.command !== "channel-address" &&
+          m.command !== "channel-override" &&
           !m.command.startsWith("slash:") &&
           !m.command.startsWith("slash-prompt:") &&
           !m.command.startsWith("view:")) ||
@@ -929,11 +1449,17 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
       const route = thread(row.root);
       const threadChannel = route && row.channel === "C" + route.root;
       if (threadChannel && (!readableThread(route) || row.pairing !== route.pairing)) return false;
-      const first = db
-        .query<Message, [string, string, string, string]>(
-          "SELECT * FROM messages WHERE pairing=? AND channel=? AND stamp=? AND root=?",
-        )
-        .get(row.pairing, threadChannel ? route.channel : row.channel, row.root, row.root);
+      const first = threadChannel
+        ? db
+            .query<Message, [string, string, string, string]>(
+              "SELECT * FROM messages WHERE pairing=? AND channel=? AND stamp=? AND root=?",
+            )
+            .get(row.pairing, route.channel, row.root, row.root)
+        : db
+            .query<Message, [string, string, string, string]>(
+              "SELECT * FROM messages WHERE pairing=? AND (CASE WHEN discord_chat IS NOT NULL THEN 'C'||discord_chat ELSE channel END)=? AND stamp=? AND root=?",
+            )
+            .get(row.pairing, row.channel, row.root, row.root);
       return !!first && readableEnvelope(p, first);
     };
     const replyOrigin = (stamp: string) =>
@@ -962,7 +1488,11 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
         .query(
           `SELECT 1 FROM messages WHERE discord_ref=? AND (
           discord_via='inbound' OR pairing<>? OR root<>? OR
-          CASE WHEN discord_thread=1 THEN 'C'||root ELSE channel END <>?
+          CASE
+            WHEN discord_thread=1 THEN 'C'||root
+            WHEN discord_chat IS NOT NULL THEN 'C'||discord_chat
+            ELSE channel
+          END <>?
         ) LIMIT 1`,
         )
         .get(row.stamp, row.pairing, row.root, row.channel);
@@ -1004,14 +1534,21 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
           row.target !== m.target ||
           row.command !== m.command ||
           row.anchor !== m.anchor ||
-          row.discord_thread !== m.discord_thread
+          row.discord_thread !== m.discord_thread ||
+          (row.discord_chat ?? null) !== (m.discord_chat ?? null) ||
+          (row.discord_guild ?? null) !== (m.discord_guild ?? null)
         )
           return false;
         const via = row.discord_via;
         const ref = row.discord_ref;
         if (via === "reply" || via === "embedded" || via === "inbound") {
           if (!previous || !discordId(ref)) return false;
-          const channel = row.discord_thread === 1 ? "C" + row.root : row.channel;
+          const channel =
+            row.discord_thread === 1
+              ? "C" + row.root
+              : row.discord_chat != null
+                ? "C" + row.discord_chat
+                : row.channel;
           const mapping = reply(p, channel, ref);
           if (via === "inbound") {
             if (mapping || !seen.has(ref)) return false;
@@ -1040,7 +1577,8 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
               .get(p.id, row.channel, row.root)) ||
           (via !== "legacy" &&
             (previous
-              ? via !== "thread" || row.discord_thread !== 1
+              ? (via !== "thread" || row.discord_thread !== 1) &&
+                (via !== "chat-thread" || !discordId(row.discord_chat))
               : via !== "direct" && via !== "implicit"))
         )
           return false;
@@ -1071,6 +1609,63 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
         share: access.share,
       };
     };
+    const requestStop = (
+      pairing: string,
+      channel: string,
+      row: Message,
+      cardStamp: string,
+      cardApp: string | null = null,
+      cardChannel: string | null = null,
+    ) => {
+      const activeTurn = turn(row.id);
+      if (
+        !activeTurn ||
+        activeTurn.card_state !== "active" ||
+        activeTurn.card_stamp !== cardStamp ||
+        (cardApp !== null && activeTurn.card_app !== cardApp) ||
+        (cardChannel !== null && (activeTurn.card_channel ?? channel) !== cardChannel) ||
+        activeTurn.stop_requested !== 0 ||
+        activeTurn.final_state !== null
+      )
+        return false;
+      db.run(
+        "UPDATE " + turnsTable + " SET stop_requested=1 WHERE message=? AND stop_requested=0",
+        [row.id],
+      );
+      db.run("UPDATE messages SET due=0 WHERE id=? AND pairing=?", [row.id, pairing]);
+      const parent = network === "discord" ? routingPairing() : current();
+      const ownerPairing =
+        parent?.id === pairing
+          ? parent
+          : network === "discord" && parent
+            ? friends(parent).find((candidate) => candidate.id === pairing)
+            : undefined;
+      const activeParents = new Set<number>([row.id]);
+      for (const candidate of db
+        .query<Message, [string, string, string, number]>(
+          "SELECT * FROM messages WHERE pairing=? AND channel=? AND root=? AND id>? ORDER BY id",
+        )
+        .all(pairing, channel, row.root, row.id)) {
+        if (
+          candidate.previous === null ||
+          !activeParents.has(candidate.previous) ||
+          candidate.state !== "queued" ||
+          candidate.revision !== row.revision ||
+          candidate.target !== row.target ||
+          candidate.command !== row.command ||
+          candidate.anchor !== row.anchor ||
+          (network === "discord" &&
+            (!ownerPairing || discordRoute(ownerPairing, candidate).state !== "active"))
+        )
+          continue;
+        db.run("UPDATE messages SET state='stopped',prompt='' WHERE id=? AND pairing=?", [
+          candidate.id,
+          pairing,
+        ]);
+        activeParents.add(candidate.id);
+      }
+      return true;
+    };
     const forgetDiscordMessages = (p: Pairing) => {
       const healthyReplies = db
         .query<Reply, [string]>("SELECT * FROM replies WHERE pairing=?")
@@ -1089,6 +1684,7 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
         db.run("DELETE FROM discord_reply_origins WHERE stamp=?", [row.stamp]);
       }
       for (const row of healthyMessages) {
+        db.run("DELETE FROM chat_turns WHERE message=?", [row.id]);
         db.run("DELETE FROM discord_updates WHERE message=?", [row.stamp]);
         db.run("DELETE FROM discord_intents WHERE message=?", [row.id]);
         db.run("DELETE FROM messages WHERE id=?", [row.id]);
@@ -1125,7 +1721,8 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
             db.exec("DELETE FROM pairing; DELETE FROM notices;");
             return;
           }
-          if (network !== "slack") db.exec("DELETE FROM replies; DELETE FROM polling;");
+          if (network !== "slack")
+            db.exec("DELETE FROM chat_turns; DELETE FROM replies; DELETE FROM polling;");
           else db.exec("DELETE FROM slack_turns;");
           // Drop all prompts, routes and credentials. Keep only enough to reject
           // retries even if a new pairing would use a different task scope.
@@ -1300,6 +1897,9 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
       recordDiscordReply,
       recordReplyConflict,
       binding,
+      turn,
+      taskStopped,
+      requestStop,
       slackTurn,
       slackTaskStopped,
       forget,

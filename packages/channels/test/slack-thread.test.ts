@@ -468,3 +468,46 @@ test("SlackSocket.react swaps reactions best-effort and caches missing reactions
   await socket.react("C11", "100.3", "eyes", null, () => true);
   expect(calls).toHaveLength(4);
 });
+
+test("SlackSocket.post distinguishes transient conversations.info errors from non-private channels", async () => {
+  const socket = new SlackSocket({ appToken: "xapp-1", botToken: "xoxb-1" });
+  let mode: "transient" | "shared" | "private" = "transient";
+  const client = socket as unknown as {
+    webClient: {
+      conversations: { info: () => Promise<unknown> };
+      chat: { postMessage: () => Promise<unknown> };
+    };
+  };
+  client.webClient.conversations.info = async () => {
+    if (mode === "transient") throw new Error("socket hang up");
+    return {
+      channel: {
+        is_member: true,
+        is_archived: false,
+        is_shared: mode === "shared",
+        is_ext_shared: false,
+      },
+    };
+  };
+  client.webClient.chat.postMessage = async () => ({
+    ok: true,
+    channel: "C11",
+    ts: "200.1",
+    message: { app_id: "A1" },
+  });
+
+  await expect(socket.post("C11", "hello", () => true)).rejects.toMatchObject({
+    name: "Error",
+    kind: "transient",
+  });
+  mode = "shared";
+  await expect(socket.post("C11", "hello", () => true)).rejects.toThrow(
+    "Channel no longer private to workspace",
+  );
+  mode = "private";
+  await expect(socket.post("C11", "hello", () => true)).resolves.toEqual({
+    channel: "C11",
+    stamp: "200.1",
+    app: "A1",
+  });
+});

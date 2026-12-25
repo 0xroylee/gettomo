@@ -56,6 +56,40 @@ export async function prepareThread(
   }
 }
 
+export async function verifyReadyDiscordThread(
+  s: Store,
+  p: Pairing,
+  t: DiscordThread,
+  call: ReturnType<typeof api>,
+  active: () => boolean,
+): Promise<"ok" | "blocked" | "error"> {
+  if (t.state === "blocked" || !active()) return "blocked";
+  if (t.state !== "ready") return "error";
+  try {
+    const d = record(await call("channels/" + t.root));
+    const metadata = record(d["thread_metadata"]);
+    const valid =
+      d["id"] === t.root &&
+      d["parent_id"] === t.channel.slice(1) &&
+      d["guild_id"] === t.guild &&
+      d["owner_id"] === p.bot &&
+      d["type"] === 11 &&
+      metadata["archived"] === false &&
+      metadata["locked"] === false;
+    if (!valid) {
+      if (active()) setThreadState(s, t, "blocked");
+      return "blocked";
+    }
+    return active() ? "ok" : "blocked";
+  } catch (error) {
+    if (error instanceof BotRequestError && (error.status === 403 || error.status === 404)) {
+      if (active()) setThreadState(s, t, "blocked");
+      return "blocked";
+    }
+    return "error";
+  }
+}
+
 function setThreadState(s: Store, t: DiscordThread, state: "blocked" | "ready") {
   s.db.run("UPDATE discord_threads SET state=? WHERE root=? AND pairing=? AND revision=?", [
     state,

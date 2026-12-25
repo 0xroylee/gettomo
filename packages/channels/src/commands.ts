@@ -177,7 +177,7 @@ export const isInstantStoredCommand = (command: string | null) =>
 
 export const validStoredCommand = (command: string | null, dm: boolean, network: Network) =>
   command === null ||
-  (!dm && network === "slack" && command === "channel-address") ||
+  (!dm && (command === "channel-address" || command === "channel-override")) ||
   (!!pendingSlash(command) && (!command.startsWith("native:") || network === "slack")) ||
   (!!promptSlash(command) && (!command.startsWith("native-") || network === "slack")) ||
   (dm &&

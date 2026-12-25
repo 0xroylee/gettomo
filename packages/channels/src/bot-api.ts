@@ -21,6 +21,13 @@ export class DiscordDMUnavailable extends Error {
     super("Discord DM unavailable");
   }
 }
+export class DeliveryPrecheckError extends Error {
+  readonly kind: "transient" | "blocked";
+  constructor(kind: "transient" | "blocked") {
+    super(kind === "blocked" ? "Channel destination blocked" : "Channel precheck failed");
+    this.kind = kind;
+  }
+}
 export const discordDMRetryMs = 30000;
 export function api(network: Bot, token: string, signal?: AbortSignal) {
   const telegram = network === "telegram";
@@ -33,10 +40,10 @@ export function api(network: Bot, token: string, signal?: AbortSignal) {
       method: verb,
       redirect: "error",
       headers: {
-        "Content-Type": "application/json",
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
         ...(!telegram ? { Authorization: "Bot " + token } : {}),
       },
-      ...(body ? { body: JSON.stringify(body) } : {}),
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
     if (response.status === 204) return {};
@@ -68,6 +75,34 @@ export async function inspectDiscordChannel(
     return channel["type"] === 0 && guild ? "text" : "non-text";
   } catch {
     return "error";
+  }
+}
+
+export async function inspectDiscordThread(
+  call: ReturnType<typeof api>,
+  id: string,
+  expectedGuild?: string,
+): Promise<{ state: "thread"; parentId: string } | { state: "non-thread" | "error" }> {
+  try {
+    const channel = record(await call("channels/" + id));
+    if (snowflake(channel["id"]) !== id) return { state: "error" };
+    const guild = snowflake(channel["guild_id"]);
+    const parentId = snowflake(channel["parent_id"]);
+    const meta = record(channel["thread_metadata"]);
+    if (
+      !guild ||
+      (expectedGuild !== undefined && guild !== expectedGuild) ||
+      (channel["type"] !== 11 && channel["type"] !== 12) ||
+      !parentId ||
+      meta["archived"] !== false ||
+      meta["locked"] !== false
+    )
+      return { state: "non-thread" };
+    return { state: "thread", parentId };
+  } catch (error) {
+    if (error instanceof BotRequestError && (error.status === 403 || error.status === 404))
+      return { state: "non-thread" };
+    return { state: "error" };
   }
 }
 
