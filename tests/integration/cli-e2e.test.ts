@@ -2252,6 +2252,9 @@ describe("local chat bridge daemon", () => {
     s.setup();
     s.json(["ask", "max", "audit"]);
     expect(s.json(["bridge", "status"]).running).toBe(false);
+    const stopped = s.run(["bridge", "status"]);
+    expect(stopped.status).toBe(0);
+    expect(stopped.stdout).toStartWith("GetTomo daemon stopped\nLast scan: ");
     try {
       const runs = await Promise.all([
         s.runAsync(["bridge", "start", "--interval", "1", "--json"]),
@@ -2262,6 +2265,11 @@ describe("local chat bridge daemon", () => {
       expect(first.running).toBe(true);
       expect(runs.map((r) => JSON.parse(r.stdout).pid)).toEqual([first.pid, first.pid]);
       await eventually(() => s.json(["bridge", "status"]).lastScan !== null);
+      const running = s.run(["bridge", "status"]);
+      expect(running.status).toBe(0);
+      expect(running.stdout).toContain(`GetTomo daemon running (PID ${first.pid})\n`);
+      expect(running.stdout).toContain(`Project: ${realpathSync(s.dir)}\n`);
+      expect(running.stdout).toMatch(/Last scan: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\n/u);
       expect(s.json(["daemon", "status"])).toMatchObject({
         running: true,
         pid: first.pid,
@@ -2276,6 +2284,25 @@ describe("local chat bridge daemon", () => {
       s.run(["bridge", "stop"]);
     }
   }, 25000);
+
+  test("bridge status preserves a legacy database with an invalid cwd column", () => {
+    const s = sandbox();
+    s.setup();
+    expect(s.run(["bridge", "status"]).status).toBe(0);
+    const file = join(s.home, "coordinator.db");
+    const db = new Database(file);
+    try {
+      db.exec(`ALTER TABLE control DROP COLUMN cwd;
+        ALTER TABLE control ADD COLUMN groupName TEXT;
+        ALTER TABLE control ADD COLUMN cwd INTEGER;
+        PRAGMA user_version=2;`);
+    } finally {
+      db.close();
+    }
+    const before = readFileSync(file);
+    expect(s.run(["bridge", "status"]).status).toBe(4);
+    expect(readFileSync(file)).toEqual(before);
+  });
 
   test.each([
     [["watch", "@engineering"]],

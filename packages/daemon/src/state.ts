@@ -50,6 +50,16 @@ interface Control {
   problem: string | null;
 }
 
+export interface BridgeStatus {
+  readonly running: boolean;
+  readonly cwd: string | null;
+  readonly pid: number | null;
+  readonly started: number | null;
+  readonly lastScan: number | null;
+  readonly problem: string | null;
+  readonly switchedFrom?: string | null | undefined;
+}
+
 const schema = `
 CREATE TABLE control(
   id INTEGER PRIMARY KEY CHECK(id=1), instance TEXT, pid INTEGER, cwd TEXT,
@@ -116,9 +126,9 @@ export const openState = (home: string) => {
         db.exec(schema);
       } else if (version === 1 || version === 2) {
         const columns = validateControlColumns(db, [...baseControlColumns, "groupName"]);
+        if (columns.has("cwd")) throw new Error("invalid coordinator table: control");
         validateControlRow(columns);
-        if (!columns.has("cwd")) db.exec("ALTER TABLE control ADD COLUMN cwd TEXT;");
-        db.exec("PRAGMA user_version=3;");
+        db.exec("ALTER TABLE control ADD COLUMN cwd TEXT; PRAGMA user_version=3;");
       } else if (version !== 3) {
         throw new Error("invalid coordinator database");
       }

@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { Effect } from "effect";
 import { FriendRegistry, FriendsError, HostEnv } from "@gettomo/core";
 import { runCoordinator, type Execute, type StartChannels } from "./coordinator.ts";
-import { canonicalCwd, openState, validCwd, type State } from "./state.ts";
+import { canonicalCwd, openState, validCwd, type BridgeStatus, type State } from "./state.ts";
 
 export interface CommandOptions {
   startChannels?: StartChannels;
@@ -56,7 +56,7 @@ async function requestStop(state: State, instance: string) {
   }
 }
 
-async function command(options: CommandOptions, execute: Execute) {
+async function command(options: CommandOptions, execute: Execute): Promise<BridgeStatus> {
   const [op, ...extra] = options.args;
   if (op !== "status" && op !== "start" && op !== "stop" && op !== "run")
     return invalid("Run gettomo bridge --help for available actions");
@@ -160,4 +160,5 @@ export const coordinator = (options: CommandOptions, execute: Execute) =>
   });
 
 export { canonicalCwd } from "./state.ts";
+export type { BridgeStatus } from "./state.ts";
 export type { Execute } from "./coordinator.ts";

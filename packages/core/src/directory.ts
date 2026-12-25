@@ -4,6 +4,7 @@ import { failWith } from "./errors.ts";
 import {
   isGroupTarget,
   runtimeLabel,
+  type Blocker,
   type DeliveryReceipt,
   type LiveSession,
   type SessionLink,
@@ -19,6 +20,16 @@ export interface SessionSummary extends LiveSession {
   readonly summary: string;
   readonly action: string | null;
 }
+
+export const sessionBlockerKind = (
+  status: LiveSession["status"],
+  taskStatus: Task["status"] | null,
+): Blocker["kind"] | null => {
+  if (status === "permission" || status === "error" || status === "unavailable") return status;
+  if (status === "idle" && (taskStatus === "uncertain" || taskStatus === "failed"))
+    return "blocked";
+  return null;
+};
 
 const compact = (text: string) => text.replace(/\s+/gu, " ").trim().slice(0, 160);
 

@@ -254,8 +254,6 @@ export interface Blocker {
   readonly friend: string;
   readonly task: number;
   readonly kind: "permission" | "error" | "unavailable" | "blocked";
-  readonly message: string;
-  readonly at: number;
 }
 
 export interface SessionLink {

@@ -1,5 +1,6 @@
 import { roster } from "./target.ts";
 import { Effect, Option } from "effect";
+import { discoverSessions, sessionBlockerKind } from "./directory.ts";
 import { FriendsError } from "./errors.ts";
 import {
   STARTER_COMMANDS,
@@ -8,7 +9,7 @@ import {
   type InstantView,
   nameProblem,
 } from "./model.ts";
-import { AgentRuntime, FriendRegistry, HostEnv, Ledger } from "./ports.ts";
+import { FriendRegistry, HostEnv, Ledger } from "./ports.ts";
 
 export const chatCommands = Effect.gen(function* () {
   const registry = yield* FriendRegistry;
@@ -95,37 +96,41 @@ export const renderInstantView = ({
     const ledger = yield* Ledger;
     const entries =
       view === "tasks" ? yield* ledger.recentTasks(15) : (yield* ledger.listTasks()).toReversed();
-    const runtime = yield* AgentRuntime;
     const env = yield* HostEnv;
     const now = Date.parse(env.now());
     const project = view === "whats-going-on" && includeDetails ? projectName(env.cwd) : null;
     const discovered =
       view === "whats-going-on"
-        ? yield* runtime.discover().pipe(
+        ? yield* discoverSessions({ all: true, inbox: false }).pipe(
             Effect.timeoutOption("60 millis"),
             Effect.catch(() => Effect.succeed(Option.none())),
           )
         : Option.none();
-    const lines = entries.flatMap((entry) => {
-      if (entry._tag === "UnreadableTask") return ["#" + entry.id + " unreadable"];
-      const task = entry.task;
-      if (nameProblem("friend", task.friend)) return ["#" + task.id + " unreadable"];
-      const settled = task.status === "completed" || task.status === "failed";
-      if (view === "whats-going-on" && settled) return [];
-      if (view === "daily-review" && settled && now - Date.parse(task.updatedAt) >= 86400000)
-        return [];
-      let status: string = task.status;
-      if (Option.isSome(discovered)) {
-        const live = !settled
-          ? discovered.value.find((s) => s.agentId === task.agentId)?.status
-          : undefined;
-        status =
-          live === "idle" && (task.status === "uncertain" || task.status === "failed")
-            ? "blocked"
-            : (live ?? task.status);
-      } else {
-        status = blockers.find((b) => b.task === task.id)?.kind ?? task.status;
+    const urgent: string[] = [];
+    const ordinary: string[] = [];
+    for (const entry of entries) {
+      if (entry._tag === "UnreadableTask" || nameProblem("friend", entry.task.friend)) {
+        const id = entry._tag === "UnreadableTask" ? entry.id : entry.task.id;
+        (view === "whats-going-on" ? urgent : ordinary).push("#" + id + " unreadable");
+        continue;
       }
+      const task = entry.task;
+      const settled = task.status === "completed" || task.status === "failed";
+      if (view === "whats-going-on" && task.status === "completed") continue;
+      if (view === "daily-review" && settled && now - Date.parse(task.updatedAt) >= 86400000)
+        continue;
+      const live = Option.isSome(discovered)
+        ? discovered.value.find(
+            (s) =>
+              s.host === task.host &&
+              (s.taskId === task.id || (s.taskId === null && s.agentId === task.agentId)),
+          )
+        : undefined;
+      const blocker = Option.isSome(discovered)
+        ? live && sessionBlockerKind(live.status, task.status)
+        : blockers.find((b) => b.task === task.id)?.kind;
+      if (view === "whats-going-on" && task.status === "failed" && !blocker) continue;
+      const status = blocker ?? live?.status ?? task.status;
       const snippet =
         includeDetails && view !== "tasks"
           ? (task.result ?? task.prompt)
@@ -134,7 +139,10 @@ export const renderInstantView = ({
               ?.replace(/\p{Cc}/gu, "")
               .slice(0, 120)
           : "";
-      return [
+      const priority =
+        view === "whats-going-on" &&
+        (blocker || status === "needs-attention" || status === "uncertain");
+      (priority ? urgent : ordinary).push(
         "#" +
           task.id +
           " " +
@@ -142,8 +150,9 @@ export const renderInstantView = ({
           " · " +
           status +
           (snippet ? " · " + snippet : ""),
-      ];
-    });
+      );
+    }
+    const lines = [...urgent, ...ordinary];
     return [
       view === "tasks" ? "Tasks" : view === "daily-review" ? "Daily review" : "What's going on",
       ...(project ? ["Project: " + project] : []),

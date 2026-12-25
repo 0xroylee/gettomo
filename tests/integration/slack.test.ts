@@ -1548,6 +1548,45 @@ describe("Slack CLI", () => {
   );
 
   slackTest(
+    "Slack views retain blockers during a failed scan and show fresh status after recovery",
+    async ({ s, start, command, cards, answers, until, click, acked, slash, slashAcks }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      const sessions = [
+        {
+          id: task.agentId,
+          permission: true,
+          request: { kind: "tool", name: "Read", id: "pending" },
+        },
+      ];
+      const viewStatus = async (status: string) => {
+        const view = slash("/tomo", "whats-going-on");
+        await until(() => slashAcks.has(view));
+        expect(slashAcks.get(view)).toMatchObject({
+          response_type: "ephemeral",
+          text: expect.stringContaining(" · " + status),
+        });
+      };
+      s.setScenario({ sessions });
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+
+      s.setScenario({ sessions, faults: { inspect: "unavailable" } });
+      await until(() => s.json(["bridge", "status"]).problem !== null);
+      click(cards()[0]!, "allow");
+      await until(acked);
+      await viewStatus("permission");
+      expect(answers()).toEqual([]);
+
+      s.setScenario({ sessions });
+      await until(() => answers().length === 1);
+      expect(answers()).toEqual([{ request: "pending", decision: "allow" }]);
+      s.setScenario({ sessions: [{ id: task.agentId, status: "idle" }] });
+      await viewStatus("idle");
+    },
+  );
+
+  slackTest(
     "changed requests, non-tool prompts and revoked approvals cannot be approved",
     async ({ s, start, command, cards, answers, until, click, acked, edits }) => {
       const { task } = s.json(["ask", "max", "review", "--no-wait"]);

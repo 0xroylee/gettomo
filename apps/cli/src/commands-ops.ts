@@ -50,11 +50,11 @@ export const bridgeCommand = (first: "bridge" | "daemon"): Command => ({
     return coordinator(
       {
         args: parsed.positionals,
-        startChannels: (home, blockers) => {
+        startChannels: (home, blockers, cachedBlockers) => {
           const stops = [
-            startSlack(home, execute, blockers),
-            startBot("telegram", home, execute, blockers),
-            startBot("discord", home, execute, blockers),
+            startSlack(home, execute, blockers, cachedBlockers),
+            startBot("telegram", home, execute, blockers, cachedBlockers),
+            startBot("discord", home, execute, blockers, cachedBlockers),
           ];
           return async () => {
             await Promise.all(stops.map((stop) => stop()));

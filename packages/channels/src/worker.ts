@@ -223,7 +223,9 @@ export function startSlack(
   home: string,
   execute: Execute,
   blockers: () => readonly Blocker[] | null,
+  cachedBlockers?: () => readonly Blocker[],
 ) {
+  const viewBlockers = cachedBlockers ?? (() => blockers() ?? []);
   const enqueueControl = makeControlQueue();
   const statuses: LiveStatuses = new Map();
   const approvals = approvalLoop(() => (stopped ? [] : blockers()));
@@ -340,7 +342,7 @@ export function startSlack(
               p,
               transport,
               execute,
-              blockers() ?? [],
+              viewBlockers(),
               body,
               once,
               () => !stopped && client === transport,
@@ -357,7 +359,7 @@ export function startSlack(
         s.db.run("UPDATE pairing SET heartbeat=? WHERE id=?", [Date.now(), p.id]);
       await approvals(s, p, client, execute);
       if (stopped || s.current()?.id !== p.id) return;
-      await drain(s, p, client, execute, undefined, statuses, blockers() ?? []);
+      await drain(s, p, client, execute, undefined, statuses, viewBlockers());
       if (nextChatMessage(s, p)) pending = true;
       if (!stopped) await sendBriefing(s, p, client, execute, () => stopped);
     } catch {
@@ -381,7 +383,7 @@ export function startSlack(
           owner,
           transport,
           execute,
-          blockers() ?? [],
+          viewBlockers(),
           () => !stopped && client === transport,
         )
           .catch(() => undefined)

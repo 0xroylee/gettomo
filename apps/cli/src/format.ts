@@ -16,6 +16,7 @@ import {
   type TurnReport,
   type Workspace,
 } from "@gettomo/core";
+import type { BridgeStatus } from "@gettomo/daemon";
 import {
   inline,
   plainTheme,
@@ -620,23 +621,18 @@ const stamp = (time: unknown) =>
         .replace("T", " ")
         .replace(/\.\d{3}Z$/u, " UTC")
     : "—";
-type Fields = Record<string, unknown>;
-
-export function formatBridgeStatus(data: unknown): string {
-  const row = data as Fields;
+export function formatBridgeStatus(row: BridgeStatus): string {
   const lines = [
-    row["running"]
-      ? (row["switchedFrom"]
-          ? "Switched GetTomo daemon to " + String(row["cwd"])
-          : "GetTomo daemon running") +
+    row.running
+      ? (row.switchedFrom ? "Switched GetTomo daemon to " + row.cwd : "GetTomo daemon running") +
         " (PID " +
-        String(row["pid"]) +
+        row.pid +
         ")"
       : "GetTomo daemon stopped",
   ];
-  if (row["running"] && typeof row["cwd"] === "string") lines.push("Project: " + row["cwd"]);
-  lines.push("Last scan: " + stamp(row["lastScan"]));
-  if (row["problem"]) lines.push(String(row["problem"]));
+  if (row.running && row.cwd !== null) lines.push("Project: " + row.cwd);
+  lines.push("Last scan: " + stamp(row.lastScan));
+  if (row.problem) lines.push(row.problem);
   return lines.join("\n") + "\n";
 }
 

@@ -4,6 +4,7 @@ export * from "./model.ts";
 export { dailyBriefing, briefingText, type Briefing } from "./briefing.ts";
 export {
   discoverSessions,
+  sessionBlockerKind,
   planRoute,
   suggestWork,
   canContinue,

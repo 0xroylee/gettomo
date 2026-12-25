@@ -12,6 +12,7 @@ import {
   type SessionSummary,
   type Blocker,
   runtimeLabel,
+  sessionBlockerKind,
 } from "@gettomo/core";
 import { acquire, canonicalCwd, validCwd, type State } from "./state.ts";
 
@@ -21,25 +22,21 @@ export type Execute = <A>(effect: Effect.Effect<A, FriendsError, Services>) => P
 export type StartChannels = (
   home: string,
   blockers: () => readonly Blocker[] | null,
+  cachedBlockers?: () => readonly Blocker[],
 ) => () => Promise<void>;
 
-function toLiveBlockers(rows: ReadonlyArray<SessionSummary>, now: number): Blocker[] {
+function toLiveBlockers(rows: ReadonlyArray<SessionSummary>): Blocker[] {
   const blockers: Blocker[] = [];
   for (const row of rows) {
     if (!row.friend || row.taskId === null) continue;
-    const blocked =
-      row.status === "idle" && (row.taskStatus === "uncertain" || row.taskStatus === "failed");
-    const kind = blocked ? "blocked" : row.status;
-    if (kind !== "permission" && kind !== "error" && kind !== "unavailable" && kind !== "blocked")
-      continue;
+    const kind = sessionBlockerKind(row.status, row.taskStatus);
+    if (!kind) continue;
     blockers.push({
       agent: row.agentId,
       host: row.host,
       friend: row.friend,
       task: row.taskId,
       kind,
-      message: row.action ?? kind,
-      at: now,
     });
   }
   return blockers;
@@ -102,7 +99,8 @@ export async function runCoordinator(
   };
   const stopping = () => done || Boolean(state.control().stopped);
   let dirty = true;
-  let liveBlockers: readonly Blocker[] | null = null;
+  let approvalBlockers: readonly Blocker[] | null = null;
+  let cachedBlockers: readonly Blocker[] = [];
   let unsubscribe: (() => Promise<void>) | undefined;
   const disconnect = async () => {
     await unsubscribe?.().catch(() => undefined);
@@ -111,7 +109,11 @@ export async function runCoordinator(
   };
   let closeChannels: (() => Promise<void>) | undefined;
   try {
-    closeChannels = startChannels?.(home, () => (stopping() ? null : liveBlockers));
+    closeChannels = startChannels?.(
+      home,
+      () => (stopping() ? null : approvalBlockers),
+      () => cachedBlockers,
+    );
     process.on("SIGINT", stop);
     process.on("SIGTERM", stop);
     let nextScan = 0;
@@ -134,12 +136,14 @@ export async function runCoordinator(
           const rows = await execute(discoverSessions({ all: true, inbox: false }));
           if (stopping()) break;
           const scannedAt = Date.now();
-          liveBlockers = toLiveBlockers(rows, scannedAt);
           db.run("UPDATE control SET checked=?,problem=NULL", [scannedAt]);
+          const nextBlockers = toLiveBlockers(rows);
+          approvalBlockers = nextBlockers;
+          cachedBlockers = nextBlockers;
           retries = 0;
           nextScan = scannedAt + intervalMs;
         } catch (error) {
-          liveBlockers = null;
+          approvalBlockers = null;
           const problem =
             error instanceof FriendsError && error.code === "blocked"
               ? "Local data needs repair"

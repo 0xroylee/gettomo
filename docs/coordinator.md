@@ -20,4 +20,4 @@ GetTomo does not run a cron scheduler, stall watcher, or mirrored activity datab
 
 To queue a multi-agent team assignment without sending prompts immediately, use `gettomo run add @engineering "<prompt>"`. A running `gettomo bridge` listener advances queued team runs in the directory where they were added, or you can advance one step manually with `gettomo run step <id>`.
 
-The local `coordinator.db` file records only the single-instance lock, active project path, and scan health alongside `friends.db`. Protect the entire GetTomo home directory as private owner-only state.
+The bridge holds a SQLite write lock on `coordinator.lock` to allow one instance per GetTomo home. The `control` table in `coordinator.db` records the active project path and scan health. Upgrades leave legacy tables untouched. Protect the entire GetTomo home directory as private owner-only state.
