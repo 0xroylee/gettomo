@@ -1,10 +1,10 @@
 # Presets
 
-`gettomo create --preset <id>` starts a friend from a preset role. The presets are defined in `packages/core/src/presets.ts`, so core and every adapter share them:
+`gettomo create --preset <id>` initializes a teammate profile from a preset role. The presets live in `packages/core/src/presets.ts`, so core and every adapter share them:
 
-| Preset     | Role                                                        |
-| ---------- | ----------------------------------------------------------- |
-| `manager`  | Coordinates a group: splits requests and assigns them       |
-| `engineer` | Investigates and fixes problems in the current codebase     |
+| Preset     | Role                                                                 |
+| ---------- | -------------------------------------------------------------------- |
+| `manager`  | Team leader role: splits requests, assigns teammates, and summarizes |
+| `engineer` | Hands-on teammate role: investigates and fixes codebase problems     |
 
-The preset's role is copied into the friend's `ROLE.md`, which you can edit freely. Use `--role <text>` or `--role-file <path>` for a custom role.
+The preset's role is copied into the teammate's `ROLE.md`, which you can edit freely. Use `--role <text>` or `--role-file <path>` for a custom role.
