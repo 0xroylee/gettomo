@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [0.3.7] - 2026-12-25
+
+### Added
+
+- Automatically continue the active DM conversation for normal unquoted follow-up messages on Telegram and Discord (primary and dedicated teammate bots), with explicit fresh-session commands (`new: <request>`, `/new`), standalone control commands and target overrides, and safe refusal without silent forking on stopped, blocked, or damaged turns. (#97)
+- Shared core `Target` resolution and recorded `Plan` projections, plus indexed `friends.db` v2 task ledger migration with stored task origin, verified retry lineage, and byte-preserving refusal of foreign or unsupported database schemas. (#91)
+- Added `@gettomo/platform` workspace sharing local SQLite setup/WAL/busy retry, Git execution with location env scrubbing, atomic private file writes, and `GETTOMO_*`/`FRIENDS_*` environment lookup across adapters and the CLI. (#96)
+
+### Changed
+
+- Introduced Headquarters terminology (`GLOSSARY.md`), refreshed the GetTomo demo and English/Chinese diagrams, and aligned README and topic docs while preserving `friends/` and `groups/` compatibility. (#83)
+- Modularized `packages/core/src/service.ts` into focused domain modules (`roster`, `dispatch`, `plans`, `threads`, `service`), `packages/channels/src/{state,bridge,bots}.ts` into focused ingress/output/migration/checklist modules, and `apps/cli/src/cli.ts` into context and command-group modules without changing public exports or CLI behavior. (#98, #100, #101)
+
+### Fixed
+
+- Surface failed, unclaimed terminal handoffs in the originating workspace's default `gettomo panel --json` output with task ID and inspection hint, harden unclaimed handoff integrity, and clear entries once the same request succeeds on retry. (#89, #99)
+
 ## [0.3.6] - 2026-12-25
 
 ### Added
