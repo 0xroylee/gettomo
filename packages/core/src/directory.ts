@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { failWith } from "./errors.ts";
 import {
+  isAdapterRequestId,
   isGroupTarget,
   nameProblem,
   runtimeLabel,
@@ -103,14 +104,7 @@ const directory = (all: boolean, routing = false) =>
         !!root &&
         (root.kind === "direct" || root.kind === "group") &&
         root.requestScope === "ask:" + root.target &&
-        !recent.some(
-          (t) =>
-            t.requestId.startsWith("slack:") ||
-            t.requestId.startsWith("telegram:") ||
-            t.requestId.startsWith("discord:") ||
-            t.requestId.startsWith("daemon:") ||
-            t.kind === "attached",
-        );
+        !recent.some((t) => isAdapterRequestId(t.requestId) || t.kind === "attached");
       rows.push({ session, task, localAsk, topics: [live.title, ...prompts].join(" ") });
     }
     return rows;

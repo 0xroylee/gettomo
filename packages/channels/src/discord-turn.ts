@@ -1,4 +1,4 @@
-import { ASSIGNMENT_FENCE, taskStatuses, type TurnReport } from "@gettomo/core";
+import { stripAssignmentBlocks, taskStatuses, type TurnReport } from "@gettomo/core";
 import { BotRequestError, record, type api } from "./bot-api.ts";
 import type { DiscordThread, Message, Pairing, Store } from "./state.ts";
 import type { Transport } from "./socket.ts";
@@ -137,9 +137,7 @@ export function teamUpdate(
 
 export function teamAnswer(report: TurnReport) {
   const task = report.synthesis?.task ?? (report.assignments.length ? undefined : report.task);
-  return task?.status === "completed"
-    ? (task.result?.split("```" + ASSIGNMENT_FENCE)[0]?.trim() ?? "")
-    : "";
+  return task?.status === "completed" && task.result ? stripAssignmentBlocks(task.result) : "";
 }
 
 export async function threadUpdate(

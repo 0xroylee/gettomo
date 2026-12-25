@@ -638,6 +638,11 @@ describe("gettomo e2e (scripted runtime)", () => {
 
     const askReport = s.json(["ask", "@team", "Audit auth flow"]);
     expect(askReport.synthesis.task.status).toBe("completed");
+    const resumed = s.json(["resume", String(askReport.task.id)]);
+    expect(resumed.task).toEqual(askReport.task);
+    expect(resumed.assignments.map((a: any) => a.child.task)).toEqual(
+      askReport.assignments.map((a: any) => a.child.task),
+    );
     const unrelated = s.json(["ask", "max", "Secret unrelated"]);
     expect(unrelated.task.status).toBe("completed");
     const sentBeforeThread = s.state().messages.length;
@@ -658,7 +663,7 @@ describe("gettomo e2e (scripted runtime)", () => {
     expect(view.thread.target).toBe("@team");
     expect(view.thread.turns).toHaveLength(1);
     const turn = view.thread.turns[0];
-    expect(turn.prompt).toBe("Audit auth flow");
+    expect(turn.prompt).toBe(askReport.task.prompt);
     expect(turn.reply).toBe("Delegating to max and luna.\n\nWaiting on results.");
     expect(turn.workers).toHaveLength(2);
     expect(turn.workers[0]).toMatchObject({
@@ -878,23 +883,34 @@ describe("gettomo e2e (scripted runtime)", () => {
     expect(s.state().messages).toHaveLength(4);
     expect(s.state().agents).toHaveLength(3);
   });
-  test("group reuse keeps the lead, excludes personal and Slack sessions and refuses busy matches", () => {
+  test("group reuse keeps the lead, excludes personal and adapter sessions and refuses busy matches", () => {
     const s = sandbox();
     s.setup();
     s.json(["ask", "alex", "login redirect"]);
-    s.json(["ask", "@engineering", "login redirect", "--request-id", "slack:workspace:event"]);
+    for (const requestId of [
+      "slack:workspace:event",
+      "telegram:bot:1",
+      "discord:bot:1",
+      "discord-slash:2003",
+      "daemon:tok:1",
+    ]) {
+      s.json(["ask", "@engineering", "login redirect", "--request-id", requestId]);
+    }
+    const panelOut = s.json(["panel", "--request-id", "p1", "@engineering", "login redirect"]);
+    expect(panelOut.receipt.id).toBe(7);
+    s.json(["resume", "7"]);
     const a = s.json(["ask", "@engineering", "login redirect", "--reuse"]);
-    expect(a.task).toMatchObject({ kind: "group", friend: "alex", id: 3 });
+    expect(a.task).toMatchObject({ kind: "group", friend: "alex", id: 8 });
     const b = s.json(["ask", "@engineering", "fix login redirect", "--reuse"]);
     expect(b.task).toMatchObject({
       agentId: a.task.agentId,
-      parentId: 3,
+      parentId: 8,
       friend: "alex",
       target: "@engineering",
     });
     s.setScenario({ sessions: [{ id: a.task.agentId, status: "running" }] });
     expect(s.run(["ask", "@engineering", "login redirect", "--reuse"]).status).toBe(5);
-    expect(s.state().messages).toHaveLength(4);
+    expect(s.state().messages).toHaveLength(9);
   });
   test("reuse rejects external drift and never redirects a failed retry", () => {
     const s = sandbox();
@@ -2532,6 +2548,12 @@ describe("group run limits and races", () => {
     expect(view.run.state).toBe("blocked");
     expect(view.plan.slots.map((x: any) => x.state)).toEqual(["completed", "cancelled"]);
     expect(view.plan.synthesis).toBeNull();
+    const report = s.json(["resume", String(view.run.leadTask)]);
+    expect(report.assignments[1]).toMatchObject({
+      outcome: "rejected",
+      reason: "cancelled by the owner",
+      child: null,
+    });
     expect(s.state().messages.filter((m) => m.prompt.includes("check the idea"))).toHaveLength(1);
   }, 60000);
 

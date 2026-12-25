@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
+import { openStore } from "../../packages/channels/src/state.ts";
 import { cliScenarios, trackScenario } from "../../packages/channels/test/channel-test-plan.ts";
 import { assignmentPlan, bin, buildCli, COORDINATOR_REPLY, sandbox } from "./cli-sandbox.ts";
 
@@ -2235,7 +2236,7 @@ describe("Slack CLI", () => {
       // Reopen an original v1 database with existing pairing and thread rows.
       const previous = new Database(join(s.home, "slack.db"));
       previous.exec(
-        "DROP TABLE slack_turns; ALTER TABLE pairing DROP COLUMN suggestions; ALTER TABLE pairing DROP COLUMN briefing; ALTER TABLE pairing DROP COLUMN lastBriefing; ALTER TABLE messages DROP COLUMN command; ALTER TABLE messages DROP COLUMN anchor; DROP TABLE notices; DROP TABLE cards; ALTER TABLE pairing DROP COLUMN approvals; DROP TABLE retired; PRAGMA user_version=1",
+        "DROP TABLE chat_turns; ALTER TABLE pairing DROP COLUMN suggestions; ALTER TABLE pairing DROP COLUMN briefing; ALTER TABLE pairing DROP COLUMN lastBriefing; ALTER TABLE messages DROP COLUMN command; ALTER TABLE messages DROP COLUMN anchor; DROP TABLE notices; DROP TABLE cards; ALTER TABLE pairing DROP COLUMN approvals; DROP TABLE retired; PRAGMA user_version=1",
       );
       previous.close();
       expect(s.run(["slack", "status"]).stdout).toContain("bot UBOT");
@@ -2729,6 +2730,7 @@ describe("Slack CLI", () => {
     async ({
       s,
       start,
+      stop,
       command,
       posts,
       edits,
@@ -2793,6 +2795,8 @@ describe("Slack CLI", () => {
       // Queue a follow-up while running, reject a non-owner Stop click, then click Stop as owner.
       emit({ ts: "700.2", thread_ts: "700.1", text: "queued follow-up before stop" });
       await until(acked);
+      emit({ ts: "700.21", thread_ts: "700.1", text: "second queued follow-up" });
+      await until(acked);
       clickStop(checklistCard, { user: { id: "U2" } });
       await until(acked);
       clickStop(checklistCard);
@@ -2849,6 +2853,49 @@ describe("Slack CLI", () => {
         username: "Alex",
         icon_url: builtinIcon("alex"),
       });
+
+      await stop();
+      const path = join(s.home, "slack.db");
+      const old = new Database(path);
+      old.exec(`DROP INDEX chat_cards;
+        ALTER TABLE chat_turns DROP COLUMN card_channel;
+        ALTER TABLE chat_turns RENAME TO slack_turns;
+        CREATE INDEX slack_cards ON slack_turns(card_stamp) WHERE card_stamp IS NOT NULL;
+        PRAGMA user_version=6;`);
+      const history = "SELECT id,previous,state FROM messages WHERE root='700.1' ORDER BY id";
+      const rows = old.query(history).all();
+      expect(rows.slice(0, 3)).toEqual([
+        { id: 1, previous: null, state: "stopped" },
+        { id: 2, previous: 1, state: "stopped" },
+        { id: 3, previous: 2, state: "stopped" },
+      ]);
+      const card = old
+        .query("SELECT card_stamp,stop_requested FROM slack_turns WHERE message=1")
+        .get();
+      old.close();
+      const before = readFileSync(path);
+      const broken = new Database(path);
+      broken.exec("UPDATE messages SET previous=1 WHERE id=3");
+      broken.close();
+      const corrupt = readFileSync(path);
+      expect(s.run(["slack", "status"]).status).not.toBe(0);
+      expect(s.run(["slack", "approvals", "on"]).status).not.toBe(0);
+      expect(readFileSync(path)).toEqual(corrupt);
+      writeFileSync(path, before);
+      const inspection = openStore(s.home, "slack", true);
+      inspection.close();
+      expect(readFileSync(path)).toEqual(before);
+      expect(s.run(["slack", "status"]).status).toBe(0);
+      const sent = s.state().messages;
+      await start();
+      await stop();
+      using migrated = new Database(path, { readonly: true });
+      expect(migrated.query("PRAGMA user_version").get()).toEqual({ user_version: 7 });
+      expect(migrated.query(history).all()).toEqual(rows);
+      expect(
+        migrated.query("SELECT card_stamp,stop_requested FROM chat_turns WHERE message=1").get(),
+      ).toEqual(card);
+      expect(s.state().messages).toEqual(sent);
     },
   );
 });

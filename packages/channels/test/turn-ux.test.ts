@@ -13,11 +13,18 @@ import {
   sanitizeThreadContext,
   scanDiscordMention,
   scanTelegramMention,
+  sharedTurnAnswer,
   stopCustomId,
   TELEGRAM_REACTION_EMOJIS,
   TURN_REACTION,
 } from "../src/index.ts";
-import type { Task, TurnReport } from "@gettomo/core";
+import {
+  CANCELLED,
+  turnReportFromPlan,
+  type PlanView,
+  type Task,
+  type TurnReport,
+} from "@gettomo/core";
 
 test("TURN_REACTION and resolveReactionEmoji map every WellKnownEmoji cleanly across Slack, Discord, and Telegram 73-emoji whitelist", () => {
   expect(TELEGRAM_REACTION_EMOJIS.size).toBe(73);
@@ -171,6 +178,47 @@ test("renderChecklist respects detailed=false summary mode while running and exp
     network: "discord",
   });
   expect(blockedSummary).toContain("Max · #2");
+
+  // Property: real core CANCELLED reason and turnReportFromPlan projections render as cancelled on all networks.
+  const plan: PlanView = {
+    lead: baseTask,
+    problem: null,
+    synthesis: null,
+    synthesisRequested: false,
+    slots: [
+      {
+        ordinal: 1,
+        key: "max",
+        member: "max",
+        planned: "max",
+        capability: null,
+        dependsOn: [],
+        instructions: "secret",
+        state: "cancelled",
+        taskId: null,
+        attempts: [],
+        reason: CANCELLED,
+      },
+    ],
+  };
+  const cancelledReport = turnReportFromPlan(plan, [baseTask]);
+  for (const network of ["slack", "discord", "telegram"] as const) {
+    const rendered = renderChecklist(cancelledReport, "stopped", members, "Paseo", { network });
+    expect(rendered).toContain("⏹ Max · cancelled");
+    expect(rendered).not.toContain("rejected");
+  }
+
+  // Property: sharedTurnAnswer keeps prose after closed assignment blocks and drops truncated fences.
+  const withClosedAndTrailing: TurnReport = {
+    ...report,
+    task: {
+      ...baseTask,
+      result:
+        'Lead intro\n```friends-assignments\n{"assignments":[]}\n```\nLead conclusion\n```friends-assignments\n{"truncated',
+    },
+    assignments: [],
+  };
+  expect(sharedTurnAnswer(withClosedAndTrailing)).toBe("Lead intro\n\nLead conclusion");
 });
 
 test("telegram.db v1..v5 -> v6 and discord.db v1..v12 -> v13 migrate valid stores and preserve bytes on damaged stores", () => {
@@ -190,7 +238,7 @@ test("telegram.db v1..v5 -> v6 and discord.db v1..v12 -> v13 migrate valid store
       );
       raw.run("INSERT INTO bindings VALUES(?,?,0,?)", ["C-10099", "max", rev]);
       raw.run(
-        "INSERT INTO messages(id,pairing,channel,stamp,root,target,revision,prompt,task,state) VALUES(1,?,?,?,?,?,?,?,1,'done')",
+        "INSERT INTO messages(id,pairing,channel,stamp,root,target,revision,prompt,task,state,command) VALUES(1,?,?,?,?,?,?,?,1,'done','channel-override')",
         [pair, "C-10099", "10", "10", "max", rev, ""],
       );
       raw.exec("PRAGMA wal_checkpoint(TRUNCATE);");
@@ -234,7 +282,7 @@ test("telegram.db v1..v5 -> v6 and discord.db v1..v12 -> v13 migrate valid store
       s.rememberDiscordIdentity(pair, "1234", "777");
       s.db.run("INSERT INTO bindings VALUES(?,?,1,?,'detailed')", ["C222", "max", rev]);
       s.db.run(
-        "INSERT INTO messages(id,pairing,channel,stamp,root,target,revision,prompt,discord_via) VALUES(1,?,?,?,?,?,?,?,'direct')",
+        "INSERT INTO messages(id,pairing,channel,stamp,root,target,revision,prompt,command,discord_via) VALUES(1,?,?,?,?,?,?,?,'channel-override','direct')",
         [pair, "C222", "101", "101", "max", rev, "hello"],
       );
       s.rememberDiscordIntent(1);

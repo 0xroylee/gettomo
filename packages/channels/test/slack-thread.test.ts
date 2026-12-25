@@ -10,7 +10,7 @@ import {
   scanSlackMention,
   SlackSocket,
 } from "../src/index.ts";
-import type { Task, TurnReport } from "@gettomo/core";
+import { CANCELLED, type Task, type TurnReport } from "@gettomo/core";
 
 test("scanSlackMention finds mentions outside backticks, tracks prefix position, and preserves code", () => {
   expect(scanSlackMention("<@UBOT> check login", "UBOT")).toEqual({
@@ -151,19 +151,19 @@ test("SlackSocket.threadReplies keeps the newest human messages across pages and
   expect(await socket.threadReplies("C11", "99.1", "105.1", "U1", "UBOT")).toEqual([]);
 });
 
-test("slack.db v1..v5 -> v6 migration rolls back with zero byte changes when pre-v6 schema is damaged", () => {
+test("slack.db v1..v6 -> v7 migration rolls back with zero byte changes when pre-v7 schema is damaged", () => {
   const cases: Array<{ name: string; corrupt: (db: Database) => void }> = [
     {
       name: "invalid binding share in v5",
       corrupt: (db) => {
-        db.exec("DROP TABLE slack_turns; PRAGMA user_version=5;");
+        db.exec("DROP TABLE chat_turns; PRAGMA user_version=5;");
         db.run("INSERT INTO bindings VALUES(?,?,?,?)", ["C11", "max", 2, crypto.randomUUID()]);
       },
     },
     {
       name: "invalid link anchor in v5",
       corrupt: (db) => {
-        db.exec("DROP TABLE slack_turns; PRAGMA user_version=5;");
+        db.exec("DROP TABLE chat_turns; PRAGMA user_version=5;");
         const pair = crypto.randomUUID();
         db.run(
           "INSERT INTO pairing(singleton,id,team,bot,owner,botToken,appToken) VALUES(1,?,?,?,?,?,?)",
@@ -178,7 +178,7 @@ test("slack.db v1..v5 -> v6 migration rolls back with zero byte changes when pre
     {
       name: "mismatched follow-up target in v5",
       corrupt: (db) => {
-        db.exec("DROP TABLE slack_turns; PRAGMA user_version=5;");
+        db.exec("DROP TABLE chat_turns; PRAGMA user_version=5;");
         const pair = crypto.randomUUID();
         const rev = crypto.randomUUID();
         db.run(
@@ -198,7 +198,7 @@ test("slack.db v1..v5 -> v6 migration rolls back with zero byte changes when pre
     {
       name: "invalid pending approval card without message stamp in v5",
       corrupt: (db) => {
-        db.exec("DROP TABLE slack_turns; PRAGMA user_version=5;");
+        db.exec("DROP TABLE chat_turns; PRAGMA user_version=5;");
         const pair = crypto.randomUUID();
         db.run(
           "INSERT INTO pairing(singleton,id,team,bot,owner,botToken,appToken) VALUES(1,?,?,?,?,?,?)",
@@ -214,15 +214,37 @@ test("slack.db v1..v5 -> v6 migration rolls back with zero byte changes when pre
       name: "rogue slack_turns table in v5",
       corrupt: (db) => {
         db.exec(
-          "DROP TABLE slack_turns; CREATE TABLE slack_turns(bad TEXT); PRAGMA user_version=5;",
+          "DROP TABLE chat_turns; CREATE TABLE slack_turns(bad TEXT); PRAGMA user_version=5;",
         );
+      },
+    },
+    {
+      name: "orphan slack_turns message reference in v6",
+      corrupt: (db) => {
+        db.exec(`
+          DROP TABLE chat_turns;
+          CREATE TABLE slack_turns(
+            message INTEGER PRIMARY KEY,
+            mid_thread INTEGER NOT NULL DEFAULT 0,
+            stop_requested INTEGER NOT NULL DEFAULT 0,
+            card_state TEXT,
+            card_stamp TEXT,
+            card_app TEXT,
+            card_digest TEXT,
+            card_updated INTEGER NOT NULL DEFAULT 0,
+            final_state TEXT,
+            reaction TEXT
+          ) STRICT;
+          INSERT INTO slack_turns(message, mid_thread) VALUES(99, 0);
+          PRAGMA user_version=6;
+        `);
       },
     },
     {
       name: "missing column in v4 messages",
       corrupt: (db) => {
         db.exec(
-          "DROP TABLE slack_turns; ALTER TABLE pairing DROP COLUMN suggestions; ALTER TABLE pairing DROP COLUMN briefing; ALTER TABLE pairing DROP COLUMN lastBriefing; ALTER TABLE messages DROP COLUMN anchor; PRAGMA user_version=4;",
+          "DROP TABLE chat_turns; ALTER TABLE pairing DROP COLUMN suggestions; ALTER TABLE pairing DROP COLUMN briefing; ALTER TABLE pairing DROP COLUMN lastBriefing; ALTER TABLE messages DROP COLUMN anchor; PRAGMA user_version=4;",
         );
       },
     },
@@ -230,7 +252,7 @@ test("slack.db v1..v5 -> v6 migration rolls back with zero byte changes when pre
       name: "unexpected extra table in v2",
       corrupt: (db) => {
         db.exec(
-          "DROP TABLE slack_turns; ALTER TABLE pairing DROP COLUMN suggestions; ALTER TABLE pairing DROP COLUMN briefing; ALTER TABLE pairing DROP COLUMN lastBriefing; ALTER TABLE messages DROP COLUMN command; ALTER TABLE messages DROP COLUMN anchor; DROP TABLE notices; DROP TABLE cards; ALTER TABLE pairing DROP COLUMN approvals; CREATE TABLE extra(x INT); PRAGMA user_version=2;",
+          "DROP TABLE chat_turns; ALTER TABLE pairing DROP COLUMN suggestions; ALTER TABLE pairing DROP COLUMN briefing; ALTER TABLE pairing DROP COLUMN lastBriefing; ALTER TABLE messages DROP COLUMN command; ALTER TABLE messages DROP COLUMN anchor; DROP TABLE notices; DROP TABLE cards; ALTER TABLE pairing DROP COLUMN approvals; CREATE TABLE extra(x INT); PRAGMA user_version=2;",
         );
       },
     },
@@ -255,14 +277,33 @@ test("slack.db v1..v5 -> v6 migration rolls back with zero byte changes when pre
   }
 });
 
-test("Slack migrates valid v1 through v5 pairing, binding and thread rows", () => {
-  for (const version of [1, 2, 3, 4, 5]) {
+test("Slack migrates valid v1 through v6 pairing, binding, turn and thread rows to v7", () => {
+  for (const version of [1, 2, 3, 4, 5, 6]) {
     const dir = mkdtempSync(join(tmpdir(), "gettomo-slack-valid-migration-"));
     try {
       openStore(dir, "slack").close();
       const path = join(dir, "slack.db");
       const old = new Database(path);
-      old.exec("DROP TABLE slack_turns;");
+      old.exec("DROP TABLE chat_turns;");
+      if (version === 6) {
+        old.exec(`
+          CREATE TABLE slack_turns(
+            message INTEGER PRIMARY KEY,
+            mid_thread INTEGER NOT NULL DEFAULT 0 CHECK(mid_thread IN (0, 1)),
+            stop_requested INTEGER NOT NULL DEFAULT 0 CHECK(stop_requested IN (0, 1)),
+            card_state TEXT CHECK(card_state IN ('posting', 'active', 'final', 'ambiguous')),
+            card_stamp TEXT,
+            card_app TEXT,
+            card_digest TEXT,
+            card_updated INTEGER NOT NULL DEFAULT 0,
+            final_state TEXT CHECK(final_state IN ('posting', 'sent', 'ambiguous')),
+            reaction TEXT,
+            CHECK((card_stamp IS NOT NULL) = (card_state IN ('active', 'final'))),
+            CHECK(card_digest IS NULL OR card_stamp IS NOT NULL)
+          ) STRICT;
+          CREATE INDEX slack_cards ON slack_turns(card_stamp) WHERE card_stamp IS NOT NULL;
+        `);
+      }
       if (version < 5)
         old.exec(
           "ALTER TABLE pairing DROP COLUMN suggestions; ALTER TABLE pairing DROP COLUMN briefing; ALTER TABLE pairing DROP COLUMN lastBriefing;",
@@ -316,18 +357,36 @@ test("Slack migrates valid v1 through v5 pairing, binding and thread rows", () =
           [pair, "D11", nativeStamp, nativeStamp, "max", pair, ""],
         );
       }
+      if (version === 6) {
+        old.run(
+          "INSERT INTO messages(id,pairing,channel,stamp,root,target,revision,prompt,state,command) VALUES(6,?,?,?,?,?,?,?,'queued','channel-override')",
+          [pair, "C11", "300.2", "300.1", "max", revision, "mid thread summon"],
+        );
+        old.run(
+          "INSERT INTO slack_turns(message,mid_thread,card_state,card_stamp,card_app,card_digest,card_updated) VALUES(6,1,'active','300.3','A1','d1',10)",
+        );
+      }
       old.close();
       const before = readFileSync(path);
       using inspected = openStore(dir, "slack", true).db;
-      expect(inspected.query("PRAGMA user_version").get()).toEqual({ user_version: 6 });
+      expect(inspected.query("PRAGMA user_version").get()).toEqual({ user_version: 7 });
       expect(readFileSync(path)).toEqual(before);
       const migrated = openStore(dir, "slack");
       try {
-        expect(migrated.db.query("PRAGMA user_version").get()).toEqual({ user_version: 6 });
+        expect(migrated.db.query("PRAGMA user_version").get()).toEqual({ user_version: 7 });
         expect(migrated.db.query("SELECT previous,prompt FROM messages WHERE id=2").get()).toEqual({
           previous: 1,
           prompt: "follow up",
         });
+        if (version === 6) {
+          expect(migrated.turn(6)).toMatchObject({
+            message: 6,
+            mid_thread: 1,
+            card_state: "active",
+            card_stamp: "300.3",
+            card_channel: null,
+          });
+        }
       } finally {
         migrated.close();
       }
@@ -389,7 +448,7 @@ test("renderSlackChecklist formats team DAG progress, caps length, and redacts n
         dependsOn: ["SECRET-DEP"],
         instructions: "Secret 3",
         outcome: "rejected",
-        reason: "Cancelled by the owner.",
+        reason: CANCELLED,
         child: null,
       },
     ],

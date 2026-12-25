@@ -185,7 +185,14 @@ export type AssignmentParse =
       readonly synthesize?: true;
     };
 
-const FENCE = new RegExp("```" + ASSIGNMENT_FENCE + "[^\\n]*\\n([\\s\\S]*?)```", "g");
+const FENCE = new RegExp("```" + ASSIGNMENT_FENCE + "[^\\n]*\\n([\\s\\S]*?)```", "gu");
+const UNCLOSED_FENCE = new RegExp("```" + ASSIGNMENT_FENCE + "(?![a-z0-9-])[\\s\\S]*$", "u");
+
+/** Removes `friends-assignments` blocks, optionally dropping any truncated trailing fence. */
+export const stripAssignmentBlocks = (reply: string, stripTrailing = true): string => {
+  const withoutClosed = reply.replace(FENCE, "");
+  return (stripTrailing ? withoutClosed.replace(UNCLOSED_FENCE, "") : withoutClosed).trim();
+};
 
 /** Reads the last assignment block in a coordinator reply. */
 export const parseAssignments = (reply: string): AssignmentParse => {

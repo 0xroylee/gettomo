@@ -1,6 +1,7 @@
 import {
-  ASSIGNMENT_FENCE,
   chatName,
+  isCancelledAssignment,
+  stripAssignmentBlocks,
   type ThreadContextMessage,
   type TurnReport,
 } from "@gettomo/core";
@@ -338,7 +339,7 @@ export function renderChecklist(
           );
         }
         if (a.outcome === "waiting") return "☐ " + safeName(a.member) + " · waiting" + deps;
-        const cancelled = a.outcome === "rejected" && a.reason === "Cancelled by the owner.";
+        const cancelled = isCancelledAssignment(a);
         return (
           (cancelled ? "⏹ " : "✗ ") +
           safeName(a.member) +
@@ -384,7 +385,7 @@ export function sharedTurnAnswer(report: TurnReport): string {
     ? [primary]
     : [primary, ...report.assignments.flatMap((a) => (a.child ? [a.child.task] : []))];
   const answer = results
-    .map((t) => t.result?.split("```" + ASSIGNMENT_FENCE)[0]?.trim())
+    .map((t) => (t.result ? stripAssignmentBlocks(t.result) : ""))
     .filter(Boolean)
     .join("\n\n");
   return answer || "[" + primary.friend + "] #" + primary.id + " completed";

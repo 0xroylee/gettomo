@@ -342,6 +342,18 @@ export const formatModelRef = (ref: ModelRef): string => `${ref.provider}/${ref.
 
 export const isGroupTarget = (target: string): boolean => target.startsWith("@");
 
+export const ADAPTER_REQUEST_PREFIXES = [
+  "slack:",
+  "telegram:",
+  "discord:",
+  "discord-slash:",
+  "daemon:",
+  "panel:",
+] as const;
+
+export const isAdapterRequestId = (requestId: string): boolean =>
+  ADAPTER_REQUEST_PREFIXES.some((prefix) => requestId.startsWith(prefix));
+
 export const runtimeNames = ["paseo", "orca", "herdr", "rex"] as const;
 export type RuntimeName = (typeof runtimeNames)[number];
 export const isRuntimeName = (value: string): value is RuntimeName =>

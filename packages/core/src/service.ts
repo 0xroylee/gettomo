@@ -35,7 +35,6 @@ import {
 import { isPresetId, presets } from "./presets.ts";
 import {
   type Assignment,
-  ASSIGNMENT_FENCE,
   assignmentKey,
   DEFAULT_LIMIT,
   MAX_LIMIT,
@@ -48,6 +47,7 @@ import {
   memoryEntries,
   memoryHeader,
   parseAssignments,
+  stripAssignmentBlocks,
 } from "./prompts.ts";
 
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -399,6 +399,10 @@ const AT_CAPACITY = "waiting for a free slot";
 
 /** Recorded as the reason of an owner's cancellation. Never authorizes a send. */
 export const CANCELLED = "cancelled by the owner";
+
+export const isCancelledAssignment = (
+  assignment: Pick<AssignmentReport, "outcome" | "reason">,
+): boolean => assignment.outcome === "rejected" && assignment.reason === CANCELLED;
 
 const cancelledError = () => new FriendsError({ code: "rejected", message: CANCELLED });
 
@@ -1960,8 +1964,6 @@ export interface ThreadView {
   readonly turns: ReadonlyArray<ThreadTurn>;
 }
 
-const ASSIGNMENT_BLOCK = new RegExp("```" + ASSIGNMENT_FENCE + "[^\\n]*\\n[\\s\\S]*?```", "gu");
-
 /** Reads a conversation's recorded turns and group work from the ledger only. No runtime call, no send. */
 export const readThread = (taskId: number) =>
   Effect.gen(function* () {
@@ -1983,7 +1985,7 @@ export const readThread = (taskId: number) =>
         turn.result === null
           ? ""
           : groupTurn && parsed._tag === "Found"
-            ? turn.result.replace(ASSIGNMENT_BLOCK, "").trim()
+            ? stripAssignmentBlocks(turn.result, false)
             : turn.result.trim();
       const workers: ThreadWorker[] = [];
       if (groupTurn) {
@@ -2163,6 +2165,41 @@ export interface PlanView {
 
 const slotState = (task: Task): SlotState =>
   task.status === "dispatching" ? "sending" : task.status;
+
+/** Projects a ledger-only `PlanView` and its conversation tasks into a `TurnReport`. */
+export const turnReportFromPlan = (plan: PlanView, tasks: ReadonlyArray<Task>): TurnReport => {
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  return {
+    task: plan.lead,
+    delivery: "sent",
+    error: null,
+    assignmentProblem: plan.problem,
+    ...(plan.synthesis
+      ? { synthesis: { task: plan.synthesis, delivery: "sent", error: null } }
+      : {}),
+    ...(plan.synthesisRequested ? { synthesisRequested: true } : {}),
+    assignments: plan.slots.map((slot): AssignmentReport => {
+      const childTask = slot.taskId !== null ? byId.get(slot.taskId) : undefined;
+      return {
+        ordinal: slot.ordinal,
+        member: slot.member,
+        ...(slot.capability ? { capability: slot.capability } : {}),
+        instructions: slot.instructions,
+        ...(slot.dependsOn.length ? { dependsOn: slot.dependsOn } : {}),
+        outcome:
+          slot.state === "cancelled" || slot.state === "rejected"
+            ? "rejected"
+            : slot.state === "waiting" || slot.state === "ready"
+              ? "waiting"
+              : childTask
+                ? "assigned"
+                : "blocked",
+        reason: slot.state === "cancelled" ? CANCELLED : slot.reason,
+        child: childTask ? { task: childTask, delivery: "sent", error: null } : null,
+      };
+    }),
+  };
+};
 
 /** Reads a lead turn's plan from the ledger only. No runtime call, no send. */
 export const planView = (leadId: number, options: { readonly synthesize?: boolean } = {}) =>
