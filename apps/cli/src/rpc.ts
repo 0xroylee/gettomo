@@ -49,6 +49,7 @@ interface RpcErrorPayload {
   readonly data: {
     readonly code: ErrorCode;
     readonly exitCode: number;
+    readonly reason?: FriendsError["reason"];
   };
 }
 
@@ -93,13 +94,14 @@ export const errorResponse = (
   rpcCode: number,
   message: string,
   code: ErrorCode,
+  reason?: FriendsError["reason"],
 ): RpcResponse => ({
   jsonrpc: "2.0",
   id,
   error: {
     code: rpcCode,
     message,
-    data: { code, exitCode: exitCodeFor(code) },
+    data: { code, exitCode: exitCodeFor(code), ...(reason ? { reason } : {}) },
   },
 });
 
@@ -560,7 +562,10 @@ export const dispatchRpcMethod = (
   method: string,
   rawParams: unknown,
   hostPin: { current: string | undefined },
-  source: "sdk" | "mcp" = "sdk",
+  adapter: { source: "sdk" | "mcp"; turn: (report: TurnReport) => unknown } = {
+    source: "sdk",
+    turn: redactTurnReport,
+  },
 ): Effect.Effect<unknown, FriendsError, Services> => {
   if (rawParams !== undefined && !isPlainObject(rawParams)) {
     throw new RpcParamError("usage", "RPC params must be an object.");
@@ -608,7 +613,7 @@ export const dispatchRpcMethod = (
       const timeoutMs = parseTimeoutMs(params["timeoutMs"]);
       const limit = parseLimit(params["limit"]);
       const threadContext = parseThreadContext(params["threadContext"]);
-      const adapterId = `${source}:${requestId}`;
+      const adapterId = `${adapter.source}:${requestId}`;
       const scope = `${method}:${target}`;
 
       return Effect.gen(function* () {
@@ -692,7 +697,7 @@ export const dispatchRpcMethod = (
             );
           }
         }
-        return redactTurnReport(report);
+        return adapter.turn(report);
       });
     }
 
@@ -760,7 +765,7 @@ export const dispatchRpcMethod = (
           taskId,
           requireSameCwd: true,
           ...(prompt !== undefined ? { prompt, edit: false } : {}),
-          ...(requestId !== undefined ? { requestId: `${source}:${requestId}` } : {}),
+          ...(requestId !== undefined ? { requestId: `${adapter.source}:${requestId}` } : {}),
           wait,
           timeoutMs,
           ...(deadlineMs !== undefined ? { deadlineMs } : {}),
@@ -791,7 +796,7 @@ export const dispatchRpcMethod = (
             );
           }
         }
-        return redactTurnReport(report);
+        return adapter.turn(report);
       });
     }
 
@@ -944,7 +949,13 @@ export async function executeRpc(
         await resetRuntime(options.reset);
       }
       const safe = sanitizePanelError(outcome.failure, "rpc");
-      return errorResponse(rawId, rpcCodeFor(safe.code), safe.message, safe.code);
+      return errorResponse(
+        rawId,
+        rpcCodeFor(safe.code),
+        safe.message,
+        safe.code,
+        outcome.failure.reason,
+      );
     }
     if (
       isPlainObject(outcome.success) &&

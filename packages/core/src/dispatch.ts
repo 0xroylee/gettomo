@@ -288,6 +288,7 @@ export const dispatch = (
         claim.field === "request"
           ? `request ID "${input.requestId}" was already used for task #${claim.task.id} with a different request; nothing was sent`
           : `request ID "${input.requestId}" belongs to task #${claim.task.id} on host ${claim.task.host}, but the connected host is ${runtimeHost}; nothing was sent`,
+        claim.field === "request" ? "request_mismatch" : undefined,
       );
     }
     if (claim._tag === "SessionBusy")

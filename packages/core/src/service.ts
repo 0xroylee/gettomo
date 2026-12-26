@@ -328,7 +328,11 @@ export const route = (input: AskInput) =>
       yield* ledger.conversation(prior.taskId);
       const previous = yield* ledger.getTask(prior.taskId);
       if (previous.parentId === null || previous.prompt !== input.prompt)
-        return yield* failWith("conflict", "This request ID already belongs to another prompt.");
+        return yield* failWith(
+          "conflict",
+          "This request ID already belongs to another prompt.",
+          "request_mismatch",
+        );
       const members = yield* routingMembers(input.target);
       if (!members.includes(previous.friend))
         return yield* failWith("conflict", "The original Friend is no longer a member.");
@@ -358,7 +362,15 @@ export const route = (input: AskInput) =>
     } else {
       const plan = yield* planRoute(input.target, input.prompt);
       if (plan.decision !== "reuse" || !plan.match?.taskId)
-        return yield* failWith("conflict", plan.reason + " Nothing sent.");
+        return yield* failWith(
+          "conflict",
+          plan.reason + " Nothing sent.",
+          plan.decision === "none"
+            ? "no_match"
+            : plan.decision === "ambiguous"
+              ? "ambiguous"
+              : "route_blocked",
+        );
       base = yield* ledger.getTask(plan.match.taskId);
       if (
         base.agentId !== plan.match.agentId ||

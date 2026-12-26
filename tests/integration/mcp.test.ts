@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { bin, buildCli, COORDINATOR_REPLY, sandbox } from "./cli-sandbox.ts";
+import { assignmentPlan, bin, buildCli, COORDINATOR_REPLY, sandbox } from "./cli-sandbox.ts";
 import { call, initialize, initialized, mcp } from "./mcp-sandbox.ts";
 
 beforeAll(buildCli);
@@ -26,7 +26,9 @@ function setup() {
 const ask = { target: "max", prompt: "cobalt telescope", requestId: "ticket-1" };
 const value = (response: ReturnType<typeof mcp>[number]) => {
   expect(response.result.isError).not.toBe(true);
-  return JSON.parse(response.result.content[0].text);
+  const result = JSON.parse(response.result.content[0].text);
+  expect(response.result.structuredContent).toEqual(result);
+  return result;
 };
 
 test("MCP negotiates tools, ignores notifications and never runs calls before initialization", () => {
@@ -53,6 +55,12 @@ test("MCP negotiates tools, ignores notifications and never runs calls before in
     protocolVersion: "2025-11-25",
     capabilities: { tools: {} },
   });
+  expect(responses[1].result.instructions).toContain("readThread");
+  expect(
+    responses[4].result.tools.every(
+      (tool: { outputSchema?: { type: string } }) => tool.outputSchema?.type === "object",
+    ),
+  ).toBe(true);
   expect(responses[2].error).toBeDefined();
   expect(responses[3].result).toEqual({});
   expect(responses[4].result.tools.map((t: { name: string }) => t.name)).toEqual(
@@ -98,7 +106,7 @@ test("MCP sends once per request, collects, routes and reads recorded turns with
   const data = responses.map(value);
   expect(data[0].task).toMatchObject({
     id: 1,
-    requestId: "mcp:ticket-1",
+    requestId: "ticket-1",
     friend: "max",
     status: "running",
   });
@@ -106,6 +114,8 @@ test("MCP sends once per request, collects, routes and reads recorded turns with
   expect(data[2].task.id).toBe(1);
   expect(data[3].sessions[0]).toMatchObject({ friend: "max", taskId: 1 });
   expect(data[4]).toMatchObject({ decision: "session", taskId: 1 });
+  expect(data[5].clientRequestId).toBe(route.requestId);
+  expect(data[7].clientRequestId).toBe(follow.requestId);
   expect(data[5].task.id).toBe(data[6].task.id);
   expect(data[7].task.id).toBe(data[8].task.id);
   expect(data[9].turns).toHaveLength(3);
@@ -128,7 +138,7 @@ test("MCP scopes blockers, queue, replays, collection and history to the chosen 
   sb.setScenario({ sessions: [{ id: agent, permission: true, title: "private-title" }] });
   sb.json(["run", "add", "@engineering", "private-queue-prompt"]);
   const local = sb.runMcp([call("sessions"), call("runs")]);
-  expect(value(local[0]).sessions[0].blocker).toBe("permission");
+  expect(value(local[0]).sessions[0]).toMatchObject({ blocker: "permission", next: null });
   expect(value(local[1]).runs[0]).toMatchObject({ group: "engineering", state: "queued" });
   expect(JSON.stringify(local)).not.toMatch(/private-title|private-queue-prompt|friends-e2e/);
   const task = { taskId: 1 };
@@ -228,5 +238,121 @@ test("MCP collects an explicit team once across process restarts", () => {
   expect(replayed.task.id).toBe(1);
   expect(settled.assignments[0].child.task.id).toBe(2);
   expect(history.turns[0].workers[0].reply).toBe("Matched the redirect.");
+  expect(sb.state().messages).toHaveLength(2);
+});
+
+test("MCP receipts round-trip the caller ID once, even for a literal mcp: prefix", () => {
+  const sb = setup();
+  for (const requestId of ["q1", "mcp:q1"]) {
+    const input = { ...ask, requestId, wait: false };
+    const start = value(sb.runMcp([call("ask", input)])[0]);
+    const retry = value(sb.runMcp([call("ask", { ...input, requestId: start.task.requestId })])[0]);
+    expect(retry.task.id).toBe(start.task.id);
+    expect(start).toMatchObject({
+      clientRequestId: requestId,
+      state: "running",
+      answer: null,
+      taskId: start.task.id,
+      next: { tool: "collect", arguments: { taskId: start.task.id }, mayDispatch: true },
+    });
+    expect(sb.json(["task", String(start.taskId)]).task.requestId).toBe("mcp:" + requestId);
+    const session = value(sb.runMcp([call("sessions")])[0]).sessions.find(
+      (entry: { taskId: number }) => entry.taskId === start.taskId,
+    );
+    expect(session.next).toEqual(start.next);
+    expect(session.action).not.toContain("gettomo resume");
+    const collected = value(sb.runMcp([call(start.next.tool, start.next.arguments)])[0]);
+    expect(collected).toMatchObject({
+      clientRequestId: requestId,
+      state: "completed",
+      answer: "Checked optics.",
+      next: null,
+    });
+  }
+  expect(sb.state().messages).toHaveLength(2);
+});
+test("MCP proposes observation only on a unique match, with separate safe failure reasons", () => {
+  const sb = setup();
+  const [missing, started, suggestion, mismatch, badId, editing, unknown] = sb.runMcp([
+    call("route", ask),
+    call("ask", ask),
+    call("suggest", { prompt: ask.prompt }),
+    call("ask", { ...ask, prompt: "different" }),
+    call("ask", { ...ask, requestId: "bad id" }),
+    call("ask", { ...ask, edit: true }),
+    call("ask", { ...ask, secret: "private-value" }),
+  ]);
+  const next = value(suggestion).next;
+  expect(next).toEqual({
+    tool: "readThread",
+    arguments: { taskId: value(started).taskId },
+    mayDispatch: false,
+  });
+  expect(value(sb.runMcp([call(next.tool, next.arguments)])[0]).turns[0].reply).toBe(
+    "Checked optics.",
+  );
+  expect(
+    [missing, mismatch, badId, editing, unknown].map((r) => {
+      expect(r.result.isError).toBe(true);
+      expect(r.result.content[0].text).not.toContain("private-value");
+      return r.result.structuredContent.error.code;
+    }),
+  ).toEqual([
+    "no_match",
+    "request_mismatch",
+    "invalid_request_id",
+    "read_only",
+    "invalid_arguments",
+  ]);
+  expect(sb.state().messages).toHaveLength(1);
+});
+test("MCP distinguishes a completed leader from a finished team and prioritizes synthesis", () => {
+  const sb = setup();
+  const scenario = {
+    replies: [
+      { match: "Checked the optics", text: "Final optics report." },
+      {
+        match: "Review cobalt",
+        text: assignmentPlan([{ member: "max", instructions: "Inspect telescope" }]),
+      },
+      { match: "Inspect telescope", text: "Checked the optics." },
+    ],
+  };
+  sb.setScenario({ ...scenario, rejectWorkers: ["max"] });
+  const start = value(
+    sb.runMcp([
+      call("ask", { target: "@engineering", prompt: "Review cobalt", requestId: "team" }),
+    ])[0],
+  );
+  expect(start.task.status).toBe("completed");
+  expect(start.answer).toBeNull();
+  expect(start.state).toBe("blocked");
+  sb.setScenario(scenario);
+  const done = value(sb.runMcp([call("collect", { taskId: 1 })])[0]);
+  expect(done).toMatchObject({ state: "completed", answer: "Final optics report.", next: null });
+  expect(sb.state().messages).toHaveLength(3);
+});
+
+test("MCP keeps the legacy text-only contract and distinguishes invalid targets from ties", () => {
+  const sb = setup();
+  const [hello, list, reply] = mcp(sb.dir, sb.env({}), [
+    { ...initialize, params: { ...initialize.params, protocolVersion: "2024-11-05" } },
+    initialized,
+    { method: "tools/list" },
+    call("ask", ask),
+  ]);
+  expect(hello.result.protocolVersion).toBe("2024-11-05");
+  expect(list.result.tools[0].outputSchema).toBeUndefined();
+  expect(reply.result.structuredContent).toBeUndefined();
+  expect(JSON.parse(reply.result.content[0].text).answer).toBe("Checked optics.");
+  const [bad, , suggestion, tie] = sb.runMcp([
+    call("ask", { ...ask, target: "Max" }),
+    call("ask", { ...ask, requestId: "another" }),
+    call("suggest", { prompt: ask.prompt }),
+    call("route", ask),
+  ]);
+  expect(bad.result.structuredContent.error.code).toBe("invalid_target");
+  expect(value(suggestion)).toMatchObject({ decision: "ambiguous", next: null });
+  expect(tie.result.structuredContent.error.code).toBe("ambiguous");
   expect(sb.state().messages).toHaveLength(2);
 });
