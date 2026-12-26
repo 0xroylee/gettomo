@@ -29,7 +29,7 @@
 **把本机编程成员桥接到 Slack、Discord 和 Telegram，把聊天窗口变成你的指挥部。**
 
 - **统一聊天指挥部与成员头像。** 通过一次性配对码 `pair <CODE>` 连接 [Slack](docs/slack.md) 和 [Discord](docs/bots.md#discord)，或通过 `/start` 连接 [Telegram](docs/bots.md#telegram)，在频道里发 `@GetTomo bind` 即可绑定，Slack 回复会直接以对应成员的名字和头像发出，并支持 `gettomo set <name> avatar` 自定义。
-- **原生 `/` 斜杠命令与零 token 视图。** 在 Slack、Discord 和 Telegram 中输入 `/` 即可调出 `/whats-going-on`、`/daily-review`、`/team`、`/tasks` 和 `/tomo help`，Telegram 使用下划线格式，还可以在 `commands.yaml` 中扩展只读 `$ARGUMENTS` 模板命令。
+- **原生 `/` 斜杠命令与零 token 视图。** 私信主机器人 [`/tomo inbox`](docs/sessions.md#what-needs-you)，按项目查看需要处理的阻塞项和待收取的回复。在 Slack、Discord 和 Telegram 中输入 `/` 即可调出 `/whats-going-on`、`/daily-review`、`/team`、`/tasks` 和 `/tomo help`，Telegram 使用下划线格式，还可以在 `commands.yaml` 中扩展只读 `$ARGUMENTS` 模板命令。
 - **负责人调度团队与多会话管理。** 在指挥部向 `@engineering` 发送一条任务，由团队负责人 `alex` 拆解分派给 `max` 等成员、统筹多个本地会话并向指挥部汇报汇总结果；也可以通过 `suggest <主题>`、`link #12` 和 `resume #12` 在终端和聊天之间接力。[团队协作 →](docs/groups.md) · [会话管理 →](docs/sessions.md)
 - **常驻本地聊天桥接与自动切换项目。** 在任意项目目录运行 `gettomo daemon start` 即可切换当前项目的指挥部路由并推进排队的团队任务，底层实时会话的调度与监管交由运行环境负责。[后台进程 →](docs/coordinator.md)
 - **本地角色、记忆与隔离工作树交付。** 为每位成员在本地配置模型、角色和记忆。Paseo 遵循其自身的工具权限模式；在 Orca、Herdr 和 Rex 等终端运行环境中，会话默认只读，仅在本地显式传入 `--edit` 时于独立 Git 工作树中修改代码并在创建 PR 前预览校验。[本地数据 →](docs/configuration.md) · [终端运行环境 →](docs/terminal-runtimes.md)

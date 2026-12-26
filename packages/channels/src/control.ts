@@ -12,6 +12,7 @@ export type ChatControl =
   | { action: "unbind"; channel: string | null }
   | { action: "channels" }
   | { action: "activity" }
+  | { action: "inbox" }
   | { action: "usage"; text: string };
 
 const channelRefs = {
@@ -34,9 +35,10 @@ export function parseActivityControl(
   let input = text.trim();
   const mention = /^<@!?([A-Z0-9]+)(?:\|[^<>]*)?>\s+/i.exec(input);
   if (mention && mention[1] === bot) input = input.slice(mention[0].length);
-  const match = /^\/tomo(?:@(\w+))?\s+activity(?:\s+(.*))?$/is.exec(input);
+  const match = /^\/tomo(?:@(\w+))?\s+(activity|inbox)(?:\s+(.*))?$/is.exec(input);
   if (!match || (match[1] && match[1].toLowerCase() !== username?.toLowerCase())) return null;
-  return match[2] ? { action: "usage", text: activityUsage } : { action: "activity" };
+  const action = match[2]?.toLowerCase() === "inbox" ? "inbox" : "activity";
+  return match[3] ? { action: "usage", text: `Use /tomo ${action}.` } : { action };
 }
 
 export function parseChatControl(
@@ -201,6 +203,7 @@ export async function executeChatControl(
   if (!authorized()) return "Pairing changed. Try again.";
   if (control.action === "usage") return control.text;
   if (control.action === "activity") return activityUsage;
+  if (control.action === "inbox") return "Use /tomo inbox.";
   if (control.action === "channels") return channelList(s, p, transport);
   const mode = control.action === "bind" ? control.mode : null;
   if (network === "telegram" && mode === "share")

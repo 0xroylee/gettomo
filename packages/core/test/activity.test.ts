@@ -10,6 +10,7 @@ import {
   FriendRegistry,
   FriendsError,
   readActivityCard,
+  readActivityInbox,
   HostEnv,
   isAdapterRequestId,
   Ledger,
@@ -176,6 +177,23 @@ test("Activity classifies by live signal first for every task status", async () 
       live,
     )(findActivityCandidates),
   ).toMatchObject([{ group: "waiting", reason: "attached" }]);
+});
+
+test("Inbox keeps explicit attention on linked sessions and hides their private context", async () => {
+  const task = { ...original, kind: "attached", status: "running" } as const;
+  const session = { ...live, cwd: "/SECRET/PAYMENTS/" };
+  expect(await fixture(task, session)(readActivityInbox)).toEqual([]);
+  const rows = await fixture(task, { ...session, attention: true })(readActivityInbox);
+  expect(rows).toMatchObject([
+    {
+      project: "PAYMENTS",
+      tasks: [{ taskId: 1, friend: "max", nextStep: expect.stringContaining("Review") }],
+    },
+  ]);
+  expect(JSON.stringify(rows)).not.toContain("SECRET");
+  expect(
+    await fixture(task, { ...session, attention: true }, "other-host")(readActivityInbox),
+  ).toEqual([]);
 });
 
 test("Activity advances the task, excludes unlinked sessions, and projects only public fields", async () => {

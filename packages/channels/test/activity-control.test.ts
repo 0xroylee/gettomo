@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { FriendsError, readActivityCard, type ActivityItem } from "@gettomo/core";
+import {
+  FriendsError,
+  readActivityCard,
+  readActivityInbox,
+  type ActivityItem,
+} from "@gettomo/core";
 import {
   ACTIVITY_TOKEN_TTL,
   activityRefusal,
@@ -107,6 +112,41 @@ test("Activity pagination, stale CAS refresh, and token replacement are scoped t
   age();
   refreshed(await control.click("dm", "1", expiredWatch, authorized), expiredWatch);
   expect(writes()).toBe(1);
+});
+
+test("Inbox pages stay read-only across refresh, resolution and disconnect", async () => {
+  const tasks = Array.from({ length: 5 }, (_, i) => ({
+    taskId: i + 1,
+    friend: "max",
+    nextStep: "Review",
+  }));
+  const execute = (async (effect: unknown) => {
+    expect(effect).toBe(readActivityInbox);
+    return [{ project: "billing", tasks }];
+  }) as Execute;
+  const control = makeActivityControl(execute);
+  const first = card(await control.open("dm", { action: "inbox" }, authorized));
+  first.commit("1");
+  expect(first.card.text).not.toContain("#5");
+  const click = async (current: typeof first, label: string) => {
+    const next = card(await control.click("dm", "1", token(current, label), authorized));
+    next.commit("1");
+    return next;
+  };
+  const second = await click(first, "Next >");
+  expect(await control.click("dm", "1", token(first, "Next >"), authorized)).toBeNull();
+  expect(second.card.text).toContain("billing");
+  expect(second.card.text).toContain("#5");
+  expect(second.card.text).not.toContain("#1");
+  expect(second.card.rows.flat().map((b) => b.label)).toEqual(["Refresh", "< Prev"]);
+  tasks.pop();
+  const clamped = await click(second, "Refresh");
+  expect(clamped.card.text).toContain("#1");
+  expect(clamped.card.rows.flat().map((b) => b.label)).toEqual(["Refresh"]);
+  control.clear();
+  const restored = await click(clamped, "Refresh");
+  expect(restored.card.text).toContain("Needs you (4)");
+  expect(token(restored, "Refresh")).not.toBe(token(clamped, "Refresh"));
 });
 
 test("Activity retains only the most recent 256 tokens and clears them on disconnect", async () => {

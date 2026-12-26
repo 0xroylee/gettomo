@@ -83,6 +83,8 @@ The daily DM goes only to the paired owner in headquarters. It uses 24-hour time
 
 ## Continue existing work
 
+Send [`/tomo inbox`](sessions.md#what-needs-you) in a new owner DM to see blockers and replies to collect, grouped by project. Choose **Refresh** to clear resolved items from the card.
+
 Send a new message in the app DM as the paired owner. Use the GetTomo task number, including the `#`.
 
 | DM | Effect |
