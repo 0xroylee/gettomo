@@ -20,6 +20,8 @@ beforeEach(coverage.executed);
 beforeAll(buildCli);
 afterAll(() => expect(coverage.problems(coverage.scope())).toEqual([]));
 
+const telegramOk = (result: unknown) => Response.json({ ok: true, result });
+
 const slackSandbox = () => {
   const s = sandbox({
     replies: [
@@ -75,12 +77,63 @@ const slackSandbox = () => {
     { id: "C22", name: "notify", is_member: true },
   ];
   let send: ((text: string) => void) | undefined;
+  type TelegramCard = {
+    message_id: number;
+    text: string;
+    reply_markup: { inline_keyboard: { text: string; callback_data: string }[][] };
+  };
+  const telegramCards: TelegramCard[] = [];
+  const telegramAcks: string[] = [];
+  const telegramUpdates: Record<string, unknown>[] = [];
+  const telegramUpdate = (event: Record<string, unknown>) =>
+    telegramUpdates.push({ update_id: telegramUpdates.length + 1, ...event });
+  const telegramApi = async (req: Request, method?: string) => {
+    switch (method) {
+      case "getMe":
+        return telegramOk({ id: 123456, username: "FriendsBot", is_bot: true });
+      case "getWebhookInfo":
+        return telegramOk({ url: "" });
+      case "setMyCommands":
+        return telegramOk(true);
+      case "getUpdates": {
+        const { offset = 0 } = (await req.json()) as { offset?: number };
+        await Bun.sleep(50);
+        return telegramOk(
+          telegramUpdates.filter((update) => Number(update["update_id"]) >= offset),
+        );
+      }
+      case "sendMessage": {
+        const card = {
+          ...((await req.json()) as Omit<TelegramCard, "message_id">),
+          message_id: 700 + telegramCards.length,
+        };
+        telegramCards.push(card);
+        return telegramOk(card);
+      }
+      case "editMessageText": {
+        const card = (await req.json()) as TelegramCard;
+        const prior = telegramCards.find(({ message_id }) => card.message_id === message_id);
+        if (!prior) return new Response(null, { status: 404 });
+        Object.assign(prior, card);
+        return telegramOk(prior);
+      }
+      case "answerCallbackQuery": {
+        const { callback_query_id } = (await req.json()) as { callback_query_id: string };
+        telegramAcks.push(callback_query_id);
+        return telegramOk(true);
+      }
+      default:
+        return new Response(null, { status: 404 });
+    }
+  };
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req, listener) {
       if (listener.upgrade(req)) return;
-      const method = new URL(req.url).pathname.split("/").pop();
+      const path = new URL(req.url).pathname;
+      const method = path.split("/").pop();
+      if (path.startsWith("/bot123456:fake-test-token/")) return telegramApi(req, method);
       const appRequest = method === "apps.connections.open";
       const expected = appRequest ? "Bearer xapp-fake" : "Bearer xoxb-fake";
       if (
@@ -229,11 +282,20 @@ const slackSandbox = () => {
   const executable = join(s.dir, "gettomo.js");
   const bundle = readFileSync(bin, "utf8");
   expect(bundle).toContain("https://slack.com/api/");
-  writeFileSync(executable, bundle.replaceAll("https://slack.com/api/", server.url.href + "api/"));
+  writeFileSync(
+    executable,
+    bundle
+      .replaceAll("https://slack.com/api/", server.url.href + "api/")
+      .replaceAll("https://api.telegram.org", server.url.origin),
+  );
   const spawn = (...args: string[]) =>
     Bun.spawn([process.execPath, executable, ...args], {
       cwd: s.dir,
-      env: s.env({ SLACK_APP_TOKEN: "xapp-fake", SLACK_BOT_TOKEN: "xoxb-fake" }),
+      env: s.env({
+        SLACK_APP_TOKEN: "xapp-fake",
+        SLACK_BOT_TOKEN: "xoxb-fake",
+        TELEGRAM_BOT_TOKEN: "123456:fake-test-token",
+      }),
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -356,6 +418,9 @@ const slackSandbox = () => {
   return {
     s,
     slackMessage,
+    telegramCards,
+    telegramAcks,
+    telegramUpdate,
     spawn,
     posts,
     command,
@@ -3015,3 +3080,301 @@ describe("group run controls in Slack", () => {
     },
   );
 });
+
+slackTest(
+  "Slack Activity Center follows managed sessions through a bridge restart",
+  async ({
+    s,
+    spawn,
+    start,
+    stop,
+    emit,
+    slash,
+    slashAcks,
+    posts,
+    edits,
+    until,
+    click,
+    ephemeral,
+    acks,
+    slackMessage,
+  }) => {
+    const { task } = s.json(["ask", "max", "PRIVATE ACTIVITY PROMPT"]);
+    const unlinked = {
+      id: "unlinked",
+      title: "PRIVATE ACTIVITY SESSION",
+      cwd: "/private/activity-marker",
+    };
+    s.setScenario({ sessions: [unlinked] });
+    const baseline = s.state();
+    await start();
+    emit({ ts: "981.1", channel: "D11", text: "/tomo activity", thread_ts: "980.1" });
+    await until(() => ephemeral.some((post) => post["text"]?.includes("new message")));
+    expect(slackMessage("981.1")).toBeNull();
+    const shared = emit(
+      { ts: "981.3", text: "<@UBOT> /tomo activity" },
+      { is_ext_shared_channel: true },
+    );
+    await until(() => acks.includes(shared));
+    expect(ephemeral).toHaveLength(1);
+    expect(slackMessage("981.3")).toBeNull();
+    const open = slash("/tomo", "activity", { channel_id: "D11" });
+    await until(
+      () => slashAcks.has(open) && posts.some((post) => post["text"]?.includes("Activity Center")),
+    );
+    const post = posts.findLast((item) => item["text"]?.includes("Activity Center"))!;
+    const stamp = "900." + (posts.indexOf(post) + 1);
+    const press = async (
+      label: string,
+      rendered = edits.filter((item) => item["ts"] === stamp).at(-1) ?? post,
+    ) => {
+      const blocks = JSON.parse(rendered["blocks"]!);
+      const button = blocks
+        .flatMap(
+          (block: { elements?: { text: { text: string }; value: string }[] }) =>
+            block.elements ?? [],
+        )
+        .find((item: { text: { text: string } }) => item.text.text === label);
+      expect(button, label).toBeDefined();
+      expect(button.value).toMatch(/^fa:[a-f0-9]{24}$/);
+      const count = edits.length;
+      click(post, "allow", {
+        actions: [{ type: "button", action_id: button.value, value: button.value }],
+      });
+      await until(() => edits.length > count);
+    };
+    await press("Find sessions");
+    expect(edits.at(-1)?.["text"]).toContain("#" + task.id);
+    expect(edits.at(-1)?.["text"]).not.toContain("PRIVATE ACTIVITY");
+    await press("Follow #" + task.id);
+    expect(s.json(["activity"]).followedCount).toBe(1);
+    const watcher = spawn("activity", "--watch", "--json");
+    const lines = watcher.stdout.getReader();
+    const sample = async () => {
+      const chunk = await lines.read();
+      if (chunk.done) throw new Error("Activity watch ended early");
+      return JSON.parse(new TextDecoder().decode(chunk.value));
+    };
+    try {
+      expect(await sample()).toMatchObject({ groups: { recentlyFinished: [{ taskId: task.id }] } });
+      s.setScenario({ sessions: [unlinked, { id: task.agentId, permission: true }] });
+      await press("Refresh");
+      expect(edits.at(-1)?.["text"]).toContain("Needs you / permission");
+      expect(s.json(["activity"]).groups.needsYou).toMatchObject([
+        { taskId: task.id, reason: "permission" },
+      ]);
+      expect(await sample()).toMatchObject({
+        groups: { needsYou: [{ taskId: task.id, reason: "permission" }] },
+      });
+    } finally {
+      watcher.kill();
+      await watcher.exited;
+      lines.releaseLock();
+    }
+    expect(s.state().messages).toEqual(baseline.messages);
+    expect(s.state().answers).toEqual(baseline.answers);
+    expect(s.state().inspected).toEqual(baseline.inspected);
+    const old = JSON.parse(edits.at(-1)!["blocks"]!).find(
+      (block: { type: string }) => block.type === "actions",
+    ).elements[0];
+    const revision = s.json(["activity"]).groups.needsYou[0].revision;
+    await stop();
+    await start();
+    const editsBeforeRestart = edits.length;
+    click(post, "allow", {
+      actions: [{ type: "button", action_id: old.action_id, value: old.value }],
+    });
+    await until(
+      () =>
+        edits.length > editsBeforeRestart ||
+        ephemeral.some((item) => item["text"]?.includes("card has expired")),
+    );
+    const refreshed = edits.slice(editsBeforeRestart).find((item) => item["ts"] === stamp);
+    expect(refreshed).toBeDefined();
+    expect(refreshed?.["text"]).toContain("Card refreshed. Choose an action again.");
+    expect(refreshed?.["blocks"]).not.toContain(old.value);
+    expect(refreshed?.["blocks"]).toMatch(/fa:[a-f0-9]{24}/);
+    expect(s.json(["activity"]).groups.needsYou).toMatchObject([{ revision }]);
+    s.setScenario({ sessions: [unlinked] });
+    const { task: next } = s.json(["resume", String(task.id), "continue private activity"]);
+    emit({ ts: "981.2", channel: "D11", text: "<@UBOT> /tomo activity" });
+    await until(() =>
+      posts.some(
+        (item) => item["text"]?.includes("#" + next.id) && item["text"].includes("Watchlist"),
+      ),
+    );
+    const reopened = posts.findLast((item) => item["text"]?.includes("Watchlist"))!;
+    click(reopened, "allow");
+    await until(() => s.json(["activity"]).followedCount === 0);
+    expect(reopened["thread_ts"]).toBeUndefined();
+    expect(slackMessage("981.2")).toBeNull();
+    writeFileSync(
+      join(s.home, "commands.yaml"),
+      "activity: {description: Custom activity prompt, target: max, prompt: 'custom marker $ARGUMENTS'}\n",
+      { mode: 0o600 },
+    );
+    emit({ ts: "981.4", channel: "D11", text: "/activity retained" });
+    await until(() =>
+      s.state().messages.some((turn) => turn.prompt.includes("custom marker retained")),
+    );
+  },
+);
+
+slackTest(
+  "Slack Activity stale Follow cannot retarget a task after CLI link",
+  async ({ s, start, emit, posts, edits, until, click, ephemeral }) => {
+    const { task } = s.json(["ask", "max", "repair this linked session"]);
+    s.setScenario({ sessions: [{ id: "replacement-agent" }] });
+    {
+      using ledger = new Database(join(s.home, "friends.db"));
+      ledger.run("UPDATE tasks SET status='failed' WHERE id=?", [task.id]);
+    }
+    await start();
+    emit({ ts: "982.1", channel: "D11", text: "/tomo activity" });
+    await until(() => posts.some((post) => post["text"]?.includes("Watchlist")));
+    const card = posts.findLast((post) => post["text"]?.includes("Watchlist"))!;
+    click(card, "deny");
+    await until(() => edits.some((edit) => edit["text"]?.includes("Find sessions")));
+    const before = edits.at(-1)!;
+    const action = JSON.parse(before["blocks"]!).find(
+      (block: { type: string }) => block.type === "actions",
+    ).elements[0];
+    expect(action.text.text).toBe("Follow #" + task.id);
+    expect(s.json(["link", String(task.id), "--agent", "replacement-agent"]).task.agentId).toBe(
+      "replacement-agent",
+    );
+
+    const count = edits.length;
+    click(card, "allow", {
+      actions: [{ type: "button", action_id: action.action_id, value: action.value }],
+    });
+    await until(() => edits.length > count || ephemeral.length > 0);
+    expect(s.json(["activity"]).followedCount).toBe(0);
+    expect(edits.at(-1)).toMatchObject({
+      ts: before["ts"],
+      text: expect.stringContaining("The watchlist changed."),
+    });
+    expect(edits.at(-1)?.["blocks"]).not.toContain(action.value);
+  },
+);
+
+slackTest(
+  "Slack Activity uses canonical channel access for native and message controls",
+  async ({
+    start,
+    emit,
+    slash,
+    slashAcks,
+    ephemeral,
+    until,
+    posts,
+    setChannelInfo,
+    infoRequests,
+  }) => {
+    await start();
+    for (const [i, info] of [
+      { is_member: false },
+      { is_member: true, is_archived: true },
+      { is_member: true, is_ext_shared: true },
+      { is_member: true },
+      "error",
+    ].entries()) {
+      setChannelInfo(info as Record<string, boolean> | "error");
+      const ephemeralBefore = ephemeral.length;
+      const verifiedBefore = infoRequests();
+      emit({ ts: "983." + (i + 1), text: "/tomo activity" });
+      await until(() => infoRequests() > verifiedBefore || ephemeral.length > ephemeralBefore);
+      const command = slash("/tomo", "activity");
+      await until(() => slashAcks.has(command));
+      const response = slashAcks.get(command)?.["text"];
+      if (i < 3) {
+        expect(response).toBeUndefined();
+        expect(ephemeral.length).toBe(ephemeralBefore);
+      } else if (i === 3) {
+        expect(response).toContain("direct message");
+        expect(ephemeral.slice(ephemeralBefore)).toMatchObject([
+          { text: expect.stringContaining("direct message") },
+        ]);
+      } else {
+        expect(response).toContain("Check the bot's connection");
+        expect(ephemeral.length).toBe(ephemeralBefore);
+      }
+      expect(posts).toHaveLength(0);
+    }
+  },
+);
+
+slackTest(
+  "Slack and Telegram Activity share follows and unfollows in one home",
+  async ({
+    s,
+    start,
+    emit,
+    click,
+    posts,
+    edits,
+    until,
+    command,
+    telegramUpdate,
+    telegramCards,
+    telegramAcks,
+  }) => {
+    await command("telegram", "connect", "--owner", "777", "--dm", "max");
+    const { task } = s.json(["ask", "max", "Inspect the shared Activity queue"]);
+    await start();
+    emit({ ts: "994.1", channel: "D11", text: "/tomo activity" });
+    await until(() => posts.some((post) => post["text"]?.includes("Watchlist (0)")));
+    const card = posts.find((post) => post["text"]?.includes("Watchlist (0)"))!;
+    const stamp = "900." + (posts.indexOf(card) + 1);
+    const clickLatest = (label: string) => {
+      const source = edits.filter((edit) => edit["ts"] === stamp).at(-1) ?? card;
+      const blocks = JSON.parse(source["blocks"]!) as {
+        elements?: { text: { text: string }; action_id: string; value: string }[];
+      }[];
+      const action = blocks
+        .flatMap((block) => block.elements ?? [])
+        .find(({ text }) => text.text === label);
+      expect(action, label).toBeDefined();
+      click(card, "allow", {
+        actions: [{ type: "button", action_id: action!.action_id, value: action!.value }],
+      });
+    };
+    clickLatest("Find sessions");
+    await until(() => edits.some((item) => item["text"]?.includes("Find sessions · Paseo")));
+    clickLatest("Follow #" + task.id);
+    await until(() => edits.at(-1)?.["blocks"]?.includes("Unfollow #" + task.id) === true);
+    expect(s.json(["activity"]).followedCount).toBe(1);
+
+    const owner = { id: 777, is_bot: false };
+    const chat = { type: "private", id: 777 };
+    const date = Math.floor(Date.now() / 1000);
+    telegramUpdate({
+      message: { message_id: 91, date, chat, from: owner, text: "/tomo activity" },
+    });
+    await until(() => telegramCards.some(({ text }) => text.includes("Watchlist (1)")));
+    const observed = telegramCards.find(({ text }) => text.includes("Watchlist (1)"))!;
+    expect(observed.text).toContain("Recently finished (1)");
+    const button = observed.reply_markup.inline_keyboard
+      .flat()
+      .find(({ text }) => text === "Unfollow #" + task.id);
+    expect(button).toBeDefined();
+    telegramUpdate({
+      callback_query: {
+        id: "unfollow",
+        from: owner,
+        data: button!.callback_data,
+        message: {
+          message_id: observed.message_id,
+          date,
+          chat,
+          from: { id: 123456, is_bot: true },
+        },
+      },
+    });
+    await until(() => telegramAcks.includes("unfollow") && observed.text.includes("Watchlist (0)"));
+    expect(s.json(["activity"]).followedCount).toBe(0);
+    clickLatest("Back to Activity");
+    await until(() => edits.at(-1)?.["text"]?.includes("Watchlist (0)") === true);
+    expect(edits.at(-1)?.["text"]).toContain("Recently finished (0)");
+  },
+);

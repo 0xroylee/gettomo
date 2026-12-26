@@ -49,6 +49,7 @@ export const mainHelp = (version: string): string =>
     '  ask <friend|@group> "<prompt>"         Start a task in a new session',
     "  tasks | task <id>                      List tasks, or show one with its assignments",
     "  sessions [--live] [--all] [--search q] List linked sessions or discover live sessions",
+    "  activity [--watch] [--json]            Show followed sessions",
     "  inbox [--all] [--search q] [--watch]   Show sessions that need attention",
     "  suggest [@group] <prompt>              Recommend a session or Friend without sending",
     "  briefing                               Show open work and recent outcomes",
@@ -297,6 +298,11 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
   ],
   bridge: bridgeHelp("bridge", "Alias: gettomo daemon."),
   daemon: bridgeHelp("daemon", "Compatibility alias for gettomo bridge."),
+  activity: [
+    `Usage: ${NAME} activity [--watch] [--json]`,
+    "Show followed sessions. Use /tomo activity in your bot DM to follow sessions.",
+    "--watch checks every 5 seconds. With --json, changes are streamed as NDJSON.",
+  ],
   sessions: [
     `Usage: ${NAME} sessions [--live] [--all] [--search <text>] [--watch]`,
     "",

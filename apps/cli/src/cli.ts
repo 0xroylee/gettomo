@@ -32,6 +32,7 @@ import {
 import {
   bridgeCommand,
   channelCommand,
+  activityCommand,
   directoryCommand,
   panelCommand,
   rpcCommand,
@@ -61,6 +62,7 @@ const commandTable: Record<string, Command> = {
   rpc: rpcCommand,
   bridge: bridgeCommand("bridge"),
   daemon: bridgeCommand("daemon"),
+  activity: activityCommand,
   sessions: directoryCommand(false),
   inbox: directoryCommand(true),
   ...rosterCommands,
@@ -207,8 +209,9 @@ const runCommand = async (
         json: hasJson,
       });
       const message =
-        first === "panel"
-          ? sanitizePanelError(new FriendsError({ code: "usage", message: error.message })).message
+        first === "panel" || first === "activity"
+          ? sanitizePanelError(new FriendsError({ code: "usage", message: error.message }), first)
+              .message
           : error.message;
       return usageError(message, hasJson, errTheme);
     }
@@ -261,7 +264,7 @@ const runCommand = async (
           colorFlag,
         ))
       : undefined;
-    context = makeContext(parsed, io, undefined, first === "setup");
+    context = makeContext(parsed, io, undefined, first === "setup", first === "activity");
     const exec = <A>(program: Effect.Effect<A, FriendsError, Services>) =>
       Effect.provide(program, context!.layer);
     if (first === "rpc") {
@@ -310,11 +313,20 @@ const runCommand = async (
       }
     });
     // One process, one connection, and no overlapping directory reads.
-    if (parsed.booleans.has("watch") && io.publish && (first === "sessions" || first === "inbox")) {
+    if (
+      parsed.booleans.has("watch") &&
+      io.publish &&
+      (first === "sessions" || first === "inbox" || first === "activity")
+    ) {
       let previous = "";
       for (;;) {
         const sample = await Effect.runPromise(Effect.result(program));
-        if (sample._tag === "Failure") return failure(sample.failure, json, stderrTheme);
+        if (sample._tag === "Failure")
+          return failure(
+            first === "activity" ? sanitizePanelError(sample.failure, first) : sample.failure,
+            json,
+            stderrTheme,
+          );
         const line = json ? JSON.stringify(sample.success.data) + "\n" : sample.success.text;
         if (line !== previous) io.publish(line);
         previous = line;
@@ -323,7 +335,10 @@ const runCommand = async (
     }
     const result = await Effect.runPromise(Effect.result(program));
     if (result._tag === "Failure") {
-      const error = first === "panel" ? sanitizePanelError(result.failure) : result.failure;
+      const error =
+        first === "panel" || first === "activity"
+          ? sanitizePanelError(result.failure, first)
+          : result.failure;
       return error.code === "usage"
         ? usageError(error.message, json, stderrTheme)
         : failure(error, json, stderrTheme);
@@ -357,18 +372,17 @@ const runCommand = async (
       );
     if (error instanceof UsageError || (error instanceof FriendsError && error.code === "usage")) {
       const message =
-        first === "panel"
-          ? sanitizePanelError(new FriendsError({ code: "usage", message: error.message })).message
+        first === "panel" || first === "activity"
+          ? sanitizePanelError(new FriendsError({ code: "usage", message: error.message }), first)
+              .message
           : error.message;
       return usageError(message, json, stderrTheme);
     }
     if (error instanceof FriendsError) {
       const safe =
-        first === "panel"
-          ? sanitizePanelError(error)
-          : first === "rpc"
-            ? sanitizePanelError(error, "rpc")
-            : error;
+        first === "panel" || first === "rpc" || first === "activity"
+          ? sanitizePanelError(error, first)
+          : error;
       return failure(safe, json, stderrTheme);
     }
     throw error;

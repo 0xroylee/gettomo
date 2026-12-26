@@ -1,4 +1,6 @@
 import {
+  ACTIVITY_GROUPS,
+  type ActivitySnapshot,
   type AssignmentReport,
   type Decision,
   type DeliveryReceipt,
@@ -742,3 +744,22 @@ export const formatRun = (view: RunView, theme: Theme = plainTheme): string => {
   }
   return lines.join("\n") + "\n";
 };
+
+export function formatActivity(snapshot: ActivitySnapshot, theme: Theme = plainTheme): string {
+  const lines = [
+    theme.paint("bold", "Activity Center"),
+    sanitizeTerminalText(snapshot.runtimeLabel) + " · " + snapshot.followedCount + " followed",
+  ];
+  if (!snapshot.followedCount) lines.push("Follow sessions with /tomo activity in your bot DM.");
+  for (const [key, title] of ACTIVITY_GROUPS) {
+    lines.push("", theme.paint("bold", title));
+    const rows = snapshot.groups[key];
+    if (!rows.length) lines.push(theme.paint("dim", "None"));
+    for (const row of rows) {
+      const target = row.target.startsWith("@") ? " " + row.target : "";
+      const task = row.taskId ? "#" + row.taskId : "Unknown task";
+      lines.push(sanitizeTerminalText(`${task} [${row.friend}]${target} · ${row.reason}`));
+    }
+  }
+  return lines.join("\n") + "\n";
+}

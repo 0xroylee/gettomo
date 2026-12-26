@@ -8,7 +8,13 @@ import {
   type RunState,
   runStates,
 } from "@gettomo/core";
-import { createPrivateDatabaseFile, openExistingDatabase } from "@gettomo/platform";
+import {
+  createPrivateDatabaseFile,
+  isSqliteBusy,
+  openExistingDatabase,
+  openReadonlyDatabase,
+  ReadonlyDatabaseChanged,
+} from "@gettomo/platform";
 import { Effect } from "effect";
 
 type RunQueueShape = (typeof RunQueue)["Service"];
@@ -77,13 +83,15 @@ const toRun = (row: Row): GroupRun => {
   };
 };
 
+const missingRun = (id: number) =>
+  new FriendsError({
+    code: "not-found",
+    message: `no run #${id}. Run 'gettomo run list' to list runs.`,
+  });
+
 const readRun = (handle: Database, id: number) => {
   const row = handle.query("SELECT * FROM runs WHERE id = ?").get(id) as Row | null;
-  if (row === null)
-    throw new FriendsError({
-      code: "not-found",
-      message: `no run #${id}. Run 'gettomo run list' to list runs.`,
-    });
+  if (row === null) throw missingRun(id);
   try {
     return toRun(row);
   } catch (error) {
@@ -94,48 +102,54 @@ const readRun = (handle: Database, id: number) => {
   }
 };
 
+const verifySchema = (handle: Database, initialize = false) => {
+  const { user_version: version } = handle.query("PRAGMA user_version").get() as {
+    user_version: number;
+  };
+  const tables = handle
+    .query<{ name: string }, []>(
+      "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
+    )
+    .all()
+    .map(({ name }) => name);
+  if (initialize && version === 0 && tables.length === 0) handle.exec(SCHEMA);
+  else if (version !== VERSION || tables.join() !== "runs")
+    throw new Unreadable("not a GetTomo run queue of a supported version");
+};
+
+const checkedOpen = <A>(open: () => A): A => {
+  try {
+    return open();
+  } catch (error) {
+    if (error instanceof ReadonlyDatabaseChanged || isSqliteBusy(error)) throw error;
+    throw new Unreadable((error as Error).message);
+  }
+};
+
 /**
  * Queued group runs in `<home>/runs.db`. Older Friends versions never open this file, so a
  * rollback keeps working. An existing file that is not this store is never modified.
  */
-export const makeRunQueue = (path: string): RunQueueShape & { readonly close: () => void } => {
+export const makeRunQueue = (
+  path: string,
+  { readonly = false }: { readonly readonly?: boolean } = {},
+): RunQueueShape & { readonly close: () => void } => {
   let db: Database | null = null;
+  const databaseStat = () => {
+    const st = lstatSync(path, { throwIfNoEntry: false });
+    if (st && (!st.isFile() || (st.mode & 0o077) !== 0))
+      throw new Unreadable("it must be a private regular file (mode 0600)");
+    return st;
+  };
   const open = () => {
     if (db) return db;
+    if (readonly) throw new FriendsError({ code: "storage", message: "Run queue is read-only." });
+    databaseStat();
     createPrivateDatabaseFile(path);
-    const st = lstatSync(path);
-    if (!st.isFile() || (st.mode & 0o077) !== 0)
-      throw new Unreadable("it must be a private regular file (mode 0600)");
-    let handle: Database;
-    try {
-      handle = openExistingDatabase(path);
-    } catch (error) {
-      throw new Unreadable((error as Error).message);
-    }
+    const handle = checkedOpen(() => openExistingDatabase(path));
     try {
       handle.run("PRAGMA busy_timeout = 5000");
-      handle
-        .transaction(() => {
-          let version: number;
-          let tables: string[];
-          try {
-            version = (handle.query("PRAGMA user_version").get() as { user_version: number })
-              .user_version;
-            tables = (
-              handle
-                .query(
-                  "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'",
-                )
-                .all() as { name: string }[]
-            ).map((t) => t.name);
-          } catch (error) {
-            throw new Unreadable((error as Error).message);
-          }
-          if (version === 0 && tables.length === 0) handle.exec(SCHEMA);
-          else if (version !== VERSION || tables.join() !== "runs")
-            throw new Unreadable("not a GetTomo run queue of a supported version");
-        })
-        .immediate();
+      handle.transaction(() => checkedOpen(() => verifySchema(handle, true))).immediate();
     } catch (error) {
       handle.close();
       throw error;
@@ -143,11 +157,32 @@ export const makeRunQueue = (path: string): RunQueueShape & { readonly close: ()
     db = handle;
     return handle;
   };
-  const use = <A>(action: string, body: (handle: Database) => A) =>
+  const read = <A>(missing: () => A, body: (handle: Database) => A): A => {
+    if (!readonly) return body(open());
+    if (!databaseStat()?.size) return missing();
+    const handle = checkedOpen(() => openReadonlyDatabase(path, 5000));
+    try {
+      checkedOpen(() => verifySchema(handle));
+      return body(handle);
+    } finally {
+      handle.close();
+    }
+  };
+  const use = <A>(action: string, body: () => A) =>
     Effect.suspend((): Effect.Effect<A, FriendsError> => {
       try {
-        return Effect.succeed(body(open()));
+        return Effect.succeed(body());
       } catch (error) {
+        if (error instanceof ReadonlyDatabaseChanged || isSqliteBusy(error))
+          return Effect.fail(
+            new FriendsError({
+              code: "storage",
+              message:
+                error instanceof ReadonlyDatabaseChanged
+                  ? "Run queue changed. Retry the read."
+                  : "Run queue is busy. Retry the operation.",
+            }),
+          );
         if (error instanceof FriendsError) return Effect.fail(error);
         if (error instanceof Unreadable)
           return Effect.fail(
@@ -171,8 +206,9 @@ export const makeRunQueue = (path: string): RunQueueShape & { readonly close: ()
       db = null;
     },
     add: (run, now) =>
-      use("queue the run", (handle) =>
-        handle
+      use("queue the run", () => {
+        const handle = open();
+        return handle
           .transaction(() => {
             const prior = handle
               .query("SELECT id FROM runs WHERE request_id = ?")
@@ -211,26 +247,39 @@ export const makeRunQueue = (path: string): RunQueueShape & { readonly close: ()
             };
             return { _tag: "Added" as const, run: readRun(handle, inserted.id) };
           })
-          .immediate(),
-      ),
+          .immediate();
+      }),
     list: () =>
-      use("list runs", (handle) =>
-        (handle.query("SELECT * FROM runs ORDER BY id").all() as Row[]).map((row): RunEntry => {
-          try {
-            return { _tag: "Run", run: toRun(row) };
-          } catch (error) {
-            return {
-              _tag: "UnreadableRun",
-              id: typeof row["id"] === "number" ? row["id"] : 0,
-              problem: (error as Error).message,
-            };
-          }
-        }),
+      use("list runs", () =>
+        read<readonly RunEntry[]>(
+          () => [],
+          (handle) =>
+            (handle.query("SELECT * FROM runs ORDER BY id").all() as Row[]).map((row): RunEntry => {
+              try {
+                return { _tag: "Run", run: toRun(row) };
+              } catch (error) {
+                return {
+                  _tag: "UnreadableRun",
+                  id: typeof row["id"] === "number" ? row["id"] : 0,
+                  problem: (error as Error).message,
+                };
+              }
+            }),
+        ),
       ),
-    get: (id) => use(`read run #${id}`, (handle) => readRun(handle, id)),
+    get: (id) =>
+      use(`read run #${id}`, () =>
+        read(
+          () => {
+            throw missingRun(id);
+          },
+          (handle) => readRun(handle, id),
+        ),
+      ),
     update: (id, patch, now, expected) =>
-      use(`update run #${id}`, (handle) =>
-        handle
+      use(`update run #${id}`, () => {
+        const handle = open();
+        return handle
           .transaction(() => {
             const current = readRun(handle, id);
             if (current.state !== expected) return current;
@@ -247,7 +296,7 @@ export const makeRunQueue = (path: string): RunQueueShape & { readonly close: ()
               );
             return readRun(handle, id);
           })
-          .immediate(),
-      ),
+          .immediate();
+      }),
   };
 };

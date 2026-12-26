@@ -1,3 +1,4 @@
+import { sessionRuntime } from "./model.ts";
 import { Effect } from "effect";
 import { planRoute, routingMembers } from "./directory.ts";
 import { failWith } from "./errors.ts";
@@ -431,6 +432,7 @@ export const link = (taskId: number, agentId: string) =>
         Effect.orElseSucceed(() => "unknown"),
       ));
     const session: SessionLink = yield* ledger.linkSession({
+      runtime: sessionRuntime(runtime.name),
       agentId,
       host: runtimeHost,
       friend: task.friend,
@@ -540,6 +542,7 @@ export const attach = (friendName: string, agentId: string) =>
       now: host.now(),
     });
     const session = yield* ledger.linkSession({
+      runtime: sessionRuntime(runtime.name),
       agentId,
       host: runtimeHost,
       friend: friend.name,

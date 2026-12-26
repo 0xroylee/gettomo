@@ -1,3 +1,4 @@
+import type { DmState, RenderedActivityCard } from "./activity-control.ts";
 import { setTimeout as sleep } from "node:timers/promises";
 import { formatChat, splitChat } from "./format.ts";
 import type { ThreadContextMessage } from "@gettomo/core";
@@ -5,6 +6,7 @@ import type { Pairing, Store } from "./state.ts";
 import type { DiscordDelivery, SlackIdentity } from "./socket.ts";
 import {
   type api,
+  type Data,
   record,
   numeric,
   snowflake,
@@ -22,6 +24,33 @@ export function markActive(s: Store, p: Pairing) {
   s.db.run("UPDATE " + table + " SET heartbeat=?,problem=NULL WHERE id=?", [Date.now(), p.id]);
 }
 
+class DiscordNonDm extends DiscordDMUnavailable {}
+
+export async function verifyDiscordOwnerDm(
+  s: Pick<Store, "binding" | "thread">,
+  p: Pick<Pairing, "friend">,
+  chat: string,
+  resolve: () => Promise<string>,
+  guild?: string,
+  context?: unknown,
+  type?: unknown,
+): Promise<DmState> {
+  if (
+    guild ||
+    (context !== undefined && context !== 1) ||
+    s.binding("C" + chat) ||
+    s.thread(chat) ||
+    p.friend !== undefined ||
+    (type !== undefined && type !== 1)
+  )
+    return "non-match";
+  try {
+    return (await resolve()) === chat ? "match" : "non-match";
+  } catch (error) {
+    return error instanceof DiscordNonDm ? "non-match" : "error";
+  }
+}
+
 export function discordDM(call: ReturnType<typeof api>, owner: string) {
   let channel: Promise<string> | undefined;
   let verified: string | undefined;
@@ -33,17 +62,97 @@ export function discordDM(call: ReturnType<typeof api>, owner: string) {
       .then((data) => {
         const dm = record(data);
         const id = snowflake(dm["id"]);
-        if (!id || (dm["type"] !== undefined && dm["type"] !== 1)) throw new DiscordDMUnavailable();
+        if (dm["type"] !== undefined && dm["type"] !== 1) throw new DiscordNonDm();
+        if (!id) throw new DiscordDMUnavailable();
         verified = id;
         return id;
       })
-      .catch(() => {
+      .catch((error) => {
         channel = undefined;
+        if (error instanceof DiscordNonDm) throw error;
         retryAt = Date.now() + discordDMRetryMs;
         throw new DiscordDMUnavailable();
       }));
   };
   return { resolve, verified: () => verified };
+}
+
+export const discordActivityPayload = (card: RenderedActivityCard) => ({
+  content: formatChat(card.text, "discord"),
+  flags: 4,
+  allowed_mentions: { parse: [] },
+  components: card.rows.map((row) => ({
+    type: 1,
+    components: row.map(({ label, token }) => ({ type: 2, style: 2, label, custom_id: token })),
+  })),
+});
+
+const messageEditor =
+  (call: ReturnType<typeof api>, telegram: boolean, dmChannel: () => Promise<string>) =>
+  async (
+    channel: string,
+    stamp: string,
+    authorized: () => boolean,
+    payload: (chat: string, dm: boolean) => Data,
+  ) => {
+    const chat = channel.slice(1);
+    const dm = channel.startsWith("D");
+    if ((!dm && !channel.startsWith("C")) || !authorized()) return false;
+    if (!telegram && dm && (chat !== (await dmChannel()) || !authorized())) return false;
+    try {
+      if (telegram)
+        await call("editMessageText", { ...payload(chat, dm), message_id: Number(stamp) });
+      else await call("channels/" + chat + "/messages/" + stamp, payload(chat, dm), "PATCH");
+      return true;
+    } catch (error) {
+      if (
+        telegram &&
+        error instanceof BotRequestError &&
+        error.status === 400 &&
+        error.description?.includes("message is not modified")
+      )
+        return true;
+      if (dm || (error instanceof BotRequestError && [400, 403, 404].includes(error.status)))
+        return false;
+      throw error;
+    }
+  };
+
+export function activityOutput(
+  network: "discord" | "telegram",
+  call: ReturnType<typeof api>,
+  dmChannel: () => Promise<string>,
+) {
+  const telegram = network === "telegram";
+  const edit = messageEditor(call, telegram, dmChannel);
+  const payload = (chat: string, card: RenderedActivityCard) =>
+    telegram
+      ? {
+          chat_id: chat,
+          text: card.text,
+          link_preview_options: { is_disabled: true },
+          reply_markup: {
+            inline_keyboard: card.rows.map((row) =>
+              row.map(({ label, token }) => ({ text: label, callback_data: token })),
+            ),
+          },
+        }
+      : discordActivityPayload(card);
+  return {
+    async post(channel: string, card: RenderedActivityCard, authorized: () => boolean) {
+      const chat = channel.slice(1);
+      if (!authorized()) return;
+      const response = record(
+        await call(
+          telegram ? "sendMessage" : "channels/" + chat + "/messages",
+          payload(chat, card),
+        ),
+      );
+      return telegram ? numeric(response["message_id"]) : snowflake(response["id"]);
+    },
+    edit: (channel: string, stamp: string, card: RenderedActivityCard, authorized: () => boolean) =>
+      edit(channel, stamp, authorized, (chat) => payload(chat, card)),
+  };
 }
 
 const discordStopComponents = (stopMessageId?: number | null) =>
@@ -147,59 +256,33 @@ export function output(
     }
     return posted;
   }
+  const edit = messageEditor(call, tg, dmChannel);
   return {
     post,
-    edit: async (
+    edit: (
       channel: string,
       stamp: string,
       text: string,
       authorized: () => boolean,
       formatted = false,
       stopMessageId?: number | null,
-    ) => {
-      const chat = channel.slice(1);
-      const dm = channel.startsWith("D");
-      if ((!dm && !channel.startsWith("C")) || !authorized()) return false;
-      if (!tg && dm && (chat !== (await dmChannel()) || !authorized())) return false;
-      try {
+    ) =>
+      edit(channel, stamp, authorized, (chat, dm) => {
         const content = formatted ? text : formatChat(text, s.network);
-        if (tg)
-          await call("editMessageText", {
-            chat_id: chat,
-            message_id: Number(stamp),
-            text: content,
-            link_preview_options: { is_disabled: true },
-            ...(!dm ? { reply_markup: telegramStopMarkup(stopMessageId) } : {}),
-          });
-        else
-          await call(
-            "channels/" + chat + "/messages/" + stamp,
-            {
+        return tg
+          ? {
+              chat_id: chat,
+              text: content,
+              link_preview_options: { is_disabled: true },
+              ...(!dm ? { reply_markup: telegramStopMarkup(stopMessageId) } : {}),
+            }
+          : {
               content,
               flags: 4,
               allowed_mentions: { parse: [], replied_user: false },
               ...(!dm ? { components: discordStopComponents(stopMessageId) } : {}),
-            },
-            "PATCH",
-          );
-        return true;
-      } catch (error) {
-        if (
-          tg &&
-          error instanceof BotRequestError &&
-          error.status === 400 &&
-          !!error.description?.includes("message is not modified")
-        )
-          return true;
-        if (dm) return false;
-        if (
-          error instanceof BotRequestError &&
-          (error.status === 400 || error.status === 403 || error.status === 404)
-        )
-          return false;
-        throw error;
-      }
-    },
+            };
+      }),
     react: async (
       channel: string,
       stamp: string,

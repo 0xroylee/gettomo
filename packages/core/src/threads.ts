@@ -6,7 +6,7 @@ import { AgentRuntime, Ledger } from "./ports.ts";
 import { stripAssignmentBlocks } from "./prompts.ts";
 import {
   isCoordinatorTurn,
-  latestAttempt,
+  recordedConversation,
   planMarkup,
   recordedDecisions,
   recordedSynthesis,
@@ -77,16 +77,9 @@ export const readThread = (taskId: number) =>
   Effect.gen(function* () {
     const ledger = yield* Ledger;
     const { root, tasks } = yield* ledger.conversation(taskId);
-    if (tasks.some((t) => t.host !== root.host)) {
-      return yield* failWith("blocked", `conversation #${root.id} spans multiple hosts`);
-    }
-    const byId = new Map(tasks.map((t) => [t.id, t]));
-    const trunk = tasks
-      .filter((t) => t.id === root.id || t.kind === "followup")
-      .toSorted((a, b) => a.id - b.id);
-    const trunkIds = new Set(trunk.map((t) => t.id));
+    const { trunk, assignedWorker } = yield* recordedConversation({ root, tasks });
     const turns: ThreadTurn[] = [];
-    for (const turn of trunk) {
+    for (const turn of trunk.toSorted((a, b) => a.id - b.id)) {
       const groupTurn = isCoordinatorTurn(turn);
       const parsed = planMarkup(turn);
       const rawReply =
@@ -130,33 +123,8 @@ export const readThread = (taskId: number) =>
               agentId: null,
               reply: null,
             });
-          } else if (decision !== undefined && decision.childTaskId !== null) {
-            const first = byId.get(decision.childTaskId);
-            if (
-              !first ||
-              first.parentId === null ||
-              !trunkIds.has(first.parentId) ||
-              first.kind !== "delegated" ||
-              first.host !== root.host
-            ) {
-              return yield* failWith(
-                "blocked",
-                `task #${turn.id} decision #${ordinal} references a task outside this conversation`,
-              );
-            }
-            const latest = yield* latestAttempt(first);
-            if (
-              !byId.has(latest.id) ||
-              latest.parentId === null ||
-              !trunkIds.has(latest.parentId) ||
-              latest.kind !== "delegated" ||
-              latest.host !== root.host
-            ) {
-              return yield* failWith(
-                "blocked",
-                `task #${turn.id} decision #${ordinal} references a task outside this conversation`,
-              );
-            }
+          } else if (decision?.outcome === "assigned") {
+            const { worker: latest } = yield* assignedWorker(decision);
             const workerReply = latest.result ? latest.result.trim() : "";
             workers.push({
               ordinal,

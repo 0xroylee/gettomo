@@ -1,4 +1,4 @@
-import { Context, type Effect } from "effect";
+import { Context, type Effect, type Layer } from "effect";
 import type { FriendsError } from "./errors.ts";
 import type {
   CommandEntry,
@@ -21,6 +21,9 @@ import type {
   RunState,
   SessionAccess,
   SessionLink,
+  SessionWatch,
+  SetSessionWatchInput,
+  SetSessionWatchResult,
   SessionMode,
   Task,
   TaskEntry,
@@ -131,6 +134,7 @@ export class Ledger extends Context.Service<
   Ledger,
   {
     readonly location: string;
+    readonly readOnly?: () => Layer.Layer<Ledger>;
     readonly init: () => Effect.Effect<void, FriendsError>;
     readonly claim: (input: ClaimInput) => Effect.Effect<ClaimResult, FriendsError>;
     /** Settle failure or doubt with the task in one transaction. On confirmation the
@@ -187,8 +191,19 @@ export class Ledger extends Context.Service<
     readonly retryAfter: (task: Task) => Effect.Effect<Task | null, FriendsError>;
     readonly children: (parentId: number) => Effect.Effect<ReadonlyArray<Task>, FriendsError>;
     /** Inserts once per agent ID and returns the stored link. */
+    readonly sessionWatch: (
+      host: string,
+      agentId: string,
+    ) => Effect.Effect<SessionWatch | null, FriendsError>;
+    readonly listSessionWatches: (
+      host?: string,
+    ) => Effect.Effect<ReadonlyArray<SessionWatch>, FriendsError>;
+    readonly setSessionWatch: (
+      input: SetSessionWatchInput,
+    ) => Effect.Effect<SetSessionWatchResult, FriendsError>;
     readonly linkSession: (link: SessionLink) => Effect.Effect<SessionLink, FriendsError>;
     readonly session: (agentId: string) => Effect.Effect<SessionLink | null, FriendsError>;
+    readonly listSessionIds: () => Effect.Effect<readonly string[], FriendsError>;
     readonly listSessions: () => Effect.Effect<ReadonlyArray<SessionLink>, FriendsError>;
     /** Inserts once per (task, ordinal); a later call only fills a missing child task. */
     readonly recordDecision: (decision: Decision) => Effect.Effect<Decision, FriendsError>;

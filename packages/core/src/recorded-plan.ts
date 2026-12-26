@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 import { failWith } from "./errors.ts";
-import { isGroupTarget, type Task } from "./model.ts";
+import { isGroupTarget, type Decision, type Task } from "./model.ts";
 import { Ledger } from "./ports.ts";
 import { parseAssignments } from "./prompts.ts";
 
@@ -52,3 +52,32 @@ export const assignmentAttempts = (first: Task) =>
 
 export const latestAttempt = (first: Task) =>
   Effect.map(assignmentAttempts(first), (attempts) => attempts.at(-1)!);
+
+/** Index a verified conversation and resolve the workers referenced by its decisions. */
+export const recordedConversation = ({ root, tasks }: { root: Task; tasks: readonly Task[] }) =>
+  Effect.gen(function* () {
+    if (tasks.some((task) => task.host !== root.host))
+      return yield* failWith("blocked", `conversation #${root.id} spans multiple hosts`);
+    const byId = new Map(tasks.map((task) => [task.id, task]));
+    const trunk = tasks.filter((task) => task.id === root.id || task.kind === "followup");
+    const trunkIds = new Set(trunk.map((task) => task.id));
+    const isWorker = (task: Task) =>
+      task.kind === "delegated" &&
+      task.host === root.host &&
+      task.parentId !== null &&
+      trunkIds.has(task.parentId);
+    const assignedWorker = (decision: Decision) =>
+      Effect.gen(function* () {
+        const outside = () =>
+          failWith(
+            "blocked",
+            `task #${decision.taskId} decision #${decision.ordinal} references a task outside this conversation`,
+          );
+        const first = decision.childTaskId === null ? undefined : byId.get(decision.childTaskId);
+        if (!first || !isWorker(first)) return yield* outside();
+        const worker = yield* latestAttempt(first);
+        if (!byId.has(worker.id) || !isWorker(worker)) return yield* outside();
+        return { first, worker };
+      });
+    return { byId, trunk, assignedWorker };
+  });

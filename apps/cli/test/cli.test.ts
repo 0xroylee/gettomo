@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import packageJson from "../package.json" with { type: "json" };
@@ -825,5 +833,85 @@ test("interactive Slack setup orders all three app methods and limits clipboard 
     }
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("Activity uses a read-only terminal runtime on an uninitialized home", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "activity-cli-"));
+  try {
+    const home = join(dir, "absent");
+    const io = { env: { HOME: dir }, cwd: dir };
+    const options = ["--home", home, "--runtime", "herdr"];
+    const plain = await run(["activity", ...options], io);
+    expect(plain.exitCode).toBe(0);
+    expect(plain.stdout).toContain("/tomo activity");
+    expect(plain.stdout).not.toContain("\x1b[");
+    const ansi = await run(["activity", ...options, "--color", "always"], io);
+    expect(ansi.stdout).toContain("\x1b[");
+    expect(Bun.stripANSI(ansi.stdout)).toBe(plain.stdout);
+    const neutral = await run(["activity", ...options], {
+      ...io,
+      stdoutTTY: true,
+      env: { ...io.env, NO_COLOR: "1" },
+    });
+    expect(neutral.stdout).toBe(plain.stdout);
+    const result = await run(["activity", ...options, "--json"], io);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      version: 1,
+      followedCount: 0,
+      groups: {
+        needsYou: [],
+        running: [],
+        waiting: [],
+        recentlyFinished: [],
+      },
+    });
+    expect(existsSync(home)).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Activity redacts argument, runtime and storage failures, including watch startup", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "activity-cli-"));
+  try {
+    const home = join(dir, "redaction-home");
+    const scenario = join(dir, "redaction-provider.json");
+    const args = ["activity", "--home", home, "--json"];
+    const env = { GETTOMO_RUNTIME: "scripted", GETTOMO_SCRIPTED_SCENARIO: scenario };
+    const io = {
+      cwd: dir,
+      env,
+      publish: () => {
+        throw new Error("Failure must not publish");
+      },
+    };
+    for (const bad of ["follow", "--all", "--live", "--search=https://redaction.example"]) {
+      const result = await run([...args, bad], io);
+      expect(result.exitCode).toBe(2);
+      expect(result.stdout + result.stderr).not.toContain("redaction");
+    }
+    const startup = await run([...args, "--watch"], {
+      ...io,
+      env: { GETTOMO_RUNTIME: "redaction-invalid" },
+    });
+    expect(startup.exitCode).toBe(2);
+    expect(startup.stdout + startup.stderr).not.toContain("redaction");
+    writeFileSync(scenario, JSON.stringify({ faults: { host: "unavailable" } }));
+    for (const watch of [[], ["--watch"]]) {
+      const unavailable = await run([...args, ...watch], io);
+      expect(unavailable.exitCode).toBe(6);
+      expect(unavailable.stdout).not.toContain("scripted runtime is unreachable");
+    }
+    mkdirSync(home);
+    writeFileSync(join(home, "friends.db"), "redaction corrupt data", { mode: 0o600 });
+    for (const watch of [[], ["--watch"]]) {
+      const blocked = await run([...args, ...watch], io);
+      expect(blocked.exitCode).toBe(4);
+      expect(blocked.stdout + blocked.stderr).not.toContain("redaction");
+      expect(blocked.stdout + blocked.stderr).not.toContain("friends.db");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

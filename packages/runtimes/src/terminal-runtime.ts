@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import {
   type AgentRuntime,
@@ -37,6 +38,7 @@ interface Options {
   home: string;
   entry: string;
   env: Environment;
+  readonly?: boolean;
 }
 type Runtime = (typeof AgentRuntime)["Service"];
 const status = (row: Turn): LiveSession["status"] =>
@@ -58,6 +60,7 @@ export function makeTerminalRuntime({
   home,
   entry,
   env,
+  readonly = false,
 }: Options): Runtime & { close: () => Promise<void> } {
   const path = join(home, kind + ".db");
   const profile =
@@ -79,11 +82,23 @@ export function makeTerminalRuntime({
   const use = <A>(f: (s: TerminalStore) => A | Promise<A>) =>
     Effect.tryPromise({
       try: async () => {
-        const s = (store ??= openTerminalStore(path, kind, scope, true));
+        const s = (store ??= openTerminalStore(path, kind, scope, true, readonly));
         s.verify();
         return f(s);
       },
       catch: (e) => (e instanceof FriendsError ? e : invalidStore()),
+    });
+
+  const read = <A>(missing: A, f: (s: TerminalStore) => A) =>
+    Effect.gen(function* () {
+      if (readonly && !store) {
+        const present = yield* Effect.try({
+          try: () => lstatSync(path, { throwIfNoEntry: false }) !== undefined,
+          catch: invalidStore,
+        });
+        if (!present) return missing;
+      }
+      return yield* use(f);
     });
 
   // Create or find the session worktree before any turn exists. A revoked
@@ -261,14 +276,14 @@ export function makeTerminalRuntime({
       store?.db.close();
       store = null;
     },
-    host: () => use((s) => s.host),
+    host: () => read(kind + ":uninitialized:" + scope, (s) => s.host),
     providers: () => use(() => providers(env)),
     unclaimedStarts: (cwd) => use((s) => s.unclaimedStarts(cwd)),
     discover: () =>
-      use((s) =>
+      read<LiveSession[]>([], (s) =>
         s.db
           .query<Turn, [string]>(
-            "SELECT * FROM turns WHERE seq IN (SELECT MAX(seq) FROM turns WHERE host=? GROUP BY agent)",
+            `SELECT *, ${s.legacy ? "'read-only'" : "access"} AS access FROM turns WHERE seq IN (SELECT MAX(seq) FROM turns WHERE host=? GROUP BY agent)`,
           )
           .all(s.host)
           .map((raw) => {

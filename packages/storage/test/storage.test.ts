@@ -1,7 +1,10 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import {
   chmodSync,
+  existsSync,
+  unlinkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -12,7 +15,16 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ClaimInput, FriendsError } from "@gettomo/core";
+import {
+  AgentRuntime,
+  findActivityCandidates,
+  HostEnv,
+  readActivity,
+  setActivityWatch,
+  Ledger,
+  type ClaimInput,
+  type FriendsError,
+} from "@gettomo/core";
 import { Effect } from "effect";
 import {
   descriptor,
@@ -20,6 +32,7 @@ import {
   homeConfigPath,
   readHomeConfig,
   writeHomeConfig,
+  makeRunQueue,
   makeSqliteLedger,
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
@@ -628,4 +641,628 @@ test("command settings merge with starters and reject damaged files", async () =
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
+});
+
+const claimDelivered = async (ledger: ReturnType<typeof makeSqliteLedger>, input: ClaimInput) => {
+  const claim = await run(ledger.claim(input));
+  if (claim._tag !== "Claimed") throw new Error("Expected a new delivery claim");
+  await run(
+    ledger.settleReceipt({
+      scope: input.scope,
+      requestId: input.requestId,
+      status: "delivered",
+      detail: null,
+      now: input.now,
+    }),
+  );
+  await run(ledger.updateTask(claim.task.id, { status: "completed" }, input.now));
+};
+
+test("Activity watches use revision parity, transactional CAS and authorization", async () => {
+  const path = join(temp(), "friends.db");
+  const a = makeSqliteLedger(path);
+  const b = makeSqliteLedger(path);
+  try {
+    await claimDelivered(a, claimInput("watch"));
+    await run(
+      a.linkSession({
+        agentId: "agent-watch",
+        host: "h1",
+        friend: "max",
+        model: "model",
+        taskId: 1,
+        origin: "created",
+        createdAt: claimInput("watch").now,
+        runtime: "scripted",
+      }),
+    );
+    const input = {
+      agentId: "agent-watch",
+      host: "h1",
+      followed: true,
+      runtime: "scripted" as const,
+      updatedAt: claimInput("watch").now,
+      expectedRevision: 0,
+    };
+    expect(await code(a.setSessionWatch({ ...input, authorized: () => false }))).toBe("rejected");
+    expect(await run(b.sessionWatch("h1", input.agentId))).toBeNull();
+    const attempts = await Promise.all(
+      [a, b].map((ledger) => run(Effect.result(ledger.setSessionWatch(input)))),
+    );
+    expect(attempts.filter((attempt) => attempt._tag === "Success")).toHaveLength(1);
+    expect(attempts.find((attempt) => attempt._tag === "Failure")).toMatchObject({
+      failure: { code: "conflict" },
+    });
+    expect(await run(b.setSessionWatch({ ...input, expectedRevision: 1 }))).toMatchObject({
+      changed: false,
+      watch: { followed: true, revision: 1 },
+    });
+    expect(
+      await run(b.setSessionWatch({ ...input, expectedRevision: 1, followed: false })),
+    ).toMatchObject({
+      changed: true,
+      watch: { followed: false, revision: 2 },
+    });
+    expect(await run(a.setSessionWatch({ ...input, expectedRevision: 2 }))).toMatchObject({
+      changed: true,
+      watch: { followed: true, revision: 3 },
+    });
+    const readonly = makeSqliteLedger(path, { readonly: true });
+    const walImage = readFileSync(path);
+    expect(await run(readonly.sessionWatch("h1", input.agentId))).toMatchObject({
+      followed: true,
+      revision: 3,
+    });
+    expect(readFileSync(path)).toEqual(walImage);
+    const brokenParityHash = createHash("sha256")
+      .update(JSON.stringify(["h1", input.agentId, 0, 3, "scripted", input.updatedAt]))
+      .digest("hex");
+    for (const damage of [
+      { followed: 1, integrity: "wrong" },
+      { followed: 0, integrity: brokenParityHash },
+    ]) {
+      a.close();
+      b.close();
+      using db = new Database(path);
+      db.run("PRAGMA journal_mode=DELETE");
+      db.run("UPDATE session_watches SET followed = ?, integrity = ?", [
+        damage.followed,
+        damage.integrity,
+      ]);
+      const before = readFileSync(path);
+      expect(await code(a.sessionWatch("h1", input.agentId))).toBe("blocked");
+      expect(await code(a.listSessionWatches("h1"))).toBe("blocked");
+      expect(
+        await code(b.setSessionWatch({ ...input, expectedRevision: 3, followed: false })),
+      ).toBe("blocked");
+      expect(readFileSync(path)).toEqual(before);
+    }
+  } finally {
+    a.close();
+    b.close();
+  }
+});
+
+test("Activity reads missing, empty, v1 and v2 ledgers without creating or migrating them", async () => {
+  const dir = temp();
+  const path = join(dir, "missing", "friends.db");
+  const reader = makeSqliteLedger(path, { readonly: true });
+  expect(await run(reader.listSessions())).toEqual([]);
+  expect(await run(reader.listSessionWatches())).toEqual([]);
+  expect(() => statSync(join(dir, "missing"))).toThrow();
+  mkdirSync(join(dir, "missing"));
+  expect(await run(reader.sessionWatch("h1", "agent"))).toBeNull();
+  expect(() => statSync(path)).toThrow();
+  writeFileSync(path, "", { mode: 0o600 });
+  expect(await run(reader.listSessions())).toEqual([]);
+  expect(statSync(path).size).toBe(0);
+
+  for (const version of [1, 2]) {
+    const file = join(dir, `v${version}.db`);
+    const writer = makeSqliteLedger(file);
+    await run(writer.init());
+    writer.close();
+    {
+      using db = new Database(file);
+      db.exec(
+        "PRAGMA journal_mode=DELETE; DROP TABLE session_watches; ALTER TABLE sessions DROP COLUMN runtime;",
+      );
+      if (version === 1)
+        db.exec(
+          "DROP INDEX tasks_retry; DROP INDEX tasks_updated; DROP INDEX tasks_agent;" +
+            "ALTER TABLE tasks DROP COLUMN retry_of_id; ALTER TABLE tasks DROP COLUMN origin;",
+        );
+      db.run(`PRAGMA user_version = ${version}`);
+    }
+    const before = readFileSync(file);
+    const old = makeSqliteLedger(file, { readonly: true });
+    expect(await run(old.listSessions())).toEqual([]);
+    expect(await run(old.listSessionWatches())).toEqual([]);
+    expect(readFileSync(file)).toEqual(before);
+    await run(writer.init());
+    writer.close();
+    using db = new Database(file);
+    expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+  }
+
+  for (const kind of ["corrupt", "future", "permissions"]) {
+    const file = join(dir, kind + ".db");
+    writeFileSync(file, kind, { mode: kind === "permissions" ? 0o644 : 0o600 });
+    if (kind === "future") {
+      writeFileSync(file, "");
+      using db = new Database(file);
+      db.run("PRAGMA user_version = 4");
+    }
+    const before = readFileSync(file);
+    const bad = makeSqliteLedger(file, { readonly: true });
+    expect(await code(bad.listSessions())).toBe("blocked");
+    expect(await code(bad.listSessionWatches())).toBe("blocked");
+    expect(readFileSync(file)).toEqual(before);
+  }
+});
+
+const watchedFixture = async (path: string, first = claimInput("watched-migration")) => {
+  const ledger = makeSqliteLedger(path);
+  const input = {
+    host: first.task.host,
+    agentId: first.task.agentId,
+    originTaskId: 1,
+    runtime: "scripted" as const,
+    followed: true,
+    updatedAt: first.now,
+    expectedRevision: 0,
+  };
+  await claimDelivered(ledger, first);
+  await run(
+    ledger.linkSession({
+      host: first.task.host,
+      agentId: first.task.agentId,
+      friend: first.task.friend,
+      model: "model",
+      taskId: 1,
+      origin: first.task.kind === "attached" ? "linked" : "created",
+      createdAt: first.now,
+      runtime: "scripted",
+    }),
+  );
+  return { ledger, input };
+};
+
+const restoreLegacyLayout = (raw: Database, version: number) => {
+  raw.exec(
+    "PRAGMA journal_mode=DELETE; DROP TABLE session_watches; ALTER TABLE sessions DROP COLUMN runtime;",
+  );
+  if (version === 1)
+    raw.exec(
+      "DROP INDEX tasks_retry; DROP INDEX tasks_updated; DROP INDEX tasks_agent;" +
+        "ALTER TABLE tasks DROP COLUMN retry_of_id; ALTER TABLE tasks DROP COLUMN origin;",
+    );
+  raw.exec(`PRAGMA user_version=${version}`);
+};
+
+test("Activity migration preserves damaged v1 and v2 databases across all write entry points", async () => {
+  for (const version of [1, 2]) {
+    for (const damage of [
+      "DELETE FROM receipts WHERE task_id=1",
+      "DELETE FROM receipts WHERE task_id=2",
+      "UPDATE receipts SET agent_id='wrong-agent' WHERE task_id=1",
+      "UPDATE receipts SET agent_id='wrong-agent' WHERE task_id=2",
+      "UPDATE receipts SET status='failed' WHERE task_id=1",
+      "UPDATE receipts SET request_scope='different-scope' WHERE task_id=2",
+      "UPDATE receipts SET message_id='' WHERE task_id=2",
+      "INSERT INTO receipts SELECT 'extra-scope',request_id,task_id,status,agent_id,message_id,attempts,detail,updated_at FROM receipts WHERE task_id=2",
+      "UPDATE sessions SET task_id=NULL",
+      "UPDATE sessions SET host='wrong-host'",
+      "UPDATE sessions SET origin='linked'; UPDATE tasks SET kind='group',target='@team' WHERE id=1; UPDATE receipts SET agent_id='wrong-agent' WHERE task_id=1",
+      "UPDATE sessions SET origin='linked'; UPDATE tasks SET kind='attached' WHERE id=1; UPDATE receipts SET agent_id='wrong-agent' WHERE task_id=1",
+      "UPDATE receipts SET status='broken' WHERE task_id=2",
+      "UPDATE tasks SET status='broken' WHERE id=2",
+      "UPDATE sessions SET origin='broken'",
+      "UPDATE decisions SET outcome='broken'",
+      "UPDATE tasks SET parent_id=id WHERE id=2",
+    ]) {
+      const path = join(temp(), "friends.db");
+      const { ledger, input } = await watchedFixture(path);
+      await run(ledger.claim(claimInput("unrelated-migration")));
+      await run(
+        ledger.recordDecision({
+          taskId: 2,
+          ordinal: 1,
+          coordinator: "max",
+          member: "alex",
+          instructions: "work",
+          outcome: "rejected",
+          reason: null,
+          childTaskId: null,
+          createdAt: input.updatedAt,
+        }),
+      );
+      ledger.close();
+      {
+        using raw = new Database(path);
+        restoreLegacyLayout(raw, version);
+        raw.exec(damage);
+      }
+      if (existsSync(path + "-shm")) unlinkSync(path + "-shm");
+      const bytes = readFileSync(path);
+      for (const attempt of [
+        () => run(Effect.result(ledger.setSessionWatch(input))),
+        () => run(Effect.result(ledger.claim(claimInput("fresh-migration")))),
+        () => run(Effect.result(ledger.init())),
+      ]) {
+        try {
+          expect(await attempt(), damage).toMatchObject({
+            _tag: "Failure",
+            failure: { code: "blocked" },
+          });
+          expect(Buffer.compare(readFileSync(path), bytes), damage).toBe(0);
+          expect(() => statSync(path + "-wal")).toThrow();
+          expect(() => statSync(path + "-shm")).toThrow();
+        } finally {
+          ledger.close();
+        }
+      }
+    }
+  }
+});
+
+test("Activity upgrades v1 and v2 manual replacements with the original delivery receipt", async () => {
+  for (const version of [1, 2]) {
+    const path = join(temp(), "friends.db");
+    const { ledger, input } = await watchedFixture(path);
+    const agentId = "manual-replacement";
+    await run(ledger.updateTask(1, { agentId }, input.updatedAt));
+    await run(
+      ledger.linkSession({
+        agentId,
+        host: input.host,
+        friend: "max",
+        model: "model",
+        taskId: 1,
+        origin: "linked",
+        createdAt: input.updatedAt,
+      }),
+    );
+    ledger.close();
+    {
+      using raw = new Database(path);
+      restoreLegacyLayout(raw, version);
+    }
+    try {
+      const watch = await run(ledger.setSessionWatch({ ...input, agentId }));
+      expect(watch).toMatchObject({
+        changed: true,
+        watch: { agentId, followed: true, revision: 1 },
+      });
+      expect(await code(ledger.setSessionWatch(input))).toBe("conflict");
+      const task = await run(ledger.getTask(1));
+      expect(await run(ledger.receipt(task.requestScope, task.requestId))).toMatchObject({
+        agentId: input.agentId,
+        status: "delivered",
+      });
+      using raw = new Database(path, { readonly: true });
+      expect(raw.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+    } finally {
+      ledger.close();
+    }
+  }
+});
+
+test("Activity migrates genuine attached replacements and preserves tampered legacy files", async () => {
+  for (const version of [1, 2]) {
+    for (const damage of [
+      "",
+      "UPDATE receipts SET agent_id='wrong-agent' WHERE task_id=1",
+      "UPDATE receipts SET message_id='wrong-message' WHERE task_id=1",
+    ]) {
+      const path = join(temp(), "friends.db");
+      const first = claimInput("attached");
+      const originalAgent = first.task.agentId;
+      const replacement = "replacement";
+      const { ledger, input } = await watchedFixture(path, {
+        ...first,
+        scope: "attach:max",
+        requestId: originalAgent,
+        messageId: "attach-" + originalAgent,
+        task: { ...first.task, kind: "attached", sessionMode: "existing" },
+      });
+      // Keep the original binding for the wrong-agent case. The wrong-message
+      // case changes only the evidence of an otherwise genuine replacement.
+      const rebind = !damage.includes("agent_id");
+      if (rebind) {
+        await run(ledger.updateTask(1, { status: "failed" }, first.now));
+        await run(
+          ledger.linkSession({
+            agentId: replacement,
+            host: input.host,
+            friend: "max",
+            model: "model",
+            taskId: 1,
+            origin: "linked",
+            createdAt: first.now,
+          }),
+        );
+        await run(ledger.updateTask(1, { agentId: replacement, status: "running" }, first.now));
+      }
+      ledger.close();
+      {
+        using raw = new Database(path);
+        restoreLegacyLayout(raw, version);
+        if (damage) raw.run(damage);
+      }
+      if (existsSync(path + "-shm")) unlinkSync(path + "-shm");
+      const bytes = readFileSync(path);
+      const watch = { ...input, agentId: rebind ? replacement : originalAgent };
+      try {
+        if (damage) {
+          expect(await code(ledger.init()), damage).toBe("blocked");
+          expect(await code(ledger.setSessionWatch(watch)), damage).toBe("blocked");
+          expect(readFileSync(path)).toEqual(bytes);
+          expect(existsSync(path + "-wal")).toBe(false);
+          expect(existsSync(path + "-shm")).toBe(false);
+        } else {
+          if (version === 1) await run(ledger.init());
+          expect(await run(ledger.setSessionWatch(watch))).toMatchObject({
+            changed: true,
+            watch: { agentId: replacement, followed: true, revision: 1 },
+          });
+          using raw = new Database(path, { readonly: true });
+          expect(raw.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+        }
+      } finally {
+        ledger.close();
+      }
+    }
+  }
+});
+
+test("Activity maps watch lock exhaustion to conflict", async () => {
+  const path = join(temp(), "friends.db");
+  const { ledger, input } = await watchedFixture(path);
+  using lock = new Database(path);
+  lock.run("BEGIN IMMEDIATE");
+  try {
+    expect(await code(ledger.setSessionWatch(input))).toBe("conflict");
+    expect(await run(ledger.sessionWatch(input.host, input.agentId))).toBeNull();
+  } finally {
+    lock.run("ROLLBACK");
+    ledger.close();
+  }
+}, 17000);
+
+test("Activity follow and unfollow refuse damaged or missing links without modifying the watch", async () => {
+  for (const damage of [
+    "UPDATE tasks SET status='unreadable'",
+    "UPDATE receipts SET status='unreadable'",
+    "UPDATE sessions SET origin='unreadable'",
+    "DELETE FROM sessions",
+    "DELETE FROM receipts WHERE task_id=1",
+    "DELETE FROM receipts WHERE task_id=2",
+    "UPDATE receipts SET agent_id='wrong-agent' WHERE task_id=1",
+    "UPDATE receipts SET agent_id='wrong-agent' WHERE task_id=2",
+  ]) {
+    const path = join(temp(), "friends.db");
+    const { ledger, input } = await watchedFixture(path);
+    const saved = await run(ledger.setSessionWatch(input));
+    const followup = claimInput("watched-followup");
+    await claimDelivered(ledger, {
+      ...followup,
+      task: {
+        ...followup.task,
+        kind: "followup",
+        parentId: 1,
+        agentId: input.agentId,
+        sessionMode: "existing",
+      },
+    });
+    ledger.close();
+    {
+      using raw = new Database(path);
+      raw.run("PRAGMA journal_mode=DELETE");
+      raw.run("PRAGMA foreign_keys=OFF");
+      raw.run(damage);
+    }
+    const before = readFileSync(path);
+    try {
+      for (const followed of [false, true]) {
+        const change = { ...input, expectedRevision: 1, followed };
+        expect(await run(Effect.result(ledger.setSessionWatch(change))), damage).toMatchObject({
+          _tag: "Failure",
+          failure: { code: damage === "DELETE FROM sessions" ? "not-found" : "blocked" },
+        });
+        const activityResult = await run(
+          Effect.result(setActivityWatch(change)).pipe(
+            Effect.provideService(Ledger, ledger),
+            Effect.provideService(HostEnv, {
+              now: () => input.updatedAt,
+            } as typeof HostEnv.Service),
+            Effect.provideService(AgentRuntime, {
+              name: "scripted",
+              host: () => Effect.succeed(input.host),
+            } as unknown as typeof AgentRuntime.Service),
+          ),
+        );
+        expect(activityResult, damage).toMatchObject({
+          _tag: "Failure",
+          failure: { code: damage === "DELETE FROM sessions" ? "not-found" : "blocked" },
+        });
+        expect(await run(ledger.sessionWatch(input.host, input.agentId))).toEqual(saved.watch);
+        expect(Buffer.compare(readFileSync(path), before)).toBe(0);
+      }
+    } finally {
+      ledger.close();
+    }
+  }
+});
+
+test("Activity watch changes preserve a lead watch with damaged receipts on another agent", async () => {
+  for (const kind of ["delegated", "synthesis"] as const) {
+    for (const damage of [
+      "DELETE FROM receipts WHERE task_id=2",
+      "UPDATE receipts SET agent_id='wrong-agent' WHERE task_id=2",
+    ]) {
+      const path = join(temp(), "friends.db");
+      const first = claimInput("team");
+      const { ledger, input } = await watchedFixture(path, {
+        ...first,
+        task: { ...first.task, kind: "group", target: "@team" },
+      });
+      const child = claimInput("child");
+      await claimDelivered(ledger, {
+        ...child,
+        task: { ...child.task, kind, parentId: 1 },
+      });
+      const saved = await run(ledger.setSessionWatch(input));
+      ledger.close();
+      {
+        using raw = new Database(path);
+        raw.run("PRAGMA journal_mode=DELETE");
+        raw.run(damage);
+      }
+      const bytes = readFileSync(path);
+      const provide = <A>(
+        effect: Effect.Effect<A, FriendsError, Ledger | HostEnv | AgentRuntime>,
+      ) =>
+        effect.pipe(
+          Effect.provideService(Ledger, ledger),
+          Effect.provideService(HostEnv, { now: () => input.updatedAt } as typeof HostEnv.Service),
+          Effect.provideService(AgentRuntime, {
+            name: "scripted",
+            host: () => Effect.succeed(input.host),
+            discover: () => Effect.succeed([]),
+          } as unknown as typeof AgentRuntime.Service),
+        );
+      try {
+        const change = { ...input, followed: false, expectedRevision: 1 };
+        expect(await run(provide(readActivity)), `${kind}: ${damage}`).toMatchObject({
+          groups: {
+            needsYou: [{ taskId: 1, reason: "blocked", taskStatus: "unreadable", revision: 1 }],
+          },
+        });
+        expect(await code(provide(setActivityWatch(change))), damage).toBe("blocked");
+        expect(await run(Effect.result(ledger.setSessionWatch(change))), damage).toMatchObject({
+          _tag: "Failure",
+          failure: { code: "blocked" },
+        });
+        expect(await run(ledger.sessionWatch(input.host, input.agentId))).toEqual(saved.watch);
+        expect(readFileSync(path)).toEqual(bytes);
+      } finally {
+        ledger.close();
+      }
+    }
+  }
+});
+
+test("Activity finds healthy legacy sessions beside an unreadable link without migrating", async () => {
+  const path = join(temp(), "friends.db");
+  const { ledger, input } = await watchedFixture(path);
+  const other = claimInput("bad-link");
+  await run(ledger.claim(other));
+  await run(
+    ledger.linkSession({
+      agentId: other.task.agentId,
+      host: input.host,
+      friend: "max",
+      model: "model",
+      taskId: 2,
+      origin: "created",
+      createdAt: input.updatedAt,
+    }),
+  );
+  ledger.close();
+  {
+    using db = new Database(path);
+    db.exec(
+      "PRAGMA journal_mode=DELETE; DROP TABLE session_watches; ALTER TABLE sessions DROP COLUMN runtime; PRAGMA user_version=2",
+    );
+    db.run("UPDATE sessions SET origin='broken' WHERE task_id=2");
+  }
+  const before = readFileSync(path);
+  try {
+    const rows = await run(
+      findActivityCandidates.pipe(
+        Effect.provideService(Ledger, ledger),
+        Effect.provideService(HostEnv, { now: () => input.updatedAt } as typeof HostEnv.Service),
+        Effect.provideService(AgentRuntime, {
+          name: "scripted",
+          host: () => Effect.succeed(input.host),
+          discover: () =>
+            Effect.succeed([
+              {
+                agentId: input.agentId,
+                cwd: "/private",
+                model: "model",
+                title: "secret",
+                status: "idle",
+                attention: false,
+                updatedAt: input.updatedAt,
+              },
+            ]),
+        } as unknown as typeof AgentRuntime.Service),
+      ),
+    );
+    expect(rows).toMatchObject([{ taskId: 1, followed: false }]);
+    expect(Buffer.compare(readFileSync(path), before)).toBe(0);
+  } finally {
+    ledger.close();
+  }
+});
+
+test("read-only run queue preserves absent, empty and checkpointed databases", async () => {
+  const home = join(temp(), "missing-home");
+  const path = join(home, "runs.db");
+  const readonly = makeRunQueue(path, { readonly: true });
+  expect(await run(readonly.list())).toEqual([]);
+  expect(await code(readonly.get(1))).toBe("not-found");
+  expect(existsSync(home)).toBe(false);
+  mkdirSync(home);
+  writeFileSync(path, "", { mode: 0o600 });
+  expect(await run(readonly.list())).toEqual([]);
+  expect(await code(readonly.get(1))).toBe("not-found");
+  expect(statSync(path).size).toBe(0);
+
+  const queue = makeRunQueue(path);
+  const row = await run(
+    queue.add(
+      {
+        requestId: "queued",
+        group: "team",
+        prompt: "audit",
+        cwd: home,
+        limit: 1,
+        lead: "max",
+        runtime: "scripted",
+        host: "host",
+      },
+      "2026-01-01T00:00:00Z",
+    ),
+  );
+  queue.close();
+  {
+    using db = new Database(path);
+    db.run("PRAGMA journal_mode=WAL");
+    db.run("UPDATE runs SET note='checkpointed'");
+    db.query("PRAGMA wal_checkpoint(TRUNCATE)").get();
+  }
+  for (const suffix of ["-wal", "-shm"]) {
+    if (existsSync(path + suffix)) unlinkSync(path + suffix);
+  }
+  const bytes = readFileSync(path);
+  const expected = { ...row.run, note: "checkpointed" };
+  expect(await run(readonly.list())).toEqual([{ _tag: "Run", run: expected }]);
+  expect(await run(readonly.get(row.run.id))).toEqual(expected);
+  expect(readFileSync(path)).toEqual(bytes);
+  expect(existsSync(path + "-wal")).toBe(false);
+
+  chmodSync(path, 0o644);
+  expect(await code(readonly.list())).toBe("blocked");
+  expect(readFileSync(path)).toEqual(bytes);
+  chmodSync(path, 0o600);
+  {
+    using db = new Database(path);
+    db.run("PRAGMA user_version=0");
+  }
+  const unsupported = readFileSync(path);
+  expect(await code(readonly.list())).toBe("blocked");
+  expect(readFileSync(path)).toEqual(unsupported);
 });

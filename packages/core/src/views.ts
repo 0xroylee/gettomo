@@ -117,7 +117,11 @@ export const renderInstantView = ({
       const task = entry.task;
       const settled = task.status === "completed" || task.status === "failed";
       if (view === "whats-going-on" && task.status === "completed") continue;
-      if (view === "daily-review" && settled && now - Date.parse(task.updatedAt) >= 86400000)
+      if (
+        view === "daily-review" &&
+        settled &&
+        now - Date.parse(task.updatedAt) >= RECENTLY_FINISHED_WINDOW_MS
+      )
         continue;
       const live = Option.isSome(discovered)
         ? discovered.value.find(
@@ -160,3 +164,5 @@ export const renderInstantView = ({
       ...(lines.length ? [] : ["No matching tasks."]),
     ].join("\n");
   });
+
+export const RECENTLY_FINISHED_WINDOW_MS = 86_400_000;

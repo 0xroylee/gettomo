@@ -1,6 +1,11 @@
 import { existsSync, linkSync, unlinkSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { openExistingDatabase, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "@gettomo/platform";
+import {
+  openExistingDatabase,
+  openReadonlyDatabase,
+  PRIVATE_DIR_MODE,
+  PRIVATE_FILE_MODE,
+} from "@gettomo/platform";
 import { problem, type TerminalHost } from "./terminal-host.ts";
 import type { WorktreeRecord } from "./worktree.ts";
 
@@ -86,8 +91,9 @@ export function openTerminalStore(
   kind: TerminalHost,
   scope: string,
   create: boolean,
+  readonly = false,
 ) {
-  if (create && !existsSync(path)) {
+  if (create && !readonly && !existsSync(path)) {
     // Publish a complete database with no overwrite. Never treat a truncated
     // file as a fresh install, including on simultaneous first launches.
     mkdirSync(dirname(path), { recursive: true, mode: PRIVATE_DIR_MODE });
@@ -118,28 +124,29 @@ export function openTerminalStore(
   }
   const st = lstatSync(path);
   if (!st.isFile() || !st.size || (st.mode & 0o077) !== 0) throw invalidStore();
-  const db = openExistingDatabase(path);
+  const db = readonly ? openReadonlyDatabase(path) : openExistingDatabase(path);
   try {
-    db.run("PRAGMA busy_timeout=5000");
-    const host = db
-      .transaction(() => {
-        const version = db
-          .query<{ user_version: number }, []>("PRAGMA user_version")
-          .get()?.user_version;
-        // Only the CLI upgrades. Every existing session stays read-only.
-        if (version === 1 && create)
-          db.exec(
-            "ALTER TABLE turns ADD COLUMN access TEXT NOT NULL DEFAULT 'read-only';" +
-              worktrees +
-              "PRAGMA user_version=2;",
-          );
-        else if (version !== 2) throw invalidStore();
-        const info = db.query<{ id: string; kind: string }, []>("SELECT * FROM metadata").all();
-        if (info.length !== 1 || info[0]?.kind !== kind || !uuid.test(info[0].id))
-          throw invalidStore();
-        return kind + ":" + info[0].id + ":" + scope;
-      })
-      .immediate();
+    if (!readonly) db.run("PRAGMA busy_timeout=5000");
+    let legacy = false;
+    const metadata = db.transaction(() => {
+      const version = db
+        .query<{ user_version: number }, []>("PRAGMA user_version")
+        .get()?.user_version;
+      // Only the CLI upgrades. Every existing session stays read-only.
+      legacy = readonly && version === 1;
+      if (version === 1 && create && !readonly)
+        db.exec(
+          "ALTER TABLE turns ADD COLUMN access TEXT NOT NULL DEFAULT 'read-only';" +
+            worktrees +
+            "PRAGMA user_version=2;",
+        );
+      else if (version !== 2 && !legacy) throw invalidStore();
+      const info = db.query<{ id: string; kind: string }, []>("SELECT * FROM metadata").all();
+      if (info.length !== 1 || info[0]?.kind !== kind || !uuid.test(info[0].id))
+        throw invalidStore();
+      return kind + ":" + info[0].id + ":" + scope;
+    });
+    const host = readonly ? metadata.deferred() : metadata.immediate();
     const verify = () => {
       const now = lstatSync(path);
       if (now.ino !== st.ino || now.dev !== st.dev || (now.mode & 0o077) !== 0)
@@ -221,6 +228,7 @@ export function openTerminalStore(
     return {
       db,
       host,
+      legacy,
       verify,
       latest,
       ticket,

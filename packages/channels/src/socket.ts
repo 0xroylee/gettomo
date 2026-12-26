@@ -3,6 +3,7 @@ import type { ThreadContextMessage } from "@gettomo/core";
 import { ConsoleLogger } from "chat";
 import { clearTimeout as cancel, setTimeout as schedule } from "node:timers";
 
+import type { DmState, RenderedActivityCard } from "./activity-control.ts";
 import { DeliveryPrecheckError, record } from "./bot-api.ts";
 import { isPairingCodeDmText } from "./pairing-code.ts";
 import { formatChat } from "./format.ts";
@@ -148,6 +149,18 @@ export interface Transport {
     owner: string,
     bot: string,
   ): Promise<readonly ThreadContextMessage[]>;
+  ownerDmState?(owner: string, channel: string): Promise<DmState>;
+  postActivity?(
+    channel: string,
+    card: RenderedActivityCard,
+    authorized: () => boolean,
+  ): Promise<string | undefined>;
+  editActivity?(
+    channel: string,
+    stamp: string,
+    card: RenderedActivityCard,
+    authorized: () => boolean,
+  ): Promise<boolean>;
   ownerDmChannel?(owner: string): Promise<string | null>;
   disconnect(): Promise<void>;
 }
@@ -338,23 +351,79 @@ export class SlackSocket extends SlackAdapter implements Transport {
       unfurl_media: false,
     });
   }
-  private readonly ownerDms = new Map<string, Promise<string | null>>();
-  ownerDmChannel(owner: string) {
+  private activityPayload(card: RenderedActivityCard) {
+    return {
+      text: card.text,
+      mrkdwn: false,
+      blocks: [
+        { type: "section" as const, text: { type: "plain_text" as const, text: card.text } },
+        ...card.rows.map((row) => ({
+          type: "actions" as const,
+          elements: row.map(({ label: title, token }) => ({
+            type: "button" as const,
+            text: label(title),
+            action_id: token,
+            value: token,
+          })),
+        })),
+      ],
+    };
+  }
+  async postActivity(channel: string, card: RenderedActivityCard, authorized: () => boolean) {
+    if (!authorized()) return;
+    const { postMessage: send } = this.webClient.chat;
+    const posted = await send({
+      channel,
+      ...this.activityPayload(card),
+      unfurl_links: false,
+      unfurl_media: false,
+    });
+    return posted.channel === channel ? posted.ts : undefined;
+  }
+  async editActivity(
+    channel: string,
+    stamp: string,
+    card: RenderedActivityCard,
+    authorized: () => boolean,
+  ) {
+    if (!authorized()) return false;
+    await this.webClient.chat.update({ channel, ts: stamp, ...this.activityPayload(card) });
+    return true;
+  }
+  private readonly ownerDms = new Map<string, Promise<{ id: string } | "non-match" | "error">>();
+  private ownerDm(owner: string) {
     const cached = this.ownerDms.get(owner);
     if (cached) return cached;
-    const open = this.webClient.conversations
+    const lookup = this.webClient.conversations
       .open({ users: owner, prevent_creation: true })
       .then(({ channel }) => {
         const id = channel?.id;
-        return id && /^D[A-Z0-9]+$/.test(id) ? id : null;
+        return id && /^D[A-Z0-9]+$/.test(id) ? { id } : ("non-match" as const);
       })
-      .catch(() => null)
-      .then((id) => {
-        if (!id) this.ownerDms.delete(owner);
-        return id;
+      .catch((error): "non-match" | "error" => {
+        const reason = record(record(error)["data"])["error"];
+        return reason === "user_not_found" ||
+          reason === "cannot_dm_bot" ||
+          reason === "channel_not_found"
+          ? "non-match"
+          : "error";
+      })
+      .then((result) => {
+        if (typeof result === "string") this.ownerDms.delete(owner);
+        return result;
       });
-    this.ownerDms.set(owner, open);
-    return open;
+    this.ownerDms.set(owner, lookup);
+    return lookup;
+  }
+  async ownerDmChannel(owner: string) {
+    const result = await this.ownerDm(owner);
+    return typeof result === "string" ? null : result.id;
+  }
+  async ownerDmState(owner: string, channel: string): Promise<DmState> {
+    if (!/^D[A-Z0-9]+$/.test(channel)) return "non-match";
+    const result = await this.ownerDm(owner);
+    if (typeof result === "string") return result;
+    return result.id === channel ? "match" : "non-match";
   }
   async channelPrivate(channel: string) {
     if (channel.startsWith("D")) return true;

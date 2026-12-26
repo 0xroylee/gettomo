@@ -268,7 +268,7 @@ const stripThreadTurnFences = (turn: ThreadTurn): ThreadTurn => ({
 
 export const sanitizePanelError = (
   error: FriendsError,
-  scope: "panel" | "rpc" = "panel",
+  scope: "panel" | "rpc" | "activity" = "panel",
 ): FriendsError => {
   switch (error.code) {
     case "storage":
@@ -391,6 +391,11 @@ export const sanitizePanelError = (
       return new FriendsError({ code: "invalid", message: "Invalid request." });
     }
     case "usage": {
+      if (scope === "activity")
+        return new FriendsError({
+          code: "usage",
+          message: "Use gettomo activity [--watch] [--json].",
+        });
       if (error.message === "Use gettomo panel [--host-id <id>] --json") {
         return error;
       }

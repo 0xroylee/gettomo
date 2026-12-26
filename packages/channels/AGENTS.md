@@ -10,6 +10,7 @@
 | Slack Socket Mode worker, pre-ACK envelope filter, tool approval cards, app manifest | `src/worker.ts`, `src/socket.ts`, `src/approvals.ts`, `src/slack-manifest.ts` |
 | Telegram `getUpdates` and Discord Gateway v10 workers, ingress, outbound REST, evidence | `src/bots.ts`, `src/bot-ingress.ts`, `src/bot-output.ts`, `src/bot-api.ts`, `src/gateway.ts`, `src/discord-turn.ts`, `src/discord-evidence.ts` |
 | Chat commands, admin controls, access checks, pairing codes, setup discovery, formatting, avatars | `src/commands.ts`, `src/control.ts`, `src/chat-access.ts`, `src/pairing-code.ts`, `src/discover.ts`, `src/config.ts`, `src/format.ts`, `src/avatars.ts` |
+| Activity Center cards, pagination, and callback tokens | `src/activity-control.ts` |
 | Command coverage matrix and unit tests | `test/channel-test-plan.ts`, `test/discord-safety.test.ts`, `test/slack-thread.test.ts`, `test/dm-continuation.test.ts`, `test/turn-ux.test.ts`, `test/control.test.ts` |
 
 ## Invariants

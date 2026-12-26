@@ -257,6 +257,7 @@ export interface Blocker {
 }
 
 export interface SessionLink {
+  readonly runtime?: RuntimeName | "scripted" | null | undefined;
   readonly agentId: string;
   readonly host: string;
   readonly friend: string;
@@ -264,6 +265,26 @@ export interface SessionLink {
   readonly taskId: number | null;
   readonly origin: "created" | "linked";
   readonly createdAt: string;
+}
+
+export interface SessionWatch {
+  readonly host: string;
+  readonly agentId: string;
+  readonly followed: boolean;
+  readonly revision: number;
+  readonly runtime: RuntimeName | "scripted" | null;
+  readonly updatedAt: string;
+}
+
+export interface SetSessionWatchInput extends Omit<SessionWatch, "revision"> {
+  readonly originTaskId?: number | null | undefined;
+  readonly expectedRevision?: number | undefined;
+  readonly authorized?: (() => boolean) | undefined;
+}
+
+export interface SetSessionWatchResult {
+  readonly changed: boolean;
+  readonly watch: SessionWatch | null;
 }
 
 export interface Decision {
@@ -406,6 +427,9 @@ export const runtimeNames = ["paseo", "orca", "herdr", "rex"] as const;
 export type RuntimeName = (typeof runtimeNames)[number];
 export const isRuntimeName = (value: string): value is RuntimeName =>
   (runtimeNames as ReadonlyArray<string>).includes(value);
+
+export const sessionRuntime = (name: string) =>
+  name === "scripted" || isRuntimeName(name) ? name : null;
 
 export interface HomeConfig {
   readonly runtime: RuntimeName;
