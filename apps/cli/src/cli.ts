@@ -36,6 +36,7 @@ import {
   panelCommand,
   rpcCommand,
 } from "./commands-ops.ts";
+import { runMcp } from "./mcp.ts";
 import { runRpc } from "./rpc.ts";
 import { rosterCommands } from "./commands-roster.ts";
 import { workCommands } from "./commands-work.ts";
@@ -59,6 +60,7 @@ const commandTable: Record<string, Command> = {
   discord: channelCommand("discord"),
   panel: panelCommand,
   rpc: rpcCommand,
+  mcp: { ...rpcCommand, help: "mcp" },
   bridge: bridgeCommand("bridge"),
   daemon: bridgeCommand("daemon"),
   sessions: directoryCommand(false),
@@ -173,6 +175,7 @@ const runCommand = async (
       defaultStderrTheme,
     );
   }
+  const serve = first === "mcp" ? runMcp : first === "rpc" ? runRpc : undefined;
   let parsed: Parsed;
   let colorFlag: ColorFlag | undefined;
   try {
@@ -180,7 +183,7 @@ const runCommand = async (
     colorFlag = parseColorFlag(parsed.values.get("color"));
   } catch (error) {
     if (
-      first === "rpc" &&
+      serve &&
       (error instanceof UsageError ||
         error instanceof ColorFlagError ||
         error instanceof FriendsError)
@@ -189,7 +192,7 @@ const runCommand = async (
         error instanceof FriendsError
           ? error
           : new FriendsError({ code: "usage", message: error.message });
-      await runRpc({
+      await serve({
         hostId: undefined,
         io,
         startupError,
@@ -245,8 +248,8 @@ const runCommand = async (
     const onboarding = first === "setup" || channelSetup;
     if (onboarding)
       exactly(parsed, channelSetup ? 1 : 0, channelSetup ? network + " setup" : "setup");
-    if (first === "rpc") {
-      exactly(parsed, 0, "rpc");
+    if (serve) {
+      exactly(parsed, 0, first);
       if (parsed.values.get("host-id") === "") {
         throw new UsageError("option --host-id needs a value");
       }
@@ -264,8 +267,8 @@ const runCommand = async (
     context = makeContext(parsed, io, undefined, first === "setup");
     const exec = <A>(program: Effect.Effect<A, FriendsError, Services>) =>
       Effect.provide(program, context!.layer);
-    if (first === "rpc") {
-      await runRpc({
+    if (serve) {
+      await serve({
         hostId: parsed.values.get("host-id"),
         io,
         exec,
@@ -335,12 +338,12 @@ const runCommand = async (
       stderr: output.stderr ?? "",
     };
   } catch (error) {
-    if (first === "rpc" && (error instanceof UsageError || error instanceof FriendsError)) {
+    if (serve && (error instanceof UsageError || error instanceof FriendsError)) {
       const startupError =
         error instanceof FriendsError
           ? error
           : new FriendsError({ code: "usage", message: error.message });
-      await runRpc({
+      await serve({
         hostId: undefined,
         io,
         startupError,

@@ -2,6 +2,8 @@
 
 The regular test suites use `bun test` and run without credentials or access to external services. The live checks below require explicit setup.
 
+`tests/integration/mcp.test.ts` drives the MCP handshake, tool calls, retries, workspace and host checks, and redacted errors against the scripted runtime. The MCP preview test in `tests/integration/terminal-runtimes.test.ts` uses local Git and GitHub fixtures.
+
 ## Suites
 
 | Suite          | Location                                        | Command                     |

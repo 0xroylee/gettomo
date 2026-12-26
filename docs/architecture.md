@@ -92,6 +92,8 @@ The listener keeps paired channel workers connected and refreshes in-memory bloc
 
 `gettomo rpc [--host-id <id>]` serves newline-delimited JSON-RPC 2.0 over `stdin` and `stdout` for one workspace, keeping a single runtime context warm across `catalog`, `ask`, `resume`, `thread` and `stop`. Every turn uses `access: "read-only"` and prefixes request IDs with `sdk:` so CLI `--reuse` skips SDK sessions. `@gettomo/sdk` in `packages/sdk` wraps `gettomo rpc` in a standalone, zero-dependency ESM client for Node 20+ and Bun 1.4.4+ alongside pure messenger formatting helpers.
 
+[`gettomo mcp`](mcp.md) shares the bounded stdio transport, redaction, workspace checks and host pinning with `rpc`. The MCP adapter negotiates tools and prefixes requests with `mcp:`. A personal agent can send directly to a teammate, inspect team runs, or preview a local delivery. Only the CLI can enable edits or publish. See the [Focus-Shield design](focus-shield.md) for future chat behavior.
+
 ## Channels
 
 The daemon owns one worker per paired service. [Telegram and Discord](bots.md) authenticate native events before the shared queue. Namespace receipts by service and bot, and resolve reply IDs only inside the same pairing and chat. Message IDs from different chats can collide. The provider databases own reply mappings, while task IDs and session history remain shared. A direct chat is private to the owner. Telegram groups show status only. CLI bindings on Slack and Discord default to status only, while chat `bind` shares answers unless you specify `status`. Every post, including each part of a long answer, checks the pairing and binding revision. Changing that revision retires earlier reply chains.

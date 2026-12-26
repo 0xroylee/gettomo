@@ -37,7 +37,7 @@ import {
 } from "./panel.ts";
 
 export const MAX_RPC_LINE_BYTES = 1_048_576;
-const SDK_REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,123}$/u;
+export const RPC_REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,123}$/u;
 const DEFAULT_TIMEOUT_MS = 60_000;
 const MAX_TIMEOUT_MS = 600_000;
 
@@ -52,7 +52,7 @@ interface RpcErrorPayload {
   };
 }
 
-type RpcResponse =
+export type RpcResponse =
   | { readonly jsonrpc: "2.0"; readonly id: RpcId; readonly result: unknown }
   | { readonly jsonrpc: "2.0"; readonly id: RpcId | null; readonly error: RpcErrorPayload };
 
@@ -88,7 +88,7 @@ const rpcCodeFor = (code: ErrorCode): number => {
   }
 };
 
-const errorResponse = (
+export const errorResponse = (
   id: RpcId | null,
   rpcCode: number,
   message: string,
@@ -245,7 +245,7 @@ export const redactThreadView = (view: ThreadView) => ({
   turns: view.turns.map(redactThreadTurn),
 });
 
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+export const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 const assertAllowedKeys = (obj: Record<string, unknown>, allowed: ReadonlySet<string>) => {
@@ -256,7 +256,7 @@ const assertAllowedKeys = (obj: Record<string, unknown>, allowed: ReadonlySet<st
   }
 };
 
-const parseTaskId = (raw: unknown): number => {
+export const parseTaskId = (raw: unknown): number => {
   if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < 1) {
     throw new RpcParamError("invalid", "taskId must be a positive integer.");
   }
@@ -264,13 +264,13 @@ const parseTaskId = (raw: unknown): number => {
 };
 
 const parseRequestId = (raw: unknown): string => {
-  if (typeof raw !== "string" || !SDK_REQUEST_ID.test(raw)) {
+  if (typeof raw !== "string" || !RPC_REQUEST_ID.test(raw)) {
     throw new RpcParamError("invalid", "Invalid requestId format.");
   }
   return raw;
 };
 
-const parsePrompt = (raw: unknown): string => {
+export const parsePrompt = (raw: unknown): string => {
   if (typeof raw !== "string" || raw.trim() === "" || raw.includes("\0")) {
     throw new RpcParamError("invalid", "Prompt must be a non-empty string.");
   }
@@ -325,7 +325,7 @@ const parseThreadContext = (raw: unknown): ReadonlyArray<ThreadContextMessage> |
   return sanitizeThreadContext(entries);
 };
 
-const requirePinnedHost = (hostPin: { current: string | undefined }) =>
+export const requirePinnedHost = (hostPin: { current: string | undefined }) =>
   Effect.gen(function* () {
     const runtime = yield* AgentRuntime;
     const runtimeHost = yield* runtime.host();
@@ -556,10 +556,11 @@ const RESUME_KEYS = new Set(["taskId", "prompt", "requestId", "wait", "timeoutMs
 const TASK_ONLY_KEYS = new Set(["taskId"]);
 const EMPTY_KEYS = new Set<string>();
 
-const dispatchRpcMethod = (
+export const dispatchRpcMethod = (
   method: string,
   rawParams: unknown,
   hostPin: { current: string | undefined },
+  source: "sdk" | "mcp" = "sdk",
 ): Effect.Effect<unknown, FriendsError, Services> => {
   if (rawParams !== undefined && !isPlainObject(rawParams)) {
     throw new RpcParamError("usage", "RPC params must be an object.");
@@ -588,6 +589,7 @@ const dispatchRpcMethod = (
       });
     }
 
+    case "route":
     case "ask": {
       assertAllowedKeys(params, ASK_KEYS);
       const target = params["target"];
@@ -606,7 +608,8 @@ const dispatchRpcMethod = (
       const timeoutMs = parseTimeoutMs(params["timeoutMs"]);
       const limit = parseLimit(params["limit"]);
       const threadContext = parseThreadContext(params["threadContext"]);
-      const sdkRequestId = `sdk:${requestId}`;
+      const adapterId = `${source}:${requestId}`;
+      const scope = `${method}:${target}`;
 
       return Effect.gen(function* () {
         const rpcDeadlineMs = Date.now() + timeoutMs;
@@ -615,7 +618,7 @@ const dispatchRpcMethod = (
         let preflightDirectory: WorkspaceSessionsSnapshot | undefined;
         let preflightIds: ReadonlySet<string> | undefined;
         let preflightHost: string | undefined;
-        const prior = yield* ledger.receipt(`ask:${target}`, sdkRequestId);
+        const prior = yield* ledger.receipt(scope, adapterId);
         if (prior !== null) {
           const conv = yield* ledger.conversation(prior.taskId);
           if (conv.tasks.some((t) => t.host !== conv.root.host))
@@ -643,14 +646,15 @@ const dispatchRpcMethod = (
           preflightHost = runtimeHost;
         } else {
           yield* boundedVisibility(requirePinnedHost(hostPin), rpcDeadlineMs);
-          if (!(yield* provenance(`ask:${target}`, sdkRequestId, true)))
+          if (!(yield* provenance(scope, adapterId, true)))
             return yield* failWith("conflict", "Session no longer visible in this workspace.");
         }
 
-        const report = yield* Friends.ask({
+        const send = method === "route" ? Friends.route : Friends.ask;
+        const report = yield* send({
           target,
           prompt,
-          requestId: sdkRequestId,
+          requestId: adapterId,
           reuse: false,
           edit: false,
           requireSameCwd: true,
@@ -756,7 +760,7 @@ const dispatchRpcMethod = (
           taskId,
           requireSameCwd: true,
           ...(prompt !== undefined ? { prompt, edit: false } : {}),
-          ...(requestId !== undefined ? { requestId: `sdk:${requestId}` } : {}),
+          ...(requestId !== undefined ? { requestId: `${source}:${requestId}` } : {}),
           wait,
           timeoutMs,
           ...(deadlineMs !== undefined ? { deadlineMs } : {}),
@@ -866,22 +870,25 @@ const dispatchRpcMethod = (
   }
 };
 
-const validRpcId = (id: unknown): id is RpcId =>
+export const validRpcId = (id: unknown): id is RpcId =>
   (typeof id === "string" && id.length <= 256 && !/\p{Cc}/u.test(id)) ||
   (typeof id === "number" && Number.isSafeInteger(id));
 
-export async function handleRpcLine(
-  line: string,
-  options: {
-    readonly hostId: string | undefined;
-    readonly hostPin?: { current: string | undefined };
-    readonly startupError?: FriendsError | undefined;
-    readonly exec: <A>(
-      program: Effect.Effect<A, FriendsError, Services>,
-    ) => Effect.Effect<A, FriendsError>;
-    readonly reset: () => Promise<void>;
-  },
-): Promise<RpcResponse> {
+interface RpcContext {
+  readonly hostId: string | undefined;
+  readonly hostPin?: { current: string | undefined };
+  readonly startupError?: FriendsError | undefined;
+  readonly exec: <A>(
+    program: Effect.Effect<A, FriendsError, Services>,
+  ) => Effect.Effect<A, FriendsError>;
+  readonly reset: () => Promise<void>;
+}
+
+export interface StdioOptions extends RpcContext {
+  readonly io: CliIo;
+}
+
+export async function handleRpcLine(line: string, options: RpcContext): Promise<RpcResponse> {
   let parsed: unknown;
   try {
     parsed = JSON.parse(line);
@@ -910,13 +917,19 @@ export async function handleRpcLine(
     return errorResponse(rawId, -32601, "Unknown RPC method.", "usage");
   }
 
+  return executeRpc(rawId, options, () =>
+    dispatchRpcMethod(method, parsed["params"], options.hostPin ?? { current: options.hostId }),
+  );
+}
+
+export async function executeRpc(
+  rawId: RpcId,
+  options: RpcContext,
+  program: () => Effect.Effect<unknown, FriendsError, Services>,
+): Promise<RpcResponse> {
   let effect: Effect.Effect<unknown, FriendsError, Services>;
   try {
-    effect = dispatchRpcMethod(
-      method,
-      parsed["params"],
-      options.hostPin ?? { current: options.hostId },
-    );
+    effect = program();
   } catch (err) {
     if (err instanceof RpcParamError) {
       return errorResponse(rawId, -32602, err.message, err.code);
@@ -1015,19 +1028,18 @@ async function* readBoundedLines(
   if (!overflowing && pendingBytes > 0) yield { kind: "truncated" };
 }
 
-export async function runRpc(options: {
-  readonly hostId: string | undefined;
-  readonly io: CliIo;
-  readonly startupError?: FriendsError | undefined;
-  readonly exec: <A>(
-    program: Effect.Effect<A, FriendsError, Services>,
-  ) => Effect.Effect<A, FriendsError>;
-  readonly reset: () => Promise<void>;
-}): Promise<void> {
-  const stdin = options.io.stdin;
+export function runRpc(options: StdioOptions): Promise<void> {
+  const hostPin = { current: options.hostId };
+  return serveLines(options.io, (line) => handleRpcLine(line, { ...options, hostPin }));
+}
+
+export async function serveLines(
+  io: CliIo,
+  handleLine: (line: string) => Promise<RpcResponse | null>,
+): Promise<void> {
+  const stdin = io.stdin;
   if (stdin === undefined) return;
 
-  const hostPin = { current: options.hostId };
   const emit = async (payload: RpcResponse): Promise<boolean> => {
     let json = JSON.stringify(payload);
     if (Buffer.byteLength(json, "utf8") > MAX_RPC_LINE_BYTES)
@@ -1040,12 +1052,12 @@ export async function runRpc(options: {
         ),
       );
     const serialized = `${json}\n`;
-    if (options.io.writeLine !== undefined) {
-      return options.io.writeLine(serialized);
+    if (io.writeLine !== undefined) {
+      return io.writeLine(serialized);
     }
-    if (options.io.write !== undefined) {
+    if (io.write !== undefined) {
       try {
-        options.io.write(serialized);
+        io.write(serialized);
         return true;
       } catch (err) {
         if ((err as NodeJS.ErrnoException)?.code === "EPIPE") return false;
@@ -1068,7 +1080,8 @@ export async function runRpc(options: {
           ? errorResponse(null, -32700, "Truncated JSON-RPC request frame.", "invalid")
           : event.kind === "invalid-utf8"
             ? errorResponse(null, -32700, "Invalid UTF-8 in JSON-RPC request.", "invalid")
-            : await handleRpcLine(event.line, { ...options, hostPin });
+            : await handleLine(event.line);
+    if (response === null) continue;
     const alive = await emit(response);
     if (!alive) break;
   }

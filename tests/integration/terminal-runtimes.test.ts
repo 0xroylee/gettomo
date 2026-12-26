@@ -17,6 +17,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { call, initialize, initialized, mcp } from "./mcp-sandbox.ts";
 
 const root = join(import.meta.dir, "../..");
 const cli = join(root, "apps/cli/dist/gettomo.js");
@@ -673,6 +674,7 @@ process.exit(2)`,
   return {
     ...p,
     bare,
+    env: { ...p.env, ...env },
     db,
     prs,
     branches,
@@ -680,6 +682,40 @@ process.exit(2)`,
     run: (args: string[], extra: Record<string, string> = {}) => p.run(args, { ...env, ...extra }),
   };
 }
+
+test("MCP previews local delivery without exposing paths, granting edit access or publishing", () => {
+  const f = forge();
+  const original = f.ok(["ask", "max", "WRITE private-prompt-text", "--edit"]);
+  const marker = join(f.dir, "must-not-run");
+  const preview = call("previewDelivery", {
+    taskId: original.task.id,
+    checks: [`touch "${marker}"`],
+  });
+  const [, result, follow, publish] = mcp(
+    f.repo,
+    f.env,
+    [
+      initialize,
+      initialized,
+      preview,
+      call("resume", { taskId: original.task.id, prompt: "WRITE followup", requestId: "edit" }),
+      call("publishDelivery", { taskId: original.task.id }),
+    ],
+    ["--runtime", "rex"],
+  );
+  const text = result.result.content[0].text;
+  expect(JSON.parse(text)).toMatchObject({ repo: "acme/app", base: "main", files: 1, taskId: 1 });
+  expect(text).not.toContain(f.dir);
+  expect(text).not.toMatch(/approval|private-prompt-text|a\.txt/);
+  expect(follow.result.isError).toBe(true);
+  expect(publish.error.code).toBe(-32602);
+  expect(mcp(f.dir, f.env, [initialize, initialized, preview])[1].result.isError).toBe(true);
+  expect(f.calls()).toHaveLength(1);
+  expect(existsSync(marker)).toBe(false);
+  expect(f.prs()).toEqual([]);
+  expect(f.branches()).toHaveLength(1);
+  f.untouched();
+});
 
 test("deliver previews exactly, publishes once after checks and never changes local work", () => {
   const f = forge();

@@ -378,6 +378,7 @@ export const route = (input: AskInput) =>
       prompt: input.prompt,
       wire: input.prompt,
       access: "read-only",
+      requireSameCwd: input.requireSameCwd,
       session: { mode: "existing", agentId: base.agentId, host: base.host },
     });
     return yield* finishTurn(result, input);

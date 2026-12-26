@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added [`gettomo mcp`](docs/mcp.md) for personal agents to discover teammates, inspect sessions and team runs, dispatch read-only work, collect replies and preview delivery over stdio. (#49)
+- Documented the [Focus-Shield design](docs/focus-shield.md) for notifications, opt-in channel participation and a single round of peer review. (#50)
+
 ## [0.3.8] - 2026-12-25
 
 ### Added
