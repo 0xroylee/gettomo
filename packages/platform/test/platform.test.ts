@@ -298,6 +298,7 @@ test("read-only SQLite opens DELETE and checkpointed WAL snapshots and rejects c
         const res = (realSpawnSync as (...a: unknown[]) => ReturnType<typeof Bun.spawnSync>)(
           ...args,
         );
+        expect(new TextDecoder().decode(res.stdout)).toBe("GETTOMO_SQLITE_PROBE:rollback\n");
         renameSync(walReplacement, file);
         swapped = true;
         return res;
@@ -315,7 +316,39 @@ test("read-only SQLite opens DELETE and checkpointed WAL snapshots and rejects c
       }
     }
 
-    // 5. Fallback path for non-WAL headers when a VFS reports SQLITE_CANTOPEN on direct read-only open.
+    // 5. Inline WAL and DELETE-mode reads succeed even when TMPDIR points to a nonexistent path.
+    {
+      using db = openExistingDatabase(file);
+      db.run("PRAGMA journal_mode = DELETE");
+    }
+    if (existsSync(file + "-shm")) unlinkSync(file + "-shm");
+    const previousTmp = process.env["TMPDIR"];
+    process.env["TMPDIR"] = join(dir, "nonexistent-tmpdir");
+    try {
+      {
+        using deleteReader = openReadonlyDatabase(file);
+        expect(deleteReader.filename).toBe(realpathSync(file));
+        expect(deleteReader.query("SELECT value FROM state ORDER BY rowid").all()).toEqual([
+          { value: "saved" },
+          { value: "from WAL" },
+        ]);
+      }
+      writeFileSync(file, before);
+      {
+        using walReader = openReadonlyDatabase(file);
+        expect(walReader.filename).toBe(":memory:");
+        expect(walReader.query("SELECT value FROM state ORDER BY rowid").all()).toEqual([
+          { value: "saved" },
+          { value: "from WAL" },
+        ]);
+      }
+      expect(existsSync(file + "-wal")).toBe(false);
+    } finally {
+      if (previousTmp === undefined) delete process.env["TMPDIR"];
+      else process.env["TMPDIR"] = previousTmp;
+    }
+
+    // 6. Fallback path for non-WAL headers when a VFS reports SQLITE_CANTOPEN on direct read-only open.
     {
       using db = openExistingDatabase(file);
       db.run("PRAGMA journal_mode = DELETE");
@@ -418,12 +451,16 @@ test("read-only SQLite supports >128 MiB databases in both DELETE and sidecar-fr
   const file = join(dir, "large.db");
   try {
     createPrivateDatabaseFile(file);
-    const payloadBytes = 132 * 1024 * 1024;
+    const payloadBytes = 129 * 1024 * 1024;
     {
       using writer = openExistingDatabase(file);
       writer.run("PRAGMA page_size = 65536");
-      writer.exec("CREATE TABLE blobs(id INT PRIMARY KEY, payload BLOB, tag TEXT);");
-      writer.run("INSERT INTO blobs VALUES (1, zeroblob(?), 'delete-v1')", [payloadBytes]);
+      writer.run("PRAGMA synchronous = OFF");
+      writer.exec(
+        "CREATE TABLE blobs(id INT PRIMARY KEY, payload BLOB); CREATE TABLE meta(id INT PRIMARY KEY, tag TEXT);",
+      );
+      writer.run("INSERT INTO blobs VALUES (1, zeroblob(?))", [payloadBytes]);
+      writer.run("INSERT INTO meta VALUES (1, 'delete-v1')");
     }
     expect(statSync(file).size).toBeGreaterThan(128 * 1024 * 1024);
 
@@ -434,7 +471,7 @@ test("read-only SQLite supports >128 MiB databases in both DELETE and sidecar-fr
       expect(
         reader
           .query<{ len: number; tag: string }, []>(
-            "SELECT length(payload) AS len, tag FROM blobs WHERE id = 1",
+            "SELECT (SELECT length(payload) FROM blobs WHERE id = 1) AS len, tag FROM meta WHERE id = 1",
           )
           .get(),
       ).toEqual({ len: payloadBytes, tag: "delete-v1" });
@@ -446,8 +483,9 @@ test("read-only SQLite supports >128 MiB databases in both DELETE and sidecar-fr
     // across a concurrent checkpoint, and removes its temporary directory on disposal.
     {
       using writer = openExistingDatabase(file);
+      writer.run("PRAGMA synchronous = OFF");
       enableSqliteWal(writer, 5000);
-      writer.run("UPDATE blobs SET tag = 'wal-v1' WHERE id = 1");
+      writer.run("UPDATE meta SET tag = 'wal-v1' WHERE id = 1");
       writer.run("PRAGMA wal_checkpoint(TRUNCATE)");
     }
     for (const suffix of ["-wal", "-shm"]) {
@@ -471,13 +509,14 @@ test("read-only SQLite supports >128 MiB databases in both DELETE and sidecar-fr
       expect(existsSync(file + "-shm")).toBe(false);
 
       reader.exec("BEGIN DEFERRED");
-      expect(reader.query<{ tag: string }, []>("SELECT tag FROM blobs WHERE id = 1").get()).toEqual(
-        { tag: "wal-v1" },
-      );
+      expect(reader.query<{ tag: string }, []>("SELECT tag FROM meta WHERE id = 1").get()).toEqual({
+        tag: "wal-v1",
+      });
 
       {
         using writer = openExistingDatabase(file);
-        writer.run("UPDATE blobs SET tag = 'wal-v2' WHERE id = 1");
+        writer.run("PRAGMA synchronous = OFF");
+        writer.run("UPDATE meta SET tag = 'wal-v2' WHERE id = 1");
         writer.run("PRAGMA wal_checkpoint(TRUNCATE)");
       }
       for (const suffix of ["-wal", "-shm"]) {
@@ -487,7 +526,7 @@ test("read-only SQLite supports >128 MiB databases in both DELETE and sidecar-fr
       expect(
         reader
           .query<{ len: number; tag: string }, []>(
-            "SELECT length(payload) AS len, tag FROM blobs WHERE id = 1",
+            "SELECT (SELECT length(payload) FROM blobs WHERE id = 1) AS len, tag FROM meta WHERE id = 1",
           )
           .get(),
       ).toEqual({ len: payloadBytes, tag: "wal-v1" });
