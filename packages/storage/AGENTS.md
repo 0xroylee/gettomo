@@ -5,7 +5,7 @@
 | Area | Owner |
 | --- | --- |
 | Friend files `friend.yaml`, `ROLE.md`, `MEMORY.md`, group files, `commands.yaml`, `config.yaml` | `src/file-registry.ts`, `src/home-config.ts`, `src/yaml-guard.ts` |
-| SQLite task, receipt, session link, and coordinator decision ledger `friends.db` | `src/sqlite-ledger.ts` |
+| SQLite task, receipt, session link, session watch, and coordinator decision ledger `friends.db` | `src/sqlite-ledger.ts` |
 | Queued `@team` run store `runs.db` | `src/run-queue.ts` |
 | Git project identity and SHA-256 integrity-checked owner notes `projects.db` | `src/project-notes.ts` |
 | Unit suites | `test/storage.test.ts`, `test/project-notes.test.ts` |

@@ -831,6 +831,9 @@ test("resume only enforces caller cwd when explicitly requested", async () => {
             },
           };
         }),
+      sessionWatch: () => Effect.succeed(null),
+      listSessionWatches: () => Effect.succeed([]),
+      setSessionWatch: () => Effect.succeed({ changed: false, watch: null }),
       linkSession: (link) =>
         Effect.sync(() => {
           writes.push("session");

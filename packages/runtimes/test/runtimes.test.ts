@@ -1,5 +1,14 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  unlinkSync,
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FriendsError } from "@gettomo/core";
@@ -9,8 +18,11 @@ import {
   descriptor,
   makePaseoRuntime,
   makeScriptedRuntime,
+  makeTerminalRuntime,
   probeTerminalHost,
 } from "../src/index.ts";
+
+import { openTerminalStore } from "../src/terminal-store.ts";
 
 const delay300 = () => new Promise((resolve) => setTimeout(resolve, 300));
 const run = <A>(effect: Effect.Effect<A, FriendsError>) => Effect.runPromise(effect);
@@ -443,5 +455,63 @@ test("Paseo refuses credentials, queries and fragments before calling the SDK", 
     } finally {
       await runtime.close();
     }
+  }
+});
+
+test("read-only terminal activity accepts intact v1 and v2 stores without migration", async () => {
+  const home = mkdtempSync(join(tmpdir(), "activity-terminal-"));
+  const file = join(home, "herdr.db");
+  const runtime = makeTerminalRuntime({ kind: "herdr", home, entry: "", env: {}, readonly: true });
+  try {
+    expect(await run(runtime.host())).toMatch(/^herdr:uninitialized:/);
+    expect(await run(runtime.discover())).toEqual([]);
+    openTerminalStore(file, "herdr", "test", true).db.close();
+    const current = readFileSync(file);
+    const host = await run(runtime.host());
+    expect(host).toMatch(/^herdr:[0-9a-f-]{36}:/);
+    expect(await run(runtime.discover())).toEqual([]);
+    await runtime.close();
+    expect(readFileSync(file)).toEqual(current);
+    {
+      using db = new Database(file);
+      db.exec("DROP TABLE worktrees; ALTER TABLE turns DROP COLUMN access; PRAGMA user_version=1;");
+    }
+    const legacy = readFileSync(file);
+    expect(await run(runtime.host())).toBe(host);
+    expect(await run(runtime.discover())).toEqual([]);
+    await runtime.close();
+    expect(readFileSync(file)).toEqual(legacy);
+    chmodSync(file, 0o644);
+    expect((await flip(runtime.host())).code).toBe("blocked");
+    expect(readFileSync(file)).toEqual(legacy);
+  } finally {
+    await runtime.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("read-only scripted Activity waits at a host gate without writing a ready marker", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gettomo-readonly-host-"));
+  const scenarioPath = join(dir, "scenario.json");
+  const hold = scenarioPath + ".hold-host";
+  const ready = scenarioPath + ".host-ready";
+  const runtime = makeScriptedRuntime(scenarioPath, { readonly: true });
+  try {
+    writeFileSync(scenarioPath, JSON.stringify({ holdHost: true }));
+    writeFileSync(hold, "");
+    const pending = run(runtime.host());
+    try {
+      expect(await Promise.race([pending, Bun.sleep(85).then(() => "held")])).toBe("held");
+      expect(existsSync(ready)).toBe(false);
+    } finally {
+      unlinkSync(hold);
+      await pending;
+    }
+    expect(await pending).toBe("scripted-host");
+    expect(existsSync(ready)).toBe(false);
+    expect(existsSync(scenarioPath + ".state.db")).toBe(false);
+  } finally {
+    await runtime.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

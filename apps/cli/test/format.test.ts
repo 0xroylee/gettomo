@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { Task, TurnReport } from "@gettomo/core";
 import {
+  formatActivity,
   formatBridgeStatus,
   formatDirectory,
   formatFriends,
@@ -409,4 +410,42 @@ describe("formatTurn, formatTaskDetail, formatRun, and formatDirectory", () => {
       "No runs. Queue one with 'gettomo run add @group \"<prompt>\"'.\n",
     );
   });
+});
+
+test("Activity format labels every group and sanitizes the rendered text", () => {
+  const snapshot = {
+    version: 1,
+    runtimeLabel: "Test\x1b[31m",
+    followedCount: 1,
+    groups: {
+      needsYou: [
+        {
+          taskId: 2,
+          originTaskId: 1,
+          friend: "alex\x1b[31m",
+          target: "@team",
+          group: "needs-you",
+          reason: "permission",
+          liveStatus: "permission",
+          taskStatus: "completed",
+          origin: "created",
+          runtimeLabel: "Test",
+          updatedAt: "",
+          revision: 1,
+        },
+      ],
+      running: [],
+      waiting: [],
+      recentlyFinished: [],
+    },
+  } as const;
+  const plain = formatActivity(snapshot);
+  for (const title of ["Needs you", "Running", "Waiting", "Recently finished"])
+    expect(plain).toContain(title);
+  expect(plain).toContain("#2 [alex] @team");
+  expect(plain).not.toContain("\x1b[");
+  expect(formatActivity(snapshot, noColorTtyTheme)).toBe(plain);
+  const colored = formatActivity(snapshot, ansiTheme);
+  expect(colored).toContain("\x1b[");
+  expect(Bun.stripANSI(colored)).toBe(plain);
 });

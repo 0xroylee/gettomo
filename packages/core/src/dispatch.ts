@@ -1,3 +1,4 @@
+import { sessionRuntime } from "./model.ts";
 import { Duration, Effect, Option } from "effect";
 import { FriendsError, failWith } from "./errors.ts";
 import {
@@ -336,6 +337,7 @@ export const dispatch = (
       const confirmed = yield* settle("delivered", null);
       if (input.session.mode === "new") {
         yield* ledger.linkSession({
+          runtime: sessionRuntime(runtime.name),
           agentId: task.agentId,
           host: task.host,
           friend: input.friend.name,
@@ -593,6 +595,7 @@ export const reconcile = (
       now: host.now(),
     });
     yield* ledger.linkSession({
+      runtime: sessionRuntime(runtime.name),
       agentId: task.agentId,
       host: task.host,
       friend: task.friend,

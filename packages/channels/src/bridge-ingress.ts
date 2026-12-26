@@ -17,6 +17,7 @@ import {
   promptSlash,
   isInstantStoredCommand,
 } from "./commands.ts";
+import { parseActivityControl } from "./control.ts";
 import { chatAccess, chatPairing } from "./chat-access.ts";
 import type { Execute } from "./config.ts";
 import type { SlackIdentity } from "./socket.ts";
@@ -120,13 +121,14 @@ export function receive(
     prompt: string,
     addressed: boolean,
     controlAddressed?: boolean,
+    thread?: boolean,
+    shared?: boolean,
   ) => boolean,
 ) {
   const event = body["event"];
   if (
     body["type"] !== "event_callback" ||
     body["team_id"] !== p.team ||
-    body["is_ext_shared_channel"] ||
     !event ||
     typeof event !== "object" ||
     s.current()?.id !== p.id
@@ -179,6 +181,12 @@ export function receive(
       : trimmed
     : scanned!.prompt;
   const controlText = leadingMention ? trimmed.slice(leadingMention[0].length) : trimmed;
+  const shared = !!(body["is_ext_shared_channel"] || e["is_ext_shared"] || e["is_shared"]);
+  if (parseActivityControl(controlText)) {
+    control(channel, ts, controlText, addressed, controlAddressed, thread !== undefined, shared);
+    return;
+  }
+  if (shared) return;
   if (thread === undefined && control(channel, ts, controlText, addressed, controlAddressed))
     return;
   return enqueue(s, p, channel, ts, root, prompt, addressed);

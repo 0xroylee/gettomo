@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, writeFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
 import { dirname } from "node:path";
 import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "./private-files.ts";
 
@@ -17,6 +18,46 @@ export function createPrivateDatabaseFile(path: string): void {
 /** Open a file whose path and format are governed by the calling adapter. */
 export const openExistingDatabase = (path: string, readonly = false): Database =>
   new Database(path, { create: false, readonly, readwrite: !readonly, strict: true });
+
+export class ReadonlyDatabaseChanged extends Error {
+  constructor() {
+    super("Database changed while opening a read-only snapshot. Retry the read.");
+  }
+}
+
+/** Opens existing state for queries without initializing a database or changing its journal mode. */
+export function openReadonlyDatabase(path: string, busyTimeoutMs = 5000): Database {
+  const probe = (filename: string, readonly: boolean) => {
+    const db = openExistingDatabase(filename, readonly);
+    try {
+      db.run("PRAGMA query_only = ON");
+      db.run(`PRAGMA busy_timeout = ${busyTimeoutMs}`);
+      // Access the schema now so WAL/VFS errors are handled before returning the handle.
+      db.query("PRAGMA schema_version").get();
+      return db;
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  };
+  try {
+    return probe(path, true);
+  } catch (error) {
+    if (!String((error as { code?: string }).code).startsWith("SQLITE_CANTOPEN")) throw error;
+  }
+  const wal = () => lstatSync(path + "-wal", { throwIfNoEntry: false });
+  if (wal()?.size) return probe(path, false);
+
+  // Some VFSes cannot open a checkpointed WAL header read-only after its sidecars are gone.
+  const db = probe(pathToFileURL(path).href + "?immutable=1", true);
+  try {
+    if (wal()) throw new ReadonlyDatabaseChanged();
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
 
 export const isSqliteBusy = (error: unknown): boolean => {
   const code = String((error as { code?: unknown }).code ?? "");

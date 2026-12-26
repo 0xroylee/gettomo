@@ -28,7 +28,7 @@ const plan = (label: string) =>
   }) +
   "\n```";
 for (const network of ["telegram", "discord"] as const) {
-  test(network + " owner DMs, reply recovery, duplicate delivery and group privacy", async () => {
+  const exercise = (activityOnly: boolean) => async () => {
     const coverage = trackScenario(cliScenarios[network]);
     const tg = network === "telegram";
     const dir = mkdtempSync(join(tmpdir(), "friends-bot-"));
@@ -65,6 +65,7 @@ for (const network of ["telegram", "discord"] as const) {
     let rejectReactions = false;
     let failCallbackAnswer = false;
     let rateLimitNextTerminalEdit = false;
+    let activityEditError: { status: number; description: string; applied?: boolean } | undefined;
     const commands: Data[][] = [];
     const interactions = new Map<string, Data>();
     const interactionCallbacks: string[] = [];
@@ -227,6 +228,13 @@ for (const network of ["telegram", "discord"] as const) {
           method === "editMessageText" ||
           (req.method === "PATCH" && url.pathname.includes("/messages/"))
         ) {
+          const fault = method === "editMessageText" ? activityEditError : undefined;
+          if (fault) activityEditError = undefined;
+          if (fault && !fault.applied)
+            return Response.json(
+              { ok: false, description: fault.description },
+              { status: fault.status },
+            );
           const isTerminalClear = tg
             ? Array.isArray(body["reply_markup"]?.["inline_keyboard"]) &&
               body["reply_markup"]["inline_keyboard"].length === 0
@@ -249,6 +257,11 @@ for (const network of ["telegram", "discord"] as const) {
             components: body["components"],
             reply_markup: body["reply_markup"],
           });
+          if (fault)
+            return Response.json(
+              { ok: false, description: fault.description },
+              { status: fault.status },
+            );
           if (beforeAck) await beforeAck(post["text"]);
           return json(tg ? { message_id: id } : { id: String(id) });
         }
@@ -480,6 +493,257 @@ for (const network of ["telegram", "discord"] as const) {
       }
       await run(network, "connect", "--owner", "777", "--dm", "max");
       expect(await run(network, "status")).toHaveProperty("notify", null);
+      if (activityOnly) {
+        const secretSession = {
+          id: "secret-unlinked",
+          title: "PRIVATE-SESSION-MARKER",
+          cwd: "/private/activity-secret",
+        };
+        writeFileSync(scenario, JSON.stringify({ sessions: [secretSession] }));
+        await start();
+        const card = () =>
+          posts.findLast(
+            (post) =>
+              post["channel"] === "777" &&
+              post["text"].includes("Watchlist") &&
+              (tg ? post["reply_markup"] : post["components"]),
+          );
+        const buttons = (post: Data) =>
+          tg
+            ? post["reply_markup"]["inline_keyboard"].flat()
+            : post["components"].flatMap((row: Data) => row["components"]);
+        const token = (post: Data, label: string): string => {
+          const button = buttons(post).find((b: Data) => (b["label"] ?? b["text"]) === label);
+          expect(button, label).toBeDefined();
+          return button["custom_id"] ?? button["callback_data"];
+        };
+        const clickActivity = async (
+          post: Data,
+          customId: string,
+          owner = 777,
+          inaccessible = false,
+        ) => {
+          const id = String(7000 + seq);
+          const n = seq++;
+          if (tg)
+            updates.push({
+              update_id: n,
+              callback_query: {
+                id,
+                data: customId,
+                from: { id: owner, is_bot: false },
+                message: {
+                  message_id: post["id"],
+                  date: inaccessible ? 0 : Math.floor(Date.now() / 1000),
+                  chat: { type: "private", id: 777 },
+                  ...(inaccessible ? {} : { from: { id: 123456, is_bot: true } }),
+                },
+              },
+            });
+          else
+            send!(
+              JSON.stringify({
+                op: 0,
+                s: n,
+                t: "INTERACTION_CREATE",
+                d: {
+                  type: 3,
+                  context: 1,
+                  id,
+                  token: "activity-" + id,
+                  channel_id: "777",
+                  user: { id: String(owner) },
+                  data: { component_type: 2, custom_id: customId },
+                  message: { id: String(post["id"]), author: { id: "123456", bot: true } },
+                },
+              }),
+            );
+          await until(() =>
+            tg
+              ? callbackAnswers.some((entry) => entry["callback_query_id"] === id)
+              : interactions.has(id),
+          ).catch(() => undefined);
+          const answer = tg
+            ? callbackAnswers.find((entry) => entry["callback_query_id"] === id)
+            : interactions.get(id);
+          expect(answer, "Callback must be acknowledged").toBeDefined();
+          if (tg) return answer;
+          const response = interactions.get(id)!;
+          if (response["type"] === 7) {
+            post["text"] = response["data"]["content"];
+            post["components"] = response["data"]["components"];
+          }
+          return response;
+        };
+        const native = (id: string, context: number, sender = send) =>
+          sender!(
+            JSON.stringify({
+              op: 0,
+              s: seq++,
+              t: "INTERACTION_CREATE",
+              d: {
+                type: 2,
+                id,
+                token: "activity-" + id,
+                context,
+                channel_id: "777",
+                user: { id: "777" },
+                data: { name: "tomo", options: [{ name: "args", value: "activity" }] },
+              },
+            }),
+          );
+        if (!tg) {
+          await runWith(friendToken, "discord", "connect", "--friend", "max");
+          await until(() => sockets.has("654321"));
+          native("6005", 1, sockets.get("654321"));
+          await until(() => interactions.has("6005"));
+          expect(interactions.get("6005")?.["data"]["content"]).toContain("primary GetTomo bot");
+          for (const [i, context] of [0, 2].entries()) {
+            const id = String(6000 + i);
+            native(id, context);
+            await until(() => interactions.has(id));
+            expect(interactions.get(id)?.["data"]["content"]).toContain("direct message");
+          }
+        }
+        emit(6010, "/tomo activity extra", undefined, 777, true);
+        await until(() => posts.some((post) => post["text"].includes("direct message")));
+        emit(6011, "/tomo activity", 5000);
+        await until(() => posts.some((post) => post["text"].includes("new message")));
+        if (tg) emit(6012, "/tomo@FriendsBot activity");
+        else native("6012", 1);
+        await until(() => !!card());
+        const first = card()!;
+        const find = token(first, "Find sessions");
+        expect(find).toMatch(/^fa:[a-f0-9]{24}$/);
+        await clickActivity(first, find);
+        await until(() => first["text"].includes("Find sessions"));
+        expect(first["text"]).toContain("#" + task.id);
+        expect(first["text"]).not.toContain("PRIVATE-SESSION-MARKER");
+        const follow = token(first, "Follow #" + task.id);
+        await clickActivity(first, follow, 999);
+        expect((await run("activity")).followedCount).toBe(0);
+        await clickActivity(first, follow);
+        await until(async () => (await run("activity")).followedCount === 1);
+        if (tg) {
+          const refresh = token(first, "Refresh");
+          activityEditError = {
+            status: 400,
+            description: "Bad Request: message is not modified",
+            applied: true,
+          };
+          expect((await clickActivity(first, refresh))?.["text"]).toBeUndefined();
+          const current = token(first, "Refresh");
+          expect(current).not.toBe(refresh);
+          for (const status of [400, 429]) {
+            const before = edits.length;
+            activityEditError = { status, description: "Bad Request: MESSAGE_ID_INVALID /private" };
+            const answer = await clickActivity(first, current);
+            expect(answer?.["text"]).toContain("Could not open Activity Center");
+            expect(answer?.["text"]).not.toContain("MESSAGE_ID_INVALID");
+            expect(edits).toHaveLength(before);
+          }
+          expect((await clickActivity(first, current))?.["text"]).toBeUndefined();
+          expect(first["text"]).not.toContain("Card refreshed. Choose an action again.");
+        }
+        const watcher = spawn(["activity", "--watch", "--json"]);
+        const lines = watcher.stdout.getReader();
+        const sample = async () => {
+          const chunk = await lines.read();
+          if (chunk.done) throw new Error("Activity watch ended early");
+          return JSON.parse(new TextDecoder().decode(chunk.value));
+        };
+        try {
+          expect(await sample()).toMatchObject({
+            groups: { recentlyFinished: [{ taskId: task.id }] },
+          });
+          writeFileSync(
+            scenario,
+            JSON.stringify({ sessions: [secretSession, { id: task.agentId, permission: true }] }),
+          );
+          await clickActivity(first, token(first, "Refresh"));
+          await until(() => first["text"].includes("Needs you / permission"));
+          expect((await run("activity")).groups.needsYou).toMatchObject([
+            { taskId: task.id, reason: "permission" },
+          ]);
+          expect(await sample()).toMatchObject({
+            groups: { needsYou: [{ taskId: task.id, reason: "permission" }] },
+          });
+        } finally {
+          watcher.kill();
+          await watcher.exited;
+          lines.releaseLock();
+        }
+        if (tg) {
+          const hold = scenario + ".hold-host";
+          writeFileSync(
+            scenario,
+            JSON.stringify({ holdHost: true, faults: { inspect: "unavailable" } }),
+          );
+          writeFileSync(hold, "");
+          const answers = callbackAnswers.length;
+          const sent = posts.length;
+          try {
+            await clickActivity(first, token(first, "Refresh"));
+            expect(existsSync(scenario + ".host-ready")).toBe(true);
+            expect(callbackAnswers.slice(answers)).toHaveLength(1);
+            expect(callbackAnswers.at(-1)?.["text"]).toBeUndefined();
+            expect(posts.slice(sent)).toHaveLength(0);
+          } finally {
+            unlinkSync(hold);
+          }
+          const failure = () =>
+            posts
+              .slice(sent)
+              .find((post) => String(post["text"]).includes("Check the bot's connection"));
+          await until(() => !!failure()).catch(() => undefined);
+          const delivered = failure();
+          expect(delivered?.["channel"], JSON.stringify(posts.slice(sent))).toBe("777");
+          const text = String(delivered?.["text"]);
+          expect(text).toContain("Could not open Activity Center");
+          expect(text).not.toContain("scripted runtime");
+        }
+        const stale = token(first, "Unfollow #" + task.id);
+        writeFileSync(scenario, JSON.stringify({ sessions: [secretSession] }));
+        const next = await run("resume", String(task.id), "activity continuation");
+        const beforeRestart = (await run("activity")).groups.recentlyFinished;
+        expect(beforeRestart).toMatchObject([{ taskId: next.task.id, originTaskId: task.id }]);
+        await stop();
+        await start();
+        await clickActivity(first, stale);
+        expect(first["text"]).toContain("Card refreshed. Choose an action again.");
+        expect(token(first, "Unfollow #" + next.task.id)).not.toBe(stale);
+        expect((await run("activity")).groups.recentlyFinished).toEqual(beforeRestart);
+        const before = posts.length;
+        emit(6013, "/tomo activity");
+        await until(() => posts.length > before && !!card());
+        const reopened = card()!;
+        const unfollow = token(reopened, "Unfollow #" + next.task.id);
+        if (tg) {
+          const beforePosts = posts.length;
+          const beforeEdits = edits.length;
+          const answer = await clickActivity(reopened, unfollow, 777, true);
+          expect(answer?.["text"]).toBeUndefined();
+          expect(edits).toHaveLength(beforeEdits);
+          expect(posts.slice(beforePosts)).toMatchObject([
+            { channel: "777", text: expect.stringContaining("Watchlist (0)") },
+          ]);
+          const fresh = posts.at(-1)!;
+          expect(token(fresh, "Refresh")).not.toBe(token(reopened, "Refresh"));
+          for (const staleToken of [unfollow, "fa:" + "0".repeat(24)]) {
+            const staleAnswer = await clickActivity(reopened, staleToken, 777, true);
+            expect(staleAnswer).toMatchObject({
+              text: expect.stringContaining("card has expired"),
+            });
+          }
+          expect(posts).toHaveLength(beforePosts + 1);
+          expect(edits).toHaveLength(beforeEdits);
+        } else await clickActivity(reopened, unfollow);
+        await until(async () => (await run("activity")).followedCount === 0);
+        using db = new Database(join(env.GETTOMO_HOME, network + ".db"), { readonly: true });
+        expect(db.query("SELECT count(*) AS count FROM messages").get()).toEqual({ count: 0 });
+        expect(db.query("SELECT count(*) AS count FROM replies").get()).toEqual({ count: 0 });
+        return;
+      }
       await run(network, "bind", tg ? "-222" : "222", "max");
       writeFileSync(
         join(env.GETTOMO_HOME, "commands.yaml"),
@@ -558,28 +822,28 @@ for (const network of ["telegram", "discord"] as const) {
         const legacy = new Database(join(env.GETTOMO_HOME, "discord.db"), { readwrite: true });
         try {
           legacy.exec(`
-            DROP INDEX IF EXISTS chat_cards;
-            DROP TABLE chat_turns;
-            ALTER TABLE messages DROP COLUMN discord_chat;
-            ALTER TABLE messages DROP COLUMN discord_guild;
-            DROP TABLE discord_intents;
-            DROP TABLE discord_identity_origins;
-            DROP INDEX discord_references;
-            DROP TABLE discord_reply_origins;
-            ALTER TABLE messages DROP COLUMN discord_dm_blocked;
-            ALTER TABLE messages DROP COLUMN discord_dm_delivery_failed;
-            ALTER TABLE messages DROP COLUMN discord_thread;
-            ALTER TABLE messages DROP COLUMN discord_via;
-            ALTER TABLE messages DROP COLUMN discord_ref;
-            ALTER TABLE messages DROP COLUMN discord_dm;
-            ALTER TABLE bindings DROP COLUMN activity;
-            DROP TABLE identities;
-            DROP TABLE discord_events;
-            DROP TABLE discord_threads;
-            DROP TABLE discord_updates;
-            DROP TABLE discord_reply_conflicts;
-            PRAGMA user_version=5;
-          `);
+          DROP INDEX IF EXISTS chat_cards;
+          DROP TABLE chat_turns;
+          ALTER TABLE messages DROP COLUMN discord_chat;
+          ALTER TABLE messages DROP COLUMN discord_guild;
+          DROP TABLE discord_intents;
+          DROP TABLE discord_identity_origins;
+          DROP INDEX discord_references;
+          DROP TABLE discord_reply_origins;
+          ALTER TABLE messages DROP COLUMN discord_dm_blocked;
+          ALTER TABLE messages DROP COLUMN discord_dm_delivery_failed;
+          ALTER TABLE messages DROP COLUMN discord_thread;
+          ALTER TABLE messages DROP COLUMN discord_via;
+          ALTER TABLE messages DROP COLUMN discord_ref;
+          ALTER TABLE messages DROP COLUMN discord_dm;
+          ALTER TABLE bindings DROP COLUMN activity;
+          DROP TABLE identities;
+          DROP TABLE discord_events;
+          DROP TABLE discord_threads;
+          DROP TABLE discord_updates;
+          DROP TABLE discord_reply_conflicts;
+          PRAGMA user_version=5;
+        `);
         } finally {
           legacy.close();
         }
@@ -1047,11 +1311,11 @@ for (const network of ["telegram", "discord"] as const) {
         // Recreate the cut before the accepted task was recorded in the queue.
         stored((db) =>
           db.exec(`
-          UPDATE messages SET state='queued',task=NULL,due=0,
-            prompt='interrupted after runtime delivery' WHERE stamp='112';
-          UPDATE messages SET target='qa' WHERE stamp='113';
-          UPDATE pairing SET botToken=' ';
-        `),
+        UPDATE messages SET state='queued',task=NULL,due=0,
+          prompt='interrupted after runtime delivery' WHERE stamp='112';
+        UPDATE messages SET target='qa' WHERE stamp='113';
+        UPDATE pairing SET botToken=' ';
+      `),
         );
         const moveReceipt = (scope: string) => {
           const ledger = new Database(join(env.GETTOMO_HOME, "friends.db"));
@@ -1342,9 +1606,9 @@ for (const network of ["telegram", "discord"] as const) {
         await until(() => [135, 136, 140].every((id) => stateOf(id) === "queued"));
         stored((db) =>
           db.exec(`
-          UPDATE bindings SET share=2 WHERE channel='C222';
-          UPDATE messages SET channel='D448' WHERE stamp='140';
-        `),
+        UPDATE bindings SET share=2 WHERE channel='C222';
+        UPDATE messages SET channel='D448' WHERE stamp='140';
+      `),
         );
         const ledger = new Database(join(env.GETTOMO_HOME, "friends.db"));
         try {
@@ -1450,7 +1714,10 @@ for (const network of ["telegram", "discord"] as const) {
         beforeAck = undefined;
         stored((db) => db.run("UPDATE messages SET target='qa' WHERE stamp='124'"));
         const disconnected = await run("discord", "disconnect", "--friend", "max");
-        expect(disconnected.damagedItems).toContainEqual({ id: expect.any(Number), stamp: "124" });
+        expect(disconnected.damagedItems).toContainEqual({
+          id: expect.any(Number),
+          stamp: "124",
+        });
         expect(stateOf(124)).toBe("queued");
         expect(
           stored((db) => db.query("SELECT target,prompt FROM messages WHERE stamp='124'").get()),
@@ -1483,7 +1750,7 @@ for (const network of ["telegram", "discord"] as const) {
         try {
           const updateId = seq;
           tgStore.exec(`CREATE TRIGGER fail_ingress BEFORE INSERT ON messages
-            WHEN new.stamp='2000' BEGIN SELECT RAISE(ABORT, 'test write refusal'); END`);
+          WHEN new.stamp='2000' BEGIN SELECT RAISE(ABORT, 'test write refusal'); END`);
           emit(2000, "/team");
           await Bun.sleep(650);
           expect(
@@ -1536,7 +1803,7 @@ for (const network of ["telegram", "discord"] as const) {
           expect(
             store
               .query(`SELECT m.command,m.state,m.target,i.message FROM messages m
-            JOIN discord_intents i ON i.message=m.id WHERE m.stamp='2004'`)
+          JOIN discord_intents i ON i.message=m.id WHERE m.stamp='2004'`)
               .get(),
           ).toMatchObject({
             command: "slash-prompt:review",
@@ -1763,7 +2030,9 @@ for (const network of ["telegram", "discord"] as const) {
         const refused =
           "Run this command in a server text channel or your direct message with GetTomo.";
         nativeCommand("4015", "tomo", "unbind", { member: { user: { id: "777", bot: true } } });
-        nativeCommand("4016", "tomo", "unbind", { member: { user: { id: "777", system: true } } });
+        nativeCommand("4016", "tomo", "unbind", {
+          member: { user: { id: "777", system: true } },
+        });
         nativeCommand("4017", "tomo", "unbind <#333>", {
           guild_id: undefined,
           channel_id: "448",
@@ -1928,7 +2197,7 @@ for (const network of ["telegram", "discord"] as const) {
         try {
           db.run("PRAGMA busy_timeout=3000");
           db.run(`INSERT INTO bindings(channel,target,share,revision)
-            SELECT 'X333','PRIVATE CORRUPT TARGET',share,revision FROM bindings WHERE channel='C333'`);
+          SELECT 'X333','PRIVATE CORRUPT TARGET',share,revision FROM bindings WHERE channel='C333'`);
           const listingStart = posts.length;
           const lookups = channelLookups.filter((id) => id === "333").length;
           send!(
@@ -2693,5 +2962,11 @@ for (const network of ["telegram", "discord"] as const) {
       server.stop(true);
     }
     expect(coverage.problems("full")).toEqual([]);
-  }, 180000);
+  };
+  test(network + " Activity Center owner DM watch lifecycle", exercise(true), 180000);
+  test(
+    network + " owner DMs, reply recovery, duplicate delivery and group privacy",
+    exercise(false),
+    180000,
+  );
 }

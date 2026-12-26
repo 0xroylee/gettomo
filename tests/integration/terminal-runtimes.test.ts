@@ -1,5 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import {
   mkdtempSync,
   mkdirSync,
@@ -306,11 +307,22 @@ test("a rejected model before launch allows a corrected explicit retry", () => {
 
 test("a late successful retry advances the session even when its task number is lower", () => {
   const s = ready();
-  s.ok(["ask", "max", "one"]);
+  const { task } = s.ok(["ask", "max", "one"]);
   const args = ["resume", "1", "retry A", "--request-id", "retry-a"];
   expect(s.run(args, { REJECT: "yes" }).exitCode).not.toBe(0);
   expect(s.ok(["resume", "1", "turn B"]).task.id).toBe(3);
   expect(s.ok(args).task.id).toBe(2);
+  {
+    using ledger = new Database(join(s.home, "friends.db"));
+    const watch = [task.host, task.agentId, 1, 1, "rex", task.updatedAt] as const;
+    const digest = createHash("sha256").update(JSON.stringify(watch)).digest("hex");
+    ledger.run("INSERT INTO session_watches VALUES (?, ?, ?, ?, ?, ?, ?)", [...watch, digest]);
+  }
+  expect(s.ok(["activity"]).groups.recentlyFinished).toMatchObject([
+    { taskId: 2, originTaskId: 1 },
+  ]);
+  expect(s.ok(["sessions", "--live"])[0]?.taskId).toBe(2);
+
   const path = join(s.home, "rex.db");
   const snapshot = readFileSync(path);
   const db = new Database(path);

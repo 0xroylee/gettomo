@@ -36,7 +36,7 @@ Read a doc when the task needs it; use `rg` for literals.
 ## Practices
 
 1. **Deliver small changes.** State the observable acceptance condition, implement the shortest production path, run focused checks, then `bun run check`. Claim a speedup only against a measured baseline.
-2. **Reuse the owner.** Trace callers before adding a function, port or fixture. Extend the canonical implementation (for example, a new boundary rule goes in `scripts/architecture.ts`) while keeping existing callers working.
+2. **Reuse the owner.** Trace callers before adding a function, port, parser, or fixture. Share one canonical implementation across CLI and chat surfaces (for example, extend `scripts/architecture.ts`, `directory.ts`, `control.ts`, or `panel.ts`) instead of building independent per-surface copies, while keeping existing callers working.
 3. **Turn fixes into executable properties.** Keep each bug's original failing case and generalize it over meaningful inputs. Example: `tests/architecture/boundaries.test.ts` builds one valid fixture that must pass, then breaks exactly one rule per case and asserts only that rule fails.
 4. **Start with e2e.** Exercise the supported entry point first: the built `gettomo` executable or `bun run dev` (see `tests/integration`). Drop to unit tests only when e2e cannot observe the behavior, and say why.
 5. **Test implicit invariants.** State each property's domain and consequence, for example "core builds with only its declared dependencies" (`scripts/check-core-isolation.ts`). Keep confirmed defects as regressions and report unproven claims.

@@ -6,4 +6,6 @@ export {
   enableSqliteWal,
   isSqliteBusy,
   openExistingDatabase,
+  openReadonlyDatabase,
+  ReadonlyDatabaseChanged,
 } from "./sqlite.ts";

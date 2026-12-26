@@ -1,4 +1,5 @@
-import { Effect, Option, Semaphore } from "effect";
+import { Effect, Option, Result, Semaphore } from "effect";
+import { delivered } from "./directory.ts";
 import { FriendsError, failWith } from "./errors.ts";
 import { type Decision, type GroupConfig, type GroupRun, type Task } from "./model.ts";
 import { type AgentRuntime, FriendRegistry, HostEnv, Ledger, RunQueue } from "./ports.ts";
@@ -15,6 +16,7 @@ import {
   isCoordinatorTurn,
   latestAttempt,
   planMarkup,
+  recordedConversation,
   recordedDecisions,
   recordedSynthesis,
   retryRequestId,
@@ -42,43 +44,112 @@ type AssignmentEffect = Effect.Effect<
 >;
 const succeeded = (a: AssignmentReport) =>
   a.child?.error === null && a.child.task.status === "completed";
-// Manual links allow local inspection of a snapshot, never forwarding that
-// snapshot as evidence of an assignment to another agent.
-const verifiedResults = (reports: readonly AssignmentReport[], group: GroupConfig) =>
+const liveWorkerStatuses: readonly Task["status"][] = ["dispatching", "running", "needs-attention"];
+export const delegatedSlotStatuses: readonly Task["status"][] = [
+  ...liveWorkerStatuses,
+  "uncertain",
+];
+
+const assignmentRejectionReason = (
+  item: Assignment,
+  index: number,
+  plan: readonly Assignment[],
+  group: GroupConfig | undefined,
+  leadFriend: string,
+  cancelled: boolean,
+) =>
+  cancelled
+    ? CANCELLED
+    : !item.member || item.member.startsWith("capability:")
+      ? `no free member of @${group?.name ?? "the group"} offers ${item.capability}`
+      : item.member.startsWith("@")
+        ? "groups cannot be assigned; delegation is one level deep"
+        : item.member === leadFriend
+          ? "the coordinator cannot assign work to itself"
+          : group && !group.members.includes(item.member)
+            ? `${item.member} is not a member of @${group.name}`
+            : group && plan.findIndex((a) => a.member === item.member) !== index
+              ? `duplicate assignment for ${item.member} in this turn`
+              : null;
+
+const matchingDecision = (prior: Decision | undefined, item: Assignment) =>
+  prior?.member === item.member && prior.instructions === item.instructions ? prior : null;
+
+// Manual links allow local inspection of a snapshot. Forwarding it requires evidence
+// that it came from the assignment's original delivery.
+const verifyWorkerResult = (member: string, task?: Task, group?: GroupConfig) =>
   Effect.gen(function* () {
+    if (group && !group.members.includes(member))
+      return Result.fail(
+        new FriendsError({
+          code: "conflict",
+          message: member + " is no longer in the group. Results were not shared.",
+        }),
+      );
+    if (
+      !task ||
+      task.kind !== "delegated" ||
+      task.friend !== member ||
+      task.status !== "completed" ||
+      task.result === null
+    )
+      return Result.fail(
+        new FriendsError({ code: "blocked", message: "Missing worker result for " + member }),
+      );
     const ledger = yield* Ledger;
-    const results: WorkerResult[] = [];
+    const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
+    if (!delivered(task, receipt))
+      return Result.fail(
+        new FriendsError({
+          code: "blocked",
+          message: `Cannot verify the original delivery of worker task #${task.id}. Results were not shared.`,
+        }),
+      );
+    return Result.succeed({ member, taskId: task.id, result: task.result } satisfies WorkerResult);
+  });
+
+const checkWorkerResults = (reports: readonly AssignmentReport[], group?: GroupConfig) =>
+  Effect.gen(function* () {
+    const inputs: WorkerResult[] = [];
     for (const report of reports) {
-      if (!group.members.includes(report.member))
-        return yield* failWith(
-          "conflict",
-          report.member + " is no longer in the group. Results were not shared.",
-        );
-      const task = report.child?.task;
-      if (
-        !task ||
-        task.kind !== "delegated" ||
-        task.friend !== report.member ||
-        task.status !== "completed" ||
-        task.result === null
-      )
-        return yield* failWith("blocked", "Missing worker result for " + report.member);
-      const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
-      if (
-        receipt?.status !== "delivered" ||
-        receipt.taskId !== task.id ||
-        receipt.agentId !== task.agentId ||
-        !receipt.messageId
-      )
-        return yield* failWith(
-          "blocked",
-          "Cannot verify the original delivery of worker task #" +
-            task.id +
-            ". Results were not shared.",
-        );
-      results.push({ member: report.member, taskId: task.id, result: task.result });
+      const checked = yield* verifyWorkerResult(report.member, report.child?.task, group);
+      if (checked._tag === "Failure") return Result.fail(checked.failure);
+      inputs.push(checked.success);
     }
-    return results;
+    return Result.succeed(inputs);
+  });
+
+const verifiedResults = (reports: readonly AssignmentReport[], group?: GroupConfig) =>
+  Effect.flatMap(checkWorkerResults(reports, group), (checked) =>
+    checked._tag === "Success" ? Effect.succeed(checked.success) : Effect.fail(checked.failure),
+  );
+
+const verifySynthesisInputs = <Lead, E>(
+  turn: Task,
+  reports: readonly AssignmentReport[],
+  group: GroupConfig | undefined,
+  readLead: Effect.Effect<Lead, E>,
+) =>
+  Effect.gen(function* () {
+    if (
+      group &&
+      (group.lead !== turn.friend || reports.some((a) => !group.members.includes(a.member)))
+    )
+      return Result.fail(
+        new FriendsError({
+          code: "conflict",
+          message: "Group membership changed before the final report.",
+        }),
+      );
+    const lead = yield* readLead;
+    const ledger = yield* Ledger;
+    const receipt = yield* ledger.receipt(turn.requestScope, turn.requestId);
+    if (!receipt || !delivered(turn, receipt))
+      return Result.fail(
+        new FriendsError({ code: "blocked", message: "Cannot verify the lead's original turn." }),
+      );
+    const checked = yield* checkWorkerResults(reports, group);
+    return Result.map(checked, (inputs) => ({ lead, receipt, inputs }));
   });
 
 // Cache each node per settlement. Dependents wait outside the semaphore, so a
@@ -147,19 +218,16 @@ const executePlan = (
 
 const finalizeGroup = (turn: Task, reports: readonly AssignmentReport[], options: WaitOptions) =>
   Effect.gen(function* () {
-    const ledger = yield* Ledger;
     const registry = yield* FriendRegistry;
     const group = yield* registry.readGroup(turn.target.slice(1));
-    if (group.lead !== turn.friend || reports.some((a) => !group.members.includes(a.member)))
-      return yield* failWith("conflict", "Group membership changed before the final report.");
-    const lead = yield* registry.readFriend(turn.friend);
-    const receipt = yield* ledger.receipt(turn.requestScope, turn.requestId);
-    if (
-      receipt?.status !== "delivered" ||
-      receipt.taskId !== turn.id ||
-      receipt.agentId !== turn.agentId
-    )
-      return yield* failWith("blocked", "Cannot verify the lead's original turn.");
+    const checked = yield* verifySynthesisInputs(
+      turn,
+      reports,
+      group,
+      registry.readFriend(turn.friend),
+    );
+    if (checked._tag === "Failure") return yield* Effect.fail(checked.failure);
+    const { lead, receipt, inputs } = checked.success;
     const final = yield* dispatch({
       scope: "synthesis:" + turn.id,
       requestId: "final",
@@ -168,7 +236,7 @@ const finalizeGroup = (turn: Task, reports: readonly AssignmentReport[], options
       friend: lead,
       parentId: turn.id,
       prompt: "Summarize the worker results for task #" + turn.id,
-      wire: synthesisPrompt(turn.prompt, yield* verifiedResults(reports, group)),
+      wire: synthesisPrompt(turn.prompt, inputs),
       access: "read-only",
       session: {
         mode: "existing",
@@ -271,6 +339,194 @@ const owningRun = (root: Task) =>
     return null;
   });
 
+// External coordinator state can stop settlement without invalidating the task history.
+const coordinatorUnavailable = Symbol("coordinator unavailable");
+
+const readCoordinatorConfig = <A, R>(operation: Effect.Effect<A, FriendsError, R>) =>
+  Effect.catch(
+    operation,
+    (error): Effect.Effect<never, FriendsError | typeof coordinatorUnavailable> =>
+      error.code === "blocked" || error.code === "not-found" || error.code === "conflict"
+        ? Effect.fail(coordinatorUnavailable)
+        : Effect.fail(error),
+  );
+
+const assignmentRequestId = (item: Assignment, inputs: readonly WorkerResult[]) =>
+  `${item.member}:${textHash(
+    inputs.length
+      ? JSON.stringify([item.instructions, inputs.map((input) => input.taskId)])
+      : item.instructions,
+  )}`;
+
+/** Read-only projection of the coordinator's recorded work and possible next actions. */
+export const coordinatorPlanState = (
+  turn: Task,
+  conversationRoot: Task,
+): Effect.Effect<"waiting" | "blocked" | null, FriendsError, Ledger> =>
+  Effect.gen(function* () {
+    const parsed = planMarkup(turn);
+    if (parsed._tag === "Malformed") return "blocked";
+    if (parsed._tag === "None") return null;
+    const ledger = yield* Ledger;
+    const owner = yield* readCoordinatorConfig(owningRun(conversationRoot));
+    const cancelled = owner?.state === "cancelled";
+    const synthesize =
+      !cancelled &&
+      (Boolean(parsed.synthesize) ||
+        owner !== null ||
+        (conversationRoot.requestScope === "run:" + conversationRoot.target &&
+          conversationRoot.requestId.startsWith("run:")));
+    const stored = yield* recordedDecisions(turn.id);
+    const { root, tasks } = yield* ledger.conversation(turn.id);
+    const { byId, assignedWorker } = yield* recordedConversation({ root, tasks });
+    const children = tasks.filter((task) => task.parentId === turn.id);
+    const synthesis = synthesize ? recordedSynthesis(children, turn.id) : null;
+    const attempts = yield* Effect.forEach(parsed.assignments, (_, index) => {
+      const decision = stored.get(index + 1);
+      return decision?.outcome === "assigned" ? assignedWorker(decision) : Effect.succeed(null);
+    });
+    if (
+      attempts.every((attempt) => attempt?.worker.status === "completed") &&
+      (!synthesize || !parsed.assignments.length || synthesis?.status === "completed")
+    )
+      return null;
+
+    const registry = Option.getOrUndefined(yield* Effect.serviceOption(FriendRegistry));
+    const group = registry
+      ? yield* readCoordinatorConfig(registry.readGroup(turn.target.slice(1)))
+      : undefined;
+    const groupViable = group === undefined || group.lead === turn.friend;
+    const plan =
+      group && registry
+        ? yield* readCoordinatorConfig(
+            Effect.provideService(
+              resolvePlan(parsed.assignments, group, stored),
+              FriendRegistry,
+              registry,
+            ),
+          )
+        : parsed.assignments;
+    const jobs: Effect.Effect<
+      AssignmentReport,
+      FriendsError | typeof coordinatorUnavailable,
+      Ledger
+    >[] = [];
+    const byKey = new Map(parsed.assignments.map((item, index) => [assignmentKey(item), index]));
+    for (const [index, raw] of parsed.assignments.entries()) {
+      const item = plan[index]!;
+      const ordinal = index + 1;
+      const job = Effect.gen(function* (): Effect.fn.Return<
+        AssignmentReport,
+        FriendsError | typeof coordinatorUnavailable,
+        Ledger
+      > {
+        const unavailable = !groupViable;
+        const prior = stored.get(ordinal);
+        const decided = group && !unavailable ? matchingDecision(prior, item) : (prior ?? null);
+        const reason = unavailable
+          ? "Group or assignment unavailable."
+          : assignmentRejectionReason(item, index, plan, group, turn.friend, cancelled);
+        const noChild = (outcome: "blocked" | "rejected" | "waiting") =>
+          ({ ...item, ordinal, outcome, reason, child: null }) satisfies AssignmentReport;
+        const deps = yield* Effect.forEach(raw.dependsOn ?? [], (key) => jobs[byKey.get(key)!]!);
+        if (!deps.every(succeeded)) return noChild("blocked");
+        if (decided?.outcome === "rejected" || (reason !== null && !decided))
+          return noChild("rejected");
+
+        const attempt = decided ? attempts[index] : null;
+        const readInputs = !attempt || (reason === null && attempt.first.id === attempt.worker.id);
+        if (readInputs) {
+          if (registry) {
+            const profile = yield* readCoordinatorConfig(
+              Effect.catchIf(
+                registry.readFriend(item.member),
+                (error) => error.code === "not-found",
+                () => Effect.succeed(null),
+              ),
+            );
+            if (!profile) return noChild("rejected");
+          }
+          const inputs = yield* checkWorkerResults(deps, group);
+          if (inputs._tag === "Failure") return noChild("blocked");
+          if (!attempt && turn.id !== root.id) {
+            const receipt = yield* ledger.receipt(
+              "delegate:" + root.id,
+              assignmentRequestId(item, inputs.success),
+            );
+            const previous = receipt && byId.get(receipt.taskId);
+            if (
+              receipt &&
+              previous &&
+              previous.parentId !== turn.id &&
+              !(receipt.status === "failed" && !receipt.messageId.startsWith("friends-retry-"))
+            )
+              return noChild("rejected");
+          }
+        }
+        if (!attempt) return noChild("waiting");
+        const { worker, first } = attempt;
+        const receipt = yield* ledger.receipt(worker.requestScope, worker.requestId);
+        const child = receipt
+          ? existingOutcome(worker, receipt)
+          : { task: worker, delivery: "uncertain" as const, error: null };
+        return {
+          ...item,
+          member: worker.id === first.id ? item.member : worker.friend,
+          ordinal,
+          outcome: "assigned",
+          reason: null,
+          child,
+        };
+      });
+      jobs.push(yield* Effect.cached(job));
+    }
+    const reports = yield* Effect.forEach(jobs, (job) => job);
+    if (attempts.some((attempt) => attempt && liveWorkerStatuses.includes(attempt.worker.status)))
+      return "waiting";
+
+    const occupiedSlots = children.filter(
+      (child) => child.kind === "delegated" && delegatedSlotStatuses.includes(child.status),
+    ).length;
+    if (owner) {
+      if (
+        children.some((child) => child.status === "uncertain") ||
+        reports.some(
+          ({ child }) => child?.task.status === "uncertain" || child?.delivery === "uncertain",
+        )
+      )
+        return "blocked";
+      if (owner.state === "uncertain") {
+        for (const task of tasks) {
+          if (task.status === "uncertain") return "blocked";
+          const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
+          if (!receipt || receipt.status === "uncertain" || receipt.status === "sending")
+            return "blocked";
+        }
+      }
+    }
+    if (
+      reports.some((report) => report.outcome === "waiting") &&
+      occupiedSlots < (owner?.limit ?? DEFAULT_LIMIT)
+    )
+      return "waiting";
+    if (!reports.every(succeeded)) return "blocked";
+    if (!synthesize || !reports.length) return null;
+    if (synthesis?.status === "completed") return null;
+    if (synthesis?.status === "failed" || synthesis?.status === "uncertain") return "blocked";
+    if (!groupViable) return "blocked";
+    const inputs = yield* verifySynthesisInputs(
+      turn,
+      reports,
+      group,
+      registry ? readCoordinatorConfig(registry.readFriend(turn.friend)) : Effect.succeed(null),
+    );
+    return inputs._tag === "Success" ? "waiting" : "blocked";
+  }).pipe(
+    Effect.catch((error) =>
+      error === coordinatorUnavailable ? Effect.succeed("blocked" as const) : Effect.fail(error),
+    ),
+  );
+
 /**
  * Settles a coordinator turn. A queued run that owns the conversation settles it in the run's
  * directory, so its workers and project notes never depend on the caller's checkout.
@@ -344,26 +600,8 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
           });
         // A cancelled run sends nothing more: undecided slots are cancelled, decided ones are
         // reported as they are.
-        const reason = cancelled
-          ? CANCELLED
-          : item.member.startsWith("capability:")
-            ? `no free member of @${group.name} offers ${item.capability}`
-            : item.member.startsWith("@")
-              ? "groups cannot be assigned; delegation is one level deep"
-              : item.member === turn.friend
-                ? "the coordinator cannot assign work to itself"
-                : !group.members.includes(item.member)
-                  ? `${item.member} is not a member of @${group.name}`
-                  : plan.findIndex((a) => a.member === item.member) !== index
-                    ? `duplicate assignment for ${item.member} in this turn`
-                    : null;
-        const prior = stored.get(ordinal);
-        const decided =
-          prior !== undefined &&
-          prior.member === item.member &&
-          prior.instructions === item.instructions
-            ? prior
-            : null;
+        const reason = assignmentRejectionReason(item, index, plan, group, turn.friend, cancelled);
+        const decided = matchingDecision(stored.get(ordinal), item);
         if (decided?.outcome === "rejected") {
           return {
             ordinal,
@@ -446,7 +684,7 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
         const sent = yield* Effect.result(
           dispatch({
             scope,
-            requestId: `${item.member}:${textHash(inputs.length ? JSON.stringify([item.instructions, inputs.map((i) => i.taskId)]) : item.instructions)}`,
+            requestId: assignmentRequestId(item, inputs),
             kind: "delegated",
             target: item.member,
             friend: profile,

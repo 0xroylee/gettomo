@@ -1,6 +1,6 @@
 import { readTarget } from "./target.ts";
 import { Effect } from "effect";
-import { failWith } from "./errors.ts";
+import { failWith, FriendsError } from "./errors.ts";
 import {
   isGroupTarget,
   runtimeLabel,
@@ -8,6 +8,7 @@ import {
   type DeliveryReceipt,
   type LiveSession,
   type SessionLink,
+  type TaskEntry,
   type Task,
 } from "./model.ts";
 import { AgentRuntime, FriendRegistry, HostEnv, Ledger } from "./ports.ts";
@@ -56,6 +57,7 @@ interface Candidate {
   readonly session: SessionSummary;
   readonly topics: string;
   readonly localAsk: boolean;
+  readonly damage: FriendsError | null;
   readonly task: Task | undefined;
 }
 
@@ -70,49 +72,82 @@ const directory = (all: boolean, routing = false) =>
     const links = yield* ledger.listSessions();
     const host = yield* runtime.host();
     const owners = new Map(
-      links.filter((link) => link.host === host).map((link) => [link.agentId, link]),
+      links
+        .filter(
+          (link) => link.host === host && (link.runtime == null || link.runtime === runtime.name),
+        )
+        .map((link) => [link.agentId, link]),
     );
     const rows: Candidate[] = [];
     for (const live of yield* runtime.discover()) {
       if (!all && live.cwd !== cwd) continue;
       const link = owners.get(live.agentId);
-      const entries = yield* ledger.tasksForSession(live.agentId);
-      const recent = entries.flatMap((entry) =>
-        entry._tag === "Task" && entry.task.host === host
-          ? [{ task: entry.task, local: entry.local }]
-          : [],
-      );
+      const { recent: history, verified, damage } = yield* resolveSession(live.agentId, host, link);
+      const recent: typeof history = [];
+      let sessionDamage: FriendsError | null = damage;
+      const ambiguousRefusalIds = new Set<number>();
       // A refused send did not create a turn. Keep it visible in the inbox,
       // but do not use unsent prompts as context for a new route.
-      if (routing) {
-        while (recent[0]?.task.status === "failed" && recent[0].task.kind === "followup") {
-          const latest = recent[0].task;
-          const receipt = yield* ledger.receipt(latest.requestScope, latest.requestId);
-          if (receipt?.status !== "failed") break;
-          recent.shift();
+      for (const entry of history) {
+        const { task } = entry;
+        if (routing && task.status === "failed" && task.kind === "followup") {
+          const receipt = yield* Effect.catch(
+            ledger.receipt(task.requestScope, task.requestId),
+            (error) => {
+              if (error.code === "blocked") {
+                sessionDamage ??= error;
+                ambiguousRefusalIds.add(task.id);
+              } else if (error.code !== "not-found") {
+                return Effect.fail(error);
+              }
+              return Effect.succeed(null);
+            },
+          );
+          if (receipt?.status === "failed") continue;
         }
+        recent.push(entry);
       }
       const task = recent[0]?.task;
-      const prompts = recent
-        .slice(0, 5)
-        .map((entry) => entry.task.prompt)
-        .filter(Boolean);
+      const prompts: string[] = [];
+      let inspected = 0;
+      // Preserve ambiguous prompts for fail-closed matching without displacing known turns.
+      for (const entry of recent) {
+        if (inspected === 5) break;
+        if (entry.task.prompt) prompts.push(entry.task.prompt);
+        if (!ambiguousRefusalIds.has(entry.task.id)) inspected++;
+      }
       const session: SessionSummary = {
         ...live,
         host,
-        friend: link?.friend ?? null,
+        friend: routing ? (link?.friend ?? null) : (verified?.origin.friend ?? null),
         taskId: task?.id ?? null,
         taskStatus: task?.status ?? null,
         summary: compact(prompts[0] || live.title) || "Untitled session",
         action: actionFor(live, label, task),
       };
-      const root = recent.at(-1)?.task;
+      const root = history.reduce<Task | undefined>(
+        (first, entry) => (!first || entry.task.id < first.id ? entry.task : first),
+        undefined,
+      );
       const localAsk =
         !!root &&
         (root.kind === "direct" || root.kind === "group") &&
         root.requestScope === "ask:" + root.target &&
-        recent.every((entry) => entry.local && entry.task.kind !== "attached");
-      rows.push({ session, task, localAsk, topics: [live.title, ...prompts].join(" ") });
+        history.every((entry) => entry.local && entry.task.kind !== "attached");
+      rows.push({
+        session,
+        task,
+        localAsk,
+        damage:
+          sessionDamage ??
+          (routing && link && !verified
+            ? new FriendsError({
+                code: "blocked",
+                message: "Cannot verify the previous turn for reuse.",
+              })
+            : null),
+        topics: [live.title, ...prompts].join(" "),
+      });
     }
     return rows;
   });
@@ -192,7 +227,7 @@ const rank = (
       }
     }
     const candidates = rows
-      .flatMap(({ session, topics, task, localAsk }) => {
+      .flatMap(({ session, topics, task, localAsk, damage }) => {
         if (
           !task ||
           !session.friend ||
@@ -209,7 +244,7 @@ const rank = (
         const vocabulary = tokens(topics);
         const matched = [...terms].filter((term) => vocabulary.has(term));
         const expertise = [...terms].filter((term) => skills.get(session.friend ?? "")?.has(term));
-        return matched.length ? [{ session, matched, skills: expertise }] : [];
+        return matched.length ? [{ session, matched, skills: expertise, damage }] : [];
       })
       .toSorted(
         (a, b) =>
@@ -226,7 +261,11 @@ export const planRoute = (target: string, prompt: string, ask?: { name: string; 
     return yield* select(candidates, ask ? 2 : Math.min(2, terms.size), !ask);
   });
 
-const select = (candidates: RoutePlan["candidates"], minimum: number, allowClosed: boolean) =>
+const select = (
+  candidates: ReadonlyArray<RoutePlan["candidates"][number] & { damage: FriendsError | null }>,
+  minimum: number,
+  allowClosed: boolean,
+) =>
   Effect.gen(function* () {
     const runtime = yield* AgentRuntime;
     const label = runtimeLabel(runtime.name);
@@ -236,7 +275,14 @@ const select = (candidates: RoutePlan["candidates"], minimum: number, allowClose
       decision: RoutePlan["decision"],
       reason: string,
       match: SessionSummary | null = null,
-    ): RoutePlan => ({ decision, reason, match, candidates: candidates.slice(0, 5) });
+    ): RoutePlan => ({
+      decision,
+      reason,
+      match,
+      candidates: candidates
+        .slice(0, 5)
+        .map(({ session, matched, skills }) => ({ session, matched, skills })),
+    });
     if (!best)
       return result(
         "none",
@@ -255,6 +301,7 @@ const select = (candidates: RoutePlan["candidates"], minimum: number, allowClose
     const s = best.session;
     if (s.taskId === null) return result("blocked", "No task belongs to this session.", s);
     yield* ledger.conversation(s.taskId);
+    if (best.damage) return yield* Effect.fail(best.damage);
     const pending = yield* ledger.unsettledOn(s.agentId, null);
     if (pending)
       return result(
@@ -305,6 +352,178 @@ export const sessionOrigin = (source: Task, session: SessionLink | null) =>
 export const linkedSessionReplacement = (source: Task, session: SessionLink | null, origin: Task) =>
   session?.origin === "linked" && origin.id === source.id && !isGroupTarget(source.target);
 
+export const replacementDelivered = (
+  source: Task,
+  session: SessionLink | null,
+  origin: Task,
+  receipt: DeliveryReceipt | null,
+) =>
+  receipt?.status === "delivered" &&
+  receipt.taskId === source.id &&
+  !!receipt.messageId &&
+  linkedSessionReplacement(source, session, origin) &&
+  (source.kind !== "attached" ||
+    receipt.agentId === source.agentId ||
+    (source.requestScope === "attach:" + source.friend &&
+      receipt.agentId === source.requestId &&
+      receipt.messageId === "attach-" + receipt.agentId));
+
+export const recoverUnreadableSession = <A, R>(effect: Effect.Effect<A, FriendsError, R>) =>
+  Effect.catch(effect, (error) =>
+    error.code === "blocked" || error.code === "not-found"
+      ? Effect.succeed(null)
+      : Effect.fail(error),
+  );
+
+type SessionTask = Extract<TaskEntry, { _tag: "Task" }> & { readonly local: boolean };
+
+const unsettled = ({ status }: Task) =>
+  status === "dispatching" ||
+  status === "running" ||
+  status === "uncertain" ||
+  status === "needs-attention";
+
+export const sessionTurnReceipt = (task: Task, receipt: DeliveryReceipt | null) =>
+  receipt !== null &&
+  receipt.taskId === task.id &&
+  receipt.agentId === task.agentId &&
+  !!receipt.messageId;
+
+export const taskAttemptReceipt = (
+  task: Task,
+  receipt: DeliveryReceipt | null,
+  session: SessionLink | null,
+) =>
+  sessionTurnReceipt(task, receipt) ||
+  (session !== null &&
+    session.agentId === task.agentId &&
+    session.host === task.host &&
+    session.friend === task.friend &&
+    session.taskId === task.id &&
+    replacementDelivered(task, session, task, receipt));
+
+export const sessionOriginReceipt = (
+  origin: Task,
+  link: SessionLink,
+  receipt: DeliveryReceipt | null,
+) => delivered(origin, receipt) || replacementDelivered(origin, link, origin, receipt);
+
+const missingSessionReceipt = () => failWith("blocked", "Missing or inconsistent session receipt.");
+
+const verifyConversationTasks = (tasks: readonly Task[], validated: Set<number>) =>
+  Effect.gen(function* () {
+    const ledger = yield* Ledger;
+    for (const task of tasks) {
+      if (validated.has(task.id)) continue;
+      const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
+      const link = yield* ledger.session(task.agentId);
+      if (!taskAttemptReceipt(task, receipt, link)) return yield* missingSessionReceipt();
+      if (
+        link?.taskId === task.id &&
+        link.agentId === task.agentId &&
+        (link.host !== task.host ||
+          link.friend !== task.friend ||
+          !sessionOriginReceipt(task, link, receipt))
+      )
+        return yield* missingSessionReceipt();
+      validated.add(task.id);
+    }
+  });
+
+const verifiedOrigin = (link: SessionLink, validated: Set<number>) =>
+  Effect.gen(function* () {
+    if (link.taskId === null) return yield* missingSessionReceipt();
+    const ledger = yield* Ledger;
+    const conversation = yield* ledger.conversation(link.taskId);
+    const source = yield* ledger.getTask(link.taskId);
+    if (source.agentId !== link.agentId) return null;
+    const origin = yield* sessionOrigin(source, link);
+    if (!origin) return yield* missingSessionReceipt();
+    const receipt = yield* ledger.receipt(origin.requestScope, origin.requestId);
+    if (!sessionOriginReceipt(origin, link, receipt)) return yield* missingSessionReceipt();
+    yield* verifyConversationTasks(conversation.tasks, validated);
+    return { task: origin, receipt, root: conversation.root };
+  });
+
+const verifiedHistory = (link: SessionLink, recent: readonly SessionTask[]) =>
+  Effect.gen(function* () {
+    const ledger = yield* Ledger;
+    const validated = new Set<number>();
+    const origin = yield* verifiedOrigin(link, validated);
+    if (!origin) return null;
+    const turns = [];
+    for (const { task } of recent) {
+      if (task.id < origin.task.id || task.friend !== link.friend) continue;
+      let turn = origin.receipt;
+      if (task.id !== origin.task.id) {
+        if (!validated.has(task.id)) {
+          const conversation = yield* ledger.conversation(task.id);
+          yield* verifyConversationTasks(conversation.tasks, validated);
+        }
+        turn = yield* ledger.receipt(task.requestScope, task.requestId);
+        if (!sessionTurnReceipt(task, turn)) return yield* missingSessionReceipt();
+      }
+      turns.push({
+        task,
+        executionAt: turn?.updatedAt ?? task.updatedAt,
+        delivered: task.id === origin.task.id || turn?.status === "delivered",
+      });
+    }
+    const ordered = turns.toSorted(
+      (a, b) =>
+        Number(unsettled(b.task)) - Number(unsettled(a.task)) ||
+        b.executionAt.localeCompare(a.executionAt) ||
+        Number(b.delivered) - Number(a.delivered) ||
+        b.task.id - a.task.id,
+    );
+    return {
+      origin: origin.task,
+      root: origin.root,
+      latest: ordered[0]?.task ?? origin.task,
+      ordered,
+    };
+  });
+
+export const resolveSession = (
+  agentId: string,
+  host: string,
+  link?: SessionLink,
+  { isolateDamaged = false }: { readonly isolateDamaged?: boolean } = {},
+) =>
+  Effect.gen(function* () {
+    const ledger = yield* Ledger;
+    const entries = yield* ledger.tasksForSession(agentId);
+    const recent = entries.flatMap((entry) =>
+      entry._tag === "Task" && entry.task.host === host && entry.task.agentId === agentId
+        ? [entry]
+        : [],
+    );
+    let damage: FriendsError | null = null;
+    const verified =
+      link?.host === host && link.agentId === agentId
+        ? yield* Effect.catch(verifiedHistory(link, recent), (error) => {
+            if (error.code !== "blocked" && error.code !== "not-found") return Effect.fail(error);
+            if (!isolateDamaged && error.code === "blocked") damage = error;
+            return Effect.succeed(null);
+          })
+        : null;
+    const order = new Map(verified?.ordered.map(({ task }, i) => [task.id, i]));
+    const orderedRecent = verified
+      ? recent.toSorted(
+          (a, b) => (order.get(a.task.id) ?? order.size) - (order.get(b.task.id) ?? order.size),
+        )
+      : recent;
+    return { recent: orderedRecent, verified, damage };
+  });
+
+export const verifiedSessionTask = (
+  link: SessionLink,
+  options?: { readonly isolateDamaged?: boolean },
+) =>
+  Effect.flatMap(resolveSession(link.agentId, link.host, link, options), ({ verified, damage }) =>
+    damage ? Effect.fail(damage) : Effect.succeed(verified),
+  );
+
 // Suggestions and explicit thread links must agree on the origin and current membership.
 export const canContinue = (source: Task, allowLinkedReplacement = false) =>
   Effect.gen(function* () {
@@ -320,13 +539,7 @@ export const canContinue = (source: Task, allowLinkedReplacement = false) =>
     const origin = yield* sessionOrigin(source, session);
     if (
       !origin ||
-      (!delivered(source, receipt) &&
-        !(
-          receipt?.status === "delivered" &&
-          receipt.taskId === source.id &&
-          !!receipt.messageId &&
-          linkedSessionReplacement(source, session, origin)
-        ))
+      (!delivered(source, receipt) && !replacementDelivered(source, session, origin, receipt))
     )
       return false;
     const profiles = yield* FriendRegistry;

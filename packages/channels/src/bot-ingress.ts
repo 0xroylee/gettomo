@@ -1,4 +1,11 @@
-import { ingressControl, parseChatControl, type ChatControl } from "./control.ts";
+import { activityToken } from "./activity-control.ts";
+import {
+  claimControlStamp,
+  parseActivityControl,
+  ingressControl,
+  parseChatControl,
+  type ChatControl,
+} from "./control.ts";
 import { isPairingCodeDmText, isStandaloneDiscordDm } from "./pairing-code.ts";
 import type { ThreadContextMessage } from "@gettomo/core";
 import { enqueue } from "./bridge.ts";
@@ -70,6 +77,7 @@ export type ControlHandler = (
   control: ChatControl | null,
   guild?: string,
   channelType?: unknown,
+  activity?: { thread: boolean },
 ) => Promise<void>;
 
 export function receiveTelegram(
@@ -140,11 +148,19 @@ export function receiveTelegram(
   if (!normalizedPrompt.ok) return;
   const prompt = normalizedPrompt.value;
   const reply = msg["reply_to_message"];
+  const normalizedControl = normalizeSlash(
+    leadingMention ? input.slice(leadingMention[0].length) : input,
+  );
+  if (!normalizedControl.ok) return;
+  const activity = !leadingInCode && parseActivityControl(normalizedControl.value);
+  if (activity)
+    return chatPairing(s, p) && claimControlStamp(s, p, channel, stamp)
+      ? () =>
+          handle(channel, activity, undefined, undefined, {
+            thread: reply !== undefined || !!msg["is_topic_message"],
+          })
+      : undefined;
   if (reply === undefined) {
-    const normalizedControl = normalizeSlash(
-      leadingMention ? input.slice(leadingMention[0].length) : input,
-    );
-    if (!normalizedControl.ok) return;
     const control = ingressControl(
       s,
       p,
@@ -313,6 +329,17 @@ export function receiveDiscord(
       : null;
     controlAddressed = !!leading;
     controlPrompt = leading ? input.slice(leading[0].length) : input;
+  }
+  const activity = parseActivityControl(controlPrompt, p.bot);
+  if (activity) {
+    if (!chatPairing(s, p)) return;
+    const channel = (guild ? "C" : "D") + id;
+    return claimControlStamp(s, p, channel, stamp)
+      ? () =>
+          handle(channel, activity, guild, undefined, {
+            thread: !!msg["message_reference"] || msg["type"] === 19 || !!s.thread(id),
+          })
+      : undefined;
   }
   const ref = record(msg["message_reference"]);
   const reply = snowflake(ref["message_id"]);
@@ -755,6 +782,7 @@ export async function poll(
   wake: () => void,
   handle: ControlHandler,
   rememberContext?: ContextWriter,
+  activityClick?: (callback: Data) => Promise<void>,
 ) {
   let offset =
     s.db.query<{ offset: number }, [string]>("SELECT offset FROM polling WHERE bot=?").get(p.bot)
@@ -772,6 +800,17 @@ export async function poll(
         id = update["update_id"];
       if (typeof id !== "number" || !Number.isSafeInteger(id) || id < offset) continue;
       if (update["callback_query"] !== undefined) {
+        const cb = record(update["callback_query"]);
+        if (activityClick && typeof cb["data"] === "string" && activityToken.test(cb["data"])) {
+          s.db
+            .transaction(() => {
+              s.db.run("INSERT OR REPLACE INTO polling VALUES(?,?)", [p.bot, id + 1]);
+            })
+            .immediate();
+          offset = id + 1;
+          await activityClick(cb).catch(() => undefined);
+          continue;
+        }
         const outcome = s.db
           .transaction(() => {
             const handled = receiveTelegramCallback(s, p, record(update["callback_query"]));

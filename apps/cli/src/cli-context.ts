@@ -108,6 +108,7 @@ export const makeContext = (
   io: CliIo,
   selected?: HomeConfig,
   initialSetup = false,
+  readonly = false,
 ): Context => {
   const home = dataHome(parsed, io);
   const homeConfig = readHomeConfigSync(home);
@@ -120,8 +121,8 @@ export const makeContext = (
       ? { ...io.env, GETTOMO_HERDR_SESSION: herdrSession }
       : io.env;
   const registry = makeFileRegistry(home);
-  const ledger = makeSqliteLedger(join(home, "friends.db"));
-  const runs = makeRunQueue(join(home, "runs.db"));
+  const ledger = makeSqliteLedger(join(home, "friends.db"), { readonly });
+  const runs = makeRunQueue(join(home, "runs.db"), { readonly });
   const notes = makeProjectNotes(join(home, "projects.db"), io.env);
   let runtime: ReturnType<typeof makePaseoRuntime>;
   if (runtimeKind === "scripted") {
@@ -129,9 +130,9 @@ export const makeContext = (
       throw new UsageError("--paseo-url only applies to Paseo.");
     const scenario = gettomoEnv(io.env, "SCRIPTED_SCENARIO");
     if (!scenario) throw new UsageError("GETTOMO_RUNTIME=scripted needs GETTOMO_SCRIPTED_SCENARIO");
-    runtime = makeScriptedRuntime(resolve(io.cwd, scenario));
+    runtime = makeScriptedRuntime(resolve(io.cwd, scenario), { readonly });
   } else if (isTerminalHost(runtimeKind)) {
-    if (!io.entry && !initialSetup)
+    if (!io.entry && !initialSetup && !readonly)
       throw new UsageError("Terminal hosts require the GetTomo executable.");
     if (!initialSetup && parsed.values.has("paseo-url"))
       throw new UsageError("--paseo-url only applies to Paseo.");
@@ -140,6 +141,7 @@ export const makeContext = (
       home,
       entry: io.entry ?? "",
       env: runtimeEnv,
+      readonly,
     });
   } else if (runtimeKind === "paseo") {
     const url = selected?.paseoUrl ?? resolvePaseoUrl(parsed, io, homeConfig);

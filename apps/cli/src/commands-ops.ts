@@ -1,11 +1,22 @@
 import { configureChannel, startBot, startSlack } from "@gettomo/channels";
-import { AgentRuntime, discoverSessions, Friends } from "@gettomo/core";
+import { AgentRuntime, discoverSessions, Friends, readActivity } from "@gettomo/core";
 import { coordinator } from "@gettomo/daemon";
 import { Effect } from "effect";
 import { UsageError } from "./args.ts";
-import { formatBridgeStatus, formatDirectory, formatSessions } from "./format.ts";
+import { formatActivity, formatBridgeStatus, formatDirectory, formatSessions } from "./format.ts";
 import { type PanelAction, panel } from "./panel.ts";
 import { type Command, exactly, executor, positiveId } from "./cli-context.ts";
+
+export const activityCommand: Command = {
+  flags: { booleans: ["watch"] },
+  help: "activity",
+  run: (parsed, _io, exec, _reset, themes) => {
+    exactly(parsed, 0, "activity");
+    return exec(readActivity).pipe(
+      Effect.map((data) => ({ data, text: formatActivity(data, themes.stdout) })),
+    );
+  },
+};
 
 export const directoryCommand = (inbox: boolean): Command => ({
   flags: { booleans: ["live", "all", "watch"], values: ["search"] },

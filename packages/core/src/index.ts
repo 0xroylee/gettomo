@@ -10,6 +10,9 @@ export {
   canContinue,
   delivered,
   sessionOrigin,
+  sessionOriginReceipt,
+  sessionTurnReceipt,
+  taskAttemptReceipt,
   linkedSessionReplacement,
   type Suggestion,
   type RoutePlan,
@@ -57,6 +60,7 @@ export { pendingTool, decideTool } from "./permissions.ts";
 export * as Friends from "./service.ts";
 export * as Runs from "./runs.ts";
 export * as Notes from "./notes.ts";
+export { delegatedSlotStatuses } from "./plans.ts";
 export { AT_CAPACITY } from "./dispatch.ts";
 export {
   CANCELLED,
@@ -84,6 +88,7 @@ export type {
   WaitOptions,
 } from "./service.ts";
 export * from "./views.ts";
+export * from "./activity.ts";
 
 export {
   parseTarget,

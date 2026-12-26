@@ -6,9 +6,21 @@ import {
   executeChatControl,
   makeControlQueue,
   parseChatControl,
+  parseActivityControl,
   type ControlQueue,
   unboundChannelHint,
 } from "./control.ts";
+import {
+  activityDmOnly,
+  activityExpired,
+  activityUnavailable,
+  activityOwnerOnly,
+  activityPrimary,
+  activityRefusal,
+  activityToken,
+  makeActivityControl,
+  type ActivityControl,
+} from "./activity-control.ts";
 import { formatChat, splitChat } from "./format.ts";
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -47,11 +59,19 @@ import {
   api,
   record,
   snowflake,
+  numeric,
   type Data,
 } from "./bot-api.ts";
 import { parseStopCustomId, STOP_ACTION_ID } from "./turn-ux.ts";
 import { poll, receiveDiscord, type ContextWriter, type ControlHandler } from "./bot-ingress.ts";
-import { discordDM, markActive, output } from "./bot-output.ts";
+import {
+  activityOutput,
+  discordActivityPayload,
+  discordDM,
+  markActive,
+  output,
+  verifyDiscordOwnerDm,
+} from "./bot-output.ts";
 
 type Bot = Exclude<Network, "slack">;
 
@@ -143,6 +163,7 @@ async function discordInteraction(
   app: string,
   dmChannel: () => Promise<string>,
   enqueueControl: ControlQueue,
+  activity: ActivityControl,
   kick?: () => void,
 ) {
   if (!connected() || !chatPairing(s, p)) return;
@@ -165,6 +186,85 @@ async function discordInteraction(
   if (d["type"] === 3) {
     const data = record(d["data"]);
     const customId = data["custom_id"];
+    if (
+      data["component_type"] === 2 &&
+      typeof customId === "string" &&
+      activityToken.test(customId)
+    ) {
+      if (snowflake(user["id"]) !== p.owner || user["bot"] || user["system"])
+        return reply(activityOwnerOnly);
+      const metadata = record(d["channel"]);
+      const chat = snowflake(d["channel_id"] ?? metadata["id"]);
+      const message = record(d["message"]);
+      const author = record(message["author"]);
+      const stamp = snowflake(message["id"]);
+      if (
+        !chat ||
+        !stamp ||
+        snowflake(author["id"]) !== p.bot ||
+        author["bot"] !== true ||
+        (d["application_id"] !== undefined && snowflake(d["application_id"]) !== app)
+      )
+        return reply(activityExpired);
+      const authorized = () => connected() && !!chatPairing(s, p) && p.friend === undefined;
+      const ready = Promise.withResolvers<void>();
+      const ackState = Promise.withResolvers<"immediate" | "deferred" | "failed">();
+      const operation = enqueueControl(async () => {
+        const state = await verifyDiscordOwnerDm(
+          s,
+          p,
+          chat,
+          dmChannel,
+          snowflake(d["guild_id"]),
+          d["context"],
+          metadata["type"],
+        );
+        const refusal = activityRefusal(
+          p.friend === undefined,
+          !!message["message_reference"],
+          state,
+        );
+        const result = refusal ?? (await activity.click("D" + chat, stamp, customId, authorized));
+        ready.resolve();
+        const acknowledged = await ackState.promise;
+        if (acknowledged === "failed" || !connected() || !chatPairing(s, p)) return;
+        if (typeof result === "string") {
+          if (acknowledged === "immediate") await reply(result);
+          else await call("webhooks/" + app + "/" + token, interactionMessage(result, 68));
+          return;
+        }
+        if (!result || !authorized()) {
+          if (acknowledged === "immediate") await callback(6);
+          return;
+        }
+        if (acknowledged === "immediate") await callback(7, discordActivityPayload(result.card));
+        else
+          await call(
+            "webhooks/" + app + "/" + token + "/messages/@original",
+            discordActivityPayload(result.card),
+            "PATCH",
+          );
+        result.commit(stamp);
+      });
+      // Serialize through the outbound edit, while still acknowledging clicks
+      // that wait behind another card mutation.
+      const rendered = await within(
+        Promise.race([ready.promise, operation]).then(() => true),
+        1500,
+      );
+      if (rendered) ackState.resolve("immediate");
+      else {
+        try {
+          await callback(6);
+          ackState.resolve("deferred");
+        } catch (error) {
+          ackState.resolve("failed");
+          throw error;
+        }
+      }
+      await operation;
+      return;
+    }
     if (
       data["component_type"] !== 2 ||
       typeof customId !== "string" ||
@@ -210,7 +310,16 @@ async function discordInteraction(
     if (stopped) kick?.();
     return;
   }
-  if (p.friend !== undefined) return;
+  const data = record(d["data"]);
+  const name = data["name"];
+  if (typeof name !== "string") return;
+  const options = data["options"];
+  const args = Array.isArray(options)
+    ? record(options.find((o) => record(o)["name"] === "args"))["value"]
+    : "";
+  const command = "/" + name + (typeof args === "string" ? " " + args : "");
+  const activityRequest = parseActivityControl(command);
+  if (p.friend !== undefined && !activityRequest) return;
   if (snowflake(user["id"]) !== p.owner || user["bot"] === true || user["system"] === true)
     return reply("Only the paired owner can run GetTomo commands.");
   const metadata = record(d["channel"]);
@@ -221,23 +330,53 @@ async function discordInteraction(
   const privateContext = !guild && d["context"] === 2;
   const channel = "C" + chat;
   const destination = dm || privateContext ? "D" + chat : channel;
-  const data = record(d["data"]);
-  const name = data["name"];
-  if (typeof name !== "string") return;
-  const options = data["options"];
-  const args = Array.isArray(options)
-    ? record(options.find((o) => record(o)["name"] === "args"))["value"]
-    : "";
   const invocation = chatInvocation(
     "/" + name + (name === "tomo" && typeof args === "string" ? " " + args : ""),
     true,
   );
-  const control = parseChatControl("/" + name + (typeof args === "string" ? " " + args : ""), {
+  const control = parseChatControl(command, {
     dm: dm || privateContext,
     addressed: true,
     network: "discord",
   });
-  if (control && p.friend === undefined) {
+  if (activityRequest) {
+    if (!claimControlStamp(s, p, destination, "native:" + id)) return;
+    const authorized = () => connected() && !!chatPairing(s, p) && p.friend === undefined;
+    const operation = enqueueControl(async () => {
+      const state = await verifyDiscordOwnerDm(
+        s,
+        p,
+        chat,
+        dmChannel,
+        guild,
+        d["context"],
+        metadata["type"],
+      );
+      return (
+        activityRefusal(p.friend === undefined, !!s.thread(chat), state) ??
+        (await activity.open("D" + chat, activityRequest, authorized))
+      );
+    });
+    const immediate = await within(operation, 1500);
+    if (typeof immediate === "string") return reply(immediate);
+    if (immediate === undefined) await callback(5, { flags: 64 });
+    else await reply("Activity Center opened.");
+    const result = await operation;
+    if (!result || !connected() || !chatPairing(s, p)) return;
+    if (typeof result === "string") {
+      if (immediate === undefined) await edit(result);
+    } else if (authorized()) {
+      const stamp = await activityOutput("discord", call, dmChannel).post(
+        "D" + chat,
+        result.card,
+        authorized,
+      );
+      if (stamp) result.commit(stamp);
+      if (immediate === undefined && authorized()) await edit("Activity Center opened.");
+    }
+    return;
+  }
+  if (control) {
     if (!claimControlStamp(s, p, destination, "native:" + id)) return;
     const channelType = metadata["type"];
     if (!guild && !dm) return reply(discordControlContext);
@@ -437,7 +576,9 @@ function botWorker(
     commandDigest = digest;
   };
 
+  const activity = makeActivityControl(execute);
   const disconnect = () => {
+    activity.clear();
     connection?.abort.abort();
     connection = undefined;
     statuses.clear();
@@ -470,9 +611,44 @@ function botWorker(
           c.failed = true;
         };
         const client = makeClient(p, call, dm.resolve);
-        const handleControl: ControlHandler = (channel, control, guild, channelType) =>
+        const activityWire = activityOutput(network, call, dm.resolve);
+        const activityAuthorized = () =>
+          connected() && !!chatPairing(s, p) && p.friend === undefined;
+        const handleControl: ControlHandler = (channel, control, guild, channelType, request) =>
           enqueueControl(async () => {
             if (!connected() || !chatPairing(s, p)) return;
+            if (request && control) {
+              const state =
+                network === "telegram"
+                  ? channel === "D" + p.owner
+                    ? "match"
+                    : "non-match"
+                  : await verifyDiscordOwnerDm(
+                      s,
+                      p,
+                      channel.slice(1),
+                      dm.resolve,
+                      guild,
+                      undefined,
+                      channelType,
+                    );
+              const result =
+                activityRefusal(p.friend === undefined, request.thread, state) ??
+                (await activity.open(channel, control, activityAuthorized));
+              if (typeof result === "string") {
+                if (!connected() || !chatPairing(s, p)) return;
+                if (network === "discord" && !guild && state === "error")
+                  await call(
+                    "channels/" + channel.slice(1) + "/messages",
+                    interactionMessage(result, 4),
+                  );
+                else await client.sendOwnerDm(result);
+              } else if (result) {
+                const stamp = await activityWire.post(channel, result.card, activityAuthorized);
+                if (stamp) result.commit(stamp);
+              }
+              return;
+            }
             if (network === "discord") {
               const id = channel.slice(1);
               if (!guild) {
@@ -515,6 +691,84 @@ function botWorker(
             kick,
             handleControl,
             rememberContext,
+            async (cb) => {
+              const from = record(cb["from"]);
+              const msg = record(cb["message"]);
+              const chat = record(msg["chat"]);
+              const callbackId = cb["id"];
+              const token = cb["data"];
+              const stamp = numeric(msg["message_id"]);
+              if (typeof callbackId !== "string" || typeof token !== "string") return;
+              const answer = (text?: string) =>
+                call("answerCallbackQuery", {
+                  callback_query_id: callbackId,
+                  ...(text ? { text } : {}),
+                }).catch(() => undefined);
+              if (numeric(from["id"]) !== p.owner || from["is_bot"] || from["bot"]) {
+                await answer(activityOwnerOnly);
+                return;
+              }
+              if (chat["type"] !== "private" || numeric(chat["id"]) !== p.owner) {
+                await answer(activityDmOnly);
+                return;
+              }
+              if (p.friend !== undefined) {
+                await answer(activityPrimary);
+                return;
+              }
+              const author = record(msg["from"]);
+              const date = msg["date"];
+              const inaccessible = date === 0;
+              if (
+                !stamp ||
+                typeof date !== "number" ||
+                date < 0 ||
+                (inaccessible
+                  ? msg["from"] !== undefined
+                  : numeric(author["id"]) !== p.bot || author["is_bot"] !== true)
+              ) {
+                await answer(activityExpired);
+                return;
+              }
+              const channel = "D" + p.owner;
+              const operation = enqueueControl(async () => {
+                const result = await activity.click(
+                  channel,
+                  stamp,
+                  token,
+                  activityAuthorized,
+                  inaccessible,
+                );
+                if (!result || typeof result === "string") return result;
+                try {
+                  if (inaccessible) {
+                    const posted = await activityWire.post(
+                      channel,
+                      result.card,
+                      activityAuthorized,
+                    );
+                    if (!posted) return activityUnavailable;
+                    result.commit(posted, stamp);
+                  } else {
+                    if (!(await activityWire.edit(channel, stamp, result.card, activityAuthorized)))
+                      return activityUnavailable;
+                    result.commit(stamp);
+                  }
+                } catch {
+                  return activityUnavailable;
+                }
+                return undefined;
+              });
+              const finished = Symbol();
+              const immediate = await within(
+                operation.then((result) => result ?? finished),
+                1500,
+              );
+              await answer(typeof immediate === "string" ? immediate : undefined);
+              const final = await operation;
+              if (immediate === undefined && typeof final === "string" && activityAuthorized())
+                await client.post(channel, final, activityAuthorized);
+            },
           ).then(failed, failed);
         } else
           gateway(
@@ -556,6 +810,7 @@ function botWorker(
                 application,
                 dm.resolve,
                 enqueueControl,
+                activity,
                 kick,
               ).catch(() => undefined);
             },
