@@ -133,13 +133,15 @@ export class Ledger extends Context.Service<
     readonly location: string;
     readonly init: () => Effect.Effect<void, FriendsError>;
     readonly claim: (input: ClaimInput) => Effect.Effect<ClaimResult, FriendsError>;
+    /** Settle failure or doubt with the task in one transaction. On confirmation the
+     * caller links the session before promoting the returned task snapshot to running. */
     readonly settleReceipt: (input: {
       readonly scope: string;
       readonly requestId: string;
       readonly status: "delivered" | "failed" | "uncertain";
       readonly detail: string | null;
       readonly now: string;
-    }) => Effect.Effect<void, FriendsError>;
+    }) => Effect.Effect<{ readonly task: Task; readonly receipt: DeliveryReceipt }, FriendsError>;
     /** Fails with `blocked` when the receipt is unreadable. */
     readonly receipt: (
       scope: string,
