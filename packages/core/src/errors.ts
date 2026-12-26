@@ -21,10 +21,17 @@ export type ErrorCode = typeof ErrorCode.Type;
 export class FriendsError extends Schema.TaggedError<FriendsError>()("FriendsError", {
   code: ErrorCode,
   message: Schema.String,
+  reason: Schema.optional(
+    Schema.Literals(["no_match", "ambiguous", "route_blocked", "request_mismatch"]),
+  ),
 }) {}
 
-export const failWith = (code: ErrorCode, message: string): Effect.Effect<never, FriendsError> =>
-  Effect.fail(new FriendsError({ code, message }));
+export const failWith = (
+  code: ErrorCode,
+  message: string,
+  reason?: FriendsError["reason"],
+): Effect.Effect<never, FriendsError> =>
+  Effect.fail(new FriendsError({ code, message, ...(reason ? { reason } : {}) }));
 
 /** Exit statuses documented in `gettomo --help`. */
 export const exitCodeFor = (code: ErrorCode): number => {

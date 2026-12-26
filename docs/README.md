@@ -10,6 +10,7 @@
 | Find a previous conversation and continue it | [Sessions](sessions.md) · [Suggestions](sessions.md#find-the-right-friend) |
 | Let a team leader assign tasks, manage sessions, and summarize results | [Teams](groups.md) · [Queue, cancel and retry](groups.md#queue-a-group-run) |
 | Share context across teammates in a repository | [Project notes](configuration.md#share-project-notes) |
+| Connect a personal agent to a workspace | [MCP tools](mcp.md) |
 | Keep the background chat bridge running | [Background daemon](coordinator.md) |
 | Run a model CLI in a terminal runtime | [Orca, Herdr and Rex](terminal-runtimes.md) |
 | Review edits and open a pull request | [Isolated worktrees](terminal-runtimes.md#worktrees) · [GitHub delivery](terminal-runtimes.md#deliver-edits-as-a-pull-request) |
@@ -21,6 +22,8 @@ Use `gettomo --help` to list commands, `gettomo <command> --help` for options an
 [Slack](slack.md) · [Telegram](bots.md#telegram) · [Discord](bots.md#discord)
 
 Run `gettomo <slack|telegram|discord> setup` or `gettomo setup` from the trusted project where requests should run, then start the local background daemon with `gettomo daemon start` if it is not already running. Pairing a chat bridge turns that chat workspace or DM into your headquarters. Send `tasks` in an owner DM, then `link #12` with your task number. Reply to the confirmation to continue that session.
+
+The [Focus-Shield design](focus-shield.md) covers future notification and peer review behavior.
 
 ## Contribute
 

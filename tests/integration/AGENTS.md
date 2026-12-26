@@ -13,6 +13,7 @@ Jump to the target section by line range and filter with `-t` instead of reading
 | `bots.test.ts` | Parameterized over `telegram` and `discord`: `30-1978` owner DMs, migrations, bindings, long-reply chunking, daemon crash recovery, secondary `--friend` Discord bots; `1979-2696` Turn UX parity, reactions, checklists, Stop buttons, DM continuation (`bun run test:telegram:e2e`, `bun run test:discord:e2e`) |
 | `terminal-runtimes.test.ts` | `1-476` `orca`, `herdr`, `rex` ticket handoff and recovery; `477-619` `--edit` Git worktrees; `620-942` `gettomo deliver` |
 | `setup.test.ts`, `setup-channels.test.ts` | Non-interactive and interactive `gettomo setup`, Slack manifest auto-create, Telegram and Discord pairing wizards |
+| `mcp.test.ts` | MCP stdio subprocess tools and isolation, with `mcp-sandbox.ts` shared by terminal delivery tests |
 | `rpc-sdk.test.ts` | End-to-end `@gettomo/sdk` client driving `gettomo rpc` over stdio |
 
 ## Rules

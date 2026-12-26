@@ -416,6 +416,7 @@ export const ADAPTER_REQUEST_PREFIXES = [
   "daemon:",
   "panel:",
   "sdk:",
+  "mcp:",
 ] as const;
 
 export const taskOrigin = (requestId: string): string =>

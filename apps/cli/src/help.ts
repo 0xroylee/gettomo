@@ -59,6 +59,7 @@ export const mainHelp = (version: string): string =>
     "  link <task-id> --agent <id>            Attach a session to a task whose delivery failed",
     "  deliver preview|publish <task> --check <cmd> Open a GitHub pull request for --edit work",
     "  panel --json                           Headless workspace, thread and agent projection",
+    "  mcp [--host-id <id>]                   Serve read-only MCP tools over stdio",
     "  rpc [--host-id <id>]                   Serve read-only JSON-RPC 2.0 over stdio",
     "",
     ...GLOBAL,
@@ -270,6 +271,14 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "       gettomo panel [--host-id <id>] --json --update-friend <name> --model <provider/model> -- <description> <role>",
     "       gettomo panel [--host-id <id>] --json --create-group <name> --lead <friend> -- <member1,member2,...>",
     "Headless workspace projection and profile actions for external integrations.",
+  ],
+  mcp: [
+    "Usage: gettomo mcp [--runtime paseo|orca|herdr|rex] [--host-id <id>]",
+    "",
+    "Serve MCP tools over stdio for this workspace. Sessions are read-only.",
+    "Inspect catalog, sessions, runs and threads, suggest or route work, ask a teammate",
+    "or @group, resume or collect a task, and preview delivery without publishing.",
+    "  --host-id <id>   Require the connected runtime host to match this ID",
   ],
   rpc: [
     "Usage: gettomo rpc [--host-id <id>]",

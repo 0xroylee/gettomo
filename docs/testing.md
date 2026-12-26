@@ -2,6 +2,25 @@
 
 The regular test suites use `bun test` and run without credentials or access to external services. The live checks below require explicit setup.
 
+`tests/integration/mcp.test.ts` drives the MCP handshake, tool calls, retries, workspace and host checks, and redacted errors against the scripted runtime. The MCP preview test in `tests/integration/terminal-runtimes.test.ts` uses local Git and GitHub fixtures.
+
+## Live MCP client evaluation
+
+Run `bun run test:mcp:agent` with a signed-in Codex CLI that supports `exec --ignore-user-config`. This opt-in suite uses model quota. It stays out of `bun run check` and the offline integration suite. To run one case, use `bun run test:mcp:agent -t recovery`.
+
+Each trial starts an ephemeral read-only Codex client with the [GetTomo instructions](../skills/gettomo/SKILL.md) included in the prompt. It uses a temporary home for the scripted teammates and an isolated server configuration for that trial. Only the fixture's listed MCP tools have noninteractive approval. The test exercises use of the skill content, independently of host skill installation or discovery.
+
+| Case | Required observation |
+| --- | --- |
+| Fresh delegation | One message to Max and the generated inspection code |
+| Existing investigation | Return its code with no new dispatch |
+| Equal matches | Ask the owner to choose and leave both sessions untouched |
+| Lost acknowledgement | Recover the existing code with exactly one delivery in total |
+| Permission blocker | Identify the permission prompt without advancing work |
+| Team | One leader, one assigned teammate and one synthesis message, with the final code in the answer |
+
+The test records tool names, statuses, elapsed time and Codex token usage. It checks actual scripted runtime sends separately. A failed tool attempt that the agent corrects can still lead to a successful task. Model choices vary between runs.
+
 ## Suites
 
 | Suite          | Location                                        | Command                     |
