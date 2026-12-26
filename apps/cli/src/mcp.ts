@@ -20,6 +20,7 @@ import { checkWorkspaceVisibility, inspectWorkspaceSessions } from "./panel.ts";
 import {
   DEFAULT_TIMEOUT_MS,
   MAX_TIMEOUT_MS,
+  MAX_RPC_LINE_BYTES,
   dispatchRpcMethod,
   errorResponse,
   executeRpc,
@@ -84,15 +85,23 @@ const nextAction = {
   },
   required: ["tool", "arguments", "mayDispatch"],
 };
-const turnOutput = output({
+const receiptSchema = output({
   taskId,
   clientRequestId: { type: ["string", "null"] },
   state: { enum: ["running", "completed", "needs-attention", "blocked", "uncertain"] },
   answer: { type: ["string", "null"] },
   next: nextAction,
   task: { type: "object" },
-  assignments: array,
 });
+const turnOutput = {
+  ...receiptSchema,
+  properties: {
+    ...receiptSchema.properties,
+    assignments: array,
+    reportOmitted: { type: "boolean" },
+    answerOmitted: { type: "boolean" },
+  },
+};
 const tools = [
   {
     name: "catalog",
@@ -212,7 +221,12 @@ function turnState(report: TurnReport) {
   if (state === "waiting" || tasks.some((t) => t.status === "dispatching")) return "running";
   if (state === "blocked") return "blocked";
   // A deadline can expire after the leader replied but before settlement started.
-  if (!report.assignments.length && isCollectableLead(report.task)) return "running";
+  if (
+    report.synthesisRequested === undefined &&
+    !report.assignments.length &&
+    isCollectableLead(report.task)
+  )
+    return "running";
   return "completed";
 }
 
@@ -433,11 +447,6 @@ export function runMcp(options: StdioOptions): Promise<void> {
     ) {
       return reject("invalid_arguments");
     }
-    if (
-      "requestId" in properties &&
-      (typeof args["requestId"] !== "string" || !RPC_REQUEST_ID.test(args["requestId"]))
-    )
-      return reject("invalid_request_id");
     if (options.startupError) return reject("configuration");
     const response = await executeRpc(id, options, () =>
       toolProgram(tool.name, args, pin, options.io),
@@ -446,15 +455,45 @@ export function runMcp(options: StdioOptions): Promise<void> {
       const { code, reason } = response.error.data;
       if (reason) return reject(reason);
       if (code === "uncertain") return reject(code);
-      if (code === "invalid" && response.error.message === "Invalid target name.")
-        return reject("invalid_target");
       if (code === "usage" || code === "invalid")
         return failure("invalid_arguments", response.error.message);
       return failure(code, response.error.message);
     }
-    return ok({
-      ...(structured ? { structuredContent: response.result } : {}),
-      content: [{ type: "text", text: JSON.stringify(response.result) }],
+    const success = (data: unknown) =>
+      ok({
+        ...(structured ? { structuredContent: data } : {}),
+        content: [{ type: "text", text: JSON.stringify(data) }],
+      });
+    const full = success(response.result);
+    // A send can succeed even when duplicating the report in text and JSON exceeds the frame.
+    // Keep the receipt and drop detail before omitting an oversized answer.
+    if (
+      tool.outputSchema !== turnOutput ||
+      Buffer.byteLength(JSON.stringify(full)) <= MAX_RPC_LINE_BYTES
+    )
+      return full;
+    const { clientRequestId, state, answer, next, task, synthesis } = response.result as ReturnType<
+      typeof mcpTurn
+    >;
+    const receipt = {
+      taskId: task.id,
+      clientRequestId,
+      state,
+      answer,
+      next,
+      reportOmitted: true,
+      task: { id: task.id, requestId: task.requestId, friend: task.friend, status: task.status },
+    };
+    const compact = success(receipt);
+    if (Buffer.byteLength(JSON.stringify(compact)) <= MAX_RPC_LINE_BYTES) return compact;
+    return success({
+      ...receipt,
+      answer: null,
+      answerOmitted: true,
+      action:
+        "Read the full result locally with gettomo task " +
+        (synthesis?.task.id ?? task.id) +
+        ". Do not resend.",
     });
   });
 }

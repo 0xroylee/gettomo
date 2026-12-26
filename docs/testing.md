@@ -17,7 +17,7 @@ Each trial starts an ephemeral read-only Codex client with the [GetTomo instruct
 | Equal matches | Ask the owner to choose and leave both sessions untouched |
 | Lost acknowledgement | Recover the existing code with exactly one delivery in total |
 | Permission blocker | Identify the permission prompt without advancing work |
-| Team | One leader, one worker and one synthesis message, with the final code in the answer |
+| Team | One leader, one assigned teammate and one synthesis message, with the final code in the answer |
 
 The test records tool names, statuses, elapsed time and Codex token usage. It checks actual scripted runtime sends separately. A failed tool attempt that the agent corrects can still lead to a successful task. Model choices vary between runs.
 

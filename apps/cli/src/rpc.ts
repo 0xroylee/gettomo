@@ -43,13 +43,15 @@ export const MAX_TIMEOUT_MS = 600_000;
 
 type RpcId = string | number;
 
+type RpcReason = FriendsError["reason"] | "invalid_target" | "invalid_request_id";
+
 interface RpcErrorPayload {
   readonly code: number;
   readonly message: string;
   readonly data: {
     readonly code: ErrorCode;
     readonly exitCode: number;
-    readonly reason?: FriendsError["reason"];
+    readonly reason?: RpcReason;
   };
 }
 
@@ -59,9 +61,11 @@ export type RpcResponse =
 
 class RpcParamError extends Error {
   readonly code: "usage" | "invalid";
-  constructor(code: "usage" | "invalid", message: string) {
+  readonly reason: RpcReason;
+  constructor(code: "usage" | "invalid", message: string, reason?: RpcReason) {
     super(message);
     this.code = code;
+    this.reason = reason;
   }
 }
 
@@ -94,7 +98,7 @@ export const errorResponse = (
   rpcCode: number,
   message: string,
   code: ErrorCode,
-  reason?: FriendsError["reason"],
+  reason?: RpcReason,
 ): RpcResponse => ({
   jsonrpc: "2.0",
   id,
@@ -267,7 +271,7 @@ export const parseTaskId = (raw: unknown): number => {
 
 const parseRequestId = (raw: unknown): string => {
   if (typeof raw !== "string" || !RPC_REQUEST_ID.test(raw)) {
-    throw new RpcParamError("invalid", "Invalid requestId format.");
+    throw new RpcParamError("invalid", "Invalid requestId format.", "invalid_request_id");
   }
   return raw;
 };
@@ -599,13 +603,13 @@ export const dispatchRpcMethod = (
       assertAllowedKeys(params, ASK_KEYS);
       const target = params["target"];
       if (typeof target !== "string" || target === "") {
-        throw new RpcParamError("invalid", "Invalid target name.");
+        throw new RpcParamError("invalid", "Invalid target name.", "invalid_target");
       }
       const problem = target.startsWith("@")
         ? nameProblem("group", target.slice(1))
         : nameProblem("friend", target);
       if (problem !== null) {
-        throw new RpcParamError("invalid", "Invalid target name.");
+        throw new RpcParamError("invalid", "Invalid target name.", "invalid_target");
       }
       const prompt = parsePrompt(params["prompt"]);
       const requestId = parseRequestId(params["requestId"]);
@@ -937,7 +941,7 @@ export async function executeRpc(
     effect = program();
   } catch (err) {
     if (err instanceof RpcParamError) {
-      return errorResponse(rawId, -32602, err.message, err.code);
+      return errorResponse(rawId, -32602, err.message, err.code, err.reason);
     }
     return errorResponse(rawId, -32603, "Internal RPC error.", "failed");
   }

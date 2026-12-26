@@ -91,7 +91,10 @@ describe.skipIf(!enabled)("GetTomo live MCP client", () => {
             match: "## Group @engineering",
             text: assignmentPlan([{ member: "max", instructions: "Check the mirror" }]),
           },
-          { match: "", text: "Inspection code " + token },
+          {
+            match: "",
+            text: scenario === "team" ? "No calibration code." : "Inspection code " + token,
+          },
         ],
       });
       try {
@@ -129,6 +132,15 @@ describe.skipIf(!enabled)("GetTomo live MCP client", () => {
         expect(sb.state().messages).toHaveLength(
           scenario === "team" ? 3 : scenario === "tie" ? 2 : 1,
         );
+        if (scenario === "team") {
+          const tasks = [1, 2, 3].map((id) => sb.json(["task", String(id)]).task);
+          expect(tasks.map((t) => [t.kind, t.friend, t.parentId])).toEqual([
+            ["group", "alex", null],
+            ["delegated", "max", 1],
+            ["synthesis", "alex", 1],
+          ]);
+          expect(tasks[2].result).toContain(token);
+        }
         if (scenario === "fresh") expect(sb.json(["task", "1"]).task.friend).toBe("max");
         if (["reuse", "tie", "blocked"].includes(scenario)) {
           expect(

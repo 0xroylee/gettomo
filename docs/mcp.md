@@ -53,6 +53,8 @@ Check `isError` first. For successful calls, read `structuredContent` or parse t
 - `next` is a suggestion. Check the owner's intent before acting, particularly when `mayDispatch` is true. A matching `suggest` result offers `readThread` for inspection. `clientRequestId` is null when collecting a task without an MCP request ID.
 - For a tool error, read `structuredContent.error.code` and `message` or the text explanation. On `invalid_target`, check the lowercase name in `catalog`. On `no_match` or `ambiguous`, inspect or ask which session to use. On `request_mismatch`, recover the original arguments. A `read_only` error requires a local owner decision.
 
+Large turns keep the receipt even if the full report would exceed the frame limit. `reportOmitted: true` means the detailed task and assignment records were omitted. When even the final answer cannot fit, `answerOmitted: true` accompanies a null answer. Read the task locally with `gettomo task <taskId>` instead of repeating the send.
+
 ## Inspect work
 
 | Tool | Input | Result |

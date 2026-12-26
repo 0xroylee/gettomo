@@ -356,3 +356,42 @@ test("MCP keeps the legacy text-only contract and distinguishes invalid targets 
   expect(tie.result.structuredContent.error.code).toBe("ambiguous");
   expect(sb.state().messages).toHaveLength(2);
 });
+
+test("MCP completes an empty team plan without another collection or send", () => {
+  const sb = setup();
+  sb.setScenario({
+    replies: [
+      { match: "Inspect optics", text: assignmentPlan([]).replace("Plan", "No defects found.") },
+    ],
+  });
+  const [result, replay] = sb
+    .runMcp([
+      call("ask", { target: "@engineering", prompt: "Inspect optics", requestId: "solo" }),
+      call("collect", { taskId: 1 }),
+    ])
+    .map(value);
+  for (const row of [result, replay])
+    expect(row).toMatchObject({ state: "completed", answer: "No defects found.", next: null });
+  expect(sb.state().messages).toHaveLength(1);
+});
+
+test("MCP preserves receipts when the full turn or answer cannot fit the stdio frame", () => {
+  const sb = setup();
+  for (const size of [280000, 600000]) {
+    const answer = "x".repeat(size);
+    sb.setScenario({ replies: [{ match: ask.prompt, text: answer }] });
+    const requestId = "large-" + size;
+    const receipt = value(sb.runMcp([call("ask", { ...ask, requestId })])[0]);
+    expect(receipt).toMatchObject({
+      state: "completed",
+      clientRequestId: requestId,
+      reportOmitted: true,
+    });
+    expect(receipt.task.id).toBe(receipt.taskId);
+    expect(receipt.answer === answer).toBe(size === 280000);
+    if (size === 600000) expect(receipt).toMatchObject({ answer: null, answerOmitted: true });
+    const replay = value(sb.runMcp([call("collect", { taskId: receipt.taskId })])[0]);
+    expect(replay.taskId).toBe(receipt.taskId);
+  }
+  expect(sb.state().messages).toHaveLength(2);
+});
