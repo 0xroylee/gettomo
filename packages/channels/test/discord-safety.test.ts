@@ -184,9 +184,17 @@ function discordFixture(home: string) {
         tasks.set(id, task);
         return task;
       }),
-    settleReceipt: ({ requestId, status }) =>
+    settleReceipt: ({ requestId, status, detail, now }) =>
       Effect.sync(() => {
-        receipts.set(requestId, { ...receipts.get(requestId)!, status });
+        const saved = receipts.get(requestId)!;
+        const prior = tasks.get(saved.taskId)!;
+        if (saved.status === "delivered") return { task: prior, receipt: saved };
+        const receipt = { ...saved, status, detail, updatedAt: now };
+        const task =
+          status === "delivered" ? prior : { ...prior, status, error: detail, updatedAt: now };
+        receipts.set(requestId, receipt);
+        tasks.set(task.id, task);
+        return { task, receipt };
       }),
     receipt: (scope, request) =>
       Effect.sync(() => {

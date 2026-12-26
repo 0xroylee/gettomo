@@ -813,9 +813,23 @@ test("resume only enforces caller cwd when explicitly requested", async () => {
       ...({} as (typeof Ledger)["Service"]),
       conversation: () => Effect.succeed({ root: task, tasks: [task] }),
       getTask: () => Effect.succeed(task),
-      settleReceipt: () =>
+      settleReceipt: (input) =>
         Effect.sync(() => {
           writes.push("receipt");
+          return {
+            task,
+            receipt: {
+              requestScope: input.scope,
+              requestId: input.requestId,
+              taskId: task.id,
+              agentId: task.agentId,
+              messageId: "message",
+              attempts: 1,
+              status: input.status,
+              detail: input.detail,
+              updatedAt: input.now,
+            },
+          };
         }),
       linkSession: (link) =>
         Effect.sync(() => {

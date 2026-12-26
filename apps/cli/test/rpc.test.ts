@@ -86,6 +86,61 @@ const sendRpc = async (
 };
 
 describe("gettomo rpc", () => {
+  for (const start of ["unavailable", "uncertain-after"] as const) {
+    test(`a late ${start} sender cannot undo a concurrent recovery`, async () => {
+      const sb = makeSandbox({ faults: { start, inspect: "unavailable" } });
+      const io = { env: sb.env, cwd: sb.workspaceA };
+      await run(["init"], io);
+      await run(["create", "max", "--preset", "engineer", "--model", "codex/gpt-6.2-sol"], io);
+      const context = makeContext(parseArgs([], {}), io);
+      try {
+        const ledger = await Effect.runPromise(Effect.provide(Ledger, context.layer));
+        const ask = {
+          target: "max",
+          prompt: "hi",
+          requestId: "race",
+          wait: false,
+          timeoutMs: 1000,
+        };
+        // Immediately after settlement, let a second CLI connection retry or collect the reply
+        // before the original sender can perform another write.
+        const interleaved: typeof Ledger.Service = {
+          ...ledger,
+          settleReceipt: (input) =>
+            ledger.settleReceipt(input).pipe(
+              Effect.tap(() =>
+                Effect.promise(async () => {
+                  writeFileSync(sb.scenarioPath, JSON.stringify({ host: "scripted-host-1" }));
+                  const args =
+                    start === "unavailable"
+                      ? ["ask", "max", "hi", "--request-id", "race", "--no-wait"]
+                      : ["resume", "1"];
+                  expect((await run(args, io)).exitCode).toBe(0);
+                }),
+              ),
+            ),
+        };
+        const original = await Effect.runPromise(
+          Friends.ask(ask).pipe(
+            Effect.provideService(Ledger, interleaved),
+            Effect.provide(context.layer),
+          ),
+        );
+        expect(original.error?.code).toBe(start === "unavailable" ? "unavailable" : "uncertain");
+        expect(await Effect.runPromise(ledger.receipt("ask:max", "race"))).toMatchObject({
+          status: "delivered",
+          attempts: start === "unavailable" ? 2 : 1,
+        });
+        expect(await Effect.runPromise(ledger.getTask(1))).toMatchObject({
+          status: start === "unavailable" ? "running" : "completed",
+          error: null,
+        });
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
   test("delivery failures and unconfirmed new sessions retain their outcomes", async () => {
     for (const [fault, code] of [
       ["uncertain-before", -32006],

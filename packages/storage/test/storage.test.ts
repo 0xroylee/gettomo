@@ -145,6 +145,27 @@ describe("sqlite ledger", () => {
     ledger.close();
   });
 
+  test("a failed settlement rolls back both task and receipt when the second write fails", async () => {
+    const path = join(temp(), "friends.db");
+    const ledger = makeSqliteLedger(path);
+    const { scope, requestId, now } = claimInput("rollback");
+    try {
+      await run(ledger.claim(claimInput(requestId)));
+      using db = new Database(path);
+      db.exec(`CREATE TRIGGER interrupt_settlement BEFORE UPDATE ON receipts
+        BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+      for (const status of ["failed", "uncertain"] as const) {
+        expect(
+          await code(ledger.settleReceipt({ scope, requestId, status, detail: "fault", now })),
+        ).toBe("storage");
+        expect(await run(ledger.getTask(1))).toMatchObject({ status: "dispatching", error: null });
+        expect((await run(ledger.receipt(scope, requestId)))?.status).toBe("sending");
+      }
+    } finally {
+      ledger.close();
+    }
+  });
+
   test("a confirmed delivery is never downgraded", async () => {
     const ledger = makeSqliteLedger(join(temp(), "friends.db"));
     await run(ledger.claim(claimInput("r1")));
@@ -157,15 +178,21 @@ describe("sqlite ledger", () => {
         now: "t",
       }),
     );
-    await run(
-      ledger.settleReceipt({
-        scope: "ask:max",
-        requestId: "r1",
-        status: "uncertain",
-        detail: null,
-        now: "t",
-      }),
-    );
+    // Even before the confirming caller links the session, a late negative result
+    // must leave the dispatching snapshot intact for its guarded promotion.
+    for (const status of ["uncertain", "failed"] as const) {
+      const current = await run(
+        ledger.settleReceipt({
+          scope: "ask:max",
+          requestId: "r1",
+          status,
+          detail: "stale",
+          now: "t",
+        }),
+      );
+      expect(current.receipt.status).toBe("delivered");
+      expect(current.task).toMatchObject({ status: "dispatching", error: null });
+    }
     expect((await run(ledger.receipt("ask:max", "r1")))?.status).toBe("delivered");
     ledger.close();
   });

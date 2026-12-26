@@ -672,18 +672,45 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
           .immediate(),
       ),
     settleReceipt: (input) =>
-      use("update the delivery receipt", (handle) => {
-        // An unreadable receipt is never overwritten: reading it first fails with `blocked`.
-        readReceipt(handle, input.scope, input.requestId);
-        // A confirmed delivery is final: later failure or doubt never overwrites it.
-        const guard = input.status === "delivered" ? "" : " AND status <> 'delivered'";
+      use("update the delivery receipt", (handle) =>
         handle
-          .query(
-            `UPDATE receipts SET status = ?, detail = ?, updated_at = ?
-             WHERE request_scope = ? AND request_id = ?${guard}`,
-          )
-          .run(input.status, input.detail, input.now, input.scope, input.requestId);
-      }),
+          .transaction(() => {
+            const receipt = readReceipt(handle, input.scope, input.requestId);
+            if (!receipt) throw new Unreadable("missing delivery receipt");
+            const task = readTask(handle, receipt.taskId);
+            if (task.requestScope !== input.scope || task.requestId !== input.requestId)
+              throw new Unreadable("mismatched delivery receipt");
+            // A retry can reclaim a failure as soon as it commits. Never leave a task
+            // write from the old sender pending beyond that commit.
+            if (input.status !== "delivered") {
+              if (
+                receipt.status === "delivered" ||
+                receipt.status === "failed" ||
+                (task.status !== "dispatching" && task.status !== "uncertain")
+              )
+                return { task, receipt };
+              handle
+                .query("UPDATE tasks SET status=?, error=?, updated_at=? WHERE id=?")
+                .run(input.status, input.detail, input.now, task.id);
+            }
+            handle
+              .query(
+                `UPDATE receipts SET status = ?, detail = ?, updated_at = ?
+                 WHERE request_scope = ? AND request_id = ?`,
+              )
+              .run(input.status, input.detail, input.now, input.scope, input.requestId);
+            return {
+              task: input.status === "delivered" ? task : readTask(handle, task.id),
+              receipt: {
+                ...receipt,
+                status: input.status,
+                detail: input.detail,
+                updatedAt: input.now,
+              },
+            };
+          })
+          .immediate(),
+      ),
     receipt: (scope, requestId) =>
       use("read the delivery receipt", (handle) => readReceipt(handle, scope, requestId)),
     requestEvidence: (requestId) =>

@@ -299,12 +299,6 @@ const parseLimit = (raw: unknown): number | undefined => {
   return raw;
 };
 
-const sliceSurrogateSafe = (value: string, maxUnits: number): string => {
-  if (value.length <= maxUnits) return value;
-  const sliced = value.slice(0, maxUnits);
-  return /[\uD800-\uDBFF]$/u.test(sliced) ? sliced.slice(0, -1) : sliced;
-};
-
 const parseThreadContext = (raw: unknown): ReadonlyArray<ThreadContextMessage> | undefined => {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw)) {
@@ -326,10 +320,7 @@ const parseThreadContext = (raw: unknown): ReadonlyArray<ThreadContextMessage> |
     }
     const author = rawAuthor.replace(/\p{Cc}/gu, "").trim();
     const ts = rawTs.replace(/\p{Cc}/gu, "").trim();
-    const text = sliceSurrogateSafe(rawText.replace(/[^\P{Cc}\n\t]/gu, "").trim(), 1500);
-    if (author.length > 0 && text.length > 0) {
-      entries.push({ author, ts, text });
-    }
+    if (author.length > 0) entries.push({ author, ts, text: rawText });
   }
   return sanitizeThreadContext(entries);
 };

@@ -1327,6 +1327,31 @@ describe("gettomo e2e (scripted runtime)", () => {
     expect(s.run(["ask", "max", "Something else", "--request-id", "fix-1"]).status).toBe(5);
   });
 
+  test("a successful start supersedes a concurrent resume that saw no session yet", async () => {
+    const s = sandbox({ holdStart: true });
+    s.setup();
+    const gate = s.scenarioPath + ".hold-start";
+    writeFileSync(gate, "");
+    const args = ["ask", "max", "Check", "--request-id", "race", "--no-wait"];
+    const sending = s.runAsync([...args, "--json"]);
+    try {
+      await eventually(() => existsSync(s.scenarioPath + ".start-ready"), 5000);
+      expect(s.run(["resume", "1", "--no-wait"]).status).toBe(5);
+      expect(s.json(["task", "1"]).task.status).toBe("uncertain");
+    } finally {
+      unlinkSync(gate);
+    }
+    const sent = await sending;
+    expect(sent.status).toBe(0);
+    expect(JSON.parse(sent.stdout)).toMatchObject({
+      delivery: "sent",
+      task: { status: "running", error: null },
+    });
+    expect(s.json(args)).toMatchObject({ delivery: "already-sent", task: { status: "running" } });
+    expect(s.json(["resume", "1"]).task.status).toBe("completed");
+    expect(s.state().messages).toHaveLength(1);
+  }, 12000);
+
   test("a lost acknowledgement is confirmed at once by looking up the pre-assigned agent ID", () => {
     const s = sandbox({ faults: { start: "uncertain-after" } });
     s.setup();

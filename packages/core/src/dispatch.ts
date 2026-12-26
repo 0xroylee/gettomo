@@ -195,6 +195,13 @@ export const sameAccess = (prior: DeliveryReceipt, access: SessionAccess) =>
       );
   });
 
+// A concurrent inspection can move dispatching to uncertain before confirmation.
+// Use the snapshot from settlement and never reopen an already collected turn.
+const markRunning = (ledger: typeof Ledger.Service, task: Task, now: string) =>
+  task.status === "dispatching" || task.status === "uncertain"
+    ? ledger.updateTask(task.id, { status: "running", error: null }, now, task)
+    : Effect.succeed(task);
+
 export const dispatch = (
   input: DispatchInput,
 ): Effect.Effect<DispatchResult, FriendsError, HostEnv | Ledger | AgentRuntime> =>
@@ -326,7 +333,7 @@ export const dispatch = (
       });
 
     const delivered: Effect.Effect<DispatchResult, FriendsError> = Effect.gen(function* () {
-      yield* settle("delivered", null);
+      const confirmed = yield* settle("delivered", null);
       if (input.session.mode === "new") {
         yield* ledger.linkSession({
           agentId: task.agentId,
@@ -338,39 +345,32 @@ export const dispatch = (
           createdAt: host.now(),
         });
       }
-      const running = yield* ledger.updateTask(
-        task.id,
-        { status: "running", error: null },
-        host.now(),
-        task,
-      );
+      const running = yield* markRunning(ledger, confirmed.task, host.now());
       return { task: running, delivery: "sent", error: null } satisfies DispatchResult;
     });
 
     const failed = (error: FriendsError): Effect.Effect<DispatchResult, FriendsError> =>
       Effect.gen(function* () {
-        yield* settle("failed", error.message);
-        const updated = yield* ledger.updateTask(
-          task.id,
-          { status: "failed", error: error.message },
-          host.now(),
-        );
-        return { task: updated, delivery: "failed", error } satisfies DispatchResult;
+        const outcome = yield* settle("failed", error.message);
+        if (outcome.receipt.status !== "failed")
+          return existingOutcome(outcome.task, outcome.receipt);
+        return { task: outcome.task, delivery: "failed", error } satisfies DispatchResult;
       });
 
     const uncertain = (error: FriendsError): Effect.Effect<DispatchResult, FriendsError> =>
       Effect.gen(function* () {
-        yield* settle("uncertain", error.message);
-        const updated = yield* ledger.updateTask(
-          task.id,
-          { status: "uncertain", error: error.message },
-          host.now(),
-        );
+        const outcome = yield* settle("uncertain", error.message);
+        if (outcome.receipt.status !== "uncertain")
+          return existingOutcome(outcome.task, outcome.receipt);
         const reported = new FriendsError({
           code: "uncertain",
           message: `delivery of task #${task.id} is unconfirmed (${error.message}); it will not be sent again automatically. ${resumeHint(task.id)}`,
         });
-        return { task: updated, delivery: "uncertain", error: reported } satisfies DispatchResult;
+        return {
+          task: outcome.task,
+          delivery: "uncertain",
+          error: reported,
+        } satisfies DispatchResult;
       });
 
     /** The session exists, so the request must never be resent, but its first prompt failed. */
@@ -555,12 +555,7 @@ export const reconcile = (
             "Follow-up delivery does not match the original task and session.",
           );
         yield* requireHost(task.host, `task #${task.id}`);
-        return yield* ledger.updateTask(
-          task.id,
-          { status: "running", error: null },
-          host.now(),
-          task,
-        );
+        return yield* markRunning(ledger, task, host.now());
       }
       return yield* failWith(
         "uncertain",
@@ -577,7 +572,6 @@ export const reconcile = (
         detail: "no session found when resuming",
         now: host.now(),
       });
-      yield* ledger.updateTask(task.id, { status: "uncertain" }, host.now(), task);
       return yield* failWith(
         "uncertain",
         `no session ${task.agentId} exists for task #${task.id}; the request may not have arrived and will not be resent. Ask again with a new request, or attach a session with 'gettomo link ${task.id} --agent <id>'.`,
@@ -591,7 +585,7 @@ export const reconcile = (
         Effect.map((f) => f.model),
         Effect.orElseSucceed(() => "unknown"),
       ));
-    yield* ledger.settleReceipt({
+    const confirmed = yield* ledger.settleReceipt({
       scope: task.requestScope,
       requestId: task.requestId,
       status: "delivered",
@@ -607,5 +601,5 @@ export const reconcile = (
       origin: "created",
       createdAt: host.now(),
     });
-    return yield* ledger.updateTask(task.id, { status: "running", error: null }, host.now(), task);
+    return yield* markRunning(ledger, confirmed.task, host.now());
   });
