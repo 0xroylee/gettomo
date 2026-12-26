@@ -141,7 +141,7 @@ async function slashCommand(
   const request = parseActivityControl(command + " " + args, p.bot);
   if (request) {
     if (user !== p.owner) return ephemeral(activityOwnerOnly);
-    if (typeof trigger !== "string" || !trigger) return ephemeral("Please retry /tomo activity.");
+    if (typeof trigger !== "string" || !trigger) return ephemeral("Please retry this command.");
     const stamp = "native:" + createHash("sha256").update(trigger).digest("hex");
     if (!claimControlStamp(s, p, channel, stamp)) return ack();
     if (body["is_ext_shared_channel"] || body["is_shared"] || body["is_ext_shared"]) return ack();

@@ -3082,6 +3082,83 @@ describe("group run controls in Slack", () => {
 });
 
 slackTest(
+  "Slack inbox groups actionable sessions across projects without dispatching work",
+  async ({ s, start, slash, slashAcks, posts, edits, click, until, emit }) => {
+    const ask = (label: string) => s.json(["ask", "max", "SECRET " + label, "--no-wait"]).task;
+    const permission = ask("permission");
+    const reply = ask("reply");
+    const blocked = ask("blocked");
+    const unavailable = ask("unavailable");
+    const active = ask("running");
+    const done = s.json(["ask", "max", "SECRET completed"]).task;
+    const activeSession = { id: active.agentId, status: "running", cwd: "/private/working" };
+    const ready = { id: reply.agentId, cwd: "/private/payments", attention: true };
+    s.setScenario({
+      sessions: [
+        { id: permission.agentId, permission: true, cwd: "/private/payments" },
+        ready,
+        { id: blocked.agentId, status: "error", cwd: "/private/accounts" },
+        { id: unavailable.agentId, status: "unavailable", cwd: "C:\\private\\accounts\\" },
+        activeSession,
+        { id: "unlinked", permission: true, cwd: "/private/unlinked" },
+      ],
+    });
+    writeFileSync(
+      join(s.home, "commands.yaml"),
+      "inbox: {description: Custom inbox, target: max, prompt: 'custom marker $ARGUMENTS'}\n",
+      { mode: 0o600 },
+    );
+    const { messages, inspected, answers } = s.state();
+    await start();
+    const channel = slash("/tomo", "inbox");
+    await until(() => slashAcks.has(channel));
+    expect(slashAcks.get(channel)?.["text"]).toContain("direct message");
+    expect(slashAcks.get(channel)?.["text"]).toContain("/tomo inbox");
+    const open = slash("/tomo", "inbox", { channel_id: "D11" });
+    await until(() => slashAcks.has(open) && posts.some((p) => p["text"]?.includes("Needs you")));
+    const card = posts.find((p) => p["text"]?.includes("Needs you"))!;
+    expect(card["channel"]).toBe("D11");
+    const text = card["text"]!;
+    expect(text).toContain("Needs you (4)");
+    expect(text).toContain("[max]");
+    expect(text.match(/payments/g)).toHaveLength(1);
+    expect(text).toContain("accounts (1)");
+    expect(text).toContain("accounts (2)");
+    expect(text).toContain("Check the provider");
+    expect(text.toLowerCase()).toContain("permission");
+    expect(text).toContain("Collect reply");
+    for (const task of [permission, reply, blocked, unavailable])
+      expect(text).toContain("#" + task.id);
+    for (const task of [active, done]) expect(text).not.toContain("#" + task.id);
+    expect(JSON.stringify(card)).not.toMatch(/SECRET|private|unlinked|Follow|Find sessions/);
+    s.setScenario({
+      sessions: [
+        activeSession,
+        ready,
+        { id: permission.agentId, status: "running" },
+        { id: blocked.agentId, status: "running", cwd: "/private/accounts" },
+        { id: unavailable.agentId, status: "unavailable", cwd: "C:\\private\\accounts\\" },
+      ],
+    });
+    click(card, "allow");
+    await until(() => edits.length > 0);
+    const refreshed = edits.at(-1)!["text"]!;
+    expect(refreshed).toContain("Needs you (2)");
+    expect(refreshed).toContain("accounts (2)");
+    expect(refreshed).not.toContain("accounts (1)");
+    expect(refreshed).toContain("#" + reply.id);
+    expect(refreshed).not.toContain("#" + permission.id);
+    expect(refreshed).not.toContain("#" + blocked.id);
+    expect(s.json(["activity"]).followedCount).toBe(0);
+    expect(s.state()).toMatchObject({ messages, inspected, answers });
+    emit({ ts: "989.1", channel: "D11", text: "/inbox retained" });
+    await until(() =>
+      s.state().messages.some((turn) => turn.prompt.includes("custom marker retained")),
+    );
+  },
+);
+
+slackTest(
   "Slack Activity Center follows managed sessions through a bridge restart",
   async ({
     s,

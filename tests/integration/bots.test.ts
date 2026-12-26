@@ -575,7 +575,7 @@ for (const network of ["telegram", "discord"] as const) {
           }
           return response;
         };
-        const native = (id: string, context: number, sender = send) =>
+        const native = (id: string, context: number, sender = send, action = "activity") =>
           sender!(
             JSON.stringify({
               op: 0,
@@ -588,7 +588,7 @@ for (const network of ["telegram", "discord"] as const) {
                 context,
                 channel_id: "777",
                 user: { id: "777" },
-                data: { name: "tomo", options: [{ name: "args", value: "activity" }] },
+                data: { name: "tomo", options: [{ name: "args", value: action }] },
               },
             }),
           );
@@ -605,6 +605,34 @@ for (const network of ["telegram", "discord"] as const) {
             expect(interactions.get(id)?.["data"]["content"]).toContain("direct message");
           }
         }
+        writeFileSync(
+          scenario,
+          JSON.stringify({
+            sessions: [
+              { ...secretSession, permission: true },
+              { id: task.agentId, permission: true, cwd: "/private/payments" },
+            ],
+          }),
+        );
+        if (tg) emit(6009, "/tomo@FriendsBot inbox");
+        else native("6009", 1, send, "inbox");
+        const findInbox = () => posts.find((p) => p["text"].includes("Needs you"));
+        await until(() => !!findInbox());
+        const inbox = findInbox()!;
+        expect(inbox["channel"]).toBe("777");
+        expect(inbox["text"]).toContain("payments");
+        expect(inbox["text"]).toContain("#" + task.id);
+        expect(inbox["text"].toLowerCase()).toContain("permission");
+        expect(inbox["text"]).not.toMatch(/private|activity-secret|PRIVATE-SESSION-MARKER/);
+        expect(buttons(inbox)).toHaveLength(1);
+        writeFileSync(scenario, JSON.stringify({ sessions: [secretSession] }));
+        const inboxText = inbox["text"];
+        await clickActivity(inbox, token(inbox, "Refresh"), 999);
+        expect(inbox["text"]).toBe(inboxText);
+        await clickActivity(inbox, token(inbox, "Refresh"));
+        await until(() => inbox["text"].includes("Nothing needs your attention."));
+        expect(inbox["text"]).not.toContain("#" + task.id);
+        expect((await run("activity")).followedCount).toBe(0);
         emit(6010, "/tomo activity extra", undefined, 777, true);
         await until(() => posts.some((post) => post["text"].includes("direct message")));
         emit(6011, "/tomo activity", 5000);

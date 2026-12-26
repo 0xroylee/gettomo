@@ -357,10 +357,11 @@ async function discordInteraction(
         (await activity.open("D" + chat, activityRequest, authorized))
       );
     });
+    const opened = activityRequest.action === "inbox" ? "Inbox opened." : "Activity Center opened.";
     const immediate = await within(operation, 1500);
     if (typeof immediate === "string") return reply(immediate);
     if (immediate === undefined) await callback(5, { flags: 64 });
-    else await reply("Activity Center opened.");
+    else await reply(opened);
     const result = await operation;
     if (!result || !connected() || !chatPairing(s, p)) return;
     if (typeof result === "string") {
@@ -372,7 +373,7 @@ async function discordInteraction(
         authorized,
       );
       if (stamp) result.commit(stamp);
-      if (immediate === undefined && authorized()) await edit("Activity Center opened.");
+      if (immediate === undefined && authorized()) await edit(opened);
     }
     return;
   }

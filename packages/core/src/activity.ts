@@ -51,12 +51,24 @@ export interface ActivitySnapshot {
   readonly groups: Readonly<Record<(typeof ACTIVITY_GROUPS)[number][0], readonly ActivityItem[]>>;
 }
 
-const classify = (live: LiveSession | null, task: Task, root: Task, now: number) =>
+const classify = (
+  live: LiveSession | null,
+  task: Task,
+  root: Task,
+  now: number,
+  view: ActivityView,
+) =>
   Effect.gen(function* (): Effect.fn.Return<readonly [Group, Reason], FriendsError, Ledger> {
     const status = live?.status;
     const blocker = status && sessionBlockerKind(status, task.status);
     if (blocker && blocker !== "blocked") return ["needs-you", blocker];
-    if (live?.attention) return ["needs-you", "attention"];
+    // In the inbox a concrete next step takes precedence over a generic attention flag.
+    const attached = task.status === "running" && task.kind === "attached";
+    if (
+      live?.attention &&
+      (view !== "inbox" || status === "running" || task.status === "completed" || attached)
+    )
+      return ["needs-you", "attention"];
     if (status !== "running") {
       if (task.status === "uncertain" || task.status === "dispatching")
         return ["needs-you", "delivery-unconfirmed"];
@@ -70,7 +82,7 @@ const classify = (live: LiveSession | null, task: Task, root: Task, now: number)
       }
     }
     if (status === "running") return ["running", "active-turn"];
-    if (task.status === "running" && task.kind === "attached") return ["waiting", "attached"];
+    if (attached) return ["waiting", "attached"];
     if (task.status === "running" || task.status === "needs-attention")
       return ["waiting", "uncollected"];
     return [
@@ -105,12 +117,15 @@ interface ActivityEntry {
   readonly item: ActivityItem;
   readonly followed: boolean;
   readonly handle: ActivityWatchHandle;
+  readonly projectPath: string | null;
 }
+
+type ActivityView = "watchlist" | "find" | "inbox";
 
 const recentEnough = (now: number, updatedAt: string) =>
   now - Date.parse(updatedAt) < RECENTLY_FINISHED_WINDOW_MS;
 
-const scanActivity = (find: boolean) =>
+const scanActivity = (view: ActivityView) =>
   Effect.gen(function* () {
     const ledger = yield* Ledger;
     const runtime = yield* AgentRuntime;
@@ -125,7 +140,7 @@ const scanActivity = (find: boolean) =>
     );
     const liveById = new Map(sessions.map((live) => [live.agentId, live]));
     const watches = new Map(
-      (yield* ledger.listSessionWatches(host))
+      (view === "inbox" ? [] : yield* ledger.listSessionWatches(host))
         .filter((watch) => matchesRuntime(watch.runtime, runtime.name))
         .map((watch) => [watch.agentId, watch]),
     );
@@ -133,7 +148,12 @@ const scanActivity = (find: boolean) =>
     const followedIds = [...watches.values()]
       .filter((watch) => watch.followed)
       .map((watch) => watch.agentId);
-    const ids = find ? new Set([...followedIds, ...sessionIds]) : followedIds;
+    const ids =
+      view === "inbox"
+        ? sessionIds
+        : view === "find"
+          ? new Set([...followedIds, ...sessionIds])
+          : followedIds;
     const rows: ActivityEntry[] = [];
     const nowMs = Date.parse(now());
     for (const agentId of ids) {
@@ -145,10 +165,18 @@ const scanActivity = (find: boolean) =>
       const resolved = eligible
         ? yield* recoverUnreadableSession(verifiedSessionTask(link, { isolateDamaged: true }))
         : null;
-      if (resolved && find && !followed && !live && !recentEnough(nowMs, resolved.latest.updatedAt))
+      if (
+        resolved &&
+        view === "find" &&
+        !followed &&
+        !live &&
+        !recentEnough(nowMs, resolved.latest.updatedAt)
+      )
         continue;
       const status = resolved
-        ? yield* recoverUnreadableSession(classify(live, resolved.latest, resolved.root, nowMs))
+        ? yield* recoverUnreadableSession(
+            classify(live, resolved.latest, resolved.root, nowMs, view),
+          )
         : null;
       const revision = watch?.revision ?? 0;
       const base = {
@@ -193,6 +221,7 @@ const scanActivity = (find: boolean) =>
       rows.push({
         item,
         followed,
+        projectPath: live?.workspace?.source ?? live?.cwd ?? null,
         handle: {
           host,
           agentId,
@@ -210,32 +239,35 @@ const scanActivity = (find: boolean) =>
     return { label, rows };
   });
 
-const activity = (find: boolean) =>
+const activity = (view: ActivityView) =>
   Ledger.use((ledger) => {
     const reader = ledger.readOnly?.();
-    return reader ? Effect.provide(scanActivity(find), reader) : scanActivity(find);
+    return reader ? Effect.provide(scanActivity(view), reader) : scanActivity(view);
   });
 
-export const readActivity = Effect.map(activity(false), ({ label, rows }): ActivitySnapshot => {
-  const followed = rows.map((row) => row.item);
-  const groups: Record<(typeof ACTIVITY_GROUPS)[number][0], ActivityItem[]> = {
-    needsYou: [],
-    running: [],
-    waiting: [],
-    recentlyFinished: [],
-  };
-  for (const [key, , group] of ACTIVITY_GROUPS)
-    groups[key] = followed.filter((item) => item.group === group);
-  return { version: 1, runtimeLabel: label, followedCount: followed.length, groups };
-});
+export const readActivity = Effect.map(
+  activity("watchlist"),
+  ({ label, rows }): ActivitySnapshot => {
+    const followed = rows.map((row) => row.item);
+    const groups: Record<(typeof ACTIVITY_GROUPS)[number][0], ActivityItem[]> = {
+      needsYou: [],
+      running: [],
+      waiting: [],
+      recentlyFinished: [],
+    };
+    for (const [key, , group] of ACTIVITY_GROUPS)
+      groups[key] = followed.filter((item) => item.group === group);
+    return { version: 1, runtimeLabel: label, followedCount: followed.length, groups };
+  },
+);
 
-export const findActivityCandidates = Effect.map(activity(true), ({ rows }) =>
+export const findActivityCandidates = Effect.map(activity("find"), ({ rows }) =>
   rows.map(({ followed, item }) => ({ ...item, followed })),
 );
 
 // Channel buttons retain session identity in memory. CLI projections omit it.
 const activityCard = (find: boolean) =>
-  Effect.map(activity(find), ({ label, rows }) => {
+  Effect.map(activity(find ? "find" : "watchlist"), ({ label, rows }) => {
     const followed = rows.filter((row) => row.followed);
     const groups = ACTIVITY_GROUPS.map(
       ([key, , group]) => [key, followed.filter(({ item }) => item.group === group)] as const,
@@ -244,12 +276,62 @@ const activityCard = (find: boolean) =>
       runtimeLabel: label,
       counts: Object.fromEntries(groups.map(([key, groupRows]) => [key, groupRows.length])),
       followedCount: followed.length,
-      rows: find ? rows : groups.flatMap(([, groupRows]) => groupRows),
+      rows: (find ? rows : groups.flatMap(([, groupRows]) => groupRows)).map((row) => ({
+        item: row.item,
+        followed: row.followed,
+        handle: row.handle,
+      })),
     };
   });
 const watchCard = activityCard(false);
 const candidateCard = activityCard(true);
 export const readActivityCard = (find: boolean) => (find ? candidateCard : watchCard);
+
+const inboxNextSteps: Partial<Record<Reason, (id: number) => string>> = {
+  permission: () => "Resolve permission in the runtime.",
+  unavailable: () => "Runtime unavailable. Check the provider.",
+  error: (id: number) => `Session error. Inspect with gettomo task ${id}.`,
+  attention: () => "Review the session in the runtime.",
+  "delivery-unconfirmed": (id: number) => `Delivery unconfirmed. Check with gettomo resume ${id}.`,
+  failed: (id: number) => `Task failed. Inspect with gettomo task ${id}.`,
+  blocked: (id: number) => `Task blocked. Inspect with gettomo task ${id}.`,
+  uncollected: (id: number) => `Collect reply with gettomo resume ${id}.`,
+};
+
+const projectBasename = (path: string | null) => {
+  const name = path
+    ?.split(/[\\/]/u)
+    .at(-1)
+    ?.replace(/[^\p{L}\p{N} ._-]+/gu, "_")
+    .trim();
+  return name ? Array.from(name).slice(0, 64).join("") : "Unknown project";
+};
+
+// Only the display label and the action needed cross the chat boundary.
+export const readActivityInbox = Effect.map(activity("inbox"), ({ rows }) => {
+  const projects = new Map<string | null, { taskId: number; friend: string; nextStep: string }[]>();
+  // Include quiet projects when assigning labels so clearing a blocker doesn't rename its peers.
+  const names = new Map<string, Set<string | null>>();
+  for (const { item, projectPath } of rows) {
+    const path = projectPath?.replace(/[\\/]+$/u, "") || null;
+    const name = projectBasename(path);
+    const paths = names.get(name) ?? new Set<string | null>();
+    paths.add(path);
+    names.set(name, paths);
+    if (item.group !== "needs-you" && item.reason !== "uncollected") continue;
+    const nextStep = inboxNextSteps[item.reason]?.(item.taskId);
+    if (!nextStep) continue;
+    const tasks = projects.get(path) ?? [];
+    if (!projects.has(path)) projects.set(path, tasks);
+    tasks.push({ taskId: item.taskId, friend: item.friend, nextStep });
+  }
+  const labels = new Map<string | null, string>();
+  for (const [name, paths] of names)
+    [...paths].toSorted().forEach((path, index) => {
+      labels.set(path, paths.size === 1 ? name : `${name} (${index + 1})`);
+    });
+  return Array.from(projects, ([path, tasks]) => ({ project: labels.get(path)!, tasks }));
+});
 
 const sessionChanged = () => failWith("conflict", "Session link or host changed.");
 

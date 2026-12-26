@@ -145,6 +145,8 @@ If a Discord pairing disagrees with its saved identity, GetTomo pauses that pair
 
 ## Chat commands
 
+Send [`/tomo inbox`](sessions.md#what-needs-you) as a new owner DM to the primary bot to see blockers and replies to collect, grouped by project. On Discord choose `/tomo` and enter `inbox` in the arguments field. On Telegram you can also use `/tomo@YourBot inbox`.
+
 Use `/whats-going-on`, `/daily-review`, `/team`, `/tasks`, or `/help` for instant views in headquarters. Telegram's menu uses underscores, for example `/daily_review` or `/daily_review@YourBot`. Discord registers native commands on the primary bot. Discord native channel responses are private to the owner unless the binding shares results. Telegram group chats only show status and task metadata.
 
 Start a new DM with `engineering: <request>`, `@engineering: <request>`, or `max: <request>` to pick a team or teammate. With no configured DM target, GetTomo prefers `@engineering`, then a sole team or teammate, and asks you to pick if the target is ambiguous. Reply to the bot's updated DM to continue.

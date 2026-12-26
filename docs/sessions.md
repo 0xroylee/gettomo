@@ -4,6 +4,22 @@
 
 In a connected [Slack](slack.md#continue-existing-work), [Telegram, or Discord](bots.md#continue-a-conversation) headquarters DM, send `suggest login redirect` to find the session that investigated the bug. If GetTomo suggests Max's task #12, send `resume #12 Which test failed?` as a new DM. Reply in the thread to continue. Use the task number from your own suggestion.
 
+## What needs you
+
+Send `/tomo inbox` as a new DM to your primary GetTomo bot in Slack, Discord or Telegram. The paired owner sees a **Needs you** card across projects on the connected runtime host, including sessions they haven't followed.
+
+```text
+Needs you (2)
+Project · payments
+#12 [max] · Resolve permission in the runtime.
+Project · storefront
+#19 [alex] · Collect reply with gettomo resume 19.
+```
+
+Choose **Refresh** to check again. Resolved items disappear and longer lists have page controls. The card includes permission requests, errors, blocked work, uncertain deliveries and replies awaiting collection. Opening or refreshing it never sends a prompt, approves a tool, collects a reply or changes your watchlist. Running the suggested command separately can advance team work.
+
+The inbox uses verified GetTomo session links. It shows project folder names, task numbers and teammate names while keeping full paths, prompts and replies out of chat. Sessions with no project information appear under **Unknown project**. Use `gettomo inbox --all` locally to check live sessions you haven't linked. Use `/tomo activity` to manage your watchlist. A custom `/inbox` command still runs its configured prompt.
+
 ## From a terminal
 
 Run these commands where the session started. `gettomo sessions` lists local links offline. Use the live view to see current status.
