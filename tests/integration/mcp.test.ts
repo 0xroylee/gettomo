@@ -1,7 +1,9 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildCli, sandbox } from "./cli-sandbox.ts";
+import { bin, buildCli, COORDINATOR_REPLY, sandbox } from "./cli-sandbox.ts";
 import { call, initialize, initialized, mcp } from "./mcp-sandbox.ts";
 
 beforeAll(buildCli);
@@ -14,8 +16,11 @@ function setup() {
   const sb = sandbox({ replies: [{ match: "cobalt telescope", text: "Checked optics." }] });
   dirs.push(sb.dir);
   sb.setup();
-  const run = (messages: object[], cwd = sb.dir, flags: string[] = []) =>
-    mcp(cwd, sb.env({}), [initialize, initialized, ...messages], flags).slice(1);
+  const run = (messages: object[], cwd = sb.dir, flags: string[] = []) => {
+    const responses = mcp(cwd, sb.env({}), [initialize, initialized, ...messages], flags).slice(1);
+    expect(responses).toHaveLength(messages.length);
+    return responses;
+  };
   return { ...sb, runMcp: run };
 }
 const ask = { target: "max", prompt: "cobalt telescope", requestId: "ticket-1" };
@@ -26,6 +31,10 @@ const value = (response: ReturnType<typeof mcp>[number]) => {
 
 test("MCP negotiates tools, ignores notifications and never runs calls before initialization", () => {
   const sb = setup();
+  const [fallback] = mcp(sb.dir, sb.env({}), [
+    { ...initialize, params: { ...initialize.params, protocolVersion: "2025-03-26" } },
+  ]);
+  expect(fallback.result.protocolVersion).toBe("2025-11-25");
   const responses = mcp(sb.dir, sb.env({}), [
     call("ask", ask),
     initialize,
@@ -164,4 +173,60 @@ test("MCP rejects edit and unknown fields and redacts configuration, validation 
     expect(response.result.isError).toBe(true);
     expect(JSON.stringify(response)).not.toMatch(/MEMORY|private-token|friends-e2e/);
   }
+});
+
+test("MCP pins the first connected host for the entire stdio session", async () => {
+  const sb = setup();
+  const child = spawn(bin, ["mcp"], { cwd: sb.dir, env: sb.env({}), timeout: 10000 });
+  const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+  const read = async () => {
+    const line = await lines.next();
+    if (line.done) throw new Error("MCP server closed before replying.");
+    return JSON.parse(line.value);
+  };
+  const send = (id: number, message: object) =>
+    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, ...message }) + "\n");
+  try {
+    send(1, initialize);
+    send(2, initialized);
+    send(3, call("catalog"));
+    expect((await read()).id).toBe(1);
+    expect(value(await read()).host).toBe("scripted-host");
+    sb.setScenario({ host: "another-host" });
+    send(4, call("ask", ask));
+    child.stdin.end();
+    expect((await read()).result.isError).toBe(true);
+    expect((await lines.next()).done).toBe(true);
+    expect(sb.state().messages).toHaveLength(0);
+  } finally {
+    child.kill();
+  }
+});
+
+test("MCP collects an explicit team once across process restarts", () => {
+  const sb = setup();
+  sb.setScenario({
+    replies: [
+      { match: "Inspect authentication", text: COORDINATOR_REPLY },
+      { match: "Check the auth logs", text: "Matched the redirect." },
+    ],
+  });
+  const start = call("ask", {
+    target: "@engineering",
+    prompt: "Inspect authentication",
+    requestId: "team-1",
+    wait: false,
+  });
+  const collect = call("collect", { taskId: 1 });
+  expect(value(sb.runMcp([start])[0]).task.friend).toBe("alex");
+  expect(value(sb.runMcp([collect])[0]).assignments[0].child.task.result).toBe(
+    "Matched the redirect.",
+  );
+  const [replayed, settled, history] = sb
+    .runMcp([start, collect, call("readThread", { taskId: 1 })])
+    .map(value);
+  expect(replayed.task.id).toBe(1);
+  expect(settled.assignments[0].child.task.id).toBe(2);
+  expect(history.turns[0].workers[0].reply).toBe("Matched the redirect.");
+  expect(sb.state().messages).toHaveLength(2);
 });

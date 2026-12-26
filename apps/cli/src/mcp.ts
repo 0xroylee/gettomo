@@ -14,6 +14,8 @@ import packageJson from "../package.json" with { type: "json" };
 import type { CliIo, Services } from "./cli-context.ts";
 import { checkWorkspaceVisibility, inspectWorkspaceSessions } from "./panel.ts";
 import {
+  DEFAULT_TIMEOUT_MS,
+  MAX_TIMEOUT_MS,
   dispatchRpcMethod,
   errorResponse,
   executeRpc,
@@ -28,10 +30,10 @@ import {
   validRpcId,
 } from "./rpc.ts";
 
-const protocolVersions = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const protocolVersions = ["2025-11-25", "2025-06-18", "2024-11-05"];
 const prompt = { type: "string", minLength: 1 };
 const taskId = { type: "integer", minimum: 1 };
-const target = { type: "string", description: "Friend name or @group" };
+const target = { type: "string", description: "Teammate name or @group" };
 const requestId = {
   type: "string",
   pattern: RPC_REQUEST_ID.source,
@@ -39,8 +41,8 @@ const requestId = {
 };
 const waitOptions = {
   wait: { type: "boolean", default: true },
-  timeoutMs: { type: "integer", minimum: 1, maximum: 600000, default: 60000 },
-  limit: { type: "integer", minimum: 1, maximum: 8, description: "Concurrent group assignments" },
+  timeoutMs: { type: "integer", minimum: 1, maximum: MAX_TIMEOUT_MS, default: DEFAULT_TIMEOUT_MS },
+  limit: { type: "integer", minimum: 1, maximum: 8, description: "Concurrent team assignments" },
 };
 const dispatch = { target, prompt, requestId, ...waitOptions };
 const schema = (properties: Record<string, object>, required = Object.keys(properties)) => ({
@@ -53,7 +55,7 @@ const schema = (properties: Record<string, object>, required = Object.keys(prope
 const tools = [
   {
     name: "catalog",
-    description: "List available models, Friends and groups on this host.",
+    description: "List available models, teammates and teams on this host.",
     inputSchema: schema({}),
   },
   {
@@ -63,13 +65,13 @@ const tools = [
   },
   {
     name: "runs",
-    description: "List group runs in this workspace on this runtime host without advancing them.",
+    description: "List team runs in this workspace on this runtime host without advancing them.",
     inputSchema: schema({}),
   },
   {
     name: "suggest",
     description:
-      "Suggest a session or Friend without sending. Optionally begin the prompt with @group.",
+      "Suggest a session or teammate without sending. Optionally begin the prompt with @group.",
     inputSchema: schema({ prompt }),
   },
   {
@@ -95,7 +97,7 @@ const tools = [
   },
   {
     name: "collect",
-    description: "Collect a reply and settle any pending group assignments without a follow-up.",
+    description: "Collect a reply and settle any pending team assignments without a follow-up.",
     inputSchema: schema({ taskId, ...waitOptions }, ["taskId"]),
   },
   {
@@ -189,8 +191,6 @@ function toolProgram(
         const base = yield* ledger.getTask(id);
         yield* checkWorkspaceVisibility([base.agentId]);
         const { task, workspace } = yield* Friends.deliverable(id);
-        if (workspace.source !== io.cwd)
-          return yield* failWith("conflict", "Session no longer visible in this workspace.");
         return yield* Effect.try({
           try: () => {
             const preview = previewDelivery({ task, workspace, checks, env: io.env });

@@ -38,8 +38,8 @@ import {
 
 export const MAX_RPC_LINE_BYTES = 1_048_576;
 export const RPC_REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,123}$/u;
-const DEFAULT_TIMEOUT_MS = 60_000;
-const MAX_TIMEOUT_MS = 600_000;
+export const DEFAULT_TIMEOUT_MS = 60_000;
+export const MAX_TIMEOUT_MS = 600_000;
 
 type RpcId = string | number;
 

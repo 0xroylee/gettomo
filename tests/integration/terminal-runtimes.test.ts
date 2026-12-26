@@ -109,6 +109,23 @@ function setup(runtime: string) {
   return { ok, run, dir, home, log, calls, env };
 }
 for (const runtime of ["orca", "herdr", "rex"]) {
+  test(runtime + " MCP dispatch stays read-only even when the prompt requests edits", () => {
+    const s = setup(runtime);
+    s.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"]);
+    const [, reply] = mcp(
+      s.dir,
+      { ...s.env, GETTOMO_RUNTIME: "paseo" },
+      [
+        initialize,
+        initialized,
+        call("ask", { target: "max", prompt: "--edit WRITE test", requestId: "read-only" }),
+      ],
+      ["--runtime", runtime],
+    );
+    expect(JSON.parse(reply.result.content[0].text).task.result).toBe("verified result");
+    expect(s.calls()[0].args).toContain("read-only");
+    expect(existsSync(join(s.dir, "a.txt"))).toBe(false);
+  });
   test(runtime +
     " owns the model session across restart, duplicate worker launches and lost acknowledgements", () => {
     const s = setup(runtime);
@@ -685,14 +702,18 @@ process.exit(2)`,
 
 test("MCP previews local delivery without exposing paths, granting edit access or publishing", () => {
   const f = forge();
-  const original = f.ok(["ask", "max", "WRITE private-prompt-text", "--edit"]);
+  const nested = join(f.repo, "nested");
+  mkdirSync(nested);
+  const started = f.raw(["ask", "max", "WRITE private-prompt-text", "--edit"], {}, nested);
+  expect(started.exitCode).toBe(0);
+  const original = JSON.parse(started.stdout.toString());
   const marker = join(f.dir, "must-not-run");
   const preview = call("previewDelivery", {
     taskId: original.task.id,
     checks: [`touch "${marker}"`],
   });
   const [, result, follow, publish] = mcp(
-    f.repo,
+    nested,
     f.env,
     [
       initialize,
@@ -703,13 +724,14 @@ test("MCP previews local delivery without exposing paths, granting edit access o
     ],
     ["--runtime", "rex"],
   );
+  expect(result.result.isError).not.toBe(true);
   const text = result.result.content[0].text;
   expect(JSON.parse(text)).toMatchObject({ repo: "acme/app", base: "main", files: 1, taskId: 1 });
   expect(text).not.toContain(f.dir);
   expect(text).not.toMatch(/approval|private-prompt-text|a\.txt/);
   expect(follow.result.isError).toBe(true);
   expect(publish.error.code).toBe(-32602);
-  expect(mcp(f.dir, f.env, [initialize, initialized, preview])[1].result.isError).toBe(true);
+  expect(mcp(f.repo, f.env, [initialize, initialized, preview])[1].result.isError).toBe(true);
   expect(f.calls()).toHaveLength(1);
   expect(existsSync(marker)).toBe(false);
   expect(f.prs()).toEqual([]);

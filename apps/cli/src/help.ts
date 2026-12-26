@@ -275,7 +275,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "Usage: gettomo mcp [--runtime paseo|orca|herdr|rex] [--host-id <id>]",
     "",
     "Serve MCP tools over stdio for this workspace. Sessions are read-only.",
-    "Inspect catalog, sessions, runs and threads, suggest or route work, ask a Friend",
+    "Inspect catalog, sessions, runs and threads, suggest or route work, ask a teammate",
     "or @group, resume or collect a task, and preview delivery without publishing.",
     "  --host-id <id>   Require the connected runtime host to match this ID",
   ],
