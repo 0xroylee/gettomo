@@ -271,7 +271,51 @@ test("read-only SQLite opens DELETE and checkpointed WAL snapshots and rejects c
       }
     }
 
-    // 4. Fallback path for non-WAL headers when a VFS reports SQLITE_CANTOPEN on direct read-only open.
+    // 4. Replacing a rollback-journal database with a sidecar-free WAL database right after header
+    // classification rejects with ReadonlyDatabaseChanged before reaching the raw disk probe, both
+    // without sidecars and when an orphaned -shm file is present.
+    for (const withOrphanedShm of [false, true]) {
+      {
+        using db = openExistingDatabase(file);
+        db.run("PRAGMA journal_mode = DELETE");
+      }
+      if (withOrphanedShm) writeFileSync(file + "-shm", "");
+      else if (existsSync(file + "-shm")) unlinkSync(file + "-shm");
+
+      const walReplacement = join(dir, "wal-replacement.db");
+      writeFileSync(walReplacement, before);
+      probes = 0;
+      let swapped = false;
+      const realSpawnSync = Bun.spawnSync.bind(Bun);
+      spy = spyOn(Database.prototype, "query").mockImplementation(function (
+        this: Database,
+        sql: string,
+      ) {
+        probes += 1;
+        return query.call(this, sql);
+      } as typeof query);
+      const swapAfterProbe = spyOn(Bun, "spawnSync").mockImplementation(((...args: unknown[]) => {
+        const res = (realSpawnSync as (...a: unknown[]) => ReturnType<typeof Bun.spawnSync>)(
+          ...args,
+        );
+        renameSync(walReplacement, file);
+        swapped = true;
+        return res;
+      }) as typeof Bun.spawnSync);
+      try {
+        expect(() => openReadonlyDatabase(file)).toThrow(ReadonlyDatabaseChanged);
+        expect(swapped).toBe(true);
+        expect(probes).toBe(0);
+        expect(existsSync(file + "-wal")).toBe(false);
+        expect(existsSync(file + "-shm")).toBe(withOrphanedShm);
+      } finally {
+        swapAfterProbe.mockRestore();
+        spy.mockRestore();
+        if (existsSync(file + "-shm")) unlinkSync(file + "-shm");
+      }
+    }
+
+    // 5. Fallback path for non-WAL headers when a VFS reports SQLITE_CANTOPEN on direct read-only open.
     {
       using db = openExistingDatabase(file);
       db.run("PRAGMA journal_mode = DELETE");
@@ -410,11 +454,18 @@ test("read-only SQLite supports >128 MiB databases in both DELETE and sidecar-fr
       if (existsSync(file + suffix)) unlinkSync(file + suffix);
     }
 
+    const customTmp = join(dir, "configured-tmp");
+    mkdirSync(customTmp, { mode: 0o700 });
+    const previousCwd = process.cwd();
+    const previousTmpdir = process.env["TMPDIR"];
+    // Exercise a relative TMPDIR value so parent-side path resolution is required before changing child cwd.
+    process.chdir(dir);
+    process.env["TMPDIR"] = "configured-tmp";
     let snapDir = "";
-    {
+    try {
       using reader = openReadonlyDatabase(file);
       snapDir = dirname(reader.filename);
-      expect(snapDir).not.toBe(realpathSync(dir));
+      expect(realpathSync(dirname(snapDir))).toBe(realpathSync(customTmp));
       expect(existsSync(snapDir)).toBe(true);
       expect(existsSync(file + "-wal")).toBe(false);
       expect(existsSync(file + "-shm")).toBe(false);
@@ -441,6 +492,10 @@ test("read-only SQLite supports >128 MiB databases in both DELETE and sidecar-fr
           .get(),
       ).toEqual({ len: payloadBytes, tag: "wal-v1" });
       reader.exec("COMMIT");
+    } finally {
+      process.chdir(previousCwd);
+      if (previousTmpdir === undefined) delete process.env["TMPDIR"];
+      else process.env["TMPDIR"] = previousTmpdir;
     }
     expect(existsSync(snapDir)).toBe(false);
     expect(existsSync(file + "-wal")).toBe(false);

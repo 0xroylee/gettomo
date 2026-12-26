@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "./private-files.ts";
 
 const PROBE_PREFIX = "GETTOMO_SQLITE_PROBE:";
@@ -19,13 +19,13 @@ const PROBE_PREFIX = "GETTOMO_SQLITE_PROBE:";
 const SNAPSHOT_PROBE_SCRIPT = [
   'import { createHash } from "node:crypto";',
   'import { chmodSync, closeSync, fstatSync, lstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, writeFileSync, writeSync } from "node:fs";',
-  'import { tmpdir } from "node:os";',
   'import { join } from "node:path";',
   "const target = process.env.GETTOMO_SQLITE_PROBE_TARGET;",
   "const alias = process.env.GETTOMO_SQLITE_PROBE_ALIAS;",
+  "const tempRoot = process.env.GETTOMO_SQLITE_PROBE_TMPDIR;",
   'const force = process.env.GETTOMO_SQLITE_PROBE_FORCE === "1";',
   'const checkShm = process.env.GETTOMO_SQLITE_PROBE_SHM === "1";',
-  "if (!target || !alias) process.exit(2);",
+  "if (!target || !alias || !tempRoot) process.exit(2);",
   "const INLINE_MAX = 16 * 1024 * 1024;",
   'const MAGIC = "SQLite format 3\\0";',
   'const PREFIX = "GETTOMO_SQLITE_PROBE:";',
@@ -86,7 +86,7 @@ const SNAPSHOT_PROBE_SCRIPT = [
   '    emit(kind === "wal" ? "inline:wal" : "inline:raw", first);',
   "    process.exit(0);",
   "  }",
-  '  const snapDir = mkdtempSync(join(tmpdir(), "gettomo-sqlite-snap-"));',
+  '  const snapDir = mkdtempSync(join(tempRoot, "gettomo-sqlite-snap-"));',
   "  chmodSync(snapDir, 0o700);",
   '  const snapFile = join(snapDir, "snapshot.db");',
   "  try {",
@@ -198,10 +198,16 @@ function probeSnapshotOutOfProcess(
   checkShm: boolean,
 ): ProbeOutcome {
   try {
+    const tempRoot = resolve(tmpdir());
+    const spawnCwd = lstatSync(tempRoot, { throwIfNoEntry: false })?.isDirectory()
+      ? tempRoot
+      : dirname(target);
     const result = Bun.spawnSync([process.execPath, "--no-env-file", "-e", SNAPSHOT_PROBE_SCRIPT], {
-      cwd: tmpdir(),
+      cwd: spawnCwd,
       env: {
         BUN_BE_BUN: "1",
+        TMPDIR: tempRoot,
+        GETTOMO_SQLITE_PROBE_TMPDIR: tempRoot,
         GETTOMO_SQLITE_PROBE_ALIAS: alias,
         GETTOMO_SQLITE_PROBE_TARGET: target,
         GETTOMO_SQLITE_PROBE_FORCE: force ? "1" : "0",
@@ -384,7 +390,10 @@ export function openReadonlyDatabase(path: string, busyTimeoutMs = 5000): Databa
 
   const trySnapshotOpen = (before: SnapshotIdentity, force: boolean): Database | null => {
     const outcome = probeSnapshotOutOfProcess(path, before.target, force, before.checkShm);
-    if (outcome.kind === "non-wal") return null;
+    if (outcome.kind === "non-wal") {
+      if (snapshotChanged(before)) throw new ReadonlyDatabaseChanged();
+      return null;
+    }
     if (outcome.kind === "changed") throw new ReadonlyDatabaseChanged();
     if (outcome.kind === "unavailable") {
       if (snapshotChanged(before)) throw new ReadonlyDatabaseChanged();
@@ -396,13 +405,13 @@ export function openReadonlyDatabase(path: string, busyTimeoutMs = 5000): Databa
     return openInlineSnapshot(before, outcome.bytes, outcome.normalizeWal);
   };
 
-  if (resolved && !wal() && !shm() && !journal()) {
+  if (resolved && !wal() && !journal()) {
     const stat = lstatSync(target, { bigint: true, throwIfNoEntry: false });
     if (!stat) throw new ReadonlyDatabaseChanged();
     if (!stat.isFile()) throw cantOpenError();
     // Isolate sidecar-free WAL snapshots (in memory up to 16 MiB, private temp copy above 16 MiB)
     // so Linux never creates -wal/-shm sidecars and later WAL checkpoints cannot tear reads.
-    const snapshot = trySnapshotOpen({ target, stat, checkShm: true }, false);
+    const snapshot = trySnapshotOpen({ target, stat, checkShm: !shm() }, false);
     if (snapshot) return snapshot;
   }
 
