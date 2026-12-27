@@ -268,13 +268,15 @@ export async function setupHome(
       ...(currentAvatarStyle && currentAvatarStyle !== "builtin"
         ? ["Avatar style: " + currentAvatarStyle]
         : []),
-      "Friends: " + (team.friends.map(({ name }) => name).join(", ") || "none"),
-      "Groups: " + (team.groups.map(({ name }) => "@" + name).join(", ") || "none"),
+      "Teammates: " + (team.friends.map(({ name }) => name).join(", ") || "none"),
+      "Teams: " + (team.groups.map(({ name }) => "@" + name).join(", ") || "none"),
       ...(channels.length
         ? ["Chat apps: " + channels.map(({ network }) => networkLabels[network]).join(", ")]
         : []),
       ...(daemonStatus.running ? ["Daemon: running (PID " + daemonStatus.pid + ")"] : []),
-      ...(prompts ? ["", "Next steps:"] : []),
+      ...(prompts
+        ? ["", "Next steps:", "Using npx? Replace gettomo with npx gettomo@latest below."]
+        : []),
       ...(exampleTarget
         ? ["gettomo ask " + exampleTarget + ' "Summarize this project. Read only."']
         : ["gettomo models"]),
@@ -329,7 +331,7 @@ async function setupTeam(
     if (!prompts) return fallback.id;
     const options =
       label === step(3, "Starter team model")
-        ? { description: "Creates @engineering with Alex as lead and Max as engineer." }
+        ? { description: "Creates @engineering with Alex as leader and Max as engineer." }
         : undefined;
     const provider =
       usableProviders.length > 1
@@ -376,11 +378,11 @@ async function setupTeam(
 
   if (hasTeam) {
     if (!prompts) return { action: "kept", path: await persist() };
-    write(railLine(theme, "Friends: " + inline(friendNames.join(", ") || "none")) + "\n");
+    write(railLine(theme, "Teammates: " + inline(friendNames.join(", ") || "none")) + "\n");
     write(
       railLine(
         theme,
-        "Groups: " + inline(groupNames.map((name) => "@" + name).join(", ") || "none"),
+        "Teams: " + inline(groupNames.map((name) => "@" + name).join(", ") || "none"),
       ) + "\n",
     );
     const choice = await prompts.select(
@@ -388,12 +390,12 @@ async function setupTeam(
       [
         {
           label: "Keep existing team",
-          description: "Use the Friends and groups already in this home.",
+          description: "Use your saved teammates and teams.",
           value: "keep" as const,
         },
         {
-          label: "Add a Friend or group",
-          description: "Set up another teammate or organize Friends into a group.",
+          label: "Add a teammate or team",
+          description: "Create a profile or form a team from existing teammates.",
           value: "custom" as const,
         },
         {
@@ -423,7 +425,7 @@ async function setupTeam(
             value: option.value,
           })),
         ],
-        { description: "Default avatar style for teammates without a per-friend override." },
+        { description: "Default avatar style for teammates without a custom avatar." },
       );
       const path = await persist(selectedStyle);
       return { action: "updated", path };
@@ -431,24 +433,24 @@ async function setupTeam(
     if (
       friends.length &&
       (await prompts.select("Add to your team", [
-        { label: "Add a Friend", value: false },
-        { label: "Create a group from existing Friends", value: true },
+        { label: "Add a teammate", value: false },
+        { label: "Create a team from existing teammates", value: true },
       ]))
     ) {
       const lead = await prompts.select(
-        "Group lead",
+        "Team leader",
         friendNames.map((name) => ({ label: name, value: name })),
       );
       const members = await prompts.multiSelect(
-        "Other group members",
+        "Other team members",
         friendNames.filter((name) => name !== lead).map((name) => ({ label: name, value: name })),
       );
-      const name = await askName("Group name", "group", groupNames);
+      const name = await askName("Team name", "group", groupNames);
       const path = await persist();
       await execute(Friends.createGroup({ name, lead, members: [lead, ...members] }));
       return { action: "created", path };
     }
-    const preset = await prompts.select("Friend role", [
+    const preset = await prompts.select("Teammate role", [
       ...Object.values(presets).map((item) => ({
         value: item.id,
         label: runtimeLabel(item.id) + " · " + item.description,
@@ -460,7 +462,7 @@ async function setupTeam(
       : await prompts.text("Role instructions", {
           validate: (value) => (value.trim() ? undefined : "Enter role instructions."),
         });
-    const name = await askName("Friend name", "friend", friendNames);
+    const name = await askName("Teammate name", "friend", friendNames);
     const model = await pickModel("Model for " + name);
     const selectedAvatar = await prompts.select<Exclude<AvatarStyle, "builtin"> | undefined>(
       "Avatar for " + name,
@@ -485,8 +487,8 @@ async function setupTeam(
       selectedAvatar !== undefined
         ? (resolveWinkfoldAvatarUrl(name, selectedAvatar, friends) ?? undefined)
         : undefined;
-    const group = (await prompts.confirm("Create a group led by " + name + "?", false))
-      ? await askName("Group name", "group", groupNames)
+    const group = (await prompts.confirm("Create a team led by " + name + "?", false))
+      ? await askName("Team name", "group", groupNames)
       : undefined;
     const path = await persist();
     await execute(Friends.createFriend({ name, model, preset, role, avatar }));
@@ -500,7 +502,7 @@ async function setupTeam(
     const message =
       "No ready models found on " +
       runtimeLabel(runtime) +
-      ". Start the runtime and re-run 'gettomo setup'.";
+      ". Settings saved. No team created. Check the runtime and provider sign-in, then rerun setup.";
     warnings.push(message);
     write(railLine(theme, theme.paint("forge", inline(message))) + "\n");
     return { action: "skipped", path };

@@ -1479,7 +1479,7 @@ describe("gettomo e2e (scripted runtime)", () => {
 
     const asked = s.run(["ask", "@engineering", "Investigate the login issue"]);
     expect(asked.status).toBe(0);
-    expect(asked.stdout).toContain("Task #1 → alex (@engineering lead): completed");
+    expect(asked.stdout).toContain("Task #1 → alex (@engineering leader): completed");
     expect(asked.stdout).toContain("Task #2 → max: completed");
 
     const tasks = s.json<Array<any>>(["tasks"]);
