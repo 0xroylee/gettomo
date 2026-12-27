@@ -7,6 +7,7 @@
 | I want to... | Start here |
 | --- | --- |
 | Understand headquarters, teams, teammates, models, and runtimes | [Glossary](../GLOSSARY.md) |
+| Call local agents from my app or Slack bot | [Install the TypeScript SDK and run a review](sdk.md) · [SDK methods and parallel workflow](../packages/sdk/README.md) |
 | Find a previous conversation and continue it | [Sessions](sessions.md) · [Suggestions](sessions.md#find-the-right-friend) |
 | Let a team leader assign tasks, manage sessions, and summarize results | [Teams](groups.md) · [Queue, cancel and retry](groups.md#queue-a-group-run) |
 | Share context across teammates in a repository | [Project notes](configuration.md#share-project-notes) |

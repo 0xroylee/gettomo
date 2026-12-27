@@ -1,10 +1,16 @@
 # @gettomo/sdk
 
-Zero-dependency TypeScript client and stateless messenger helpers for driving [GetTomo](https://github.com/0xroylee/gettomo) sessions across Paseo, Orca, Herdr, and Rex over one persistent `gettomo rpc` stdio pipe.
+Zero-dependency TypeScript client and stateless messenger helpers for driving [GetTomo](https://github.com/0xroylee/gettomo) sessions across Paseo, Orca, Herdr, and Rex over local `gettomo rpc` stdio connections.
 
-Runs on Node.js 20+ and Bun 1.4.4+ with `gettomo` installed on `PATH`.
+The SDK runs on Node.js 20+ or Bun 1.4.4+. Bun 1.4.4+ must be on `PATH` to run the CLI.
 
-The published npm package `@gettomo/sdk@0.1.0` provides the [legacy client and messenger helpers](#legacy-client). The Space and workflow APIs below require matching CLI and SDK builds from this checkout.
+## Install
+
+```sh
+npm install @gettomo/sdk@0.2.0 gettomo@0.4.0
+```
+
+Follow the [SDK guide](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md) to configure a runtime and find its host and model IDs. The examples use the project-local CLI installed by npm. The [legacy client and messenger helpers](#legacy-client) remain available, including in the previous `@gettomo/sdk@0.1.0` and `gettomo@0.3.8` pair.
 
 ## Run a Space workflow
 
@@ -13,8 +19,9 @@ A Space pins a checkout, runtime and host within a GetTomo home. Pass a trusted 
 Run this TypeScript example from the trusted checkout with `TOMO_HOST_ID` set to the runtime host ID, `TOMO_MODEL` set to a ready model ID and `TOMO_RUN_ID` set to a durable ID for this review. Use a new run ID for a new review. Pass another Space to `reviewTests` to use a different checkout or host.
 
 ```ts
+import { resolve } from "node:path";
 import {
-  bot, branch, goal, parallel, preset, runtime, sequence, space, status,
+  bot, branch, goal, parallel, preset, sequence, space, status,
   type Bot, type Operation, type Space,
 } from "@gettomo/sdk";
 
@@ -45,9 +52,13 @@ function reviewTests(reviewSpace: Space, runId: string, reviewer: Bot) {
 const { TOMO_HOST_ID: hostId, TOMO_MODEL: model, TOMO_RUN_ID: runId } = process.env;
 if (!hostId || !model || !runId) throw new Error("Set TOMO_HOST_ID, TOMO_MODEL, and TOMO_RUN_ID.");
 
-const workspace = await space({ cwd: process.cwd(), runtime: runtime.paseo, hostId });
+const workspace = await space({
+  cwd: process.cwd(),
+  command: [resolve("node_modules/.bin/gettomo")],
+  hostId,
+});
 try {
-  const reviewer = bot({ name: "test-reviewer", model, preset: preset.manager });
+  const reviewer = bot({ name: "coverage-reviewer", model, preset: preset.manager });
   const run = reviewTests(workspace, runId, reviewer);
   const tracker = goal({ objective: "Review test coverage", externalId: runId });
   for (const operation of await run()) tracker.track(operation);
@@ -65,13 +76,14 @@ try {
 - Persist the Space connection, group ID if present, Thread ID, Bot definition, request ID, exact prompt and returned operation ID per step. Reopen the same Space after a restart. If the operation ID was lost, repeat the original ask against the same Thread. A new turn on that Thread uses a new request ID.
 - Keep completed steps and collect pending ones with `space.resume({ operationId, wait?, timeoutMs? })`. Collection can reconcile an uncertain delivery and sends no prompt. Run the summary when both reviews reach `status.completed` and use its original request ID on retry.
 - Use `status.needsAttention`, `operation.report.error`, `operation.report.task.error` and rejected `TomoError` codes to render blockers and dispatch problems. Route permission decisions to the verified owner through the runtime. `space.history(operationId)` reads recorded conversation turns.
-- `space.briefing()` reads recorded open work and the past 24 hours of completed and failed turns in the Space. For the paired Slack owner's daily Space briefing, run `gettomo slack briefing 09:00 --space` from the checkout with the intended runtime selected. See the [Slack guide](https://github.com/0xroylee/gettomo/blob/develop/docs/slack.md).
+- `space.briefing()` reads recorded open work and the past 24 hours of completed and failed turns in the Space. For the paired Slack owner's daily Space briefing, run `./node_modules/.bin/gettomo slack briefing 09:00 --space` from the checkout with the intended runtime selected. See the [Slack guide](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/slack.md#suggestions-and-daily-briefings).
 
 The app owns workflow conditions, durable tracker state, retries and the UI. The optional `goal({ objective, externalId? })` tracks the latest operation update per ID in memory for one Space and derives counts by status. Restore it from your app's saved updates after a restart.
 
 ## Legacy client
 
 ```ts
+import { resolve } from "node:path";
 import {
   createTomoClient,
   extractTurnAnswer,
@@ -80,7 +92,10 @@ import {
   splitMessage,
 } from "@gettomo/sdk";
 
-const tomo = createTomoClient({ cwd: process.cwd() });
+const tomo = createTomoClient({
+  cwd: process.cwd(),
+  command: [resolve("node_modules/.bin/gettomo")],
+});
 try {
   const catalog = await tomo.catalog();
   void catalog;
