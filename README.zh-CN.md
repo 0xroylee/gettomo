@@ -1,7 +1,7 @@
 # <img src="brand/logo/icon-128.png" width="36" alt="" />GetTomo
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#快速开始">快速开始</a> · <a href="#typescript-sdk">TypeScript SDK</a> · <a href="#终端命令行">终端</a> · <a href="#让-ai-自动安装与配置">AI 配置</a> · <a href="#聊天指挥部">聊天指挥部</a> · <a href="#文档">文档</a> · <a href="#里程碑">里程碑</a>
+  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#快速开始">快速开始</a> · <a href="#聊天指挥部">聊天指挥部</a> · <a href="#typescript-sdk">TypeScript SDK</a> · <a href="#让-ai-自动安装与配置">AI 配置</a> · <a href="#文档">文档</a> · <a href="#里程碑">里程碑</a>
 </p>
 
 <p align="center">
@@ -16,64 +16,33 @@
   <a href="https://github.com/0xroylee/gettomo/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/0xroylee/gettomo/ci.yml?branch=develop&label=CI&labelColor=333333&color=666666" alt="develop 分支的构建状态" /></a>
 </p>
 
-**给本地编程团队一个目标，让智能体分工协作，由负责人汇总成一份报告。** 用 TypeScript 定义团队后，也能在终端或聊天中与同一批成员协作。[观看 44 秒演示](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4)
+**给本地编程智能体一个共同目标，让团队负责人汇总结果。**
 
-## <a name="quick-start"></a><a name="install"></a><a name="安装"></a>快速开始
+你可以在终端、Slack、Discord 或 Telegram 里使用 GetTomo。团队负责人可以把任务分给不同成员，再将各自的发现整理成一份报告。[观看 44 秒演示](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4)
 
-从下方的 SDK、终端或 AI 配置中任选一种方式。先启动 [Paseo](https://paseo.sh) 并登录模型服务商，或[选择终端运行环境](docs/terminal-runtimes.md#choose-a-host)。请在包含 `package.json` 的可信项目中操作。调用模型会消耗服务商额度。
+## <a name="quick-start"></a><a name="install"></a><a name="安装"></a><a name="terminal"></a><a name="终端命令行"></a><a name="或在终端手动安装"></a>快速开始
 
-### TypeScript SDK
+确保终端能运行 `npx` 和 [Bun](https://bun.sh) 1.4.4 或更高版本。启动 [Paseo](https://paseo.sh) 并登录模型服务商，或[选择终端运行环境](docs/terminal-runtimes.md#choose-a-host)。模型调用会消耗服务商额度。
 
-使用 [Bun](https://bun.sh) 1.4.4 或更高版本将 SDK 和 CLI 添加到项目中。即使用 Node.js 20 或更高版本运行应用，也要确保终端能直接运行 Bun。
-
-```sh
-bun add @gettomo/sdk@0.3.0 gettomo@0.5.0
-```
-
-把以下代码保存为 `review.mjs`，运行 `node review.mjs` 或 `bun review.mjs`。如果已有同名成员且角色不同，请换用新名称。
-
-```ts
-import GetTomo from "@gettomo/sdk";
-
-const tomo = new GetTomo();
-const team = await tomo.teams.create({
-  name: "release",
-  lead: "mira",
-  agents: {
-    mira: "Delegate the API and test reviews, then summarize the risks.",
-    api: "Review APIs and business logic.",
-    qa: "Find missing tests and edge cases.",
-  },
-});
-
-const run = await team.run("Review this repository before release.");
-console.log(run.result ?? run.error ?? `Run ${run.id} is ${run.status}`);
-```
-
-Mira 可以直接回答，也可以分派 API 审查和测试任务，再汇总结果。脚本会打印报告、当前状态或错误信息。团队会保存在本机，可运行 `npx gettomo@latest group show release` 查看。
-
-如果没有可用的默认模型，或有多个默认模型，请运行 `npx gettomo@latest models`，从列表中选一个完整 ID，填入 `new GetTomo({ model: "provider/model" })`。[继续团队任务](docs/sdk.md#resume-a-team-run) · [从 SDK 0.2 迁移](docs/sdk.md#migrate-from-sdk-02)
-
-### <a name="terminal"></a><a name="或在终端手动安装"></a>终端命令行
-
-确保终端能运行 `npx` 和 Bun 1.4.4 或更高版本，即可在项目目录直接运行 GetTomo，无需全局安装。如果还没有成员，向导会创建 `@engineering` 团队，由 Alex 负责，Max 参与。如果已有团队，请在最后一条命令中使用实际的团队和成员名称。比如，先试用了上面的 SDK 示例，就把 `@engineering` 和 `max` 换成 `@release` 和 `api`。
+在包含 `package.json` 的可信项目中运行两条命令，无需全局安装。如果已有团队，请在下方示例中使用实际的团队和成员名称。
 
 ```bash
 npx gettomo@latest setup
-npx gettomo@latest ask @engineering "Have max inspect the repository root and summarize the stack and test commands. Read only."
+npx gettomo@latest ask @engineering "请让 max 检查项目，汇总发版风险。只读，不要修改文件。"
 ```
 
-运行 `npx gettomo@latest tasks` 查看团队的任务记录。[CLI 快速开始](docs/quick-start.md) · <a name="install-a-local-release" href="docs/release.md">本地构建</a> · [升级指南](docs/release.md#upgrade-and-roll-back)
+如果还没有成员，配置向导会创建 `@engineering` 团队，由 Alex 负责，Max 参与。Alex 可以让 Max 检查项目，再为你汇总发版风险。运行 `npx gettomo@latest tasks` 查看任务记录。
 
-### <a name="ai-setup"></a>让 AI 自动安装与配置
+[CLI 快速开始](docs/quick-start.md) · [让 AI 帮你配置](#ai-setup) · <a name="install-a-local-release" href="docs/release.md">本地构建</a> · [升级指南](docs/release.md#upgrade-and-roll-back)
 
-也可以让编程助手引导你完成配置。在项目中打开 Claude Code、Codex、Cursor、Windsurf 或 Paseo，粘贴以下提示词。
+### CLI 和 SDK 怎么选？
 
-```text
-请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。所有 CLI 命令都用 npx gettomo@latest 运行，跳过全局安装。
-```
+| 你想做什么 | 使用方式 | 发版审查示例 |
+| --- | --- | --- |
+| 直接给团队分派任务 | [CLI](#terminal) 或[内置聊天桥接](#chat-headquarters) | 在终端或 Slack 里请团队检查发版风险 |
+| 在自己的应用中调用团队 | [TypeScript SDK](#typescript-sdk) | 在发版脚本中自动发起同一项审查 |
 
----
+SDK 调用本地 CLI，可以直接使用已保存的团队和成员。
 
 ## <a name="chat-headquarters"></a>聊天指挥部
 
@@ -85,9 +54,40 @@ npx gettomo@latest ask @engineering "Have max inspect the repository root and su
 
 **选择谁能看见回复。** 通过 CLI 或配置向导绑定频道时，默认只显示状态。在 Slack 和 Discord 频道里发送 `@GetTomo bind` 会向该频道所有人分享回复。希望只显示进度时，请发送 `@GetTomo bind status`。Telegram 群组始终只显示状态。
 
-<a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>使用 SDK 示例团队时，在私信里发送 `@release: 这次发版有什么风险？`，也可以单独提问 `api: 哪些接口改了？`。使用初始团队时，换成 `@engineering` 或 `max`。用 [`/tomo inbox`](docs/sessions.md#what-needs-you) 查看待处理事项和可收取的回复。[在聊天中继续终端会话](docs/sessions.md)
+<a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>在私信中发送 `@engineering: 这次发版有什么风险？`，或单独问 Max `max: 哪些测试还没覆盖？`。用 [`/tomo inbox`](docs/sessions.md#what-needs-you) 查看待处理事项和可收取的回复。[在聊天中继续终端会话](docs/sessions.md)
 
 <a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>聊天桥接也会推进[排队的团队任务](docs/groups.md#queue-a-group-run)。在另一个项目目录运行 `npx gettomo@latest bridge start` 即可切换聊天所用的项目。`npx gettomo@latest daemon` 仍可作为别名使用。
+
+## TypeScript SDK
+
+在刚才的项目中安装 SDK 和 CLI，即可用代码让同一个团队再次审查发版风险。即使用 Node.js 20 或更高版本运行应用，也要确保 `PATH` 中有 Bun 1.4.4 或更高版本。
+
+```sh
+bun add @gettomo/sdk@0.3.0 gettomo@0.5.0
+```
+
+将以下代码保存为 `review.mjs`，运行 `bun review.mjs` 或 `node review.mjs`。
+
+```ts
+import GetTomo from "@gettomo/sdk";
+
+const tomo = new GetTomo();
+const team = await tomo.teams.retrieve("engineering");
+const run = await team.run("请让 max 检查项目，汇总发版风险。只读，不要修改文件。");
+console.log(run.result ?? run.error ?? `Run ${run.id} is ${run.status}`);
+```
+
+脚本会打印最终报告或错误信息。如果审查仍在进行，会显示任务编号和状态。
+
+[用 TypeScript 创建团队](docs/sdk.md#run-a-review) · [继续团队任务](docs/sdk.md#resume-a-team-run) · [从 SDK 0.2 迁移](docs/sdk.md#migrate-from-sdk-02)
+
+## <a name="ai-setup"></a>让 AI 自动安装与配置
+
+也可以让编程助手引导你完成配置。在项目中打开 Claude Code、Codex、Cursor、Windsurf 或 Paseo，粘贴以下提示词。
+
+```text
+请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。所有 CLI 命令都用 npx gettomo@latest 运行，跳过全局安装。
+```
 
 ## <a name="how-it-works-and-data-boundaries"></a>工作方式与数据边界
 
