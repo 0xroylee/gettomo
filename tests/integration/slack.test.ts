@@ -2059,29 +2059,26 @@ describe("Slack CLI", () => {
       const west = "west";
       const otherCheckout = join(s.dir, "other-checkout");
       mkdirSync(otherCheckout);
-      const reviewer = sdk.bot({
+      const reviewer = {
         name: "briefing-reviewer",
         model: "codex/gpt-6.2-sol",
-        preset: sdk.preset.manager,
-      });
+        role: "Review releases.",
+      };
       const runReview = async (cwd: string, host: string) => {
         s.setScenario({ host });
-        const client = await sdk.space({
+        const client = new sdk.default({
           command: [process.execPath, bin],
           cwd,
           env: s.env({}),
           runtime: sdk.runtime.scripted,
         });
-        try {
-          const operation = await client.thread({ id: "review", bot: reviewer }).ask({
-            requestId: "review",
-            prompt: "Private Space prompt",
-          });
-          expect(operation.status).toBe(sdk.status.completed);
-          return operation.id;
-        } finally {
-          await client.close();
-        }
+        const agent = await client.agents.create(reviewer);
+        const operation = await agent.ask("Private Space prompt", {
+          threadId: "review",
+          idempotencyKey: "review",
+        });
+        expect(operation.status).toBe(sdk.status.completed);
+        return operation.id;
       };
       const own = await runReview(s.dir, east);
       const other = await runReview(otherCheckout, east);

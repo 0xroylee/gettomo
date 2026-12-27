@@ -2162,7 +2162,7 @@ describe("gettomo rpc", () => {
     writeFileSync(
       driver,
       `
-      import { createTomoClient } from ${JSON.stringify(join(root, "packages/sdk/src/index.ts"))};
+      import { createTomoClient } from ${JSON.stringify(join(root, "packages/sdk/src/client.ts"))};
       const client = createTomoClient({ cwd: ${JSON.stringify(sb.workspaceA)}, command: [${JSON.stringify(process.execPath)}, ${JSON.stringify(server)}] });
       const seed = await client.ask({ ...${JSON.stringify(request)}, wait: false, timeoutMs: 250 });
       const start = Date.now();

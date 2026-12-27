@@ -1,4 +1,4 @@
-import type { preset, runtime, status } from "./choices.js";
+import type { runStatus, preset, runtime, status } from "./choices.js";
 import type { TomoErrorCode } from "./errors.js";
 
 export type TomoRuntimeName = (typeof runtime)[keyof typeof runtime];
@@ -224,4 +224,18 @@ export interface TomoClient {
   thread(taskId: number): Promise<TomoThreadView>;
   stop(taskId: number): Promise<TomoStopResult>;
   close(): Promise<void>;
+}
+
+export type RunStatus = (typeof runStatus)[keyof typeof runStatus];
+export interface RunTask extends Pick<TomoTask, "id" | "kind" | "status" | "result" | "error"> {
+  readonly agent: string;
+}
+export interface RunData {
+  readonly id: number;
+  readonly team: string;
+  readonly idempotencyKey: string;
+  readonly status: RunStatus;
+  readonly tasks: readonly RunTask[];
+  readonly result: string | null;
+  readonly error: string | null;
 }

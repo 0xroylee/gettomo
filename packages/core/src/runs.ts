@@ -1,3 +1,5 @@
+import { reconcile } from "./dispatch.ts";
+import { planMarkup } from "./recorded-plan.ts";
 import { parseTarget } from "./target.ts";
 import { Effect } from "effect";
 import { failWith } from "./errors.ts";
@@ -154,6 +156,13 @@ const stateOf = (report: TurnReport): { state: RunState; note: string | null } =
   if (lead.status === "uncertain") return { state: "uncertain", note: lead.error };
   if (lead.status !== "completed") return { state: "active", note: null };
   if (report.assignmentProblem) return { state: "failed", note: report.assignmentProblem };
+  // Collection can finish just as the caller's deadline expires, before settlement.
+  if (!report.assignments.length) {
+    const plan = planMarkup(lead);
+    if (plan._tag === "Malformed") return { state: "failed", note: plan.reason };
+    if (plan._tag === "Found" && plan.assignments.length > 0)
+      return { state: "active", note: null };
+  }
   if (report.synthesis) {
     const task = report.synthesis.task;
     if (report.synthesis.delivery === "in-progress") return { state: "active", note: null };
@@ -204,7 +213,7 @@ export const TERMINAL: readonly RunState[] = [
  * dispatches ready assignments up to the run's limit and requests the final report.
  * Restarting at any point finds the same tasks through their receipts. Nothing is resent.
  */
-export const stepRun = (id: number, waitMs = 500) =>
+export const stepRun = (id: number, waitMs = 500, deadlineMs?: number) =>
   Effect.gen(function* () {
     const queue = yield* RunQueue;
     const env = yield* HostEnv;
@@ -228,7 +237,13 @@ export const stepRun = (id: number, waitMs = 500) =>
     // Checked before every state change, so a wrong runtime leaves the run queued.
     yield* requireOwner(run);
     // A queued run always ends with the lead's final report over the verified results.
-    const options = { wait: false, timeoutMs: waitMs, limit: run.limit, synthesize: true };
+    const options = {
+      wait: false,
+      timeoutMs: waitMs,
+      limit: run.limit,
+      synthesize: true,
+      deadlineMs,
+    };
     if (run.state === "queued") {
       run = yield* queue.update(run.id, { state: "starting" }, env.now(), "queued");
       if (run.state !== "starting") return run;
@@ -303,11 +318,35 @@ export const stepRun = (id: number, waitMs = 500) =>
         return yield* queue.update(run.id, next, env.now(), "active");
       }
     }
-    if (run.state !== "active" || run.leadTask === null) return run;
+    // A submit-only caller starts the leader and leaves collection for the next step.
+    if (run.state !== "active" || run.leadTask === null || waitMs === 0) return run;
     const report = yield* inProject(run, resume({ taskId: run.leadTask, ...options, wait: true }));
     const next = stateOf(report);
     if (next.state === run.state && next.note === run.note) return run;
     return yield* queue.update(run.id, next, env.now(), "active");
+  });
+
+/** Explicit collection may confirm a lost acknowledgement. Never start a replacement session. */
+export const reconcileRun = (run: GroupRun) =>
+  Effect.gen(function* () {
+    if (run.leadTask === null) return;
+    const ledger = yield* Ledger;
+    const { root, tasks } = yield* ledger.conversation(run.leadTask);
+    if (
+      root.id !== run.leadTask ||
+      root.requestId !== leadRequestId(run) ||
+      root.requestScope !== runScope(run.group)
+    )
+      return yield* failWith("blocked", "Inconsistent team run.");
+    yield* requireOwner(run);
+    for (const task of tasks) {
+      if (task.status !== "uncertain") continue;
+      yield* Effect.catchIf(
+        reconcile(task, { requireSameCwd: true }),
+        (error) => error.code === "uncertain",
+        () => Effect.void,
+      );
+    }
   });
 
 /** Cancels a queued run, or unsent assignments of an active one. Running turns keep running. */

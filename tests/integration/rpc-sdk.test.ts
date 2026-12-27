@@ -2,12 +2,8 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  createTomoClient,
-  extractTurnAnswer,
-  renderTurnChecklist,
-  TomoError,
-} from "../../packages/sdk/src/index.ts";
+import { createTomoClient } from "../../packages/sdk/src/client.ts";
+import { extractTurnAnswer, renderTurnChecklist, TomoError } from "../../packages/sdk/src/index.ts";
 import { assignmentPlan, bin, buildCli, sandbox } from "./cli-sandbox.ts";
 
 const repoRoot = join(import.meta.dir, "..", "..");
@@ -253,42 +249,15 @@ describe("@gettomo/sdk and gettomo rpc e2e", () => {
     );
 
     const consumerTs = `
-      import {
-        createTomoClient,
-        extractTurnAnswer,
-        renderTurnChecklist,
-        sanitizeThreadContext,
-        splitMessage,
-        type TomoClient,
-      } from "@gettomo/sdk";
-
+      import GetTomo, { type Run, extractTurnAnswer } from "@gettomo/sdk";
       export async function runCheck(cwd: string, bunPath: string, cliPath: string): Promise<string> {
-        const client: TomoClient = createTomoClient({
-          cwd,
-          hostId: "node-host-1",
-          command: [bunPath, cliPath],
-        });
-        try {
-          const catalog = await client.catalog();
-          const turn = await client.ask({
-            target: "max",
-            prompt: "Hello from Node",
-            requestId: "node-req-1",
-            threadContext: sanitizeThreadContext([{ author: "owner", ts: "1", text: "ctx" }]),
-          });
-          const thread = await client.thread(turn.task.id);
-          const stopped = await client.stop(turn.task.id);
-          return JSON.stringify({
-            host: catalog.host,
-            answer: extractTurnAnswer(turn),
-            checklist: renderTurnChecklist(turn),
-            chunks: splitMessage(extractTurnAnswer(turn), 64).length,
-            turns: thread.turns.length,
-            interrupted: stopped.interrupted,
-          });
-        } finally {
-          await client.close();
-        }
+        const tomo = new GetTomo({ cwd, command: [bunPath,cliPath] });
+        const max = await tomo.agents.retrieve("max");
+        const reply = await max.ask("Hello from Node");
+        const team = await tomo.teams.create({name:"team",lead:"alex",agents:{alex:"Lead",max:{role:"Review"}}});
+        const run: Run = await team.run("Review");
+        await run.resume();
+        return extractTurnAnswer(reply.report);
       }
     `;
     writeFileSync(join(consumerDir, "consumer.ts"), consumerTs);
@@ -304,37 +273,25 @@ describe("@gettomo/sdk and gettomo rpc e2e", () => {
     }
 
     const driverMjs = `
-      import {
-        createTomoClient,
-        extractTurnAnswer,
-        renderTurnChecklist,
-        sanitizeThreadContext,
-        splitMessage,
-      } from "@gettomo/sdk";
-
-      const client = createTomoClient({
+      import GetTomo, * as sdk from "@gettomo/sdk";
+      for (const removed of ["createTomoClient","bot","space","goal","sequence","branch","parallel"]) {
+        if(removed in sdk) throw new Error("Obsolete public export "+removed);
+      }
+      const tomo = new GetTomo({
         cwd: ${JSON.stringify(sb.dir)},
-        hostId: "node-host-1",
+        hostId:"node-host-1",
         command: [${JSON.stringify(process.execPath)}, ${JSON.stringify(bin)}],
       });
-      const catalog = await client.catalog();
-      const turn = await client.ask({
-        target: "max",
-        prompt: "Hello from Node",
-        requestId: "node-req-1",
-        threadContext: sanitizeThreadContext([{ author: "owner", ts: "1", text: "ctx" }]),
-      });
-      const thread = await client.thread(turn.task.id);
-      const stopped = await client.stop(turn.task.id);
-      await client.close();
+      const max=await tomo.agents.retrieve("max");
+      const {report:turn,id}=await max.ask("Hello from Node",{idempotencyKey:"node-req-1"});
+      const thread=await tomo.agents.history(id);
       console.log(JSON.stringify({
         runtime: process.release.name,
-        host: catalog.host,
-        answer: extractTurnAnswer(turn),
-        checklist: renderTurnChecklist(turn),
-        chunks: splitMessage(extractTurnAnswer(turn), 64).length,
+        host: turn.task.host,
+        answer: sdk.extractTurnAnswer(turn),
+        checklist: sdk.renderTurnChecklist(turn),
+        chunks: sdk.splitMessage(sdk.extractTurnAnswer(turn), 64).length,
         turns: thread.turns.length,
-        interrupted: stopped.interrupted,
       }));
     `;
     writeFileSync(join(consumerDir, "driver.mjs"), driverMjs);
@@ -354,6 +311,5 @@ describe("@gettomo/sdk and gettomo rpc e2e", () => {
     expect(output["answer"]).toBe("Node reply referencing `server.ts:9`.");
     expect(output["checklist"]).toBe("✓ Max · #1 completed");
     expect(output["turns"]).toBe(1);
-    expect(output["interrupted"]).toBe(false);
   });
 });

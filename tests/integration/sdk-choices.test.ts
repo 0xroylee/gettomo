@@ -12,8 +12,8 @@ import {
   type TaskStatus,
 } from "../../packages/core/src/index.ts";
 import {
-  type CreateTomoClientOptions,
-  createTomoClient,
+  type GetTomoOptions,
+  default as GetTomo,
   preset,
   runtime,
   status,
@@ -43,20 +43,15 @@ test("SDK accepts the named runtime and rejects invalid external runtime values"
     command: [process.execPath, join(import.meta.dir, "../../apps/cli/src/main.ts")],
     env: sb.env({}),
     runtime: runtime.scripted,
-  } satisfies CreateTomoClientOptions;
+  } satisfies GetTomoOptions;
 
   try {
-    const client = createTomoClient(options);
-    try {
-      expect((await client.catalog()).host).toBe(host);
-    } finally {
-      await client.close();
-    }
-
+    const client = new GetTomo({ ...options, hostId: host });
+    expect((await client.models.list()).length).toBeGreaterThan(0);
     for (const value of ["unknown-runtime", runtime.paseo.toUpperCase(), null]) {
-      expect(() =>
-        createTomoClient({ ...options, runtime: value } as CreateTomoClientOptions),
-      ).toThrow("Unsupported runtime selection.");
+      expect(() => new GetTomo({ ...options, runtime: value } as GetTomoOptions)).toThrow(
+        "Unsupported runtime selection.",
+      );
     }
   } finally {
     rmSync(sb.dir, { recursive: true, force: true });

@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { branch, goal, type Operation, parallel, sequence, status } from "../src/index.ts";
+import { branch, goal, parallel, sequence } from "../src/workflow.ts";
+import type { Operation } from "../src/space.ts";
+import { status } from "../src/index.ts";
 
 const directTurn = { kind: "direct", sessionMode: "new", delivery: "sent" } as const;
 

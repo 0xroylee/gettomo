@@ -27,12 +27,19 @@ The test records tool names, statuses, elapsed time and Codex token usage. It ch
 | -------------- | ----------------------------------------------- | --------------------------- |
 | Unit           | `apps/*/test`, `packages/*/test`                | `bun run test`              |
 | Architecture   | `scripts/architecture.ts`, `tests/architecture` | `bun run test:architecture` |
+| SDK coverage   | `packages/sdk/src`                             | `bun run test:coverage:sdk` |
 | CLI smoke      | `tests/integration/cli-smoke.test.ts`           | `bun run test:smoke`        |
 | Integration    | `tests/integration`                             | `bun run test:integration`  |
 | Core isolation | `scripts/check-core-isolation.ts`               | `bun run test:isolation`    |
 | Live (opt-in)  | `tests/live`                                    | `bun run test:live`         |
 
-Unit tests import a workspace through its public entry point (`src/index.ts`). Core tests provide fake implementations of the ports as Effect layers. `tests/integration/rpc-sdk.test.ts` exercises `gettomo rpc`, `@gettomo/sdk` in Bun and Node.js, and `bun run package:sdk`.
+Unit tests use the public entry point (`src/index.ts`) for current behavior. Internal SDK fixtures retain coverage for older RPC clients. `tests/integration/sdk-teams.test.ts` installs both archives and runs the README under Node and Bun. Core tests provide fake implementations of the ports as Effect layers. `tests/integration/rpc-sdk.test.ts` exercises `gettomo rpc`, `@gettomo/sdk` in Bun and Node.js, and `bun run package:sdk`.
+
+## SDK coverage
+
+`bun run check:verify` runs `bun run test:coverage:sdk` in CI. The gate requires **at least 90% line coverage across the SDK**. It divides covered lines by executable lines from `coverage/sdk/lcov.info` before rounding. The report includes SDK unit and integration tests. CLI subprocess code is outside this measurement.
+
+Keep the user journey tests. Add coverage only for meaningful edge cases and regressions. Stop at 90% when the relevant risks are covered. There is no target of 100% for individual files or the package.
 
 ## Channels
 

@@ -5,6 +5,8 @@ import { preset, rpcMethod, runtime } from "./choices.js";
 import { isTomoErrorCode, TomoError, type TomoErrorCode } from "./errors.js";
 import type {
   AskParams,
+  RunData,
+  CatalogGroup,
   CreateTomoClientOptions,
   EnsureBotParams,
   ResumeParams,
@@ -151,6 +153,12 @@ const validatePositiveInt = (value: number, label: string, max?: number): void =
 };
 
 type RpcResults = {
+  [rpcMethod.runCreate]: RunData;
+  [rpcMethod.runRetrieve]: RunData;
+  [rpcMethod.runResume]: RunData;
+  [rpcMethod.runCancel]: RunData;
+  [rpcMethod.ensureTeam]: CatalogGroup;
+  [rpcMethod.sdkInfo]: { version: string; host: string };
   [rpcMethod.catalog]: TomoCatalog;
   [rpcMethod.ask]: TomoTurnReport;
   [rpcMethod.resume]: TomoTurnReport;
@@ -222,7 +230,20 @@ const codeFromRpcNumber = (rpcCode: number): TomoErrorCode => {
   }
 };
 
+type RunWait = Pick<AskParams, "wait" | "timeoutMs">;
 interface RpcClient extends TomoClient {
+  runCreate(
+    params: RunWait & Pick<AskParams, "prompt" | "requestId" | "limit"> & { name: string },
+  ): Promise<RunData>;
+  runRetrieve(id: number): Promise<RunData>;
+  runResume(params: RunWait & { id: number }): Promise<RunData>;
+  runCancel(id: number): Promise<RunData>;
+  ensureTeam(params: {
+    name: string;
+    lead: string;
+    agents: readonly EnsureBotParams[];
+  }): Promise<CatalogGroup>;
+  sdkInfo(): Promise<RpcResults[typeof rpcMethod.sdkInfo]>;
   ensureBot(params: EnsureBotParams): Promise<RpcResults[typeof rpcMethod.ensureBot]>;
   spaceAsk(params: SpaceAskParams): Promise<TomoTurnReport>;
   spaceResume(params: SpaceResumeParams): Promise<TomoTurnReport>;
@@ -607,6 +628,34 @@ export function spawnRpcClient(connection: ReturnType<typeof prepareRpcConnectio
     return null;
   };
   const api: RpcClient = {
+    runCreate(params) {
+      if (
+        typeof params.requestId !== "string" ||
+        !SDK_REQUEST_ID.test(params.requestId) ||
+        params.requestId.length > 117
+      )
+        throw new TomoError(
+          "invalid",
+          "Use a team idempotencyKey of 1 to 117 letters, digits, dots, colons, underscores or hyphens, starting with a letter or digit.",
+        );
+      const timeoutMs = turnTimeout(params);
+      return enqueue(rpcMethod.runCreate, { ...params, timeoutMs }, true, timeoutMs);
+    },
+    runRetrieve(id) {
+      validatePositiveInt(id, "id");
+      return enqueue(rpcMethod.runRetrieve, { id }, false, READ_RPC_TIMEOUT_MS);
+    },
+    runResume(params) {
+      validatePositiveInt(params.id, "id");
+      const timeoutMs = turnTimeout(params);
+      return enqueue(rpcMethod.runResume, { ...params, timeoutMs }, true, timeoutMs);
+    },
+    runCancel(id) {
+      validatePositiveInt(id, "id");
+      return enqueue(rpcMethod.runCancel, { id }, true, READ_RPC_TIMEOUT_MS);
+    },
+    ensureTeam: (params) => enqueue(rpcMethod.ensureTeam, params, true, READ_RPC_TIMEOUT_MS),
+    sdkInfo: () => enqueue(rpcMethod.sdkInfo, {}, false, READ_RPC_TIMEOUT_MS),
     catalog(): Promise<TomoCatalog> {
       const closed = checkOpen();
       if (closed !== null) return Promise.reject(closed);

@@ -1,11 +1,4 @@
-import {
-  type Bot,
-  type Operation,
-  type Space,
-  status,
-  type Thread,
-} from "../packages/sdk/src/index.ts";
-
+import { type Reply, status } from "../packages/sdk/src/index.ts";
 interface OwnerDm {
   workspaceId: string;
   ownerId: string;
@@ -25,12 +18,11 @@ interface SlackMessage {
   text: string;
 }
 
-interface SlackSpace {
-  thread(options: Parameters<Space["thread"]>[0]): {
-    ask(
-      options: Parameters<Thread["ask"]>[0],
-    ): Promise<Pick<Operation, "id" | "status" | "result">>;
-  };
+interface SlackAgent {
+  ask(
+    prompt: string,
+    options: { threadId: string; idempotencyKey: string },
+  ): Promise<Pick<Reply, "id" | "status" | "result">>;
 }
 
 const block = { section: "section", plainText: "plain_text" } as const;
@@ -46,8 +38,7 @@ const timestamp = /^\d{1,16}\.\d{6}$/u;
 
 export function createSlackHandler(
   dm: OwnerDm,
-  space: SlackSpace,
-  bot: Bot,
+  agent: SlackAgent,
   postOnce: (key: string, reply: SlackReply) => Promise<void>,
 ) {
   const { workspaceId, ownerId, botUserId, channelId } = dm;
@@ -69,8 +60,10 @@ export function createSlackHandler(
 
     const scope = `slack:${workspaceId}:${channelId}`;
     const requestId = `${scope}:${messageTs}`;
-    const thread = space.thread({ id: `${scope}:${rootTs}`, bot });
-    const turn = await thread.ask({ requestId, prompt: text, wait: true });
+    const turn = await agent.ask(text, {
+      threadId: `${scope}:${rootTs}`,
+      idempotencyKey: requestId,
+    });
     const label = `GetTomo task #${turn.id} · ${turn.status}`;
     const detail =
       turn.status === status.completed && turn.result

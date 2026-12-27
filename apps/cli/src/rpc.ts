@@ -20,6 +20,10 @@ import {
   FriendsError,
   failWith,
   Ledger,
+  Runs,
+  RunQueue,
+  runState,
+  type GroupRun,
   HostEnv,
   isGroupTarget,
   isPresetId,
@@ -35,6 +39,7 @@ import {
   type TurnReport,
 } from "@gettomo/core";
 import { Duration, Effect, Option } from "effect";
+import packageJson from "../package.json" with { type: "json" };
 import type { CliIo, Services } from "./cli-context.ts";
 import {
   checkOwningRunWorkspace,
@@ -468,9 +473,10 @@ const checkRpcVisibility = (
   agentIds: readonly string[],
   allowUnlinkedLocal: boolean,
   allowMissing: boolean | "space",
+  snapshot?: WorkspaceSessionsSnapshot,
 ) =>
   Effect.gen(function* () {
-    const directory = yield* inspectWorkspaceSessions;
+    const directory = snapshot ?? (yield* inspectWorkspaceSessions);
     const { localIds, visibleIds, offWorkspaceIds } = directory;
     if (agentIds.some((id) => offWorkspaceIds.has(id)))
       return yield* failWith("conflict", "Session no longer visible in this workspace.");
@@ -571,14 +577,20 @@ const ASK_KEYS = new Set([
 const RESUME_KEYS = new Set(["taskId", "prompt", "requestId", "wait", "timeoutMs", "limit"]);
 const TASK_ONLY_KEYS = new Set(["taskId"]);
 const EMPTY_KEYS = new Set<string>();
-const SPACE_RPC = {
+const SDK_RPC = {
+  info: "sdkInfo",
+  runCreate: "runCreate",
+  runRetrieve: "runRetrieve",
+  runResume: "runResume",
+  runCancel: "runCancel",
+  ensureTeam: "ensureTeam",
   ensureBot: "ensureBot",
   ask: "spaceAsk",
   resume: "spaceResume",
   thread: "spaceThread",
   briefing: "spaceBriefing",
 } as const;
-const SPACE_METHODS: ReadonlySet<string> = new Set(Object.values(SPACE_RPC));
+const SDK_METHODS: ReadonlySet<string> = new Set(Object.values(SDK_RPC));
 const ENSURE_BOT_KEYS = new Set(["name", "model", "preset", "role", "description"]);
 const SPACE_ASK_KEYS = new Set([
   "threadId",
@@ -668,7 +680,13 @@ const checkSpaceConversation = ({ root, tasks }: Conversation, space: SpacePin) 
       return yield* failWith("blocked", "Space thread binding is inconsistent.");
   });
 
-const spaceVisibility = (task: Task, root: Task, deadlineMs: number, continuing: boolean) =>
+const spaceVisibility = (
+  task: Task,
+  root: Task,
+  deadlineMs: number,
+  continuing: boolean,
+  snapshot?: WorkspaceSessionsSnapshot,
+) =>
   boundedVisibility(
     Effect.gen(function* () {
       const unconfirmed = task.status === status.dispatching || task.status === status.uncertain;
@@ -678,6 +696,7 @@ const spaceVisibility = (task: Task, root: Task, deadlineMs: number, continuing:
         [task.agentId],
         !continuing && unconfirmed,
         missing ? "space" : false,
+        snapshot,
       );
       const runtime = yield* AgentRuntime;
       if (runtime.editing && directory.localIds.has(task.agentId)) {
@@ -845,6 +864,157 @@ const appendSpace = (
     return redactSpaceTurnReport(report);
   });
 
+const runCreateKeys = new Set(["name", "prompt", "requestId", "limit", "wait", "timeoutMs"]);
+const runResumeKeys = new Set(["id", "wait", "timeoutMs"]);
+const runIdKeys = new Set(["id"]);
+
+const inspectRun = (run: GroupRun, hostPin: { current: string | undefined }, deadline: number) =>
+  Effect.gen(function* () {
+    if (!run.requestId.startsWith("sdk:") || (yield* HostEnv).cwd !== run.cwd)
+      return yield* failWith("conflict", "Session no longer visible in this workspace.");
+    const ledger = yield* Ledger;
+    const conversation = run.leadTask === null ? null : yield* ledger.conversation(run.leadTask);
+    if (
+      conversation &&
+      (conversation.root.id !== run.leadTask ||
+        conversation.root.requestId !== Runs.leadRequestId(run) ||
+        conversation.root.requestScope !== Friends.runScope(run.group) ||
+        conversation.tasks.some((task) => task.host !== run.host))
+    )
+      return yield* failWith("blocked", "Run conversation is inconsistent.");
+    const { runtime, runtimeHost } = yield* boundedVisibility(requirePinnedHost(hostPin), deadline);
+    if (runtime.name !== run.runtime || runtimeHost !== run.host)
+      return yield* failWith("conflict", "Session no longer visible in this workspace.");
+    if (conversation) {
+      const sessions = new Map(conversation.tasks.map((task) => [task.agentId, task]));
+      const snapshot = yield* boundedVisibility(inspectWorkspaceSessions, deadline);
+      for (const task of sessions.values())
+        yield* spaceVisibility(task, task, deadline, false, snapshot);
+    }
+    return conversation?.tasks ?? [];
+  });
+
+const teamRun = (
+  method: string,
+  params: Record<string, unknown>,
+  hostPin: { current: string | undefined },
+) => {
+  const create = method === SDK_RPC.runCreate;
+  assertAllowedKeys(
+    params,
+    create ? runCreateKeys : method === SDK_RPC.runResume ? runResumeKeys : runIdKeys,
+  );
+  const wait = parseWait(params["wait"]);
+  const timeoutMs = parseTimeoutMs(params["timeoutMs"]);
+  const key = create ? parseRequestId(params["requestId"]) : undefined;
+  if (key && key.length > 117)
+    throw new RpcParamError("invalid", "Team request IDs cannot exceed 117 characters.");
+  const request = key
+    ? {
+        group: "@" + parseBotName(params["name"]),
+        prompt: parsePrompt(params["prompt"]),
+        requestId: "sdk:" + key,
+        limit: parseLimit(params["limit"]),
+      }
+    : null;
+  const id = create ? undefined : parseTaskId(params["id"]);
+  return Effect.gen(function* () {
+    const deadline = Date.now() + timeoutMs;
+    const queue = yield* RunQueue;
+    let run: GroupRun;
+    if (request) {
+      yield* requirePinnedHost(hostPin);
+      run = (yield* Runs.submitRun(request)).run;
+    } else run = yield* queue.get(id!);
+    let tasks = yield* inspectRun(run, hostPin, deadline);
+    const reconcile = method === SDK_RPC.runResume && run.state === runState.uncertain;
+    if (reconcile) yield* Runs.reconcileRun(run);
+    if (method === SDK_RPC.runCancel) {
+      run = (yield* Runs.cancelRun(run.id)).run;
+      tasks = yield* inspectRun(run, hostPin, deadline);
+    } else if (
+      method !== SDK_RPC.runRetrieve &&
+      (reconcile || !Runs.TERMINAL.includes(run.state))
+    ) {
+      do {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        const sliceEnd = Math.min(deadline, Date.now() + (wait ? 1000 : 100));
+        run = yield* Runs.stepRun(
+          run.id,
+          !wait && create ? 0 : Math.min(remaining, 1000),
+          sliceEnd,
+        );
+        // After an unconfirmed send, retain the run handle even if the runtime went offline.
+        // Return no session data until visibility can be established.
+        tasks = yield* Effect.catchIf(
+          inspectRun(run, hostPin, deadline),
+          (error) => error.code === "unavailable" && run.state === runState.uncertain,
+          () => Effect.succeed([]),
+        );
+        if (
+          !wait ||
+          Runs.TERMINAL.includes(run.state) ||
+          tasks.some((task) => task.status === status.needsAttention)
+        )
+          break;
+        yield* Effect.sleep(Duration.millis(Math.max(0, Math.min(100, deadline - Date.now()))));
+      } while (Date.now() < deadline);
+    }
+    const pending = tasks.some((task) => task.status === status.needsAttention);
+    const state =
+      run.state === runState.active
+        ? pending
+          ? status.needsAttention
+          : status.running
+        : run.state === runState.starting
+          ? status.dispatching
+          : run.state;
+    const final =
+      tasks.find((task) => task.kind === "synthesis" && task.parentId === run.leadTask) ??
+      tasks.find((task) => task.id === run.leadTask);
+    return {
+      id: run.id,
+      team: run.group,
+      idempotencyKey: run.requestId.slice(4),
+      status: state,
+      result: state === status.completed ? scrubReplyText(final?.result ?? null) : null,
+      error:
+        state === status.needsAttention
+          ? "Review pending permissions in the runtime, then resume."
+          : state === status.failed || state === runState.blocked || state === status.uncertain
+            ? `Run ${state}. Inspect gettomo run show ${run.id} before retrying.`
+            : null,
+      tasks: tasks.map((task) => ({
+        id: task.id,
+        agent: task.friend,
+        kind: task.kind,
+        status: task.status,
+        result: scrubReplyText(task.result),
+        error: sanitizeTaskErrorText(task.error),
+      })),
+    };
+  });
+};
+
+const parseDefinition = (params: Record<string, unknown>): Friends.CreateFriendInput => {
+  assertAllowedKeys(params, ENSURE_BOT_KEYS);
+  const name = parseBotName(params["name"]);
+  const model = parseSpaceId(params["model"], "model");
+  const preset = params["preset"];
+  const role = params["role"];
+  const description = params["description"];
+  if ((preset === undefined) === (role === undefined))
+    throw new RpcParamError("usage", "Provide exactly one of preset or role.");
+  if (preset !== undefined && (typeof preset !== "string" || !isPresetId(preset)))
+    throw new RpcParamError("invalid", "Unknown preset.");
+  if (role !== undefined && (typeof role !== "string" || role.trim() === "" || role.includes("\0")))
+    throw new RpcParamError("invalid", "Role must be a non-empty string.");
+  if (description !== undefined && (typeof description !== "string" || description.includes("\0")))
+    throw new RpcParamError("invalid", "Description must be a string.");
+  return { name, model, preset, role, description };
+};
+
 export const dispatchRpcMethod = (
   method: string,
   rawParams: unknown,
@@ -854,7 +1024,7 @@ export const dispatchRpcMethod = (
     turn: redactTurnReport,
   },
 ): Effect.Effect<unknown, FriendsError, Services> => {
-  if (adapter.source !== "sdk" && SPACE_METHODS.has(method))
+  if (adapter.source !== "sdk" && SDK_METHODS.has(method))
     return failWith("usage", "Unknown RPC method.");
   if (rawParams !== undefined && !isPlainObject(rawParams)) {
     throw new RpcParamError("usage", "RPC params must be an object.");
@@ -862,34 +1032,41 @@ export const dispatchRpcMethod = (
   const params = rawParams ?? {};
 
   switch (method) {
-    case SPACE_RPC.ensureBot: {
-      assertAllowedKeys(params, ENSURE_BOT_KEYS);
-      const name = parseBotName(params["name"]);
-      const model = parseSpaceId(params["model"], "model");
-      const preset = params["preset"];
-      const role = params["role"];
-      const description = params["description"];
-      if ((preset === undefined) === (role === undefined))
-        throw new RpcParamError("usage", "Provide exactly one of preset or role.");
-      if (preset !== undefined && (typeof preset !== "string" || !isPresetId(preset)))
-        throw new RpcParamError("invalid", "Unknown preset.");
-      if (
-        role !== undefined &&
-        (typeof role !== "string" || role.trim() === "" || role.includes("\0"))
-      )
-        throw new RpcParamError("invalid", "Role must be a non-empty string.");
-      if (
-        description !== undefined &&
-        (typeof description !== "string" || description.includes("\0"))
-      )
-        throw new RpcParamError("invalid", "Description must be a string.");
+    case SDK_RPC.runCreate:
+    case SDK_RPC.runRetrieve:
+    case SDK_RPC.runResume:
+    case SDK_RPC.runCancel:
+      return teamRun(method, params, hostPin);
+    case SDK_RPC.info:
+      assertAllowedKeys(params, EMPTY_KEYS);
+      return Effect.map(requirePinnedHost(hostPin), ({ runtimeHost }) => ({
+        version: packageJson.version,
+        host: runtimeHost,
+      }));
+    case SDK_RPC.ensureBot: {
+      const definition = parseDefinition(params);
       return Effect.gen(function* () {
         yield* pinSpace(hostPin, Date.now() + DEFAULT_TIMEOUT_MS);
-        yield* Friends.createFriend({ name, model, preset, role, description }, { ensure: true });
-        return { name };
+        yield* Friends.createFriend(definition, { ensure: true });
+        return { name: definition.name };
       });
     }
-    case SPACE_RPC.ask: {
+    case SDK_RPC.ensureTeam: {
+      assertAllowedKeys(params, new Set(["name", "lead", "agents"]));
+      const name = parseSpaceId(params["name"], "team name");
+      const lead = parseBotName(params["lead"]);
+      if (!Array.isArray(params["agents"])) throw new RpcParamError("usage", "Expected agents.");
+      const agents = params["agents"].map((entry: unknown) => {
+        if (!isPlainObject(entry)) throw new RpcParamError("usage", "Expected agent definition.");
+        return parseDefinition(entry);
+      });
+      return Effect.gen(function* () {
+        yield* requirePinnedHost(hostPin);
+        const group = yield* Friends.ensureTeam({ name, lead, agents });
+        return { name: group.name, lead: group.lead, members: group.members, readable: true };
+      });
+    }
+    case SDK_RPC.ask: {
       assertAllowedKeys(params, SPACE_ASK_KEYS);
       return appendSpace(
         {
@@ -907,7 +1084,7 @@ export const dispatchRpcMethod = (
         hostPin,
       );
     }
-    case SPACE_RPC.resume: {
+    case SDK_RPC.resume: {
       assertAllowedKeys(params, SPACE_RESUME_KEYS);
       const taskId = parseTaskId(params["taskId"]);
       const wait = parseWait(params["wait"]);
@@ -920,7 +1097,7 @@ export const dispatchRpcMethod = (
         return yield* collectSpace(task, conversation.root, wait, timeoutMs, deadlineMs);
       });
     }
-    case SPACE_RPC.thread: {
+    case SDK_RPC.thread: {
       assertAllowedKeys(params, TASK_ONLY_KEYS);
       const taskId = parseTaskId(params["taskId"]);
       return Effect.gen(function* () {
@@ -953,7 +1130,7 @@ export const dispatchRpcMethod = (
         };
       });
     }
-    case SPACE_RPC.briefing: {
+    case SDK_RPC.briefing: {
       assertAllowedKeys(params, EMPTY_KEYS);
       return Effect.gen(function* () {
         const { prefix, host } = yield* pinSpace(hostPin, Date.now() + DEFAULT_TIMEOUT_MS);
@@ -1306,7 +1483,7 @@ export async function handleRpcLine(line: string, options: RpcContext): Promise<
     return errorResponse(rawId, rpcCodeFor(safe.code), safe.message, safe.code);
   }
   if (
-    !SPACE_METHODS.has(method) &&
+    !SDK_METHODS.has(method) &&
     !["catalog", "ask", "resume", "thread", "stop"].includes(method)
   ) {
     return errorResponse(rawId, -32601, "Unknown RPC method.", "usage");

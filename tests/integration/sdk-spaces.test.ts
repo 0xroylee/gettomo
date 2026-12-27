@@ -2,21 +2,12 @@ import { Database } from "bun:sqlite";
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import {
-  bot,
-  branch,
-  type CreateTomoClientOptions,
-  createTomoClient,
-  goal,
-  type Operation,
-  parallel,
-  preset,
-  runtime,
-  sequence,
-  type Space,
-  space,
-  status,
-} from "../../packages/sdk/src/index.ts";
+// Regression coverage for CLI 0.4 clients against the preserved Space wire methods.
+import { type CreateTomoClientOptions } from "../../packages/sdk/src/types.ts";
+import { createTomoClient } from "../../packages/sdk/src/client.ts";
+import { bot, space, type Space, type Operation } from "../../packages/sdk/src/space.ts";
+import { branch, goal, parallel, sequence } from "../../packages/sdk/src/workflow.ts";
+import { preset, runtime, status } from "../../packages/sdk/src/index.ts";
 import { bin, buildCli, sandbox } from "./cli-sandbox.ts";
 
 const model = "codex/gpt-6.2-sol";

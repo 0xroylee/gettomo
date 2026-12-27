@@ -40,13 +40,21 @@ export const tomoExitCodeFor = (code: TomoErrorCode): number => {
 export class TomoError extends Error {
   readonly code: TomoErrorCode;
   readonly exitCode: number;
+  /** Replay the original request with this key when its response was lost. */
+  readonly idempotencyKey?: string;
   readonly rpcCode?: number | undefined;
 
-  constructor(code: TomoErrorCode, message: string, rpcCode?: number | undefined) {
+  constructor(
+    code: TomoErrorCode,
+    message: string,
+    rpcCode?: number | undefined,
+    idempotencyKey?: string,
+  ) {
     super(message);
     this.name = "TomoError";
     this.code = code;
     this.exitCode = tomoExitCodeFor(code);
+    if (idempotencyKey !== undefined) this.idempotencyKey = idempotencyKey;
     if (rpcCode !== undefined) {
       this.rpcCode = rpcCode;
     }

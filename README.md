@@ -28,7 +28,7 @@
 
 **GetTomo lets your app, terminal, or chat bot ask local coding agents to work on a project and collect their replies.**
 
-Building a bot? [Start with the TypeScript SDK](docs/sdk.md). Install `@gettomo/sdk@0.2.0` with `gettomo@0.4.0` to define Bots, run parallel reviews in separate Threads, or ask an existing teammate or team.
+[Define a team in TypeScript](docs/sdk.md) with `@gettomo/sdk@0.3.0` and `gettomo@0.5.0`. Give the leader one goal and read the team's final report.
 
 - <a name="slack"></a><a name="telegram-and-discord"></a>**one chat headquarters with teammate avatars.** Pair [Slack](docs/slack.md) and [Discord](docs/bots.md#discord) with `pair <CODE>` in a DM or [Telegram](docs/bots.md#telegram) with `/start`, then bind channels with `@GetTomo bind`. With Slack’s `chat:write.customize` scope, try `gettomo set max avatar :rocket:` to change Max’s reply icon.
 - **native `/` commands and instant views.** DM [`/tomo inbox`](docs/sessions.md#what-needs-you) to see blockers and replies to collect by project. Type `/` in Slack, Discord, or Telegram for zero-token `/whats-going-on`, `/daily-review`, `/team`, `/tasks`, and `/tomo help`, using underscores on Telegram, or add custom read-only `$ARGUMENTS` templates in `commands.yaml`.
@@ -47,7 +47,7 @@ you need [Bun](https://bun.sh) 1.4.4 or newer and npm. <a name="install-a-local-
 click the copy button on the block below and paste it into Claude Code, Codex, Cursor, Windsurf or Paseo inside your project:
 
 ```text
-Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.4.0/docs/agent-setup.md and follow it to set up GetTomo for this project.
+Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/docs/agent-setup.md and follow it to set up GetTomo for this project.
 ```
 
 ### or set up from your terminal
@@ -85,7 +85,7 @@ The starter team includes Alex and Max. This example [adds Luna](docs/groups.md)
 
 ## docs
 
-[TypeScript SDK guide](docs/sdk.md) · [SDK methods and workflow example](packages/sdk/README.md)
+[TypeScript SDK guide](docs/sdk.md) · [SDK quickstart and methods](packages/sdk/README.md)
 
 [all guides](docs/README.md) · [glossary](GLOSSARY.md) · [quick start](docs/quick-start.md) · <a name="find-the-right-friend" href="docs/sessions.md#find-the-right-friend">suggestions</a> · [session reuse](docs/sessions.md) · [teams](docs/groups.md) · [scheduling](docs/coordinator.md#queue-work-explicitly) · [configuration](docs/configuration.md) · <a name="what-is-not-protected" href="docs/configuration.md#what-is-not-protected">permissions and privacy</a> · [Slack](docs/slack.md) · [Telegram](docs/bots.md#telegram) · [Discord](docs/bots.md#discord) · [GitHub delivery](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [changelog](CHANGELOG.md)
 

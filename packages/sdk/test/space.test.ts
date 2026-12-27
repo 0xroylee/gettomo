@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { rpcMethod } from "../src/choices.ts";
-import { bot, preset, runtime, space, status } from "../src/index.ts";
+import { bot, space } from "../src/space.ts";
+import { preset, runtime, status } from "../src/index.ts";
 
 const host = "space-test-host";
 const spaceId = `space:${"a".repeat(32)}:`;
