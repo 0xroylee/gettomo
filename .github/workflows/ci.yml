@@ -79,6 +79,14 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Format, lint, typecheck, tests, architecture, build and CLI smoke
         run: bun run check:verify
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Test packaged CLI and SDK with e2e.com
+        run: |
+          npm ci --prefix e2e --workspaces=false --ignore-scripts --no-audit --no-fund
+          bun run test:e2e
 
   core-isolation:
     name: core-isolation

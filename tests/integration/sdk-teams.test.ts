@@ -1,43 +1,12 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import GetTomo, { runStatus, status } from "../../packages/sdk/src/index.ts";
 import { assignmentPlan, bin, buildCli, sandbox } from "./cli-sandbox.ts";
+import { buildArchives, installArchives } from "./release-fixture.ts";
+import { goal, model, provider, scenario, team } from "./team-scenario.ts";
 
-const model = "codex/gpt-6.2-sol";
-const provider = {
-  id: "codex",
-  enabled: true,
-  status: "ready",
-  label: "Codex",
-  models: [{ id: "gpt-6.2-sol", label: "Sol", isDefault: true, aliases: [] }],
-};
-const team = {
-  name: "engineering",
-  lead: "alex",
-  agents: {
-    alex: "Coordinate the review.",
-    max: "Review APIs.",
-    luna: "Find missing tests.",
-  },
-};
-const goal = "Review this repository before release.";
-const scenario = {
-  providers: [provider],
-  replies: [
-    { match: "## Final report", text: "Ship after fixing the API tests." },
-    {
-      match: goal,
-      text: assignmentPlan([
-        { member: "max", instructions: "Inspect API routes" },
-        { member: "luna", instructions: "Check test coverage" },
-      ]),
-    },
-    { match: "Inspect API routes", text: "Route needs validation." },
-    { match: "Check test coverage", text: "Test the error case." },
-  ],
-};
 beforeAll(buildCli);
 const dirs: string[] = [];
 function fixture(data: Record<string, unknown> = scenario) {
@@ -243,13 +212,7 @@ const check = (
 };
 
 test("the installed README example runs unchanged in Node and Bun", () => {
-  const root = join(import.meta.dir, "../..");
-  const version = (pkg: string) =>
-    (JSON.parse(readFileSync(join(root, pkg, "package.json"), "utf8")) as { version: string })
-      .version;
-  const archive = (name: string) => join(root, "dist/release", name + ".tgz");
-  for (const target of ["package:cli", "package:sdk"])
-    check("bun", ["run", target], root, process.env);
+  buildArchives();
   for (const program of ["node", "bun"]) {
     const sb = sandbox({
       ...scenario,
@@ -267,16 +230,7 @@ test("the installed README example runs unchanged in Node and Bun", () => {
     dirs.push(sb.dir);
     const run = (cmd: string, ...args: string[]) => check(cmd, args, sb.dir, sb.env({}));
     writeFileSync(join(sb.dir, "package.json"), JSON.stringify({ private: true, type: "module" }));
-    run(
-      "npm",
-      "install",
-      "--offline",
-      "--no-audit",
-      "--no-fund",
-      "--ignore-scripts",
-      archive("gettomo-" + version("apps/cli")),
-      archive("gettomo-sdk-" + version("packages/sdk")),
-    );
+    installArchives(sb.dir, sb.env({}));
     const readme = readFileSync(join(sb.dir, "node_modules/@gettomo/sdk/README.md"), "utf8");
     const source = readme.split("```ts\n")[1]?.split("```")[0]?.trim();
     if (!source) throw new Error("Missing README quickstart");

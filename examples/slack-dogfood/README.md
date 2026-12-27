@@ -16,6 +16,26 @@ The replay sends a sample owner DM, restarts the listener and delivers that even
 
 Run `npm run typecheck` and `npm test` for the full pilot checks. Slack's Web API and Socket Mode clients use a local HTTP and WebSocket server. Tests use temporary homes and remove them on exit. No tokens, provider quota or human ratings are involved.
 
+## Browser checks with e2e.com
+
+After installing the pilot dependencies above, use Node.js 22.22.3+ on the 22.x line or 24.8.0+ and run these commands from `examples/slack-dogfood`.
+
+```sh
+cd ../../e2e
+npm ci --workspaces=false --ignore-scripts
+npm run slack
+```
+
+The [e2e.com web engine](https://e2e.com/docs/web) downloads Chromium on first use. The Socket Mode replay passes its actual reply blocks to a small simulated thread. Chromium opens the reply, checks the case and run IDs and all three feedback options, then clicks **Resolved**. The replay sends the selected action through the simulated socket and checks the daily report. This tests the pilot payload and callback locally. Slack's real UI, login and delivery still need a live run.
+
+### Optional live browser run
+
+1. Follow [First live case](#first-live-case) through listener startup with a fresh, explicit `DOGFOOD_HOME` and a disposable copy of this repository. Leave the DM empty. The browser will send the request.
+2. In a separate terminal, set the same absolute `DOGFOOD_HOME`, `SLACK_TEAM_ID`, `SLACK_APP_ID` and `SLACK_OWNER_ID`. Keep the bot and app tokens in the listener terminal. Run `npm run live` from `e2e`.
+3. Sign in as the test owner in Chromium and open the **GetTomo Pilot** DM in English. The test targets the DM in the listener's database. It sends one read-only question about inspecting a paused team run, opens the reply and checks the case and run IDs. Choose your own rating within two minutes when prompted. The test checks that the case and daily report reflect the feedback.
+
+Live mode uses model quota. It refuses CI, mismatched pilot IDs and homes with existing cases. Retries are disabled. If a run stops after sending, inspect the original thread and case before trying again. Keep the ignored `e2e/.e2e/` directory private. Failure reports can include screen content.
+
 ## First live case
 
 Only proceed when authorized to use Slack and the model. Use a separate development Slack app and a single owner. Sharing a Socket Mode app with the existing bridge can send events to the wrong listener.

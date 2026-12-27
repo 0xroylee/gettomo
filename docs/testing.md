@@ -29,11 +29,27 @@ The test records tool names, statuses, elapsed time and Codex token usage. It ch
 | Architecture   | `scripts/architecture.ts`, `tests/architecture` | `bun run test:architecture` |
 | SDK coverage   | `packages/sdk/src`                             | `bun run test:coverage:sdk` |
 | CLI smoke      | `tests/integration/cli-smoke.test.ts`           | `bun run test:smoke`        |
+| Packaged CLI and SDK | `e2e/consumer`                             | `bun run test:e2e`          |
 | Integration    | `tests/integration`                             | `bun run test:integration`  |
 | Core isolation | `scripts/check-core-isolation.ts`               | `bun run test:isolation`    |
 | Live (opt-in)  | `tests/live`                                    | `bun run test:live`         |
 
 Unit tests use the public entry point (`src/index.ts`) for current behavior. Internal SDK fixtures retain coverage for older RPC clients. `tests/integration/sdk-teams.test.ts` installs both archives and runs the README under Node and Bun. Core tests provide fake implementations of the ports as Effect layers. `tests/integration/rpc-sdk.test.ts` exercises `gettomo rpc`, `@gettomo/sdk` in Bun and Node.js, and `bun run package:sdk`.
+
+## CLI and SDK journeys with e2e.com
+
+Use Node.js 24.8+ and the repository's Bun version. From the root, install the runner once and run the suite.
+
+```sh
+npm ci --prefix e2e --workspaces=false --ignore-scripts
+bun run test:e2e
+```
+
+The command builds both release archives and installs them offline into `e2e/consumer`. The e2e.com runner invokes the installed CLI and imports the public SDK in Node. Each test has a temporary home and a scripted runtime. These tests use no browser, Slack credentials or model quota.
+
+The suite checks CLI request conflicts, background work on an SDK-created team, SDK delegation and CLI task readback, permission recovery, cancellation and lost acknowledgements. It counts messages at the runtime boundary to catch duplicate sends even if the task list looks correct. Find the local report in `e2e/.e2e/report.json`. The CI verify job runs these journeys on code changes.
+
+The [Slack browser test](../examples/slack-dogfood/README.md#browser-checks-with-e2ecom) uses the same runner with a separate Chromium configuration. Its live mode stays outside CI.
 
 ## SDK coverage
 

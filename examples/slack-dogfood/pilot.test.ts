@@ -526,8 +526,31 @@ test("Socket Mode persists before ACK and survives a listener restart with one r
       await second.lab.tick();
       expect(posts).toHaveLength(1);
       expect(posts[0]).toMatchObject({ channel: owner.channel, thread_ts: message.ts });
-      const blocks = JSON.parse(posts[0]!["blocks"]!);
+      const blocks: Post["blocks"] = JSON.parse(posts[0]!["blocks"]!);
       expect(blocks[0].text.text).toContain(answer);
+      let action = blocks[1].elements[0];
+      if (process.env["DOGFOOD_REPLAY"] === "browser") {
+        const selection = join(config.cwd, "browser-selection");
+        const browser = Bun.spawnSync(
+          ["./node_modules/.bin/e2e", "run", "--config", "slack.config.ts"],
+          {
+            cwd: join(import.meta.dir, "../../e2e"),
+            env: {
+              HOME: process.env["HOME"],
+              PATH: process.env["PATH"],
+              E2E_TELEMETRY_DISABLED: "1",
+              DOGFOOD_HOME: config.home,
+              DOGFOOD_FIXTURE: JSON.stringify({ message, delivered, blocks, selection }),
+            },
+            stdout: "inherit",
+            stderr: "inherit",
+          },
+        );
+        expect(browser.exitCode).toBe(0);
+        const selected = await Bun.file(selection).text();
+        action = blocks[1].elements.find((item) => item.action_id + ":" + item.value === selected);
+        expect(action).toBeDefined();
+      }
       server.publish(
         "feedback",
         JSON.stringify({
@@ -541,7 +564,7 @@ test("Socket Mode persists before ACK and survives a listener restart with one r
             channel: { id: owner.channel },
             container: { channel_id: owner.channel, message_ts: delivered },
             message: { user: owner.bot, ts: delivered, thread_ts: message.ts },
-            actions: [blocks[1].elements[0]],
+            actions: [action],
           },
         }),
       );
