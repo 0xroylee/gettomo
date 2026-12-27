@@ -3,6 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { runStatus, runtime } from "@gettomo/sdk";
 import { LogLevel, SocketModeClient } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
@@ -29,13 +30,13 @@ function fixture() {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "slack-pilot-")));
   fixtures.push(cwd);
   const scenario = join(cwd, "runtime.json");
-  const setup = (faults: Record<string, string> = {}) =>
+  const setup = (faults: Record<string, string> = {}, final = answer) =>
     writeFileSync(
       scenario,
       JSON.stringify({
         faults,
         replies: [
-          { match: "## Final report", text: answer },
+          { match: "## Final report", text: final },
           {
             match: goal,
             text: [
@@ -138,6 +139,58 @@ test("only a verified owner investigation yields a single final reply under its 
     expect(wire.sent[0]).toMatchObject({ channel: owner.channel, thread_ts: message.ts });
     expect(JSON.stringify(wire.sent)).toContain(answer);
     expect(JSON.stringify(wire.sent)).not.toContain("Plan only");
+  } finally {
+    lab.close();
+  }
+});
+
+test("Slack replies hide local roots before truncation and preserve useful references", async () => {
+  const { config, setup } = fixture();
+  config.cwd = join(config.cwd, "Project [a+b]");
+  mkdirSync(config.cwd);
+  const url = "https://example.org/home/manual?version=2";
+  const source = "packages/core/src/runs.ts:84";
+  const raw = [
+    `[source](${config.cwd}/${source})`,
+    `${encodeURI(config.cwd)}/docs/architecture.md:8:1`,
+    `${config.cwd}-other/README.md`,
+    pathToFileURL(join(config.cwd, "docs/sdk.md")).href + "#L25",
+    config.home + "/pilot.db",
+    config.env.HOME + "/notes.md",
+    `Checkout: ${config.cwd}.`,
+    "See /Users/another-user/some-project/config.txt and /tmp/build-log.txt",
+    "GET /api/reviews and ./home/manual",
+    url,
+    "docs/quick-start.md",
+    "x".repeat(1250) + " " + config.cwd + "/private.ts",
+    "x".repeat(1800),
+  ].join("\n");
+  setup({}, raw);
+  const transport = slack();
+  const lab = new Lab(config, owner, transport);
+  try {
+    lab.accept(incoming);
+    await lab.tick();
+    await lab.tick();
+    expect(transport.sent).toHaveLength(1);
+    const text = transport.sent[0]!.blocks[0].text.text;
+    expect(text).toContain(`[source](./${source})`);
+    expect(text).toContain("./docs/architecture.md:8:1");
+    expect(text).toContain("sdk.md:25");
+    expect(text).toContain("[pilot]/pilot.db");
+    expect(text).toContain("~/notes.md");
+    expect(text).toContain("Checkout: [project].");
+    expect(text).not.toContain("another-user");
+    expect(text).not.toContain("/tmp/build-log");
+    expect(text).toContain("GET /api/reviews and ./home/manual");
+    expect(text).not.toContain(".-other");
+    expect(text).toContain(url);
+    expect(text).toContain("docs/quick-start.md");
+    expect(text).toContain("see full run locally");
+    expect(JSON.stringify(transport.sent)).not.toContain(config.env.HOME);
+    expect(text).not.toContain("file://");
+    expect(text).not.toContain("Project%20");
+    expect((await investigators(config).get(1)).result).toContain(config.cwd);
   } finally {
     lab.close();
   }
@@ -253,6 +306,76 @@ test("a completed plan without delegation stays out of Slack", async () => {
     expect(lab.inspect(id)?.held).toBe(1);
   } finally {
     lab.close();
+  }
+});
+
+test("a slow assignment resumes after a restart without repeating the plan or a worker", async () => {
+  const { config, setup } = fixture();
+  const transport = slack();
+  const first = new Lab(config, owner, transport);
+  setup({ awaitWorker: "timeout" });
+  const id = first.accept(incoming)!;
+  let started: number[];
+  try {
+    await first.tick();
+    await first.tick();
+    const pending = first.inspect(id)!;
+    expect(pending).toMatchObject({ state: runStatus.running, held: 0, posted: null });
+    started = pending.tasks.map((t: { id: number }) => t.id);
+    expect(started).toHaveLength(3);
+    expect(transport.sent).toHaveLength(0);
+  } finally {
+    first.close();
+  }
+  setup();
+  const second = new Lab(config, owner, transport);
+  try {
+    expect(second.accept(incoming)).toBe(id);
+    await second.tick();
+    const final = second.inspect(id)!;
+    expect(final).toMatchObject({ run_id: 1, state: runStatus.completed, duplicates: 1 });
+    expect(final.tasks).toHaveLength(4);
+    expect(final.tasks.map((t: { id: number }) => t.id)).toEqual(expect.arrayContaining(started));
+    expect(transport.sent).toHaveLength(1);
+  } finally {
+    second.close();
+  }
+});
+
+test("switching projects requires a separate pilot home, even with the same DM and folder name", async () => {
+  const a = fixture();
+  const b = fixture();
+  for (const { config } of [a, b]) {
+    config.cwd = join(config.cwd, "project");
+    mkdirSync(config.cwd);
+  }
+  const wireA = slack();
+  const wireB = slack();
+  const first = new Lab(a.config, owner, wireA);
+  try {
+    first.accept(incoming);
+    await first.tick();
+    const wrongProject = { ...a.config, cwd: b.config.cwd };
+    expect(() => new Lab(wrongProject, owner, wireB)).toThrow("binding");
+    await expect(investigators(wrongProject).get(1)).rejects.toMatchObject({ code: "conflict" });
+    const second = new Lab(b.config, owner, wireB);
+    try {
+      const other = "Independent result for the second checkout.";
+      b.setup({}, other);
+      expect(second.report().total).toBe(0);
+      second.accept(incoming);
+      await second.tick();
+      await second.tick();
+      expect(wireB.sent[0]?.blocks[0].text.text).toContain(other);
+      expect(wireA.sent).toHaveLength(0);
+      await first.tick();
+      expect(wireA.sent[0]?.blocks[0].text.text).toContain(answer);
+      expect(wireA.sent[0]?.blocks[0].text.text).not.toContain(other);
+    } finally {
+      second.close();
+    }
+  } finally {
+    first.close();
   }
 });
 

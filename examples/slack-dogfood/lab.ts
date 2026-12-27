@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { chmodSync, mkdirSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { type Run, type RunStatus, runStatus } from "@gettomo/sdk";
 import version from "./package.json";
 import { type Connection, hasFinalAnswer, investigators, team } from "./team.ts";
@@ -101,6 +102,44 @@ function validate(row: Case) {
 }
 const labelFor = (c: Case) => caseId(c.id) + " · Run #" + c.run_id;
 
+// The SDK already shortens file: URIs. Plain paths and Markdown targets can
+// still contain local roots, including roots with URL-encoded spaces.
+function slackPreview(config: Connection) {
+  const roots = new Map<string, string>();
+  function add(root: string, alias: string) {
+    if (root.length < 2) return;
+    roots.set(root, alias);
+    roots.set(pathToFileURL(root).pathname, alias);
+  }
+  if (config.env["HOME"]) add(resolve(config.env["HOME"]), "~");
+  for (const dir of [resolve(config.home), realpathSync(config.home)]) add(dir, "[pilot]");
+  for (const dir of [resolve(config.cwd), realpathSync(config.cwd)]) add(dir, "[project]");
+  const paths = [...roots].toSorted(([a], [b]) => b.length - a.length);
+  return (result: string) => {
+    const text = result
+      .split(/(https?:\/\/[^\s<>()]+)/giu)
+      .map((part, index) => {
+        if (index % 2) return part;
+        for (const [root, alias] of paths) {
+          part = part.replaceAll(root, (match, offset: number) => {
+            const tail = part.slice(offset + match.length);
+            if (alias === "[project]" && tail.startsWith("/")) return ".";
+            return /^(?:$|[/\s:`)\]'"#?!,;>]|\.(?:\s|$))/u.test(tail) ? alias : match;
+          });
+        }
+        // Other local roots can appear in compiler output. Leave routes and relative links alone.
+        return part.replace(
+          /(?<![\w./~])(?:\/(?:Users|home|private|tmp|var|Volumes|mnt|root|opt|etc|usr)\/|[A-Za-z]:[\\/])[^\s<>")\]]+/gu,
+          "[local path]",
+        );
+      })
+      .join("");
+    return text.length > 2900
+      ? Array.from(text).slice(0, 1400).join("") + "… (see full run locally)"
+      : text;
+  };
+}
+
 export class CaseBook {
   constructor(protected readonly db: Database) {}
   static open(home: string, writable = false) {
@@ -182,6 +221,7 @@ export class CaseBook {
 
 export class Lab extends CaseBook {
   private readonly team: ReturnType<typeof investigators>;
+  private readonly preview: (result: string) => string;
   constructor(
     config: Connection,
     private readonly owner: Owner,
@@ -222,6 +262,7 @@ export class Lab extends CaseBook {
       throw new Error("Pilot binding changed. Use the original settings or a new pilot home.");
     }
     this.team = investigators(config);
+    this.preview = slackPreview(config);
   }
   accept(body: unknown) {
     const b = object(body),
@@ -406,12 +447,7 @@ export class Lab extends CaseBook {
           type: wire.section,
           text: {
             type: wire.plain,
-            text:
-              label +
-              "\n" +
-              (run.result.length > 2900
-                ? Array.from(run.result).slice(0, 1400).join("") + "… (see full run locally)"
-                : run.result),
+            text: label + "\n" + this.preview(run.result),
           },
         },
         {
