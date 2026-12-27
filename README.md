@@ -18,43 +18,49 @@
 
 **Give your local coding agents one goal and get one report back.**
 
-GetTomo coordinates AI coding agents on your computer. Before a release, one agent can trace a login bug while another checks test coverage. The team leader combines their findings so you don’t have to copy answers between sessions.
+Ask GetTomo, "Why does signing in take me back to the login page?" The team leader can send one AI coding agent to trace the redirect and another to check the tests. You get one reply, without copying answers between windows.
 
-Start in your terminal. Slack, Discord, and Telegram are optional. [Watch the 44-second demo](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [How the team works](docs/concepts.md)
+The agents run on your computer. Ask them in the terminal, Slack, Discord or Telegram.
+
+[Watch the 44-second demo](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [How the team works](docs/concepts.md)
 
 ## <a name="install"></a><a name="terminal"></a><a name="or-set-up-from-your-terminal"></a>Quick start
 
-- [Node.js](https://nodejs.org/) includes `npx`, which runs GetTomo without a global install. [Bun](https://bun.sh) 1.4.4 or newer runs the CLI.
-- Start **one runtime** to host your coding sessions. Use [Paseo](https://paseo.sh) with a signed-in provider or [Orca, Herdr or Rex](docs/terminal-runtimes.md#choose-a-host) with a signed-in coding assistant such as Codex or Claude Code.
-
-Check your tools in the terminal.
+[Node.js](https://nodejs.org/) comes with `npx`, so you can try GetTomo without installing it globally. You'll also need [Bun](https://bun.sh) 1.4.4 or newer. Check both in your terminal.
 
 ```bash
 npx --version
 bun --version
 ```
 
+Open the app where you run your coding agents. GetTomo calls this your *runtime*.
+
+- For [Paseo](https://paseo.sh), make sure you're signed in to your AI provider.
+- For [Orca, Herdr or Rex](docs/terminal-runtimes.md#choose-a-host), check that Codex or Claude Code works in your terminal.
+
 ### 1. Set up your team
 
-Run setup in a trusted project with a `test` entry under `scripts` in `package.json`.
+In a project you trust, open `package.json` and look for `test` under `scripts`. Run setup in that folder.
 
 ```bash
 npx gettomo@latest setup
 ```
 
-Choose your runtime, provider and model when prompted. Setup saves your choices locally. Look for the starter team **`@engineering`**, led by **Alex** with **Max** as engineer. If you already have a team, use its names below.
+Pick your usual model when asked. GetTomo saves your settings locally and creates `@engineering` with Alex as team leader and Max as engineer. If you already have a team, use its names below.
 
-### 2. Ask a question you can check
+### <a name="2-ask-a-question-you-can-check"></a>2. Find the test command
 
-Your provider receives prompts and context, and each step can use model quota. “Read only” is a request. Your [runtime permissions](docs/configuration.md#what-is-not-protected) control access to files and tools.
+Address the team with `@engineering`. Alex gets your question first and can pass it to Max.
+
+Your AI provider sees your question and any code the agents send. Each reply can count toward your bill or usage limit. Even with "Read only" in the prompt, [your app's permissions](docs/configuration.md#what-is-not-protected) control file access.
 
 ```bash
-npx gettomo@latest ask @engineering "Have max read scripts.test in package.json. Summarize it. Read only."
+npx gettomo@latest ask @engineering "Ask max to find the test command in package.json. Read only."
 ```
 
 ### 3. Check the result
 
-Look for Max’s task and Alex’s report. If your project has `"test": "bun test"`, the plain text output might look like this.
+If you saw `"test": "bun test"` in the file, you might get this reply.
 
 ```console
 Task #1 → alex (@engineering leader): completed
@@ -64,7 +70,7 @@ Final report from alex (#3, completed)
     The test command is bun test.
 ```
 
-Compare the answer with `scripts.test` in your own `package.json`. List the tasks to see who did what. Task numbers vary, and earlier releases [use different labels](docs/concepts.md#why-does-the-cli-say-group).
+Compare Alex's answer with your `test` script. Run `tasks` to find Max's task number. Yours may differ.
 
 ```bash
 npx gettomo@latest tasks
@@ -74,11 +80,11 @@ npx gettomo@latest tasks
 
 | What happened? | What to try |
 | --- | --- |
-| `npx` or `bun` is missing | Install the missing tool above, reopen your terminal and repeat the version checks. |
-| Missing or incorrect runtime | Start the runtime. Run `npx gettomo@latest setup --runtime orca`, replacing `orca` with your runtime’s name. See `npx gettomo@latest --help` for supported names. |
-| “No ready models” | Setup can save settings without creating the team. Check your sign-in, run `npx gettomo@latest models`, then rerun setup when a model is available. |
-| No `@engineering` | Run `npx gettomo@latest group list` for teams and `npx gettomo@latest list` for teammates. Use the names you see or rerun setup to create a team. |
-| Paused or waiting for a report | Review any permission request in your runtime. Run `npx gettomo@latest resume 1`, replacing `1` with the leader’s task number from `tasks`. |
+| `npx` or `bun` is missing | Install Node.js for `npx` or Bun for `bun`, then reopen your terminal. |
+| Setup missed my app | Start your app and run `npx gettomo@latest setup --runtime orca`. Replace `orca` with the name listed under `--runtime` in `npx gettomo@latest --help`. |
+| `No ready models` | Setup saved your settings but skipped team creation. Sign in and run `npx gettomo@latest models`. When your model appears, run setup again. |
+| No `@engineering` | Check `npx gettomo@latest group list` for teams and `npx gettomo@latest list` for teammates. Use the names you see or run setup again. [Why `group`?](docs/concepts.md#why-does-the-cli-say-group) |
+| Still waiting for Alex | Check your app for a permission request. Run `npx gettomo@latest resume 1` with Alex's task number in place of `1`. |
 
 [CLI quick start](docs/quick-start.md) · [Set up with an AI agent](#ai-setup) · <a name="install-a-local-release" href="docs/release.md">Local builds</a> · [Upgrading](docs/release.md#upgrade-and-roll-back)
 
@@ -99,11 +105,11 @@ The SDK calls the local CLI and can reuse your saved teams and teammates.
 
 <a name="slack"></a><a name="telegram-and-discord"></a>Run `npx gettomo@latest slack setup`, `npx gettomo@latest discord setup`, or `npx gettomo@latest telegram setup` and follow the pairing prompts. Start the [local chat bridge](docs/coordinator.md) with `npx gettomo@latest bridge start` in your project.
 
-**Choose who sees answers.** CLI and setup wizard bindings default to status only. In Slack and Discord, sending `@GetTomo bind` in chat shares answers with everyone in that channel. Use `@GetTomo bind status` for progress only. Telegram groups always show status only.
+**Choose who sees answers.** When you connect a channel from the terminal, everyone in it sees progress updates by default. In Slack and Discord, sending `@GetTomo bind` in chat shares answers with everyone in that channel. Use `@GetTomo bind status` for progress only. Telegram groups always show status only.
 
-<a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>DM `@engineering: What could block this release?` or ask Max directly with `max: Which tests are missing?` Use [`/tomo inbox`](docs/sessions.md#what-needs-you) to find blockers and ready replies. [Continue a terminal session in chat](docs/sessions.md)
+<a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>DM `@engineering: What could block this release?` or ask Max directly with `max: Which tests are missing?` Use [`/tomo inbox`](docs/sessions.md#what-needs-you) to see replies and requests for your approval. [Continue a terminal session in chat](docs/sessions.md)
 
-<a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>The bridge also advances [queued team runs](docs/groups.md#queue-a-group-run). Run `npx gettomo@latest bridge start` from a different project to switch the active chat project. `npx gettomo@latest daemon` remains an alias.
+<a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>The bridge also picks up [queued team runs](docs/groups.md#queue-a-group-run). Run `npx gettomo@latest bridge start` from a different project to switch the active chat project. `npx gettomo@latest daemon` remains an alias.
 
 ## TypeScript SDK
 
@@ -146,7 +152,7 @@ The diagram shows an expanded team. Alex asks Max to trace a login redirect and 
 
 **What gets shared.** GetTomo stores roles and memory locally and includes relevant content in prompts. Teammates can share [project notes](docs/configuration.md#share-project-notes) and task results. Your provider receives prompts and context. Connected chat services see messages sent through them, and `npx gettomo@latest deliver` connects to GitHub. GetTomo runs no hosted relay.
 
-**Protect your GetTomo home.** Local SQLite files can contain plaintext bot tokens and replies. GetTomo creates private state files with POSIX mode `0600`. [Permissions and privacy](docs/configuration.md#what-is-not-protected)
+**Keep your GetTomo folder private.** Its databases can contain bot tokens and replies in plain text. On Unix, GetTomo creates these files so only your user account can read and write them (`0600`). [Permissions and privacy](docs/configuration.md#what-is-not-protected)
 
 ## Docs
 

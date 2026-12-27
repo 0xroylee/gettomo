@@ -18,43 +18,49 @@
 
 **给本地编程智能体一个共同目标，让团队负责人汇总结果。**
 
-GetTomo 帮你协调在本机运行的 AI 编程智能体。比如发版前，一名成员可以排查登录故障，另一名成员同时检查测试覆盖情况。团队负责人分配任务、汇总结果，你在一个会话里就能看到结论，省去在多个会话之间复制粘贴的步骤。
+问问 GetTomo：“明明登录成功了，怎么又跳回登录页了？” 负责人可以让一个 AI 编程助手查跳转逻辑，另一个看测试有没有覆盖这种情况。你只要看一条回复，不用在几个窗口之间来回复制。
 
-从终端就能开始，Slack、Discord 和 Telegram 都是可选的。[观看 44 秒演示](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [团队如何协作（英文）](docs/concepts.md)
+这些助手在你的电脑上运行。你可以在终端、Slack、Discord 或 Telegram 里提问。
+
+[观看 44 秒演示](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [团队如何协作（英文）](docs/concepts.md)
 
 ## <a name="quick-start"></a><a name="install"></a><a name="安装"></a><a name="terminal"></a><a name="终端命令行"></a><a name="或在终端手动安装"></a>快速开始
 
-- [Node.js](https://nodejs.org/) 自带 `npx`，用它可以直接运行 GetTomo，无需全局安装。命令行工具本身需要 [Bun](https://bun.sh) 1.4.4 或更高版本。
-- 启动**一个运行环境**来托管编程会话。使用 [Paseo](https://paseo.sh) 时，先登录模型服务商。使用 [Orca、Herdr 或 Rex](docs/terminal-runtimes.md#choose-a-host) 时，先登录 Codex 或 Claude Code 等命令行编程助手。
-
-在终端检查这两个命令是否可用。
+[Node.js](https://nodejs.org/) 自带 `npx`，GetTomo 本身需要 [Bun](https://bun.sh) 1.4.4 或更高版本。先在终端查一下版本。
 
 ```bash
 npx --version
 bun --version
 ```
 
+打开你平时用来运行编程助手的应用。GetTomo 把它叫作“运行环境”，选一个就够了。
+
+- 用 [Paseo](https://paseo.sh) 的话，沿用已经登录的账号就行。
+- 用 [Orca、Herdr 或 Rex](docs/terminal-runtimes.md#choose-a-host) 的话，先确认能在终端里使用 Codex 或 Claude Code。
+
 ### 1. 配置团队
 
-选择一个你信任的项目，确认 `package.json` 的 `scripts` 下有 `test`，在项目目录中运行以下命令。
+选一个你信任的项目，打开 `package.json`，看看 `scripts` 下面有没有 `test`。待会儿要用它核对答案。在这个文件所在的目录里运行下面的命令，无需全局安装。
 
 ```bash
 npx gettomo@latest setup
 ```
 
-如果向导提示选择运行环境，就选你正在用的那个，再选择可用的模型服务商和模型。配置会保存在本机。首次配置成功后，你会看到 **`@engineering`** 团队，**Alex** 是负责人，**Max** 是工程师。如果已有成员，请把下面的名字换成自己的团队名和成员名。
+按提示选平时用的模型，设置会保存在本机。首次配置时，GetTomo 会创建一个叫 `@engineering` 的团队，由 Alex 负责，Max 是工程师。如果你已经有团队，记得把下面的名字换成自己的。
 
-### 2. 问一个可以核对答案的问题
+### <a name="2-问一个可以核对答案的问题"></a>2. 找出测试命令
 
-模型服务商会收到提示词和上下文。规划、调查和汇总都可能消耗模型额度。提示词里的“只读”表达了你的要求，智能体实际能做什么取决于[运行环境的权限设置](docs/configuration.md#what-is-not-protected)。
+发给 `@engineering` 的问题会先交给 Alex。这次请 Alex 让 Max 看看你刚才打开的文件。
+
+模型服务商会收到你的问题和助手发过去的代码。每次回复都可能占用额度或产生费用。即使你写了“只读”，助手能改哪些文件仍然取决于[应用的权限设置](docs/configuration.md#what-is-not-protected)。
 
 ```bash
-npx gettomo@latest ask @engineering "请让 max 找出 package.json 里的测试命令，并汇总结果。只读，不要修改文件。"
+npx gettomo@latest ask @engineering "让 max 看看 package.json，告诉我怎么跑测试。只读，不要改文件。"
 ```
 
 ### 3. 核对结果
 
-找到 Max 的任务和 Alex 的最终报告。假设项目中写的是 `"test": "bun test"`，纯文本输出可能如下。
+如果文件里写的是 `"test": "bun test"`，你可能会看到这样的回复。
 
 ```console
 Task #1 → alex (@engineering leader): completed
@@ -64,7 +70,7 @@ Final report from alex (#3, completed)
     测试命令是 bun test。
 ```
 
-对照自己项目的 `package.json` 中的 `scripts.test` 核实答案。运行以下命令查看任务分工。实际任务编号可能不同，旧版也可能[使用不同的名称](docs/concepts.md#why-does-the-cli-say-group)。
+把 Alex 的回答和 `test` 里的命令对照一下。想知道 Max 接到了哪个任务，可以查看任务列表。你的任务编号可能和示例不同。
 
 ```bash
 npx gettomo@latest tasks
@@ -74,10 +80,10 @@ npx gettomo@latest tasks
 
 | 遇到的问题 | 解决方法 |
 | --- | --- |
-| 找不到 `npx` 或 `bun` | 按上面的说明安装缺少的工具，重新打开终端，再检查版本。 |
+| 找不到 `npx` 或 `bun` | 缺 `npx` 就安装 Node.js，缺 `bun` 就安装 Bun，然后重新打开终端。 |
 | 向导找不到运行环境，或自动选了其他环境 | 启动运行环境，运行 `npx gettomo@latest setup --runtime orca`，将 `orca` 换成实际名称。用 `npx gettomo@latest --help` 查看支持的运行环境。 |
-| 提示“No ready models” | 向导可能只保存了配置，尚未创建团队。检查登录状态，运行 `npx gettomo@latest models`，有可用模型后重新运行配置向导。 |
-| 找不到 `@engineering` | 用 `npx gettomo@latest group list` 查看团队，用 `npx gettomo@latest list` 查看成员。使用列出的名字，或重新运行配置向导创建团队。 |
+| 提示“No ready models” | 设置已经保存，但团队还没建好。登录后运行 `npx gettomo@latest models`，看到可用的模型后再跑一次 `setup`。 |
+| 找不到 `@engineering` | 用 `npx gettomo@latest group list` 查看团队，用 `npx gettomo@latest list` 查看成员。用列出的名字，或重新运行配置向导。[为什么命令里写的是 `group`？](docs/concepts.md#why-does-the-cli-say-group) |
 | 任务暂停或还没收到最终报告 | 在运行环境中查看是否有待处理的权限请求。运行 `npx gettomo@latest resume 1`，把 `1` 换成 `tasks` 里负责人的任务编号。 |
 
 [CLI 快速开始](docs/quick-start.md) · [让 AI 帮你配置](#ai-setup) · <a name="install-a-local-release" href="docs/release.md">本地构建</a> · [升级指南](docs/release.md#upgrade-and-roll-back)
@@ -99,9 +105,9 @@ SDK 调用本地 CLI，可以直接使用已保存的团队和成员。
 
 <a name="slack"></a><a name="telegram-and-discord"></a>运行 `npx gettomo@latest slack setup`、`npx gettomo@latest discord setup` 或 `npx gettomo@latest telegram setup`，按向导提示配对。在项目目录运行 `npx gettomo@latest bridge start` 启动[本地聊天桥接](docs/coordinator.md)。
 
-**选择谁能看见回复。** 通过 CLI 或配置向导绑定频道时，默认只显示状态。在 Slack 和 Discord 频道里发送 `@GetTomo bind` 会向该频道所有人分享回复。希望只显示进度时，请发送 `@GetTomo bind status`。Telegram 群组始终只显示状态。
+**选择谁能看见回复。** 从终端连接频道后，频道里的人默认只能看到进度。在 Slack 和 Discord 频道里发送 `@GetTomo bind` 会向该频道所有人分享回复。希望只显示进度时，请发送 `@GetTomo bind status`。Telegram 群组始终只显示状态。
 
-<a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>在私信中发送 `@engineering: 这次发版有什么风险？`，或单独问 Max `max: 哪些测试还没覆盖？`。用 [`/tomo inbox`](docs/sessions.md#what-needs-you) 查看待处理事项和可收取的回复。[在聊天中继续终端会话](docs/sessions.md)
+<a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>在私信中发送 `@engineering: 这次发版有什么风险？`，或单独问 Max `max: 哪些测试还没覆盖？`。用 [`/tomo inbox`](docs/sessions.md#what-needs-you) 查看新回复和等你批准的请求。[在聊天中继续终端会话](docs/sessions.md)
 
 <a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>聊天桥接也会推进[排队的团队任务](docs/groups.md#queue-a-group-run)。在另一个项目目录运行 `npx gettomo@latest bridge start` 即可切换聊天所用的项目。`npx gettomo@latest daemon` 仍可作为别名使用。
 
@@ -146,7 +152,7 @@ console.log(run.result ?? run.error ?? `Run ${run.id} is ${run.status}`);
 
 **哪些数据会被共享？** 角色和记忆保存在本机，相关内容会随提示词发送给模型。成员之间可以共享[项目备注](docs/configuration.md#share-project-notes)和任务结果。模型服务商会收到提示词和上下文，聊天平台会收到通过它发送的消息，`npx gettomo@latest deliver` 会连接 GitHub。GetTomo 不设云端中继。
 
-**请保护好 GetTomo 数据目录。** 本地 SQLite 文件可能包含明文机器人令牌和回复内容。GetTomo 创建的私有状态文件在 POSIX 系统上的权限为 `0600`。[权限与隐私](docs/configuration.md#what-is-not-protected)
+**别把 GetTomo 的数据目录分享出去。** 里面的数据库可能以明文保存机器人令牌和回复。在 Unix 系统上，GetTomo 创建这些文件时只允许你的账号读写（`0600`）。[权限与隐私](docs/configuration.md#what-is-not-protected)
 
 ## <a name="docs"></a>文档
 
