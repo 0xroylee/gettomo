@@ -7,7 +7,7 @@ export const readSetupTeam = async (execute: Execute) => {
     if (entry._tag === "Unreadable")
       throw new FriendsError({
         code: "blocked",
-        message: "Unreadable Friend " + entry.name + ": " + entry.problem,
+        message: "Unreadable teammate " + entry.name + ": " + entry.problem,
       });
     return entry.friend;
   });
@@ -15,7 +15,7 @@ export const readSetupTeam = async (execute: Execute) => {
     if (entry._tag === "Unreadable")
       throw new FriendsError({
         code: "blocked",
-        message: "Unreadable group " + entry.name + ": " + entry.problem,
+        message: "Unreadable team " + entry.name + ": " + entry.problem,
       });
     return entry.group;
   });

@@ -149,7 +149,7 @@ export const channelCommand = (network: "slack" | "telegram" | "discord"): Comma
               : []),
             ...(data.friends ?? []).map(
               (f) =>
-                "Friend " +
+                "Teammate " +
                 (f.friend ?? "(unreadable)") +
                 " • bot " +
                 (f.bot ?? "(unreadable)") +

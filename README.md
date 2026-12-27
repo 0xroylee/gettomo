@@ -18,20 +18,67 @@
 
 **Give your local coding agents one goal and get one report back.**
 
-Use GetTomo from your terminal, Slack, Discord, or Telegram. Your team leader can split the work among teammates and summarize their findings. [Watch the 44-second demo](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4)
+GetTomo coordinates AI coding agents on your computer. Before a release, one agent can trace a login bug while another checks test coverage. The team leader combines their findings so you don’t have to copy answers between sessions.
+
+Start in your terminal. Slack, Discord, and Telegram are optional. [Watch the 44-second demo](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [How the team works](docs/concepts.md)
 
 ## <a name="install"></a><a name="terminal"></a><a name="or-set-up-from-your-terminal"></a>Quick start
 
-You need `npx` and [Bun](https://bun.sh) 1.4.4+ on your `PATH`. Start [Paseo](https://paseo.sh) and sign in to a model provider, or [choose a terminal runtime](docs/terminal-runtimes.md#choose-a-host). Model calls use your provider quota.
+- [Node.js](https://nodejs.org/) includes `npx`, which runs GetTomo without a global install. [Bun](https://bun.sh) 1.4.4 or newer runs the CLI.
+- Start **one runtime** to host your coding sessions. Use [Paseo](https://paseo.sh) with a signed-in provider or [Orca, Herdr or Rex](docs/terminal-runtimes.md#choose-a-host) with a signed-in coding assistant such as Codex or Claude Code.
 
-Run these two commands in a trusted project with a `package.json`. No global install is required. If you already have a team, use its names throughout the examples.
+Check your tools in the terminal.
+
+```bash
+npx --version
+bun --version
+```
+
+### 1. Set up your team
+
+Run setup in a trusted project with a `test` entry under `scripts` in `package.json`.
 
 ```bash
 npx gettomo@latest setup
-npx gettomo@latest ask @engineering "Have max review this project and summarize release risks. Read only."
 ```
 
-If you have no teammates yet, setup creates `@engineering` with Alex as leader and Max as teammate. Alex can delegate the review to Max and summarize the risks for you. Run `npx gettomo@latest tasks` to see what the team did.
+Choose your runtime, provider and model when prompted. Setup saves your choices locally. Look for the starter team **`@engineering`**, led by **Alex** with **Max** as engineer. If you already have a team, use its names below.
+
+### 2. Ask a question you can check
+
+Your provider receives prompts and context, and each step can use model quota. “Read only” is a request. Your [runtime permissions](docs/configuration.md#what-is-not-protected) control access to files and tools.
+
+```bash
+npx gettomo@latest ask @engineering "Have max read scripts.test in package.json. Summarize it. Read only."
+```
+
+### 3. Check the result
+
+Look for Max’s task and Alex’s report. If your project has `"test": "bun test"`, the plain text output might look like this.
+
+```console
+Task #1 → alex (@engineering leader): completed
+  Task #2 → max: completed
+
+Final report from alex (#3, completed)
+    The test command is bun test.
+```
+
+Compare the answer with `scripts.test` in your own `package.json`. List the tasks to see who did what. Task numbers vary, and earlier releases [use different labels](docs/concepts.md#why-does-the-cli-say-group).
+
+```bash
+npx gettomo@latest tasks
+```
+
+### Troubleshooting
+
+| What happened? | What to try |
+| --- | --- |
+| `npx` or `bun` is missing | Install the missing tool above, reopen your terminal and repeat the version checks. |
+| Missing or incorrect runtime | Start the runtime. Run `npx gettomo@latest setup --runtime orca`, replacing `orca` with your runtime’s name. See `npx gettomo@latest --help` for supported names. |
+| “No ready models” | Setup can save settings without creating the team. Check your sign-in, run `npx gettomo@latest models`, then rerun setup when a model is available. |
+| No `@engineering` | Run `npx gettomo@latest group list` for teams and `npx gettomo@latest list` for teammates. Use the names you see or rerun setup to create a team. |
+| Paused or waiting for a report | Review any permission request in your runtime. Run `npx gettomo@latest resume 1`, replacing `1` with the leader’s task number from `tasks`. |
 
 [CLI quick start](docs/quick-start.md) · [Set up with an AI agent](#ai-setup) · <a name="install-a-local-release" href="docs/release.md">Local builds</a> · [Upgrading](docs/release.md#upgrade-and-roll-back)
 
@@ -60,7 +107,7 @@ The SDK calls the local CLI and can reuse your saved teams and teammates.
 
 ## TypeScript SDK
 
-Install the SDK and CLI in the same project to run another release review with your saved team. Keep Bun 1.4.4+ on your `PATH` even if your app runs on Node.js 20+.
+Install the SDK and CLI in the same project to run a release review with your saved team. Keep Bun 1.4.4+ on your `PATH` even if your app runs on Node.js 20+.
 
 ```sh
 bun add @gettomo/sdk@0.3.0 gettomo@0.5.0

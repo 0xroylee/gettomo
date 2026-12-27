@@ -1,6 +1,6 @@
 # GetTomo
 
-GetTomo is the middle-management layer between your chat headquarters in Slack, Discord, or Telegram and the local runtimes that coordinate coding sessions on your machine.
+GetTomo coordinates local coding agents from your terminal or chat. [Follow a request through a team](docs/concepts.md) to see these terms in context.
 
 ## Coordination hierarchy
 
@@ -13,7 +13,7 @@ A named roster of teammates managed by one leader and addressed as `@name`.
 _Avoid_: Group, crew, swarm, bot team
 
 **Leader**:
-The teammate in a team responsible for splitting a request into assignments, routing work across teammates, and returning one synthesized summary to headquarters.
+The teammate in a team responsible for splitting a request into assignments, routing work across teammates, and returning one summary to your terminal or chat.
 _Avoid_: Lead, boss, master bot, coordinator
 
 **Teammate**:
@@ -39,7 +39,7 @@ The paired Slack app, Discord bot, or Telegram bot connection and its local GetT
 _Avoid_: Agent bot, channel bot, GetTomo coordinator, cloud relay
 
 **Runtime**:
-The local execution host that launches, coordinates, and supervises teammate sessions on your machine, such as Paseo, Orca, Herdr, Rex, or T3 Code.
+The local execution host that launches, coordinates, and supervises teammate sessions on your machine, such as Paseo, Orca, Herdr or Rex. See [runtime support](docs/concepts.md#where-the-work-runs).
 _Avoid_: Runtime bot, Orca bot, terminal bot, provider, GetTomo coordinator
 
 **Model**:

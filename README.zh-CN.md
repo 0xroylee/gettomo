@@ -18,20 +18,67 @@
 
 **给本地编程智能体一个共同目标，让团队负责人汇总结果。**
 
-你可以在终端、Slack、Discord 或 Telegram 里使用 GetTomo。团队负责人可以把任务分给不同成员，再将各自的发现整理成一份报告。[观看 44 秒演示](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4)
+GetTomo 帮你协调在本机运行的 AI 编程智能体。比如发版前，一名成员可以排查登录故障，另一名成员同时检查测试覆盖情况。团队负责人分配任务、汇总结果，你在一个会话里就能看到结论，省去在多个会话之间复制粘贴的步骤。
+
+从终端就能开始，Slack、Discord 和 Telegram 都是可选的。[观看 44 秒演示](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [团队如何协作（英文）](docs/concepts.md)
 
 ## <a name="quick-start"></a><a name="install"></a><a name="安装"></a><a name="terminal"></a><a name="终端命令行"></a><a name="或在终端手动安装"></a>快速开始
 
-确保终端能运行 `npx` 和 [Bun](https://bun.sh) 1.4.4 或更高版本。启动 [Paseo](https://paseo.sh) 并登录模型服务商，或[选择终端运行环境](docs/terminal-runtimes.md#choose-a-host)。模型调用会消耗服务商额度。
+- [Node.js](https://nodejs.org/) 自带 `npx`，用它可以直接运行 GetTomo，无需全局安装。命令行工具本身需要 [Bun](https://bun.sh) 1.4.4 或更高版本。
+- 启动**一个运行环境**来托管编程会话。使用 [Paseo](https://paseo.sh) 时，先登录模型服务商。使用 [Orca、Herdr 或 Rex](docs/terminal-runtimes.md#choose-a-host) 时，先登录 Codex 或 Claude Code 等命令行编程助手。
 
-在包含 `package.json` 的可信项目中运行两条命令，无需全局安装。如果已有团队，请在下方示例中使用实际的团队和成员名称。
+在终端检查这两个命令是否可用。
+
+```bash
+npx --version
+bun --version
+```
+
+### 1. 配置团队
+
+选择一个你信任的项目，确认 `package.json` 的 `scripts` 下有 `test`，在项目目录中运行以下命令。
 
 ```bash
 npx gettomo@latest setup
-npx gettomo@latest ask @engineering "请让 max 检查项目，汇总发版风险。只读，不要修改文件。"
 ```
 
-如果还没有成员，配置向导会创建 `@engineering` 团队，由 Alex 负责，Max 参与。Alex 可以让 Max 检查项目，再为你汇总发版风险。运行 `npx gettomo@latest tasks` 查看任务记录。
+如果向导提示选择运行环境，就选你正在用的那个，再选择可用的模型服务商和模型。配置会保存在本机。首次配置成功后，你会看到 **`@engineering`** 团队，**Alex** 是负责人，**Max** 是工程师。如果已有成员，请把下面的名字换成自己的团队名和成员名。
+
+### 2. 问一个可以核对答案的问题
+
+模型服务商会收到提示词和上下文。规划、调查和汇总都可能消耗模型额度。提示词里的“只读”表达了你的要求，智能体实际能做什么取决于[运行环境的权限设置](docs/configuration.md#what-is-not-protected)。
+
+```bash
+npx gettomo@latest ask @engineering "请让 max 找出 package.json 里的测试命令，并汇总结果。只读，不要修改文件。"
+```
+
+### 3. 核对结果
+
+找到 Max 的任务和 Alex 的最终报告。假设项目中写的是 `"test": "bun test"`，纯文本输出可能如下。
+
+```console
+Task #1 → alex (@engineering leader): completed
+  Task #2 → max: completed
+
+Final report from alex (#3, completed)
+    测试命令是 bun test。
+```
+
+对照自己项目的 `package.json` 中的 `scripts.test` 核实答案。运行以下命令查看任务分工。实际任务编号可能不同，旧版也可能[使用不同的名称](docs/concepts.md#why-does-the-cli-say-group)。
+
+```bash
+npx gettomo@latest tasks
+```
+
+### 常见问题
+
+| 遇到的问题 | 解决方法 |
+| --- | --- |
+| 找不到 `npx` 或 `bun` | 按上面的说明安装缺少的工具，重新打开终端，再检查版本。 |
+| 向导找不到运行环境，或自动选了其他环境 | 启动运行环境，运行 `npx gettomo@latest setup --runtime orca`，将 `orca` 换成实际名称。用 `npx gettomo@latest --help` 查看支持的运行环境。 |
+| 提示“No ready models” | 向导可能只保存了配置，尚未创建团队。检查登录状态，运行 `npx gettomo@latest models`，有可用模型后重新运行配置向导。 |
+| 找不到 `@engineering` | 用 `npx gettomo@latest group list` 查看团队，用 `npx gettomo@latest list` 查看成员。使用列出的名字，或重新运行配置向导创建团队。 |
+| 任务暂停或还没收到最终报告 | 在运行环境中查看是否有待处理的权限请求。运行 `npx gettomo@latest resume 1`，把 `1` 换成 `tasks` 里负责人的任务编号。 |
 
 [CLI 快速开始](docs/quick-start.md) · [让 AI 帮你配置](#ai-setup) · <a name="install-a-local-release" href="docs/release.md">本地构建</a> · [升级指南](docs/release.md#upgrade-and-roll-back)
 
@@ -60,7 +107,7 @@ SDK 调用本地 CLI，可以直接使用已保存的团队和成员。
 
 ## TypeScript SDK
 
-在刚才的项目中安装 SDK 和 CLI，即可用代码让同一个团队再次审查发版风险。即使用 Node.js 20 或更高版本运行应用，也要确保 `PATH` 中有 Bun 1.4.4 或更高版本。
+在刚才的项目中安装 SDK 和 CLI，即可用代码让同一个团队审查发版风险。即使用 Node.js 20 或更高版本运行应用，也要确保 `PATH` 中有 Bun 1.4.4 或更高版本。
 
 ```sh
 bun add @gettomo/sdk@0.3.0 gettomo@0.5.0

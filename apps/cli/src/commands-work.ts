@@ -137,7 +137,7 @@ export const workCommands: Record<string, Command> = {
         case "add": {
           extra(["limit", "request-id"]);
           if (!first || !rest.length)
-            throw new UsageError(`usage: ${NAME} run add @group "<prompt>" [--limit N]`);
+            throw new UsageError(`usage: ${NAME} run add @team "<prompt>" [--limit N]`);
           return exec(
             Runs.submitRun({
               group: first,
@@ -197,7 +197,7 @@ export const workCommands: Record<string, Command> = {
           extra(["to", "request-id"]);
           if (!first || rest.length !== 1)
             throw new UsageError(
-              `usage: ${NAME} run retry <run> <member> [--to <friend>] [--request-id <id>]`,
+              `usage: ${NAME} run retry <run> <member> [--to <teammate>] [--request-id <id>]`,
             );
           const id = positiveId(first, "<run>");
           return exec(
@@ -234,7 +234,7 @@ export const workCommands: Record<string, Command> = {
     run: (parsed, io, exec, _reset, themes) => {
       const [target, ...words] = parsed.positionals;
       if (target === undefined || words.length === 0) {
-        throw new UsageError(`usage: ${NAME} ask <friend|@group> <prompt>`);
+        throw new UsageError(`usage: ${NAME} ask <teammate|@team> <prompt>`);
       }
       const options = waitOptions(parsed);
       return withSpinner(
@@ -319,7 +319,7 @@ export const workCommands: Record<string, Command> = {
       const [target, ...words] = parsed.positionals;
       const prompt = words.join(" ");
       if (!target || !prompt.trim())
-        throw new UsageError("usage: gettomo route <friend|@group> <prompt> [--send]");
+        throw new UsageError("usage: gettomo route <teammate|@team> <prompt> [--send]");
       if (parsed.booleans.has("send")) {
         const options = waitOptions(parsed);
         return withSpinner(
@@ -376,11 +376,11 @@ export const workCommands: Record<string, Command> = {
     flags: { values: ["agent"] },
     help: "link",
     run: (parsed, _io, exec) => {
-      const [target] = exactly(parsed, 1, "link <friend|task-id> --agent <id>");
+      const [target] = exactly(parsed, 1, "link <teammate|task-id> --agent <id>");
       const agent = parsed.values.get("agent");
       if (agent === undefined) throw new UsageError("--agent <id> is required");
       if ((target as string).startsWith("@")) {
-        throw new UsageError("link a session to one friend, not a group");
+        throw new UsageError("link a session to an individual teammate");
       }
       if (/^[0-9]+$/.test(target as string)) {
         return exec(Friends.link(positiveId(target, "<task-id>"), agent)).pipe(

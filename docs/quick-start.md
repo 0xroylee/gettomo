@@ -1,10 +1,10 @@
 # Quick start
 
-Ask a small team of coding teammates to find the test command in your project. Team leader Alex plans the work, teammate Max reads `package.json` in a local session, and Alex reports one summary back to you. You can try this from a terminal before connecting headquarters in chat. See the [glossary](../GLOSSARY.md) for how headquarters, teams, leaders, teammates, models, and runtimes fit together.
+Ask a small team of coding teammates to find the test command in your project. Team leader Alex plans the work, teammate Max reads `package.json` in a local session, and Alex reports one summary back to you. You can do this entirely in the terminal. [Follow the request step by step](concepts.md) to see how the team works.
 
 ## Install
 
-You need [Bun](https://bun.sh) 1.4.4 or newer on your `PATH` and npm. If you already run Agent Friends, [stop the background daemon and back up your data](release.md#upgrade-and-roll-back) before upgrading.
+You need [Bun](https://bun.sh) 1.4.4 or newer on your `PATH` and npm. To skip the global install below, use `npx gettomo@latest` in place of `gettomo` throughout this guide. If you already run Agent Friends, [stop the background daemon and back up your data](release.md#upgrade-and-roll-back) before upgrading.
 
 ```bash
 npm install -g gettomo@latest
@@ -13,13 +13,15 @@ gettomo --version
 
 ## Guided setup
 
-Start [Paseo](https://paseo.sh) and sign in to a provider, or [choose a terminal runtime](terminal-runtimes.md#choose-a-host) such as Rex, Orca or Herdr. Then run `gettomo setup` in a trusted project directory with a `package.json`. You can also hand [agent-setup.md](agent-setup.md) to your coding agent to install and tailor your team automatically.
+Start your runtime and check that you can use a model through it. Use [Paseo](https://paseo.sh) with a signed-in provider or [Orca, Herdr or Rex](terminal-runtimes.md#choose-a-host) with a signed-in coding CLI. Then run `gettomo setup` in a trusted project directory with a `package.json`. You can also hand [agent-setup.md](agent-setup.md) to your coding agent to install and tailor your team automatically.
 
 ```bash
 gettomo setup
 ```
 
-When Paseo is running locally, `gettomo setup` selects it automatically, asks only for your provider and model, saves your choice to `config.yaml`, and creates the `@engineering` team with `alex` as leader and `max` as teammate. Once `gettomo setup` finishes, skip straight to [Ask the team](#ask-the-group). To connect headquarters in Slack, Discord, or Telegram later, run `gettomo <slack|discord|telegram> setup`.
+Select a runtime if prompted. On first setup, the wizard automatically selects a reachable local Paseo. To choose a specific runtime, pass its name, for example `gettomo setup --runtime herdr`.
+
+Select a provider and model from the available choices. Setup saves runtime settings to `config.yaml`. With a ready model and no existing teammates, it creates `@engineering` with Alex as leader and Max as engineer. Once you see your team, skip to [Ask the team](#ask-the-group). If it’s missing, see [troubleshooting](../README.md#troubleshooting).
 
 For unattended scripts, pass `--yes`, and add `--start-daemon` to start background monitoring:
 
@@ -53,7 +55,7 @@ gettomo group create engineering --lead alex --members alex,max
 Planning, investigating, and summarizing each use a model turn. They count toward your provider quota or bill. Teammates have the access you grant them in their runtime. Check [what the CLI protects](configuration.md#what-is-not-protected) before working in a sensitive checkout.
 
 ```bash
-gettomo ask @engineering "Have max identify the test command in package.json. Summarize the result. Read only."
+gettomo ask @engineering "Have max read scripts.test in package.json. Summarize it. Read only."
 gettomo tasks
 ```
 
