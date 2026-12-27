@@ -1,7 +1,7 @@
 # <img src="brand/logo/icon-128.png" width="36" alt="" />GetTomo
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#quick-start">quick start</a> · <a href="#typescript-sdk">TypeScript SDK</a> · <a href="#terminal">terminal</a> · <a href="#ai-setup">AI setup</a> · <a href="#chat-headquarters">chat</a> · <a href="#docs">docs</a> · <a href="#milestones">milestones</a>
+  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#quick-start">quick start</a> · <a href="#chat-headquarters">chat</a> · <a href="#typescript-sdk">TypeScript SDK</a> · <a href="#ai-setup">AI setup</a> · <a href="#docs">docs</a> · <a href="#milestones">milestones</a>
 </p>
 
 <p align="center">
@@ -16,64 +16,33 @@
   <a href="https://github.com/0xroylee/gettomo/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/0xroylee/gettomo/ci.yml?branch=develop&label=CI&labelColor=333333&color=666666" alt="CI on develop" /></a>
 </p>
 
-**Give a team of local coding agents one goal and get one report back.** Define your team in TypeScript, then work with the same teammates from your terminal or chat. [Watch the 44-second demo](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4)
+**Give your local coding agents one goal and get one report back.**
 
-## <a name="install"></a>Quick start
+Use GetTomo from your terminal, Slack, Discord, or Telegram. Your team leader can split the work among teammates and summarize their findings. [Watch the 44-second demo](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4)
 
-Choose the SDK, terminal, or AI setup below. Start [Paseo](https://paseo.sh) and sign in to a model provider, or [choose a terminal runtime](docs/terminal-runtimes.md#choose-a-host). Work in a trusted project with a `package.json`. Model calls use your provider quota.
+## <a name="install"></a><a name="terminal"></a><a name="or-set-up-from-your-terminal"></a>Quick start
 
-### TypeScript SDK
+You need `npx` and [Bun](https://bun.sh) 1.4.4+ on your `PATH`. Start [Paseo](https://paseo.sh) and sign in to a model provider, or [choose a terminal runtime](docs/terminal-runtimes.md#choose-a-host). Model calls use your provider quota.
 
-Use [Bun](https://bun.sh) 1.4.4+ to add the SDK and CLI to your project. Keep Bun on your `PATH` even if your app runs on Node.js 20+.
-
-```sh
-bun add @gettomo/sdk@0.3.0 gettomo@0.5.0
-```
-
-Save this as `review.mjs` and run `node review.mjs` or `bun review.mjs`. Use fresh names if you already have teammates with different roles under these names.
-
-```ts
-import GetTomo from "@gettomo/sdk";
-
-const tomo = new GetTomo();
-const team = await tomo.teams.create({
-  name: "release",
-  lead: "mira",
-  agents: {
-    mira: "Delegate the API and test reviews, then summarize the risks.",
-    api: "Review APIs and business logic.",
-    qa: "Find missing tests and edge cases.",
-  },
-});
-
-const run = await team.run("Review this repository before release.");
-console.log(run.result ?? run.error ?? `Run ${run.id} is ${run.status}`);
-```
-
-Mira can answer directly or delegate to API and QA reviewers. The script prints the final report, a pending run ID or an error. GetTomo saves the team locally. Check it with `npx gettomo@latest group show release`.
-
-If there’s no single ready default model, run `npx gettomo@latest models` and pass a listed ID to `new GetTomo({ model: "provider/model" })`. [Resume a run](docs/sdk.md#resume-a-team-run) · [Migrate from SDK 0.2](docs/sdk.md#migrate-from-sdk-02)
-
-### <a name="or-set-up-from-your-terminal"></a>Terminal
-
-With `npx` and Bun 1.4.4+ on your `PATH`, run GetTomo in your project without a global install. If you have no teammates yet, setup creates `@engineering` with Alex as leader and Max as teammate. If you already have a team, use its names in the last command. For the SDK example, replace `@engineering` with `@release` and `max` with `api`.
+Run these two commands in a trusted project with a `package.json`. No global install is required. If you already have a team, use its names throughout the examples.
 
 ```bash
 npx gettomo@latest setup
-npx gettomo@latest ask @engineering "Have max inspect the repository root and summarize the stack and test commands. Read only."
+npx gettomo@latest ask @engineering "Have max review this project and summarize release risks. Read only."
 ```
 
-Run `npx gettomo@latest tasks` to see what the team did. [CLI quick start](docs/quick-start.md) · <a name="install-a-local-release" href="docs/release.md">Local builds</a> · [Upgrading](docs/release.md#upgrade-and-roll-back)
+If you have no teammates yet, setup creates `@engineering` with Alex as leader and Max as teammate. Alex can delegate the review to Max and summarize the risks for you. Run `npx gettomo@latest tasks` to see what the team did.
 
-### <a name="copy-one-prompt-to-your-ai-agent"></a><a name="ai-setup"></a>AI setup
+[CLI quick start](docs/quick-start.md) · [Set up with an AI agent](#ai-setup) · <a name="install-a-local-release" href="docs/release.md">Local builds</a> · [Upgrading](docs/release.md#upgrade-and-roll-back)
 
-For guided setup, paste this prompt into Claude Code, Codex, Cursor, Windsurf, or Paseo inside your project.
+### CLI or SDK?
 
-```text
-Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/docs/agent-setup.md and follow it to set up GetTomo for this project. Use npx gettomo@latest for every CLI command and skip the global install.
-```
+| I want to… | Use | Example |
+| --- | --- | --- |
+| Work directly with my team | [CLI](#terminal) or [built-in chat bridge](#chat-headquarters) | Ask for a release review from the terminal or Slack |
+| Build my own workflow | [TypeScript SDK](#typescript-sdk) | Automate the same review in a release script |
 
----
+The SDK calls the local CLI and can reuse your saved teams and teammates.
 
 ## Chat headquarters
 
@@ -85,9 +54,40 @@ Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/docs/agent-setup.
 
 **Choose who sees answers.** CLI and setup wizard bindings default to status only. In Slack and Discord, sending `@GetTomo bind` in chat shares answers with everyone in that channel. Use `@GetTomo bind status` for progress only. Telegram groups always show status only.
 
-<a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>For the SDK team, DM `@release: What could block this release?` or `api: Which endpoint changed?` For the starter team, use `@engineering` or `max`. Use [`/tomo inbox`](docs/sessions.md#what-needs-you) to find blockers and ready replies. [Continue a terminal session in chat](docs/sessions.md)
+<a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>DM `@engineering: What could block this release?` or ask Max directly with `max: Which tests are missing?` Use [`/tomo inbox`](docs/sessions.md#what-needs-you) to find blockers and ready replies. [Continue a terminal session in chat](docs/sessions.md)
 
 <a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>The bridge also advances [queued team runs](docs/groups.md#queue-a-group-run). Run `npx gettomo@latest bridge start` from a different project to switch the active chat project. `npx gettomo@latest daemon` remains an alias.
+
+## TypeScript SDK
+
+Install the SDK and CLI in the same project to run another release review with your saved team. Keep Bun 1.4.4+ on your `PATH` even if your app runs on Node.js 20+.
+
+```sh
+bun add @gettomo/sdk@0.3.0 gettomo@0.5.0
+```
+
+Save this as `review.mjs` and run `bun review.mjs` or `node review.mjs`.
+
+```ts
+import GetTomo from "@gettomo/sdk";
+
+const tomo = new GetTomo();
+const team = await tomo.teams.retrieve("engineering");
+const run = await team.run("Have max review this project and summarize release risks. Read only.");
+console.log(run.result ?? run.error ?? `Run ${run.id} is ${run.status}`);
+```
+
+The script prints the final report or an error. If the review is still in progress, it prints the run ID and status.
+
+[Create a team in TypeScript](docs/sdk.md#run-a-review) · [Resume a run](docs/sdk.md#resume-a-team-run) · [Migrate from SDK 0.2](docs/sdk.md#migrate-from-sdk-02)
+
+## <a name="copy-one-prompt-to-your-ai-agent"></a>AI setup
+
+For guided setup, paste this prompt into Claude Code, Codex, Cursor, Windsurf, or Paseo inside your project.
+
+```text
+Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/docs/agent-setup.md and follow it to set up GetTomo for this project. Use npx gettomo@latest for every CLI command and skip the global install.
+```
 
 ## How it works and data boundaries
 
