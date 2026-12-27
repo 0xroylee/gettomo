@@ -19,6 +19,7 @@ import { auditSdk } from "./verify-release.ts";
 const SEMVER = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u;
 const NODE20_SAFE_BUILTINS = new Set([
   "node:child_process",
+  "node:crypto",
   "node:fs/promises",
   "node:path",
   "node:string_decoder",

@@ -24,3 +24,6 @@ rex.db*
 # Local GetTomo data and legacy installations
 .gettomo/
 .agent-friends/
+
+# Local delivery evidence and logs
+.scratch/deliver-code/

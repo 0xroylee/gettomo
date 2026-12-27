@@ -45,7 +45,8 @@ export interface Scenario {
     readonly start?: DeliveryFault;
     readonly send?: DeliveryFault;
     readonly await?: "timeout" | "error" | "permission";
-    readonly awaitSynthesis?: "error";
+    readonly awaitSynthesis?: "error" | "permission" | "timeout";
+    readonly awaitWorker?: "error" | "permission" | "timeout";
     /** Makes session lookups fail, as when the connection drops right after a send. */
     readonly inspect?: "unavailable";
   };
@@ -428,7 +429,9 @@ export const makeScriptedRuntime = (
         const fault =
           current.faults?.awaitSynthesis && message?.prompt.startsWith("## Final report")
             ? current.faults.awaitSynthesis
-            : current.faults?.await;
+            : current.faults?.awaitWorker && message?.prompt.includes("## Assignment from ")
+              ? current.faults.awaitWorker
+              : current.faults?.await;
         switch (fault) {
           case "timeout":
             return { status: "running" };

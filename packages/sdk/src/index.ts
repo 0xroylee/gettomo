@@ -1,5 +1,6 @@
-export { preset, runtime, status } from "./choices.js";
-export { createTomoClient } from "./client.js";
+export * from "./gettomo.js";
+export { default } from "./gettomo.js";
+export { runStatus, preset, runtime, status } from "./choices.js";
 export {
   isTomoErrorCode,
   TOMO_ERROR_CODES,
@@ -15,24 +16,19 @@ export {
   stripAssignmentFences,
 } from "./helpers.js";
 export type {
-  AskParams,
+  RunTask,
+  RunStatus,
   CatalogFriend,
   CatalogGroup,
   CatalogModel,
-  CreateTomoClientOptions,
   RenderTurnChecklistOptions,
-  ResumeParams,
   ThreadContextEntry,
   TomoAssignmentReport,
   TomoBriefing,
-  TomoCatalog,
-  TomoClient,
   TomoDelivery,
   TomoDispatchResult,
   TomoPreset,
   TomoRuntimeName,
-  TomoStoppedSlot,
-  TomoStopResult,
   TomoTask,
   TomoTaskKind,
   TomoTaskStatus,
@@ -43,5 +39,3 @@ export type {
   TomoTurnReport,
   TomoWireError,
 } from "./types.js";
-export * from "./space.js";
-export * from "./workflow.js";

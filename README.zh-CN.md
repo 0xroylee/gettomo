@@ -28,7 +28,7 @@
 
 **通过 GetTomo，你可以从自己的应用、终端或聊天机器人向本机编程智能体分派工作，并收取回复。**
 
-想把 GetTomo 接入已有的机器人？从 [TypeScript SDK 指南](docs/sdk.md) 开始。搭配安装 `@gettomo/sdk@0.2.0` 和 `gettomo@0.4.0`，即可定义 Bot、在独立的 Thread 中并行审查代码，或向现有成员和团队提问。
+用 `@gettomo/sdk@0.3.0` 和 `gettomo@0.5.0` [在 TypeScript 中定义团队](docs/sdk.md)。给负责人一个目标，由负责人分配任务并汇总结果。
 
 - **统一聊天指挥部与成员头像。** 在私信中使用 `pair <CODE>` 连接 [Slack](docs/slack.md) 和 [Discord](docs/bots.md#discord)，或通过 `/start` 连接 [Telegram](docs/bots.md#telegram)，再在频道里发送 `@GetTomo bind` 完成绑定。授予 Slack 应用 `chat:write.customize` 权限后，运行 `gettomo set max avatar :rocket:` 即可更改 Max 回复时的头像。
 - **原生 `/` 斜杠命令与零 token 视图。** 私信主机器人 [`/tomo inbox`](docs/sessions.md#what-needs-you)，按项目查看需要处理的阻塞项和待收取的回复。在 Slack、Discord 和 Telegram 中输入 `/` 即可调出 `/whats-going-on`、`/daily-review`、`/team`、`/tasks` 和 `/tomo help`，Telegram 使用下划线格式，还可以在 `commands.yaml` 中扩展只读 `$ARGUMENTS` 模板命令。
@@ -47,7 +47,7 @@
 点击下方代码块右上角的复制按钮，粘贴到你项目里的 Claude Code、Codex、Cursor、Windsurf 或 Paseo：
 
 ```text
-请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.4.0/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。
+请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。
 ```
 
 ### 或在终端手动安装

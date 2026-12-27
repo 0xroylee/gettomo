@@ -3,6 +3,10 @@ import {
   existsSync,
   mkdirSync,
   lstatSync,
+  linkSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
   readdirSync,
   readFileSync,
   statSync,
@@ -260,19 +264,20 @@ const entries = (dir: string, accept: (entry: string) => boolean): Array<string>
     .toSorted();
 };
 
+const profilePaths = (dir: string): FriendPaths => {
+  return {
+    dir,
+    config: join(dir, "friend.yaml"),
+    role: join(dir, "ROLE.md"),
+    memory: join(dir, "MEMORY.md"),
+  };
+};
+
 /** Friends and groups as editable files under one home directory. */
 export const makeFileRegistry = (home: string): RegistryShape => {
   const friendsDir = join(home, "friends");
   const groupsDir = join(home, "groups");
-  const paths = (name: string): FriendPaths => {
-    const dir = join(friendsDir, name);
-    return {
-      dir,
-      config: join(dir, "friend.yaml"),
-      role: join(dir, "ROLE.md"),
-      memory: join(dir, "MEMORY.md"),
-    };
-  };
+  const paths = (name: string): FriendPaths => profilePaths(join(friendsDir, name));
   const groupPath = (name: string) => join(groupsDir, `${name}.yaml`);
 
   const loadFriend = (name: string): FriendProfile | "missing" => {
@@ -405,14 +410,23 @@ export const makeFileRegistry = (home: string): RegistryShape => {
         try: () => {
           const p = paths(profile.name);
           mkdirSync(friendsDir, { recursive: true, mode: PRIVATE_DIR_MODE });
-          mkdirSync(p.dir, { mode: PRIVATE_DIR_MODE });
-          writeFileSync(p.config, friendYaml(profile), privateFile);
-          writeFileSync(p.role, profile.role, privateFile);
-          writeFileSync(p.memory, profile.memory, privateFile);
+          // Keep unfinished profiles invisible to concurrent readers and retries.
+          if (lstatSync(p.dir, { throwIfNoEntry: false }))
+            throw Object.assign(new Error(), { code: "EEXIST" });
+          const staged = profilePaths(mkdtempSync(join(friendsDir, ".new-")));
+          try {
+            writeFileSync(staged.config, friendYaml(profile), privateFile);
+            writeFileSync(staged.role, profile.role, privateFile);
+            writeFileSync(staged.memory, profile.memory, privateFile);
+            renameSync(staged.dir, p.dir);
+          } catch (error) {
+            rmSync(staged.dir, { recursive: true, force: true });
+            throw error;
+          }
           return p;
         },
         catch: (error) =>
-          errnoCode(error) === "EEXIST"
+          errnoCode(error) === "EEXIST" || errnoCode(error) === "ENOTEMPTY"
             ? new FriendsError({
                 code: "conflict",
                 message: `friend "${profile.name}" already exists (${paths(profile.name).dir})`,
@@ -475,7 +489,14 @@ export const makeFileRegistry = (home: string): RegistryShape => {
         try: () => {
           const path = groupPath(group.name);
           mkdirSync(dirname(path), { recursive: true, mode: PRIVATE_DIR_MODE });
-          writeFileSync(path, groupYaml(group), privateFile);
+          const staged = mkdtempSync(join(groupsDir, ".new-"));
+          try {
+            const file = join(staged, "group.yaml");
+            writeFileSync(file, groupYaml(group), privateFile);
+            linkSync(file, path);
+          } finally {
+            rmSync(staged, { recursive: true, force: true });
+          }
           return path;
         },
         catch: (error) =>

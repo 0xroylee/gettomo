@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
 import { createSlackHandler } from "../../examples/slack.ts";
-import { bot, type Operation, preset, status } from "../../packages/sdk/src/index.ts";
+import { type Reply as AgentReply, status } from "../../packages/sdk/src/index.ts";
 
 const dm = { workspaceId: "TAPP", ownerId: "UOWNER", botUserId: "UBOT", channelId: "DHOME" };
-const helper = bot({ name: "alex", model: "codex/gpt-6.2-sol", preset: preset.manager });
 const welcome = {
   workspaceId: dm.workspaceId,
   channelId: dm.channelId,
@@ -25,8 +24,8 @@ const secondRoot = {
   text: "Check the other task.",
 };
 
-type Reply = Parameters<Parameters<typeof createSlackHandler>[3]>[1];
-type Turn = Pick<Operation, "id" | "status" | "result">;
+type Reply = Parameters<Parameters<typeof createSlackHandler>[2]>[1];
+type Turn = Pick<AgentReply, "id" | "status" | "result">;
 type Dispatch = { threadId: string; requestId: string; prompt: string };
 
 function listenerFixture() {
@@ -38,33 +37,28 @@ function listenerFixture() {
   let interruptBefore: string | undefined;
   let interruptAfter: string | undefined;
   let interruptAfterPost: string | undefined;
-  const space: Parameters<typeof createSlackHandler>[1] = {
-    thread({ id: threadId, bot: definition }) {
-      expect(definition).toBe(helper);
+  const agent: Parameters<typeof createSlackHandler>[1] = {
+    async ask(prompt, { threadId, idempotencyKey: requestId }) {
       openedThreads.push(threadId);
-      return {
-        async ask({ requestId, prompt }) {
-          if (requestId === interruptBefore) {
-            interruptBefore = undefined;
-            throw new Error("Interrupted before dispatch");
-          }
-          let turn = operations.get(requestId);
-          if (!turn) {
-            dispatched.push({ threadId, requestId, prompt });
-            turn = {
-              id: operations.size + 1,
-              status: nextStatus.get(requestId) ?? status.completed,
-              result: prompt === welcome.text ? "Welcome, <@UOTHER>." : `Private: ${prompt}`,
-            };
-            operations.set(requestId, turn);
-          }
-          if (requestId === interruptAfter) {
-            interruptAfter = undefined;
-            throw new Error("Interrupted after dispatch");
-          }
-          return turn;
-        },
-      };
+      if (requestId === interruptBefore) {
+        interruptBefore = undefined;
+        throw new Error("Interrupted before dispatch");
+      }
+      let turn = operations.get(requestId);
+      if (!turn) {
+        dispatched.push({ threadId, requestId, prompt });
+        turn = {
+          id: operations.size + 1,
+          status: nextStatus.get(requestId) ?? status.completed,
+          result: prompt === welcome.text ? "Welcome, <@UOTHER>." : `Private: ${prompt}`,
+        };
+        operations.set(requestId, turn);
+      }
+      if (requestId === interruptAfter) {
+        interruptAfter = undefined;
+        throw new Error("Interrupted after dispatch");
+      }
+      return turn;
     },
   };
   const postOnce = async (key: string, reply: Reply) => {
@@ -80,7 +74,7 @@ function listenerFixture() {
     openedThreads,
     posts,
     nextStatus,
-    restart: (binding = dm) => createSlackHandler(binding, space, helper, postOnce),
+    restart: (binding = dm) => createSlackHandler(binding, agent, postOnce),
     interruptBefore: (key: string) => {
       interruptBefore = key;
     },

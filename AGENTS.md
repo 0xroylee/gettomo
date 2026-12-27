@@ -43,3 +43,15 @@ Read a doc when the task needs it; use `rg` for literals.
 5. **Test implicit invariants.** State each property's domain and consequence, for example "core builds with only its declared dependencies" (`scripts/check-core-isolation.ts`). Keep confirmed defects as regressions and report unproven claims.
 6. **Load context on demand.** Keep this file short. Read the local `AGENTS.md` in `apps/cli`, `packages/*`, or `tests/integration` before searching a directory, and keep area-specific rules and owner maps there.
 7. **Name finite choices.** In new code, tests, and examples, use typed constants such as `runtime.paseo`, `preset.manager`, and `status.completed` wherever you reference a finite choice. Define the values in `as const` objects and derive types and validation from them. Narrow raw text at config, wire, SQLite, and CLI boundaries. Preserve existing string callers and wire values.
+
+<!-- deliver-code:start -->
+## Deliver Code navigation
+
+- Domain language: `CONTEXT.md`
+- Current architecture: `docs/architecture.md`
+- Durable decisions: `docs/adr/`
+- Bounded designs: `docs/design/`
+- Approved specifications: `docs/specs/`
+- Local tickets and resume state: `.scratch/deliver-code/`
+- Heavy research and source material: `../<checkout-name>.knowledge`
+<!-- deliver-code:end -->

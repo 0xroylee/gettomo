@@ -1,10 +1,11 @@
+import GetTomo from "../src/index.ts";
 import { afterAll, describe, expect, expectTypeOf, test } from "bun:test";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { rpcMethod } from "../src/choices.ts";
-import { createRpcClient } from "../src/client.ts";
-import { createTomoClient, preset, status, TomoError } from "../src/index.ts";
+import { createRpcClient, createTomoClient } from "../src/client.ts";
+import { preset, status, TomoError } from "../src/index.ts";
 
 const tempDirs: string[] = [];
 
@@ -514,4 +515,43 @@ describe("createTomoClient", () => {
     expect((corruptErr as TomoError).code).toBe("uncertain");
     await corruptClient.close();
   });
+});
+
+test("a lost SDK response retains the generated key for exact replay", async () => {
+  const { dir, scriptPath } = writeMockWorker(`
+ import {createInterface} from "node:readline";
+ import {writeFileSync} from "node:fs";
+ for await(const line of createInterface({input:process.stdin})){
+ const {id,method,params}=JSON.parse(line);
+ if(method==="runCreate" || method==="spaceAsk"){
+ writeFileSync("accepted",params.requestId);
+ process.exit(1);
+ }
+ const result=method==="sdkInfo"?{version:"0.5.0",host:"test"}:{groups:[{name:"engineering",readable:true}],friends:[{name:"max",readable:true}]};
+ console.log(JSON.stringify({jsonrpc:"2.0",result,id}));
+ }`);
+  const tomo = new GetTomo({ cwd: dir, command: [process.execPath, scriptPath] });
+  const team = await tomo.teams.retrieve("engineering");
+  const max = await tomo.agents.retrieve("max");
+  for (const send of [team.run, max.ask]) {
+    const error = await send("Review").catch((e: unknown) => e);
+    expect(error).toMatchObject({
+      code: "uncertain",
+      idempotencyKey: readFileSync(join(dir, "accepted"), "utf8"),
+    });
+  }
+});
+
+test("an old CLI receives no mutation and gives an actionable upgrade message", async () => {
+  const { dir, scriptPath } = writeMockWorker(`
+ import {createInterface} from "node:readline";
+ for await(const line of createInterface({input:process.stdin})){
+ const {id,method}=JSON.parse(line);
+ if(method!=="sdkInfo")process.exit(1);
+ console.log(JSON.stringify({jsonrpc:"2.0",error:{code:-32601,message:"Unknown RPC method."},id}));
+ }`);
+  const tomo = new GetTomo({ cwd: dir, command: [process.execPath, scriptPath] });
+  await expect(tomo.agents.create({ name: "max", role: "Review" })).rejects.toThrow(
+    "gettomo@0.5.0",
+  );
 });

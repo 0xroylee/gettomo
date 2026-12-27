@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+### Added
+
+- Define persistent teams from TypeScript and give their leader one goal. Inspect, resume and cancel SDK runs using the CLI queue. See the [SDK guide](https://github.com/0xroylee/gettomo/blob/v0.5.0/docs/sdk.md).
+
+### Changed
+
+- SDK 0.3 replaces the public client, Space factories and workflow combinators with `new GetTomo()`. It requires CLI 0.5.0 or later. Existing CLI commands and RPC methods remain available.
+
+### Fixed
+
+- Empty turn replies now display their actual state while work is pending or failed.
+
 ## [0.4.0] - 2026-12-27
 
 Pair `gettomo@0.4.0` with `@gettomo/sdk@0.2.0` for the new [Space and workflow APIs](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md). Existing `createTomoClient` callers can keep their current integrations.

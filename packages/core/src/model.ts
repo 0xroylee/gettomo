@@ -302,16 +302,17 @@ export interface Decision {
   readonly createdAt: string;
 }
 
-export const runStates = [
-  "queued",
-  "starting",
-  "active",
-  "completed",
-  "failed",
-  "blocked",
-  "cancelled",
-  "uncertain",
-] as const;
+export const runState = {
+  queued: "queued",
+  starting: "starting",
+  active: "active",
+  completed: "completed",
+  failed: "failed",
+  blocked: "blocked",
+  cancelled: "cancelled",
+  uncertain: "uncertain",
+} as const;
+export const runStates = Object.values(runState);
 /** `starting`: the lead request may be in flight. Terminal states stop automatic stepping. */
 export type RunState = (typeof runStates)[number];
 
@@ -419,6 +420,7 @@ export const ADAPTER_REQUEST_PREFIXES = [
   "daemon:",
   "panel:",
   "sdk:",
+  "run:sdk:",
   "space:",
   "mcp:",
 ] as const;

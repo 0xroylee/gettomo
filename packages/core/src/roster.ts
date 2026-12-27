@@ -103,7 +103,7 @@ export interface CreateFriendInput {
   readonly avatar?: string | undefined;
 }
 
-export const createFriend = (input: CreateFriendInput, options?: { readonly ensure?: boolean }) =>
+const prepareFriend = (input: CreateFriendInput, options?: { readonly ensure?: boolean }) =>
   Effect.gen(function* () {
     const registry = yield* FriendRegistry;
     const host = yield* HostEnv;
@@ -157,13 +157,18 @@ export const createFriend = (input: CreateFriendInput, options?: { readonly ensu
       existing.description === profile.description
         ? Effect.succeed({ profile: existing, paths: registry.paths(input.name) })
         : failWith("conflict", "Bot name is already bound to a different definition.");
-    if (saved !== null) return yield* confirm(saved);
-    const created = yield* Effect.result(registry.createFriend(profile));
-    if (created._tag === "Success") return { profile, paths: created.success };
-    if (options?.ensure && created.failure.code === "conflict")
-      return yield* confirm(yield* registry.readFriend(input.name));
-    return yield* Effect.fail(created.failure);
+    if (saved !== null) return Effect.succeed(yield* confirm(saved));
+    return Effect.gen(function* () {
+      const created = yield* Effect.result(registry.createFriend(profile));
+      if (created._tag === "Success") return { profile, paths: created.success };
+      if (options?.ensure && created.failure.code === "conflict")
+        return yield* confirm(yield* registry.readFriend(input.name));
+      return yield* Effect.fail(created.failure);
+    });
   });
+
+export const createFriend = (input: CreateFriendInput, options?: { readonly ensure?: boolean }) =>
+  Effect.flatten(prepareFriend(input, options));
 
 export const listFriends = Effect.gen(function* () {
   const registry = yield* FriendRegistry;
@@ -339,6 +344,44 @@ export const createGroup = (input: CreateGroupInput) =>
     };
     const path = yield* registry.createGroup(group);
     return { group, path };
+  });
+
+/** Validate every profile and the saved team before publishing any missing entries.
+ * Each individual create is exclusive, so an interrupted batch can be replayed. */
+export const ensureTeam = (input: {
+  name: string;
+  lead: string;
+  agents: readonly CreateFriendInput[];
+}) =>
+  Effect.gen(function* () {
+    const registry = yield* FriendRegistry;
+    yield* checkName("group", input.name);
+    const members = input.agents.map((agent) => agent.name);
+    if (!members.includes(input.lead) || new Set(members).size !== members.length)
+      return yield* failWith("invalid", "The leader must be among the unique team members.");
+    const confirm = (group: GroupConfig) =>
+      group.lead === input.lead &&
+      group.members.length === members.length &&
+      members.every((member) => group.members.includes(member))
+        ? Effect.succeed(group)
+        : failWith("conflict", "Team has a different leader or membership.");
+    const saved = yield* Effect.catchIf(
+      registry.readGroup(input.name),
+      (error) => error.code === "not-found",
+      () => Effect.succeed(null),
+    );
+    if (saved) yield* confirm(saved);
+    const writes = yield* Effect.forEach(input.agents, (agent) =>
+      prepareFriend(agent, { ensure: true }),
+    );
+    for (const write of writes) yield* write;
+    if (saved) return saved;
+    const result = yield* Effect.result(
+      createGroup({ name: input.name, lead: input.lead, members }),
+    );
+    if (result._tag === "Success") return result.success.group;
+    if (result.failure.code !== "conflict") return yield* Effect.fail(result.failure);
+    return yield* confirm(yield* registry.readGroup(input.name));
   });
 
 export const listGroups = Effect.gen(function* () {

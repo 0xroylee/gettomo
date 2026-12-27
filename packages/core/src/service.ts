@@ -44,6 +44,7 @@ export {
   type UpdateFriendInput,
   createFriend,
   createGroup,
+  ensureTeam,
   editablePaths,
   friendSettings,
   initHome,

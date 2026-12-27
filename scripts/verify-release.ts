@@ -372,37 +372,21 @@ function verify(candidate: string, options: { previous?: string; sdk?: string; k
           join(consumer, "check.mjs"),
           `
           import assert from "node:assert/strict";
-          import { bot, createTomoClient, preset, space, status } from "@gettomo/sdk";
+          import GetTomo, {status} from "@gettomo/sdk";
 
           const [command, cwd, priorTaskId, operationId] = process.argv.slice(2);
-          const options = { cwd, command: [command] };
-          const legacy = createTomoClient(options);
-          try {
-            const history = await legacy.thread(Number(priorTaskId));
-            assert.ok(history.turns.some((turn) => turn.taskId === Number(priorTaskId)));
-          } finally {
-            await legacy.close();
-          }
-
-          const workspace = await space(options);
-          try {
-            const thread = await workspace.thread({
-              id: "release-check",
-              bot: bot({ name: "release-check", model: "codex/gpt-6.2-sol", preset: preset.engineer }),
-            });
-            const ask = () => thread.ask({ requestId: "release-check", prompt: "ping", wait: true });
-            const operation = operationId
-              ? await workspace.resume({ operationId: Number(operationId), wait: true })
-              : await ask();
-            assert.equal((await ask()).id, operation.id);
-            assert.equal(operation.status, status.completed);
-            assert.equal(operation.result, "pong");
-            assert.ok(Number.isInteger(operation.id));
-            if (operationId) assert.equal(operation.id, Number(operationId));
-            console.log(JSON.stringify(operation.report.task));
-          } finally {
-            await workspace.close();
-          }
+          const tomo=new GetTomo({cwd,command:[command]});
+          const history=await tomo.history(Number(priorTaskId));
+          assert.ok(history.turns.some(turn=>turn.taskId===Number(priorTaskId)));
+          const agent=await tomo.agents.create({name:"release-check",model:"codex/gpt-6.2-sol",role:"Check release"});
+          const ask=()=>agent.ask("ping",{threadId:"release-check",idempotencyKey:"release-check"});
+          const operation=operationId?await tomo.agents.resume(Number(operationId)):await ask();
+          assert.equal((await ask()).id,operation.id);
+          assert.equal(operation.status,status.completed);
+          assert.equal(operation.result,"pong");
+          assert.ok(Number.isInteger(operation.id));
+          if(operationId)assert.equal(operation.id,Number(operationId));
+          console.log(JSON.stringify(operation.report.task));
         `,
         );
       });

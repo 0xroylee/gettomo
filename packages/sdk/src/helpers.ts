@@ -1,3 +1,4 @@
+import { status as taskStatus } from "./choices.js";
 import { TomoError } from "./errors.js";
 import type {
   RenderTurnChecklistOptions,
@@ -22,11 +23,24 @@ export function extractTurnAnswer(report: TomoTurnReport): string {
   const tasks = report.synthesis
     ? [primary]
     : [primary, ...report.assignments.flatMap((a) => (a.child !== null ? [a.child.task] : []))];
+  const pending = tasks.find((t) => t.status !== taskStatus.completed);
+  const state =
+    pending?.status ??
+    (report.assignmentProblem ||
+    report.assignments.some((a) => a.outcome === "blocked" || a.outcome === "rejected")
+      ? taskStatus.failed
+      : (report.synthesisRequested && !report.synthesis) ||
+          report.assignments.some((a) => a.outcome === "waiting")
+        ? taskStatus.running
+        : primary.status);
+  const fallback = `[${primary.friend}] #${primary.id} ${state}`;
+  if (state !== taskStatus.completed) return fallback;
   const answer = tasks
     .map((t) => (t.result !== null ? stripAssignmentFences(t.result) : ""))
     .filter(Boolean)
     .join("\n\n");
-  return answer || `[${primary.friend}] #${primary.id} completed`;
+
+  return answer || fallback;
 }
 
 const displayName = (name: string): string =>

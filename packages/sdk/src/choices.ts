@@ -21,7 +21,20 @@ export const status = {
   needsAttention: "needs-attention",
 } as const;
 
+export const runStatus = {
+  ...status,
+  queued: "queued",
+  blocked: "blocked",
+  cancelled: "cancelled",
+} as const;
+
 export const rpcMethod = {
+  runCreate: "runCreate",
+  runRetrieve: "runRetrieve",
+  runResume: "runResume",
+  runCancel: "runCancel",
+  ensureTeam: "ensureTeam",
+  sdkInfo: "sdkInfo",
   catalog: "catalog",
   ask: "ask",
   resume: "resume",

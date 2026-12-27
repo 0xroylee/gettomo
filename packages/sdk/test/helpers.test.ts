@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   extractTurnAnswer,
+  status,
   renderTurnChecklist,
   sanitizeThreadContext,
   splitMessage,
@@ -177,4 +178,63 @@ describe("@gettomo/sdk messenger helpers", () => {
     expect(surrogateSafe?.text.length).toBe(1499);
     expect(/[\uD800-\uDBFF]$/u.test(surrogateSafe?.text ?? "")).toBe(false);
   });
+});
+
+test("an empty answer reports the actual state for every direct turn", () => {
+  for (const state of Object.values(status)) {
+    const task = sampleTask({
+      id: 7,
+      friend: "max",
+      target: "max",
+      kind: "direct",
+      result: null,
+      status: state,
+    });
+    expect(
+      extractTurnAnswer({
+        task,
+        delivery: "sent",
+        error: null,
+        assignments: [],
+        assignmentProblem: null,
+      }),
+    ).toBe(`[max] #7 ${state}`);
+  }
+});
+
+test("planning and partial worker text cannot appear as the final answer", () => {
+  const report: TomoTurnReport = {
+    task: sampleTask({ result: "Planning" }),
+    delivery: "sent",
+    error: null,
+    assignmentProblem: null,
+    synthesisRequested: true,
+    assignments: [
+      {
+        member: "max",
+        instructions: "test",
+        dependsOn: [],
+        ordinal: 1,
+        outcome: "assigned",
+        reason: null,
+        child: {
+          task: sampleTask({
+            id: 2,
+            friend: "max",
+            status: status.completed,
+            result: "Worker result",
+          }),
+          error: null,
+          delivery: "sent",
+        },
+      },
+    ],
+  };
+  expect(extractTurnAnswer(report)).toBe("[alex] #1 running");
+  expect(
+    extractTurnAnswer({
+      ...report,
+      assignments: [{ ...report.assignments[0]!, outcome: "rejected", child: null }],
+    }),
+  ).toBe("[alex] #1 failed");
 });
