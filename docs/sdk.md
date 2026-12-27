@@ -66,6 +66,8 @@ Use the same thread ID and a new key for a follow-up. Without a thread ID, each 
 
 ## Resume a team run
 
+Use `tomo.runs.retrieve(id)` to inspect a team run. `tomo.briefing()` covers direct SDK conversations in the current checkout on the connected runtime and host. In the CLI, `gettomo run list` shows runs in the selected GetTomo home. `gettomo briefing` shows individual turns, so one team run can appear as several entries.
+
 ```ts
 const saved = await tomo.teams.retrieve("release");
 const started = await saved.run("Review the release notes.", {
@@ -79,7 +81,7 @@ for (const task of latest.tasks) console.log(task.agent, task.status, task.resul
 console.log(latest.status, latest.result, latest.error);
 ```
 
-- Save the run ID separately from task IDs. Use the same GetTomo home, checkout, runtime and host after a restart. Use `tomo.runs.retrieve(id)` to inspect SDK team work without advancing it.
+- Save the run ID separately from task IDs. Use the same GetTomo home, checkout, runtime and host after a restart. Retrieving a run reads its current state without advancing it.
 - By default, `team.run` and `run.resume` wait up to 60 seconds. Set `timeoutMs` from 1 to 600000. Set `limit` from 1 to 8 for concurrent assignments. The default is 4.
 - With `wait: false`, the SDK starts the leader and returns control. A [coordinator daemon](coordinator.md) can advance the queue. Otherwise call `tomo.runs.resume(id)`. The returned object is a fresh snapshot.
 - `run.result` is the final answer. A planning reply in `run.tasks` does not mean the team finished. If a permission is pending, resolve it in the runtime before resuming. For uncertain delivery, inspect the original run and resume it. Avoid starting a new request while delivery is unknown.

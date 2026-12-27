@@ -62,4 +62,6 @@ console.log(latest.status, latest.result, latest.tasks);
 
 Save the ID. After a restart use the same home, checkout, runtime and host. `retrieve(id)` reads progress, `resume(id)` advances work and `cancel(id)` stops unsent assignments. Already dispatched turns can finish. Without the coordinator daemon, call `resume` to advance background work.
 
+If you lose the response before saving the run ID, repeat `team.run()` with the same team, goal, limit and original idempotency key. A fresh key can start a second run. If you lost the key too, inspect `gettomo run list --json` locally and confirm the matching run before resuming.
+
 See the [SDK guide and migration notes](https://github.com/0xroylee/gettomo/blob/v0.5.0/docs/sdk.md) for permissions, timeouts, retries and the SDK 0.2 migration.
