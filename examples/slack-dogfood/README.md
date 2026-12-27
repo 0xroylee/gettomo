@@ -16,6 +16,8 @@ The replay sends a sample owner DM, restarts the listener and delivers that even
 
 Run `npm run typecheck` and `npm test` for the full pilot checks. Slack's Web API and Socket Mode clients use a local HTTP and WebSocket server. Tests use temporary homes and remove them on exit. No tokens, provider quota or human ratings are involved.
 
+Run `npm test -- -t SIGKILL` to check crash recovery. The tests kill only a temporary listener while the local Slack simulator holds a post. After restart and redelivery, the pilot makes no second post. Thread readback confirms an accepted reply. A reply that never reached the thread stays unconfirmed.
+
 ## First live case
 
 Only proceed when authorized to use Slack and the model. Use a separate development Slack app and a single owner. Sharing a Socket Mode app with the existing bridge can send events to the wrong listener.

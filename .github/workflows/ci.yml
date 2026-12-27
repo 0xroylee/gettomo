@@ -79,6 +79,12 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Format, lint, typecheck, tests, architecture, build and CLI smoke
         run: bun run check:verify
+      - name: Check the standalone Slack pilot with simulated delivery
+        working-directory: examples/slack-dogfood
+        run: |
+          npm ci --workspaces=false --ignore-scripts --no-audit --no-fund
+          npm run typecheck
+          npm test
 
   core-isolation:
     name: core-isolation
