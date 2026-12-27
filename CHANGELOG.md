@@ -2,13 +2,18 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
+Pair `gettomo@0.4.0` with `@gettomo/sdk@0.2.0` for the new [Space and workflow APIs](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md). Existing `createTomoClient` callers can keep their current integrations.
+
 ### Added
 
-- Added [SDK Spaces and workflows](packages/sdk/README.md) for read-only Bot threads, restart-safe operations, scoped briefings and app-owned orchestration with matching CLI and SDK builds. Slack daily briefings can opt in to Space scope. (#54)
-- Added [private inbox cards](docs/sessions.md#what-needs-you) to Slack, Telegram and Discord. The paired owner can inspect task details, collect an existing reply without starting team work, review recent worktree changes and prepare a revision request.
-- Added [`gettomo mcp`](docs/mcp.md) for personal agents to discover teammates, inspect sessions and team runs, dispatch read-only work, collect replies and preview delivery over stdio. (#49)
-- Added structured MCP results, recovery guidance, a reusable [GetTomo skill](skills/gettomo/SKILL.md) and an opt-in live Codex evaluation. MCP returns the original client request ID for safe retries and reports the whole team’s answer. (#49)
-- Documented the [Focus-Shield design](docs/focus-shield.md) for notifications, opt-in channel participation and a single round of peer review. (#50)
+- Define reusable Bots, run independent Threads in parallel, and resume individual operations after an app restart. Track progress with optional Goals and report permission blockers to the owner. (#54)
+- Schedule a daily Slack briefing for one Space with `gettomo slack briefing 09:00 --space`.
+- Added [private inbox cards](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sessions.md#what-needs-you) to Slack, Telegram and Discord. The paired owner can inspect task details, collect an existing reply without starting team work, review recent worktree changes and prepare a revision request.
+- Added [`gettomo mcp`](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/mcp.md) for personal agents to discover teammates, inspect sessions and team runs, dispatch read-only work, collect replies and preview delivery over stdio. (#49)
+- Added structured MCP results, recovery guidance, a reusable [GetTomo skill](https://github.com/0xroylee/gettomo/blob/v0.4.0/skills/gettomo/SKILL.md) and an opt-in live Codex evaluation. MCP returns the original client request ID for safe retries and reports the whole team’s answer. (#49)
+- Documented the [Focus-Shield design](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/focus-shield.md) for notifications, opt-in channel participation and a single round of peer review. (#50)
 
 ## [0.3.8] - 2026-12-25
 

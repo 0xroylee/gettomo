@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#安装">安装</a> · <a href="#让-ai-自动安装与配置">AI 配置</a> · <a name="quick-start" href="docs/quick-start.md">快速开始</a> · <a href="docs/README.md">文档</a> · <a href="#里程碑">里程碑</a>
+  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#安装">安装</a> · <a href="#让-ai-自动安装与配置">AI 配置</a> · <a name="quick-start" href="docs/quick-start.md">快速开始</a> · <a href="docs/sdk.md">TypeScript SDK</a> · <a href="docs/README.md">文档</a> · <a href="#里程碑">里程碑</a>
 </p>
 
 <p align="center">
@@ -26,9 +26,11 @@
 
 [44 秒演示 · 100 多个会话，一个指挥部](brand/demo/README.md) · [当前支持的运行环境](docs/terminal-runtimes.md) · [术语表](GLOSSARY.md)
 
-**把本机编程成员桥接到 Slack、Discord 和 Telegram，把聊天窗口变成你的指挥部。**
+**通过 GetTomo，你可以从自己的应用、终端或聊天机器人向本机编程智能体分派工作，并收取回复。**
 
-- **统一聊天指挥部与成员头像。** 通过一次性配对码 `pair <CODE>` 连接 [Slack](docs/slack.md) 和 [Discord](docs/bots.md#discord)，或通过 `/start` 连接 [Telegram](docs/bots.md#telegram)，在频道里发 `@GetTomo bind` 即可绑定，Slack 回复会直接以对应成员的名字和头像发出，并支持 `gettomo set <name> avatar` 自定义。
+想把 GetTomo 接入已有的机器人？从 [TypeScript SDK 指南](docs/sdk.md) 开始。搭配安装 `@gettomo/sdk@0.2.0` 和 `gettomo@0.4.0`，即可定义 Bot、在独立的 Thread 中并行审查代码，或向现有成员和团队提问。
+
+- **统一聊天指挥部与成员头像。** 在私信中使用 `pair <CODE>` 连接 [Slack](docs/slack.md) 和 [Discord](docs/bots.md#discord)，或通过 `/start` 连接 [Telegram](docs/bots.md#telegram)，再在频道里发送 `@GetTomo bind` 完成绑定。授予 Slack 应用 `chat:write.customize` 权限后，运行 `gettomo set max avatar :rocket:` 即可更改 Max 回复时的头像。
 - **原生 `/` 斜杠命令与零 token 视图。** 私信主机器人 [`/tomo inbox`](docs/sessions.md#what-needs-you)，按项目查看需要处理的阻塞项和待收取的回复。在 Slack、Discord 和 Telegram 中输入 `/` 即可调出 `/whats-going-on`、`/daily-review`、`/team`、`/tasks` 和 `/tomo help`，Telegram 使用下划线格式，还可以在 `commands.yaml` 中扩展只读 `$ARGUMENTS` 模板命令。
 - **负责人调度团队与多会话管理。** 在指挥部向 `@engineering` 发送一条任务，由团队负责人 `alex` 拆解分派给 `max` 等成员、统筹多个本地会话并向指挥部汇报汇总结果；也可以通过 `suggest <主题>`、`link #12` 和 `resume #12` 在终端和聊天之间接力。[团队协作 →](docs/groups.md) · [会话管理 →](docs/sessions.md)
 - **常驻本地聊天桥接与自动切换项目。** 在任意项目目录运行 `gettomo daemon start` 即可切换当前项目的指挥部路由并推进排队的团队任务，底层实时会话的调度与监管交由运行环境负责。[后台进程 →](docs/coordinator.md)
@@ -45,7 +47,7 @@
 点击下方代码块右上角的复制按钮，粘贴到你项目里的 Claude Code、Codex、Cursor、Windsurf 或 Paseo：
 
 ```text
-请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.3.8/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。
+请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.4.0/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。
 ```
 
 ### 或在终端手动安装
@@ -77,11 +79,13 @@ gettomo ask @engineering "Have max inspect the repository root and summarize the
 | 聊天接入 | **聊天桥接 / Chat bridge** | Slack 应用、Discord 机器人、Telegram 机器人 | 把聊天里的**指挥部**连接到本机的 GetTomo。 |
 | 中层管理 | **成员 / 团队 / 负责人** | `alex`、`max`、`@engineering` | 拥有独立职责与私有记忆的角色，负责拆解任务、分派成员并向**指挥部**汇总结果。 |
 | 大脑引擎 | **模型 / Model** | Grok、Claude、Codex | 驱动成员思考的模型服务商与具体模型，本身不是独立的机器人软件。 |
-| 会话协调宿主 | **运行环境 / Runtime** | Paseo、Orca、Herdr、Rex、T3 Code | 在本机启动、协调和监管实时**会话**的宿主管理层，不是大模型也不是聊天机器人。 |
+| 会话协调宿主 | **运行环境 / Runtime** | Paseo、Orca、Herdr、Rex | 在本机启动、协调和监管实时**会话**的宿主管理层，不是大模型也不是聊天机器人。 |
 
 **我的数据会流向哪里？** GetTomo 本身没有托管后端或云端中继，新建的本地状态文件在 POSIX 上默认使用 `0600` 权限，其中包括保存明文机器人令牌的 SQLite 数据库。外部流量只流向你自己接入的服务：模型服务商会收到提示词和本地上下文，聊天平台会看到你发出的提示词、状态更新，以及私信或共享频道中的回复，仅同步状态的频道不包含智能体回复内容，`gettomo deliver` 会与 GitHub 通信。GetTomo 自身不额外提供文件系统沙箱，详情见[权限与隐私](docs/configuration.md#what-is-not-protected)。
 
 ## 文档
+
+[TypeScript SDK 指南](docs/sdk.md) · [SDK 方法与工作流示例](packages/sdk/README.md)
 
 [全部指南](docs/README.md) · [术语表](GLOSSARY.md) · [快速开始](docs/quick-start.md) · [推荐合适的成员](docs/sessions.md#find-the-right-friend) · [复用会话](docs/sessions.md) · [团队](docs/groups.md) · [定时任务](docs/coordinator.md#queue-work-explicitly) · [配置](docs/configuration.md) · [权限与隐私](docs/configuration.md#what-is-not-protected) · [Slack](docs/slack.md) · [Telegram](docs/bots.md#telegram) · [Discord](docs/bots.md#discord) · [GitHub 交付](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [更新日志](CHANGELOG.md)
 
@@ -90,10 +94,10 @@ gettomo ask @engineering "Have max inspect the repository root and summarize the
 在 [GitHub 里程碑](https://github.com/0xroylee/gettomo/milestones) 查看进度，在 [CHANGELOG.md](CHANGELOG.md) 查看已发布版本的变更记录。
 
 - [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/milestone/1)，[已发布](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0)：面向 Paseo、Orca、Herdr 和 Rex 的无界面命令行版本，支持隔离工作树修改、经校验的 PR 交付、团队队列、Slack/Telegram/Discord 桥接与按角色区分的 Discord 机器人身份。[#45](https://github.com/0xroylee/gettomo/issues/45) · [#48](https://github.com/0xroylee/gettomo/issues/48)
-- [ ] [**v0.4.0**](https://github.com/0xroylee/gettomo/milestone/2)：面向个人智能体的无界面 `gettomo mcp` 服务、有界多机器人团队讨论和主动会话分流。[#49](https://github.com/0xroylee/gettomo/issues/49) · [#50](https://github.com/0xroylee/gettomo/issues/50)
+- [x] [**v0.4.0**](https://github.com/0xroylee/gettomo/milestone/2) [已发布](https://github.com/0xroylee/gettomo/releases/tag/v0.4.0)，支持 [SDK 0.2.0 的 Space 和工作流 API](docs/sdk.md)、供个人智能体使用的 [MCP 服务](docs/mcp.md)，以及指定 Space 的 Slack 每日简报。[Focus-Shield 设计](docs/focus-shield.md)介绍了后续计划中的通知和可选交叉审查。
 - [ ] [**v0.5.0**](https://github.com/0xroylee/gettomo/milestone/3)：按 token 预算组装上下文、自动会话摘要、`MEMORY.md` 压缩以及跨运行环境的精简交接包。[#51](https://github.com/0xroylee/gettomo/issues/51)
-- [ ] [**v0.6.0**](https://github.com/0xroylee/gettomo/milestone/4)：在隔离工作树中运行有界 `@group` 修改、审查、检查与修复流水线，`gettomo bench` 多模型基准测试，以及 Meta-Optimizer 角色与笔记改进建议。[#52](https://github.com/0xroylee/gettomo/issues/52) · [#53](https://github.com/0xroylee/gettomo/issues/53)
-- [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5)：发布公开的 `@gettomo/sdk` TypeScript 包、稳定的无界面入口与运行环境控制器契约，以及带版本号的 SQLite 迁移保障。[#54](https://github.com/0xroylee/gettomo/issues/54)
+- [ ] [**v0.6.0**](https://github.com/0xroylee/gettomo/milestone/4)：可复用的团队技能、按需加载的成员技能，以及用于比较模型和提出角色改进建议的 `gettomo bench`。[#52](https://github.com/0xroylee/gettomo/issues/52) · [#53](https://github.com/0xroylee/gettomo/issues/53)
+- [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5)：稳定 SDK、无界面入口和运行环境契约，并提供带版本号的 SQLite 迁移保障。[#54](https://github.com/0xroylee/gettomo/issues/54)
 
 ## 致谢
 
