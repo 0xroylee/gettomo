@@ -27,7 +27,7 @@ const team = await tomo.teams.create({
 });
 
 const run = await team.run("Review this repository before release.");
-console.log(run.result ?? run.error ?? `Run ${run.id} is ${run.status}`);
+console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(Boolean).join(" · "));
 ```
 
 Creation saves profiles in the CLI roster. Repeating a matching definition reopens it. A conflicting definition throws `TomoError` and preserves the original.

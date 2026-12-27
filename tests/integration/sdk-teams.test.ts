@@ -251,10 +251,14 @@ test("the installed README example runs unchanged in Node and Bun", () => {
   for (const target of ["package:cli", "package:sdk"])
     check("bun", ["run", target], root, process.env);
   for (const program of ["node", "bun"]) {
-    const sb = sandbox({
+    const reviewScenario = {
       ...scenario,
       replies: [
         { match: "## Final report", text: "Ship after fixing the API tests." },
+        {
+          match: "## Group @engineering",
+          text: assignmentPlan([{ member: "max", instructions: "Inspect API routes" }]),
+        },
         {
           match: goal,
           text: assignmentPlan([
@@ -263,7 +267,8 @@ test("the installed README example runs unchanged in Node and Bun", () => {
           ]),
         },
       ],
-    });
+    };
+    const sb = sandbox(reviewScenario);
     dirs.push(sb.dir);
     const run = (cmd: string, ...args: string[]) => check(cmd, args, sb.dir, sb.env({}));
     writeFileSync(join(sb.dir, "package.json"), JSON.stringify({ private: true, type: "module" }));
@@ -277,13 +282,34 @@ test("the installed README example runs unchanged in Node and Bun", () => {
       archive("gettomo-" + version("apps/cli")),
       archive("gettomo-sdk-" + version("packages/sdk")),
     );
-    const readme = readFileSync(join(sb.dir, "node_modules/@gettomo/sdk/README.md"), "utf8");
-    const source = readme.split("```ts\n")[1]?.split("```")[0]?.trim();
-    if (!source) throw new Error("Missing README quickstart");
-    expect(source.split("\n").length).toBeLessThanOrEqual(15);
-    writeFileSync(join(sb.dir, "review.mjs"), source);
-    expect(run(program, "review.mjs")).toBe("Ship after fixing the API tests.");
+    const readme = join(sb.dir, "node_modules/@gettomo/sdk/README.md");
+    const runExample = (path: string) => {
+      const text = readFileSync(path, "utf8");
+      const source = text.split("```ts\n")[1]?.split("```")[0]?.trim();
+      if (!source) throw new Error(`Missing SDK quickstart in ${path}`);
+      if (path === readme) expect(source.split("\n").length).toBeLessThanOrEqual(15);
+      writeFileSync(join(sb.dir, "review.mjs"), source);
+      return run(program, "review.mjs");
+    };
+    expect(runExample(readme)).toBe("Ship after fixing the API tests.");
     expect(sb.state().messages).toHaveLength(4);
+
+    // A permission pause must identify the run to resume, even when it carries an error.
+    sb.setScenario({});
+    sb.setup();
+    const faults = { awaitSynthesis: "permission" } as const;
+    sb.setScenario({ ...reviewScenario, faults });
+    const guides = [
+      readme,
+      join(root, "docs/sdk.md"),
+      join(root, "README.md"),
+      join(root, "README.zh-CN.md"),
+    ];
+    for (const [index, guide] of guides.entries()) {
+      const output = runExample(guide);
+      expect(output).toContain(`Run #${index + 2} (${runStatus.needsAttention})`);
+      expect(output).toContain("Review pending permissions");
+    }
   }
 }, 60000);
 
