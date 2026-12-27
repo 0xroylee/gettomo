@@ -1,11 +1,7 @@
-# gettomo
+# <img src="brand/logo/icon-128.png" width="36" alt="" />GetTomo
 
 <p align="center">
-  <img src="brand/logo/icon-128.png" alt="GetTomo" width="100" />
-</p>
-
-<p align="center">
-  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#install">install</a> · <a href="#ai-setup">ai setup</a> · <a name="quick-start" href="docs/quick-start.md">quick start</a> · <a href="docs/sdk.md">TypeScript SDK</a> · <a href="docs/README.md">docs</a> · <a href="#milestones">milestones</a>
+  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#quick-start">quick start</a> · <a href="#typescript-sdk">TypeScript SDK</a> · <a href="#terminal">terminal</a> · <a href="#ai-setup">AI setup</a> · <a href="#chat-headquarters">chat</a> · <a href="#docs">docs</a> · <a href="#milestones">milestones</a>
 </p>
 
 <p align="center">
@@ -20,94 +16,117 @@
   <a href="https://github.com/0xroylee/gettomo/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/0xroylee/gettomo/ci.yml?branch=develop&label=CI&labelColor=333333&color=666666" alt="CI on develop" /></a>
 </p>
 
----
+**Give a team of local coding agents one goal and get one report back.** Define your team in TypeScript, then work with the same teammates from your terminal or chat. [Watch the 44-second demo](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4)
 
-[![GetTomo: your coding teammates in one thread. Watch the 44-second demo.](brand/applications/gettomo-readme.png)](https://raw.githubusercontent.com/0xroylee/gettomo/develop/brand/demo/GetTomo.mp4)
+## <a name="install"></a>Quick start
 
-[44-second demo · 100+ sessions. One Headquarters.](brand/demo/README.md) · [supported runtimes](docs/terminal-runtimes.md) · [glossary](GLOSSARY.md)
+Choose the SDK, terminal, or AI setup below. Start [Paseo](https://paseo.sh) and sign in to a model provider, or [choose a terminal runtime](docs/terminal-runtimes.md#choose-a-host). Work in a trusted project with a `package.json`. Model calls use your provider quota.
 
-**GetTomo lets your app, terminal, or chat bot ask local coding agents to work on a project and collect their replies.**
+### TypeScript SDK
 
-[Define a team in TypeScript](docs/sdk.md) with `@gettomo/sdk@0.3.0` and `gettomo@0.5.0`. Give the leader one goal and read the team's final report.
+Use [Bun](https://bun.sh) 1.4.4+ to add the SDK and CLI to your project. Keep Bun on your `PATH` even if your app runs on Node.js 20+.
 
-- <a name="slack"></a><a name="telegram-and-discord"></a>**one chat headquarters with teammate avatars.** Pair [Slack](docs/slack.md) and [Discord](docs/bots.md#discord) with `pair <CODE>` in a DM or [Telegram](docs/bots.md#telegram) with `/start`, then bind channels with `@GetTomo bind`. With Slack’s `chat:write.customize` scope, try `gettomo set max avatar :rocket:` to change Max’s reply icon.
-- **native `/` commands and instant views.** DM [`/tomo inbox`](docs/sessions.md#what-needs-you) to see blockers and replies to collect by project. Type `/` in Slack, Discord, or Telegram for zero-token `/whats-going-on`, `/daily-review`, `/team`, `/tasks`, and `/tomo help`, using underscores on Telegram, or add custom read-only `$ARGUMENTS` templates in `commands.yaml`.
-- <a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>**assign a `@team` leader to manage sessions.** Give `@engineering` one prompt from headquarters so leader `alex` delegates across teammates, coordinates parallel sessions, and synthesizes one report, or DM `suggest <topic>`, `link #12`, and `resume #12` to move between terminal and chat. [teams →](docs/groups.md) · [sessions →](docs/sessions.md)
-- <a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>**keep the local chat bridge connected across projects.** Run `gettomo daemon start` in any project folder to switch active headquarters routing automatically and advance queued team runs while your runtime coordinates live sessions. [background daemon →](docs/coordinator.md)
-- <a name="share-project-notes"></a><a name="how-it-works"></a><a name="other-execution-hosts"></a>**local roles, memory, and isolated worktree delivery.** Give each teammate a model, role, and memory locally. Paseo follows its own tool permission mode; on terminal runtimes such as Orca, Herdr, and Rex, sessions stay read-only unless you pass local `--edit` for an isolated Git worktree and previewed PR delivery. [local data →](docs/configuration.md) · [terminal runtimes →](docs/terminal-runtimes.md)
-
----
-
-## install
-
-you need [Bun](https://bun.sh) 1.4.4 or newer and npm. <a name="install-a-local-release" href="docs/release.md">local builds</a> · [upgrading from Agent Friends](docs/release.md#upgrade-and-roll-back)
-
-### <a name="ai-setup"></a>copy one prompt to your AI agent
-
-click the copy button on the block below and paste it into Claude Code, Codex, Cursor, Windsurf or Paseo inside your project:
-
-```text
-Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/docs/agent-setup.md and follow it to set up GetTomo for this project.
+```sh
+bun add @gettomo/sdk@0.3.0 gettomo@0.5.0
 ```
 
-### or set up from your terminal
+Save this as `review.mjs` and run `node review.mjs` or `bun review.mjs`. Use fresh names if you already have teammates with different roles under these names.
 
-start [Paseo](https://paseo.sh) and sign in to a provider, or [choose a terminal runtime](docs/terminal-runtimes.md#choose-a-host), then run:
+```ts
+import GetTomo from "@gettomo/sdk";
+
+const tomo = new GetTomo();
+const team = await tomo.teams.create({
+  name: "release",
+  lead: "mira",
+  agents: {
+    mira: "Delegate the API and test reviews, then summarize the risks.",
+    api: "Review APIs and business logic.",
+    qa: "Find missing tests and edge cases.",
+  },
+});
+
+const run = await team.run("Review this repository before release.");
+console.log(run.result ?? run.error ?? `Run ${run.id} is ${run.status}`);
+```
+
+Mira can answer directly or delegate to API and QA reviewers. The script prints the final report, a pending run ID or an error. GetTomo saves the team locally. Check it with `npx gettomo@latest group show release`.
+
+If there’s no single ready default model, run `npx gettomo@latest models` and pass a listed ID to `new GetTomo({ model: "provider/model" })`. [Resume a run](docs/sdk.md#resume-a-team-run) · [Migrate from SDK 0.2](docs/sdk.md#migrate-from-sdk-02)
+
+### <a name="or-set-up-from-your-terminal"></a>Terminal
+
+With `npx` and Bun 1.4.4+ on your `PATH`, run GetTomo in your project without a global install. If you have no teammates yet, setup creates `@engineering` with Alex as leader and Max as teammate. If you already have a team, use its names in the last command. For the SDK example, replace `@engineering` with `@release` and `max` with `api`.
 
 ```bash
-npm install -g gettomo@latest
-gettomo setup
-gettomo ask @engineering "Have max inspect the repository root and summarize the stack and test commands. Inspect files only; do not run commands."
+npx gettomo@latest setup
+npx gettomo@latest ask @engineering "Have max inspect the repository root and summarize the stack and test commands. Read only."
 ```
 
-when Paseo is running locally, `gettomo setup` selects it automatically, asks only for your provider and model, and creates the `@engineering` starter team on a fresh home with `alex` as leader and `max` as teammate. existing homes keep their current team, so substitute the team or teammate names printed by `setup`; each `ask` turn uses your provider quota. connect headquarters in chat anytime with `gettomo slack setup`, `gettomo telegram setup` or `gettomo discord setup`. [quick start →](docs/quick-start.md) · [AI agent setup →](docs/agent-setup.md)
+Run `npx gettomo@latest tasks` to see what the team did. [CLI quick start](docs/quick-start.md) · <a name="install-a-local-release" href="docs/release.md">Local builds</a> · [Upgrading](docs/release.md#upgrade-and-roll-back)
 
-## how it works and data boundaries
+### <a name="copy-one-prompt-to-your-ai-agent"></a><a name="ai-setup"></a>AI setup
+
+For guided setup, paste this prompt into Claude Code, Codex, Cursor, Windsurf, or Paseo inside your project.
+
+```text
+Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/docs/agent-setup.md and follow it to set up GetTomo for this project. Use npx gettomo@latest for every CLI command and skip the global install.
+```
+
+---
+
+## Chat headquarters
+
+[![GetTomo: your coding teammates in one thread. Watch the 44-second demo.](brand/applications/gettomo-readme.png)](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4)
+
+[44-second demo · 100+ sessions. One Headquarters.](brand/demo/README.md) · [Slack](docs/slack.md) · [Discord](docs/bots.md#discord) · [Telegram](docs/bots.md#telegram)
+
+<a name="slack"></a><a name="telegram-and-discord"></a>Run `npx gettomo@latest slack setup`, `npx gettomo@latest discord setup`, or `npx gettomo@latest telegram setup` and follow the pairing prompts. Start the [local chat bridge](docs/coordinator.md) with `npx gettomo@latest bridge start` in your project.
+
+**Choose who sees answers.** CLI and setup wizard bindings default to status only. In Slack and Discord, sending `@GetTomo bind` in chat shares answers with everyone in that channel. Use `@GetTomo bind status` for progress only. Telegram groups always show status only.
+
+<a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>For the SDK team, DM `@release: What could block this release?` or `api: Which endpoint changed?` For the starter team, use `@engineering` or `max`. Use [`/tomo inbox`](docs/sessions.md#what-needs-you) to find blockers and ready replies. [Continue a terminal session in chat](docs/sessions.md)
+
+<a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>The bridge also advances [queued team runs](docs/groups.md#queue-a-group-run). Run `npx gettomo@latest bridge start` from a different project to switch the active chat project. `npx gettomo@latest daemon` remains an alias.
+
+## How it works and data boundaries
 
 ![From Headquarters in Slack, Telegram, or Discord, Alex leads @engineering and assigns Max and Luna separate local sessions. Alex sends one summary back to chat.](brand/applications/gettomo-diagram.png)
 
-**how do headquarters, teams, and sessions fit together?** From your paired chat, send `@engineering: Why does login redirect to /home?` In this example, Alex asks Max to trace the redirect and Luna to review the login screen. They work in parallel on your machine. Alex brings both findings back to **Headquarters** in one reply.
+The diagram shows an expanded team. Alex asks Max to trace a login redirect and Luna to review the screen, then combines their findings. The starter `@engineering` team has only Alex and Max. The [team guide](docs/groups.md) shows how to create a separate `@delivery` team with Luna and QA.
 
-The starter team includes Alex and Max. This example [adds Luna](docs/groups.md). You can also message a teammate directly with `max: Which test failed?`
+<a name="share-project-notes"></a><a name="how-it-works"></a><a name="other-execution-hosts"></a>**Where work runs.** [Paseo](https://paseo.sh) is the default runtime and uses its own permission settings. [Orca, Herdr and Rex](docs/terminal-runtimes.md) start read-only sessions by default. Use the CLI’s `--edit` option for an isolated Git worktree. GetTomo adds no filesystem sandbox.
 
-[Choose one runtime](docs/terminal-runtimes.md#choose-a-host) for your local sessions. Paseo is the default. Orca, Herdr, and Rex are also supported. The CLI and local files keep the names `group`, `--lead`, and `friends/` for compatibility. See the [glossary](GLOSSARY.md).
+**What gets shared.** GetTomo stores roles and memory locally and includes relevant content in prompts. Teammates can share [project notes](docs/configuration.md#share-project-notes) and task results. Your provider receives prompts and context. Connected chat services see messages sent through them, and `npx gettomo@latest deliver` connects to GitHub. GetTomo runs no hosted relay.
 
-**teammate vs model vs runtime vs chat bridge.** Calling every layer a "bot" blurs four separate choices:
+**Protect your GetTomo home.** Local SQLite files can contain plaintext bot tokens and replies. GetTomo creates private state files with POSIX mode `0600`. [Permissions and privacy](docs/configuration.md#what-is-not-protected)
 
-| Layer | Canonical term | Examples | What it is |
-| --- | --- | --- | --- |
-| Chat connection | **Chat bridge** | Slack app, Discord bot, Telegram bot | Connects **headquarters** in chat to GetTomo on your machine. |
-| Middle management | **Teammate**, **team**, **leader** | `alex`, `max`, `@engineering` | Named profiles with roles and private memory that split work and synthesize results for **headquarters**. |
-| LLM brain | **Model** | Grok, Claude, Codex | The provider and model powering a teammate, not a separate bot app. |
-| Session coordinator | **Runtime** | Paseo, Orca, Herdr, Rex | The local host that launches, coordinates, and supervises live **sessions** on your machine. |
+## Docs
 
-**where does my data go?** GetTomo runs no hosted backend or relay of its own and writes local state as POSIX `0600` files, including SQLite databases holding plaintext bot tokens. Only the services you connect see traffic: your model provider receives prompts and local context, your chat app sees prompts, status updates, and replies in DMs or shared channels while status-only channels omit agent replies, and `gettomo deliver` talks to GitHub. GetTomo adds no filesystem sandbox of its own. See [permissions and privacy](docs/configuration.md#what-is-not-protected).
+[TypeScript SDK guide](docs/sdk.md) · [SDK quickstart and methods](packages/sdk/README.md) · [Migrate from SDK 0.2](docs/sdk.md#migrate-from-sdk-02)
 
-## docs
+[All guides](docs/README.md) · [Glossary](GLOSSARY.md) · [Quick start](docs/quick-start.md) · [AI agent setup](docs/agent-setup.md) · <a name="find-the-right-friend" href="docs/sessions.md#find-the-right-friend">Suggestions</a> · [Session reuse](docs/sessions.md) · [Teams](docs/groups.md) · [Local chat bridge](docs/coordinator.md) · [Runtime scheduling](docs/coordinator.md#queue-work-explicitly) · [MCP tools](docs/mcp.md) · [Configuration](docs/configuration.md) · <a name="what-is-not-protected" href="docs/configuration.md#what-is-not-protected">Permissions and privacy</a> · [Slack](docs/slack.md) · [Telegram](docs/bots.md#telegram) · [Discord](docs/bots.md#discord) · [GitHub delivery](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [Changelog](CHANGELOG.md)
 
-[TypeScript SDK guide](docs/sdk.md) · [SDK quickstart and methods](packages/sdk/README.md)
+## Milestones
 
-[all guides](docs/README.md) · [glossary](GLOSSARY.md) · [quick start](docs/quick-start.md) · <a name="find-the-right-friend" href="docs/sessions.md#find-the-right-friend">suggestions</a> · [session reuse](docs/sessions.md) · [teams](docs/groups.md) · [scheduling](docs/coordinator.md#queue-work-explicitly) · [configuration](docs/configuration.md) · <a name="what-is-not-protected" href="docs/configuration.md#what-is-not-protected">permissions and privacy</a> · [Slack](docs/slack.md) · [Telegram](docs/bots.md#telegram) · [Discord](docs/bots.md#discord) · [GitHub delivery](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [changelog](CHANGELOG.md)
+Track progress on [GitHub milestones](https://github.com/0xroylee/gettomo/milestones) and read full release notes in [CHANGELOG.md](CHANGELOG.md).
 
-## milestones
+- [x] [**v0.5.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.5.0) — [SDK 0.3.0](docs/sdk.md) shares saved teams with the CLI. Use `team.run(goal)` to delegate a goal, then inspect, resume or cancel the run. [Breaking SDK changes and migration](docs/sdk.md#migrate-from-sdk-02)
+- [x] [**v0.4.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.4.0) — [SDK 0.2 Spaces and workflows](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md), [MCP tools](docs/mcp.md) and Slack briefings.
+- [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0) — Local runtimes, worktree edits, team queues and chat bridges.
+- [ ] [**v0.6.0**](https://github.com/0xroylee/gettomo/milestone/4). Reusable team skills, on-demand teammate skills, and `gettomo bench` for comparing models and proposing profile improvements. [#52](https://github.com/0xroylee/gettomo/issues/52) · [#53](https://github.com/0xroylee/gettomo/issues/53)
+- [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5). Stable SDK, headless entry points, and runtime contracts, plus versioned SQLite migrations. [#54](https://github.com/0xroylee/gettomo/issues/54)
+- [ ] **Future work.** Token-budgeted context assembly, automatic session summarization, `MEMORY.md` compaction, and compact cross-runtime handoff packets. [#51](https://github.com/0xroylee/gettomo/issues/51)
 
-track progress on [GitHub milestones](https://github.com/0xroylee/gettomo/milestones) and see shipped releases in [CHANGELOG.md](CHANGELOG.md).
+## Thanks
 
-- [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/milestone/1). [released](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0). headless CLI across Paseo, Orca, Herdr and Rex, isolated worktree edits, verified PR delivery, group queues, Slack/Telegram/Discord bridges and per-Friend Discord identities. [#45](https://github.com/0xroylee/gettomo/issues/45) · [#48](https://github.com/0xroylee/gettomo/issues/48)
-- [x] [**v0.4.0**](https://github.com/0xroylee/gettomo/milestone/2). [Released](https://github.com/0xroylee/gettomo/releases/tag/v0.4.0) with [Space and workflow APIs in SDK 0.2.0](docs/sdk.md), [MCP access for personal agents](docs/mcp.md), and a daily Slack briefing scoped to one Space. The [Focus-Shield design](docs/focus-shield.md) describes future notifications and opt-in peer review.
-- [ ] [**v0.5.0**](https://github.com/0xroylee/gettomo/milestone/3). token-budgeted context assembly, automatic session summarization, `MEMORY.md` compaction and compact cross-runtime handoff packets. [#51](https://github.com/0xroylee/gettomo/issues/51)
-- [ ] [**v0.6.0**](https://github.com/0xroylee/gettomo/milestone/4). reusable team skills, on-demand teammate skills, and `gettomo bench` for comparing models and proposing profile improvements. [#52](https://github.com/0xroylee/gettomo/issues/52) · [#53](https://github.com/0xroylee/gettomo/issues/53)
-- [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5). stabilize the SDK, headless entry points, and runtime contracts, and guarantee versioned SQLite migrations. [#54](https://github.com/0xroylee/gettomo/issues/54)
+Thanks to the [contributors](https://github.com/0xroylee/gettomo/graphs/contributors) and everyone testing GetTomo in their own projects. [Report an issue →](https://github.com/0xroylee/gettomo/issues/new/choose)
 
-## thanks
+## Agent instructions
 
-thanks to the [contributors](https://github.com/0xroylee/gettomo/graphs/contributors) and everyone who tests GetTomo in their own projects. [report an issue →](https://github.com/0xroylee/gettomo/issues/new/choose)
+Read [AGENTS.md](AGENTS.md) before editing and [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull request.
 
-## agent instructions
-
-read [AGENTS.md](AGENTS.md) before editing and [CONTRIBUTING.md](CONTRIBUTING.md) before opening an issue or pull request.
-
-## development
+## Development
 
 ```bash
 git clone https://github.com/0xroylee/gettomo.git
@@ -115,12 +134,13 @@ cd gettomo
 bun install --frozen-lockfile
 bun run build
 
-bun run test     # unit tests
-bun run check    # fast local checks (check:release runs full e2e)
+bun run test           # unit tests
+bun run check          # fast local checks
+bun run check:release  # full subprocess e2e suite
 ```
 
-[development](docs/development.md) · [architecture](docs/architecture.md) · [testing](docs/testing.md) · [brand kit](brand/README.md)
+[Development](docs/development.md) · [Architecture](docs/architecture.md) · [Testing](docs/testing.md) · [Brand kit](brand/README.md)
 
-## license
+## License
 
 [MIT](LICENSE). Bundled webfonts in [brand/fonts](brand/fonts/) retain their SIL Open Font License 1.1 notices.
