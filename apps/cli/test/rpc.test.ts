@@ -89,6 +89,83 @@ const rpcFrame = (method: string, params: object) => ({ jsonrpc: "2.0", id: 1, m
 const spaceRaceAsk = (target: string, requestId: string) =>
   rpcFrame("spaceAsk", { threadId: "race", target, requestId, prompt: requestId });
 
+// Advance time only for scripted replies. CI load and setup must not consume
+// a team member's share of the RPC deadline.
+async function replyClock(workers = ["max"]) {
+  const replyMs = 40;
+  const prompt = "Make plan";
+  const assignments = workers.map((member) => ({ member, instructions: "work on " + member }));
+  const sb = makeSandbox({
+    awaitDelayMs: replyMs,
+    replies: [
+      {
+        match: prompt,
+        text: [
+          "```friends-assignments",
+          JSON.stringify({ synthesize: true, assignments }),
+          "```",
+        ].join("\n"),
+      },
+    ],
+  });
+  const io = { env: sb.env, cwd: sb.workspaceA };
+  const members = ["alex", ...workers];
+  await run(["init"], io);
+  for (const name of members)
+    await run(["create", name, "--preset", "engineer", "--model", "codex/gpt-6.2-sol"], io);
+  await run(["group", "create", "eng", "--lead", "alex", "--members", members.join(",")], io);
+  const context = makeContext(parseArgs([], {}), io);
+  let now = Date.now();
+  const clock = spyOn(Date, "now").mockImplementation(() => now);
+  const budgets: number[] = [];
+  const close = async () => {
+    clock.mockRestore();
+    await context.close();
+  };
+  try {
+    const runtime = await Effect.runPromise(Effect.provide(AgentRuntime, context.layer));
+    const timed = {
+      ...runtime,
+      awaitTurn: (...args: Parameters<typeof runtime.awaitTurn>) => {
+        const timeoutMs = args[1];
+        budgets.push(timeoutMs);
+        now += Math.min(replyMs, timeoutMs);
+        return runtime.awaitTurn(...args);
+      },
+    };
+    const exec = <A>(program: Effect.Effect<A, FriendsError, Services>) =>
+      Effect.provide(Effect.provideService(program, AgentRuntime, timed), context.layer);
+    return { io, prompt, exec, budgets, reset: context.reset, [Symbol.asyncDispose]: close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+async function timedRpcAsk(timeoutMs: number, options?: { workers: string[]; limit: number }) {
+  await using fixture = await replyClock(options?.workers);
+  const frame = rpcFrame("ask", {
+    target: "@eng",
+    prompt: fixture.prompt,
+    requestId: "budget",
+    timeoutMs,
+    limit: options?.limit,
+  });
+  const replies: string[] = [];
+  await runRpc({
+    hostId: undefined,
+    io: {
+      ...fixture.io,
+      stdin: chunkStream([JSON.stringify(frame) + "\n"]),
+      write: (line) => replies.push(line),
+    },
+    exec: fixture.exec,
+    reset: fixture.reset,
+  });
+  expect(replies).toHaveLength(1);
+  return { budgets: fixture.budgets, report: JSON.parse(replies[0]!).result };
+}
+
 describe("gettomo rpc", () => {
   test("Space claims reject a competing Bot and a stale continuation after the winner completes", async () => {
     const sb = makeSandbox();
@@ -705,145 +782,37 @@ describe("gettomo rpc", () => {
   });
 
   test("group settlement shares its deadline and reports capacity", async () => {
-    const sb = makeSandbox({
-      awaitDelayMs: 40,
-      replies: [
-        {
-          match: "Capacity plan",
-          text: '```friends-assignments\n{"synthesize":true,"assignments":[{"member":"max","instructions":"first"},{"member":"luna","instructions":"second"}]}\n```',
-        },
-      ],
-    });
-    await run(["init"], { env: sb.env, cwd: sb.workspaceA });
-    for (const name of ["alex", "max", "luna"])
-      await run(["create", name, "--preset", "engineer", "--model", "codex/gpt-6.2-sol"], {
-        env: sb.env,
-        cwd: sb.workspaceA,
-      });
-    await run(["group", "create", "eng", "--lead", "alex", "--members", "alex,max,luna"], {
-      env: sb.env,
-      cwd: sb.workspaceA,
-    });
-    const start = Date.now();
-    const result = await sendRpc(sb.env, sb.workspaceA, [
-      {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "ask",
-        params: {
-          target: "@eng",
-          prompt: "Capacity plan",
-          requestId: "deadline",
-          timeoutMs: 70,
-          limit: 1,
-        },
-      },
+    const { budgets, report } = await timedRpcAsk(70, { workers: ["max", "luna"], limit: 1 });
+    expect(budgets).toEqual([70, 30]);
+    expect(report.assignments).toMatchObject([
+      { child: { task: { status: status.running } } },
+      { reason: expect.stringMatching(/^waiting for a free slot/) },
     ]);
-    const elapsed = Date.now() - start;
-    expect(elapsed).toBeLessThan(250);
-    expect(
-      result.responses[0]?.result.assignments.some((a: { reason: string | null }) =>
-        a.reason?.startsWith("waiting for a free slot"),
-      ),
-    ).toBe(true);
-    expect(
-      result.responses[0]?.result.assignments.some(
-        (a: { child: { task: { status: string } } | null }) => a.child?.task.status === "running",
-      ),
-    ).toBe(true);
   });
 
   test("lead, worker and synthesis share one deadline", async () => {
-    const sb = makeSandbox({
-      awaitDelayMs: 40,
-      replies: [
-        {
-          match: "Make plan",
-          text: '```friends-assignments\n{"synthesize":true,"assignments":[{"member":"max","instructions":"work"}]}\n```',
-        },
-      ],
-    });
-    await run(["init"], { env: sb.env, cwd: sb.workspaceA });
-    for (const name of ["alex", "max"])
-      await run(["create", name, "--preset", "engineer", "--model", "codex/gpt-6.2-sol"], {
-        env: sb.env,
-        cwd: sb.workspaceA,
-      });
-    await run(["group", "create", "eng", "--lead", "alex", "--members", "alex,max"], {
-      env: sb.env,
-      cwd: sb.workspaceA,
-    });
-    const start = Date.now();
-    const result = await sendRpc(sb.env, sb.workspaceA, [
-      {
-        jsonrpc: "2.0",
-        id: 1,
-        method: "ask",
-        params: { target: "@eng", prompt: "Make plan", requestId: "budget", timeoutMs: 100 },
-      },
-    ]);
-    expect(Date.now() - start).toBeLessThan(200);
-    expect(result.responses[0]?.result.assignments[0].child.task.status).toBe("completed");
-    expect(result.responses[0]?.result.synthesis.task.status).toBe("running");
+    const { budgets, report } = await timedRpcAsk(100);
+    expect(budgets).toEqual([100, 60, 20]);
+    expect(report.assignments[0].child.task.status).toBe(status.completed);
+    expect(report.synthesis.task.status).toBe(status.running);
   });
 
   test("core keeps per-reply waits unless an explicit deadline is supplied", async () => {
     for (const shared of [false, true]) {
-      const replyMs = 40;
-      const sb = makeSandbox({
-        awaitDelayMs: replyMs,
-        replies: [
-          {
-            match: "Make plan",
-            text: '```friends-assignments\n{"synthesize":true,"assignments":[{"member":"max","instructions":"work"}]}\n```',
-          },
-        ],
+      await using fixture = await replyClock();
+      const request = Friends.ask({
+        target: "@eng",
+        prompt: fixture.prompt,
+        requestId: "budget",
+        wait: true,
+        timeoutMs: 100,
+        ...(shared ? { deadlineMs: Date.now() + 100 } : {}),
       });
-      await run(["init"], { env: sb.env, cwd: sb.workspaceA });
-      for (const name of ["alex", "max"])
-        await run(["create", name, "--preset", "engineer", "--model", "codex/gpt-6.2-sol"], {
-          env: sb.env,
-          cwd: sb.workspaceA,
-        });
-      await run(["group", "create", "eng", "--lead", "alex", "--members", "alex,max"], {
-        env: sb.env,
-        cwd: sb.workspaceA,
-      });
-      const context = makeContext(parseArgs([], {}), { env: sb.env, cwd: sb.workspaceA });
-      let now = Date.now();
-      const clock = spyOn(Date, "now").mockImplementation(() => now);
-      try {
-        const runtime = await Effect.runPromise(Effect.provide(AgentRuntime, context.layer));
-        const budgets: number[] = [];
-        const timed = {
-          ...runtime,
-          // Only scripted waits consume the shared budget, regardless of runner load.
-          awaitTurn: (...args: Parameters<typeof runtime.awaitTurn>) => {
-            const timeoutMs = args[1];
-            budgets.push(timeoutMs);
-            now += Math.min(replyMs, timeoutMs);
-            return runtime.awaitTurn(...args);
-          },
-        };
-        const request = Friends.ask({
-          target: "@eng",
-          prompt: "Make plan",
-          requestId: "budget",
-          wait: true,
-          timeoutMs: 100,
-          ...(shared ? { deadlineMs: Date.now() + 100 } : {}),
-        });
-        const report = await Effect.runPromise(
-          Effect.provide(Effect.provideService(request, AgentRuntime, timed), context.layer),
-        );
-        expect(budgets).toEqual(shared ? [100, 60, 20] : [100, 100, 100]);
-        expect(report.task.status).toBe(status.completed);
-        expect(report.assignments[0]?.child?.task.status).toBe(status.completed);
-        expect(report.synthesis?.task.status).toBe(shared ? status.running : status.completed);
-      } finally {
-        clock.mockRestore();
-        await context.close();
-      }
+      const report = await Effect.runPromise(fixture.exec(request));
+      expect(fixture.budgets).toEqual(shared ? [100, 60, 20] : [100, 100, 100]);
+      expect(report.task.status).toBe(status.completed);
+      expect(report.assignments[0]?.child?.task.status).toBe(status.completed);
+      expect(report.synthesis?.task.status).toBe(shared ? status.running : status.completed);
     }
   });
 
