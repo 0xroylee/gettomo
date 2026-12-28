@@ -143,6 +143,29 @@ export function receive(
     return;
   const e = event as Record<string, unknown>;
   const { channel, text, ts, thread_ts: thread, user, type } = e;
+  if (type === "message" && e["subtype"] === "message_deleted") {
+    const deleted = e["deleted_ts"];
+    if (
+      s.network === "slack" &&
+      !body["is_ext_shared_channel"] &&
+      !e["is_shared"] &&
+      !e["is_ext_shared"] &&
+      (!e["team"] || e["team"] === p.team) &&
+      typeof channel === "string" &&
+      /^D[A-Z0-9]+$/.test(channel) &&
+      typeof deleted === "string" &&
+      stampPattern.test(deleted) &&
+      chatPairing(s, p)
+    ) {
+      // Only retire the bot card recorded at this exact DM timestamp.
+      // A deletion never grants, denies or replays a pending operation.
+      s.db.run(
+        "UPDATE cards SET state='revoked' WHERE pairing=? AND channel=? AND stamp=? AND state IN ('pending','expired','refresh')",
+        [p.id, channel, deleted],
+      );
+    }
+    return;
+  }
   if (type === "app_home_opened") {
     if (
       e["tab"] === "home" &&

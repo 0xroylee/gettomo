@@ -104,7 +104,7 @@ export async function review(
   previous: Snapshot | undefined,
   expires: number,
   read: Read = fetch,
-  currentBinding?: () => Promise<boolean>,
+  binding?: { check?: () => Promise<boolean>; active: () => boolean },
 ): Promise<Snapshot> {
   if (
     !repo ||
@@ -119,9 +119,11 @@ export async function review(
   let limited = previous?.limited ?? false;
   async function get(path: string, onPartial?: () => void): Promise<unknown> {
     if (exhausted || Date.now() >= deadline) return null;
-    if (currentBinding && !(await currentBinding())) throw Error("Review disabled");
+    if (binding?.check && !(await binding.check())) throw Error("Review disabled");
     const left = deadline - Date.now();
     if (left <= 0) return null;
+    // Recheck synchronously after the asynchronous receipt, immediately before dispatch.
+    if (binding && !binding.active()) throw Error("Review disabled");
     try {
       const res = await read("https://api.github.com/repos/" + repo + "/" + path, {
         method: "GET",
@@ -241,15 +243,27 @@ export async function review(
         verified.base !== base ||
         verified.number !== number ||
         verified.branch !== branch ||
-        final["state"] !== "open" ||
-        final["draft"] !== false ||
-        final["mergeable"] !== true ||
-        final["mergeable_state"] !== "clean"
+        final["state"] !== "open"
       ) {
         expected.invalidated = true;
         items.push({
           group: tier.hold,
           text: id + " · Revision or status changed. Start a new review.",
+        });
+        continue;
+      }
+      if (
+        final["draft"] !== false ||
+        final["mergeable"] !== true ||
+        final["mergeable_state"] !== "clean"
+      ) {
+        const blocked =
+          final["draft"] === true ||
+          final["mergeable"] === false ||
+          final["mergeable_state"] === "blocked";
+        items.push({
+          group: blocked ? tier.hold : tier.review,
+          text: id + " · Merge status changed. Refresh to recheck.",
         });
         continue;
       }

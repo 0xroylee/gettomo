@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { runtime } from "@gettomo/sdk";
 import { manager } from "../src/manager.ts";
 import { discover } from "../src/discovery.ts";
-import { service, phase, type Setup } from "../src/work.ts";
+import { service, phase, key, type Setup } from "../src/work.ts";
 
 // The worker calls an executable with the public CLI arguments. The fixture never reads a home.
 const dirs: string[] = [];
@@ -425,4 +425,10 @@ test("coverage loss does not duplicate an existing reminder", async () => {
       async () => covered,
     ).tick(s.channels);
   expect(messages).toHaveLength(1);
+  const work = (await discover(s, Date.now(), false)).items[0]!;
+  const restarted = manager(s, async (_n, text) => {
+    messages.push(text);
+  });
+  await restarted.interact({ replace: "900.1" }, "alert", JSON.stringify({ alert: key(work) }));
+  expect(messages.at(-1)).toContain("Waiting for your decision");
 });

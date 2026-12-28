@@ -2095,6 +2095,38 @@ describe("Slack CLI", () => {
   );
 
   slackTest(
+    "a card deleted after expiry cannot strand the next Slack request",
+    async ({ s, start, command, cards, edits, until, failUpdates, click, acked, answers }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      const seed = (...ids: string[]) =>
+        s.setScenario({
+          sessions: [
+            {
+              id: task.agentId,
+              permission: true,
+              requests: ids.map((id) => ({ id, kind: "tool", name: "Read" })),
+            },
+          ],
+        });
+      seed("A");
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+      using db = new Database(join(s.home, "slack.db"));
+      db.exec("PRAGMA busy_timeout=3000");
+      db.run("UPDATE cards SET expires=1");
+      await until(() => edits[0]?.["blocks"]?.includes("Request again") === true);
+      failUpdates(1);
+      seed("A", "B");
+      await until(() => cards().length === 2);
+      click(edits[0]!, "refresh");
+      click(cards()[1]!, "deny");
+      await until(() => acked() && answers().length > 0);
+      expect(answers()).toEqual([{ request: "B", decision: "deny" }]);
+    },
+  );
+
+  slackTest(
     "a transient expiry edit retries without restoring permission or losing Slack connectivity",
     async ({
       s,
@@ -4070,7 +4102,7 @@ slackTest(
 
 slackTest(
   "plugin coverage only reports actionable owner DM permissions for the matching task",
-  async ({ s, start, command, slash, posts, until, edits }) => {
+  async ({ s, start, command, slash, posts, until, edits, emit, acked }) => {
     const { task } = s.json(["ask", "max", "review", "--no-wait"]);
     const requests = ["one", "two", "question"].map((id) => ({
       id,
@@ -4113,6 +4145,13 @@ slackTest(
     await until(() => edits.some((e) => e["blocks"]?.includes("3 pending")));
     expect(edits.at(-1)?.["blocks"]).toContain("requests Read.");
     await check(task.id, ["one", "two", "other"]);
+    const removed = { channel: "D11", subtype: "message_deleted", deleted_ts: "900.1" };
+    emit(removed, { team_id: "T2" });
+    await until(acked);
+    await check(task.id, ["one", "two", "other"]);
+    emit(removed);
+    await until(acked);
+    await check(task.id, []);
     await command("slack", "approvals", "off");
     await check(task.id, []);
   },

@@ -256,6 +256,8 @@ function start(
   worker.addEventListener("close", fail);
   send({
     kind: kind.init,
+    checkBinding: true,
+    activationFile: join(dir, "installed.json"),
     layouts: true,
     runtime: resolveRuntime(parsed, io, config),
     paseoUrl: resolvePaseoUrl(parsed, io, config),

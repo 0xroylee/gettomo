@@ -115,6 +115,17 @@ test("a commit moved during a read cancels the candidate and invalidates the sna
   expect(view.pages[0]).toContain("changed");
   expect(view.pages[0]).not.toContain("Candidate");
 });
+test("temporary mergeability uncertainty on the same revision allows rechecking", async () => {
+  const io = fake();
+  const snapshot = await review(repo, undefined, limit(), async (url, init) => {
+    if (url.endsWith("/pulls/1") && io.calls.includes("pulls/1"))
+      return Response.json({ ...pr(1), mergeable: null, mergeable_state: "unknown" });
+    return io.read(url, init);
+  });
+  expect(snapshot.pages[0]).not.toContain("Candidate");
+  const again = await review(repo, snapshot, limit(), fake().read);
+  expect(again.pages[0]).toContain("Candidate");
+});
 test("malformed or expired scope cannot read any endpoint", async () => {
   const { calls, read } = fake();
   for (const name of [

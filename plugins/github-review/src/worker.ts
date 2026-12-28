@@ -1,4 +1,6 @@
 import { repository, review, type Snapshot } from "./github.ts";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 
 declare const self: Worker;
 const api = 1;
@@ -34,6 +36,9 @@ type EventData = {
   replace?: string;
   text: string;
   outcome?: string;
+  dataDir?: string;
+  activationFile?: string;
+  checkBinding?: boolean;
 };
 const sessions = new Map<string, Scope>();
 const receipts = new Map<string, (ok: boolean) => void>();
@@ -50,7 +55,17 @@ function request(message: object) {
     self.postMessage({ api, id, network: slack, ...message }, []);
   });
 }
-const currentBinding = () => request({ kind: kind.checkBinding });
+// The CLI atomically replaces the registration on enable or disable.
+// Inspect file identity only, never its contents or any GetTomo database.
+function registration(file: string) {
+  try {
+    const stat = lstatSync(file, { bigint: true });
+    return stat.isFile() ? [stat.dev, stat.ino, stat.ctimeNs].join("/") : undefined;
+  } catch {
+    return undefined;
+  }
+}
+let binding: { check?: () => Promise<boolean>; active: () => boolean } = { active: () => false };
 function post(
   title: string,
   body: string,
@@ -118,13 +133,7 @@ async function handle(m: EventData) {
       return;
     if (scope.expires <= Date.now()) return post("Review expired", usage, [], m.replace);
     try {
-      scope.snapshot = await review(
-        scope.repo,
-        scope.snapshot,
-        scope.expires,
-        fetch,
-        currentBinding,
-      );
+      scope.snapshot = await review(scope.repo, scope.snapshot, scope.expires, fetch, binding);
       scope.page = 0;
     } catch {
       return post(
@@ -153,7 +162,16 @@ async function handle(m: EventData) {
 }
 self.addEventListener("message", ({ data: m }: MessageEvent<EventData>) => {
   if (m.api !== api) return;
-  if (m.kind === kind.init) self.postMessage({ api, kind: kind.ready }, []);
+  if (m.kind === kind.init && m.dataDir) {
+    // Protocol 1 hosts before checkBinding also rotate this file.
+    const file = m.activationFile ?? join(m.dataDir, "..", "installed.json");
+    const initial = registration(file);
+    binding = {
+      ...(m.checkBinding ? { check: () => request({ kind: kind.checkBinding }) } : {}),
+      active: () => !!initial && registration(file) === initial,
+    };
+    self.postMessage({ api, kind: kind.ready }, []);
+  }
   if (m.kind === kind.ping) self.postMessage({ api, kind: kind.pong }, []);
   if (m.kind === kind.receipt) receipts.get(m.id)?.(m.outcome === "sent");
   if (m.kind === kind.message && m.network === slack) void handle(m);

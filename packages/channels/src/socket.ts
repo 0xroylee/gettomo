@@ -120,7 +120,13 @@ export interface Transport {
     card: ApprovalCard,
   ): Promise<{ channel: string; stamp: string; app: string }>;
   resolveCard(channel: string, stamp: string, text: string): Promise<void>;
-  expireCard(channel: string, stamp: string, token: string, task: number): Promise<void>;
+  expireCard(
+    channel: string,
+    stamp: string,
+    token: string,
+    task: number,
+    count?: number,
+  ): Promise<void>;
   renewCard(channel: string, stamp: string, token: string, card: ApprovalCard): Promise<void>;
   approvalDetails(trigger: string, text: string): Promise<void>;
   direct(owner: string, text: string, authorized?: () => boolean): Promise<void>;
@@ -402,8 +408,9 @@ export class SlackSocket extends SlackAdapter implements Transport {
   async resolveCard(channel: string, stamp: string, text: string) {
     await this.webClient.chat.update({ channel, ts: stamp, text, blocks: [] });
   }
-  async expireCard(channel: string, stamp: string, token: string, task: number) {
-    const text = `⏳ Task #${task} · Expired. Request new buttons to review this operation. No permission is granted.`;
+  async expireCard(channel: string, stamp: string, token: string, task: number, count?: number) {
+    const pending = count ? `${count} pending · ` : "";
+    const text = `⏳ Task #${task} · ${pending}Expired. Request new buttons to review this operation. No permission is granted.`;
     await this.webClient.chat.update({
       channel,
       ts: stamp,

@@ -337,27 +337,33 @@ export function manager(s: Setup, deliver: Deliver, coverage?: (work: Work) => P
         }
       }
       const interactive = n === service.slack && s.layouts;
-      const retained = (state.pendingSlack ?? []).filter((i) =>
-        visible.some((id) => id.split(":")[0] === i.id.split(":")[0]),
-      );
-      if (
-        digest(prior) !== digest(ids) ||
-        (interactive && retained.length !== (state.pendingSlack?.length ?? 0))
-      ) {
-        state.alerts[n] = ids;
-        if (interactive) {
-          const added = freshBlocks.map((w) => ({
-            id: key(w),
-            title: clean(w.title) || "Pending request",
-            source: w.source,
-          }));
-          state.pendingSlack = [
-            ...added,
-            ...retained.filter((i) => !added.some((a) => a.id === i.id.split(":")[0])),
-          ];
+      let changed = digest(prior) !== digest(ids);
+      state.alerts[n] = ids;
+      if (interactive) {
+        // A previously reminded request can return to the pager without
+        // becoming a new notification after temporary card coverage.
+        const pending = new Map<string, PendingDecision>();
+        const add = (work: Work) => {
+          const id = key(work);
+          if (!pending.has(id))
+            pending.set(id, {
+              id,
+              title: clean(work.title) || "Pending request",
+              source: work.source,
+            });
+        };
+        for (const work of freshBlocks) add(work);
+        for (const item of state.pendingSlack ?? []) {
+          const group = item.id.split(":")[0]!;
+          if (!pending.has(group) && visible.some((id) => id.startsWith(group + ":")))
+            pending.set(group, item);
         }
-        save();
+        for (const { work, ids: uncovered } of outstanding) if (uncovered.length) add(work);
+        const next = [...pending.values()];
+        changed ||= digest(state.pendingSlack ?? []) !== digest(next);
+        state.pendingSlack = next;
       }
+      if (changed) save();
       if (interactive && freshBlocks.length) {
         if ((await showDecision()) === "offline") {
           state.alerts[n] = prior;

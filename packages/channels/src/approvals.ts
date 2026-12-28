@@ -389,28 +389,43 @@ async function showNext(
         prior.state === cardState.refresh)
     );
   });
-  const pinned = queue.find((item) => history.get(item.id)?.state === cardState.pending);
+  const pinned = queue.find((item) => {
+    const state = history.get(item.id)?.state;
+    return state === cardState.pending || state === cardState.expired;
+  });
   if (pinned && counts) {
     const current = history.get(pinned.id)!;
     const before = counts.get(current.token);
+    const expired = current.state === cardState.expired;
     if (
-      before !== undefined &&
       before !== queue.length &&
-      current.expires > Date.now() &&
-      current.fingerprint === pinned.fingerprint
+      (expired ? queue.length > 1 : before !== undefined && current.expires > Date.now())
     ) {
-      const payload = approvalCard(alert, pinned, label, queue.length);
-      const minutes = Math.ceil((current.expires - Date.now()) / 60000);
       try {
-        await client.renewCard(current.channel, current.stamp, current.token, {
-          ...payload,
-          context: `${queue.length} pending · ${pinned.name} · One request only · ${minutes} min left`,
-        });
+        if (expired) {
+          // A deletion event may have been missed during a restart. Check the
+          // old refresh button still exists before letting it own new work.
+          await client.expireCard(
+            current.channel,
+            current.stamp,
+            current.token,
+            current.task,
+            queue.length,
+          );
+        } else {
+          const minutes = Math.ceil((current.expires - Date.now()) / 60000);
+          await client.renewCard(current.channel, current.stamp, current.token, {
+            ...approvalCard(alert, pinned, label, queue.length),
+            context: `${queue.length} pending · ${pinned.name} · One request only · ${minutes} min left`,
+          });
+        }
       } catch (error) {
         if (missingSlackMessage(error))
-          s.db.run("UPDATE cards SET state='revoked' WHERE token=? AND state='pending'", [
+          s.db.run("UPDATE cards SET state='revoked' WHERE token=? AND state=?", [
             current.token,
+            current.state,
           ]);
+        else return false;
       }
     }
     counts.set(current.token, queue.length);
