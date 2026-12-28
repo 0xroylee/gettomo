@@ -4,10 +4,11 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runStatus, runtime } from "@gettomo/sdk";
-import { LogLevel, SocketModeClient } from "@slack/socket-mode";
+import { LogLevel } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
 import { CaseBook, command, Lab, type Post, wire as payload, rating } from "./lab.ts";
-import { connect, openDm, receive } from "./slack.ts";
+import { listen } from "./loopback-listener.ts";
+import { openDm, receive } from "./slack.ts";
 import { investigators, member } from "./team.ts";
 
 const fixtureType = {
@@ -289,8 +290,9 @@ test("the daily report separates an interrupted run from delivered and rated wor
 });
 
 const ok = (fields: Record<string, unknown>) => Response.json({ ok: true, ...fields });
-const until = async (check: () => boolean) => {
-  for (let i = 0; i < 100; i++) {
+const until = async (check: () => boolean, timeoutMs = 2500) => {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
     if (check()) return;
     await Bun.sleep(25);
   }
@@ -448,11 +450,16 @@ test("a rejected post can be manually retried, an ambiguous one needs unique pag
   }
 });
 
-test("Socket Mode persists before ACK and survives a listener restart with one rated Slack answer", async () => {
-  const { config } = fixture();
+const crashAt = { before: "before", after: "after" } as const;
+function socketFixture(
+  config: ReturnType<typeof fixture>["config"],
+  crash?: (typeof crashAt)[keyof typeof crashAt],
+) {
   mkdirSync(config.home, { mode: 0o700 });
   const acks: string[] = [];
   const posts: Record<string, string>[] = [];
+  const release = Promise.withResolvers<void>();
+  let attempts = 0;
   const delivered = "1700000001.000003";
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -467,11 +474,27 @@ test("Socket Mode persists before ACK and survives a listener restart with one r
           return ok({ channel: { id: owner.channel } });
         case "apps.connections.open":
           return ok({ url: "ws://127.0.0.1:" + listener.port + "/socket" });
+        case "conversations.replies":
+          return ok({
+            messages: posts.map((post) => ({
+              user: owner.bot,
+              ts: delivered,
+              thread_ts: post["thread_ts"],
+              text: post["text"],
+            })),
+          });
         case "chat.postMessage": {
           const body = await req.text();
+          attempts++;
+          // Stop at the acceptance boundary. Never send the first receipt to the child.
+          if (attempts === 1 && crash === crashAt.before) {
+            await release.promise;
+            return new Response(null, { status: 503 });
+          }
           posts.push(
             body.startsWith("{") ? JSON.parse(body) : Object.fromEntries(new URLSearchParams(body)),
           );
+          if (attempts === 1 && crash === crashAt.after) await release.promise;
           return ok({ channel: owner.channel, ts: delivered });
         }
         default:
@@ -489,21 +512,103 @@ test("Socket Mode persists before ACK and survives a listener restart with one r
       },
     },
   });
-  const open = async () => {
-    const opts = { slackApiUrl: server.url.href, retryConfig: { retries: 0 } };
-    return connect(
-      config,
-      { workspace: owner.workspace, app: owner.app, user: owner.user },
-      new WebClient("test-only", opts),
-      new SocketModeClient({
-        appToken: "test-only",
-        clientOptions: opts,
-        autoReconnectEnabled: false,
-        logLevel: LogLevel.ERROR,
-      }),
-    );
+  const binding = { workspace: owner.workspace, app: owner.app, user: owner.user };
+  return {
+    server,
+    acks,
+    posts,
+    delivered,
+    binding,
+    release: release.resolve,
+    attempts: () => attempts,
+    open: () => listen(config, binding, server.port!),
   };
+}
 
+for (const crash of Object.values(crashAt)) {
+  test(`SIGKILL ${crash} Slack acceptance never replays a claimed reply`, async () => {
+    const { config } = fixture();
+    const mock = socketFixture(config, crash);
+    const child = Bun.spawn(
+      [process.execPath, "--no-env-file", join(import.meta.dir, "loopback-listener.ts")],
+      {
+        env: config.env,
+        stdin: new Blob([
+          JSON.stringify({ config, binding: mock.binding, port: mock.server.port }),
+        ]),
+        stdout: "ignore",
+        stderr: "inherit",
+      },
+    );
+    try {
+      await until(
+        () => (mock.attempts() > 0 && mock.acks.length > 0) || child.exitCode !== null,
+        15000,
+      );
+      expect(mock.attempts()).toBe(1);
+      const accepted = crash === crashAt.after;
+      expect(mock.posts).toHaveLength(Number(accepted));
+      child.kill("SIGKILL");
+      await child.exited;
+      expect(child.signalCode).toBe("SIGKILL");
+      mock.release();
+      const book = CaseBook.open(config.home);
+      const original = book.inspect("DOG-001");
+      book.close();
+      expect(original).toMatchObject({ run_id: 1, state: runStatus.completed, posted: null });
+      expect(original?.attempted).toBeNumber();
+      expect(original?.tasks).toHaveLength(4);
+      const restarted = await mock.open();
+      try {
+        await until(() => mock.acks.length === 2);
+        const { lab } = restarted;
+        await lab.tick();
+        expect(mock.attempts()).toBe(1);
+        expect(lab.report()).toMatchObject({
+          total: 1,
+          redeliveries: 1,
+          unconfirmed: 1,
+          delivered: 0,
+        });
+        expect(lab.resume("DOG-001")).toBe(false);
+        const web = new WebClient("test-only", {
+          slackApiUrl: mock.server.url.href,
+          retryConfig: { retries: 0 },
+        });
+        const readback = await openDm(config, mock.binding, web);
+        try {
+          expect(await readback.reconcile("DOG-001")).toBe(accepted);
+          expect(await readback.reconcile("DOG-001")).toBe(false);
+        } finally {
+          readback.lab.close();
+        }
+        await lab.tick();
+        expect(lab.report()).toMatchObject({
+          delivered: Number(accepted),
+          unconfirmed: Number(!accepted),
+          interventions: Number(accepted),
+        });
+        expect(lab.inspect("DOG-001")).toMatchObject({
+          run_id: 1,
+          tasks: original?.tasks,
+          posted: accepted ? mock.delivered : null,
+        });
+        expect(mock.attempts()).toBe(1);
+      } finally {
+        await restarted.close();
+      }
+    } finally {
+      if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL");
+      await child.exited;
+      mock.release();
+      mock.server.stop(true);
+    }
+  });
+}
+
+test("Socket Mode persists before ACK and survives a listener restart with one rated Slack answer", async () => {
+  const { config } = fixture();
+  const { server, acks, posts, delivered, open } = socketFixture(config);
   try {
     const first = await open();
     try {

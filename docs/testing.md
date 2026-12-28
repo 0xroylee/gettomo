@@ -161,7 +161,7 @@ Bridge tests check that the listener advances queued `@team` runs and inspect th
 
 - `changes` runs `scripts/classify-changes.ts` with `git diff --no-renames -z` on pull requests, and enables both `code` and `core` on `develop` pushes, manual runs, or if the base diff cannot be resolved.
 - `docs` runs `bun install --frozen-lockfile`, `git diff --no-renames --check`, and `bun run format:check` when every changed file matches `*.md` or `brand/**`.
-- `verify` installs with the frozen lockfile and runs `bun run check:verify` when code or config files changed.
+- `verify` installs with the frozen lockfile and runs `bun run check:verify` when code or config files changed. It also installs the [standalone Slack pilot](../examples/slack-dogfood/README.md) from its npm lockfile and runs its type check and tests against loopback Slack and a scripted runtime.
 - `core-isolation` calls the reusable `.github/workflows/core-isolation.yml` on a clean runner when `code` is true and changes touch `packages/core/**`, `scripts/**`, `tests/architecture/**`, root or workspace `package.json` or `tsconfig*.json`, `bun.lock`, `bunfig.toml`, or `.github/workflows/**`.
 - `check` is the single required status check. It fails unless `changes` succeeded and the expected downstream jobs succeeded while inactive branches stayed `skipped`.
 
