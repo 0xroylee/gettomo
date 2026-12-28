@@ -28,6 +28,7 @@ Run these from the repository root.
 | `bun run test:coverage:sdk`                      | Run SDK unit and integration tests and enforce the 90% SDK line coverage floor.                  |
 | `bun run test:architecture`                      | Boundary checker on this repo, then its negative tests.                                           |
 | `bun run test:smoke`                             | Builds the CLI and runs the fast CLI smoke and release verification tests.                        |
+| `bun run test:e2e`                               | Runs [e2e.com checks](testing.md#cli-and-sdk-journeys-with-e2ecom) against both local release archives. |
 | `bun run test:integration`                       | Builds the CLI, then runs smoke and end-to-end tests against the executable (scripted runtime).   |
 | `bun run test:isolation`                         | Builds and tests core in a copy that contains only core.                                          |
 | `bun run test:live`                              | Live smoke against a Paseo daemon; skipped unless `GETTOMO_LIVE_PASEO_URL` is set. Not in `check`. |

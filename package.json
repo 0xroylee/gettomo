@@ -22,6 +22,7 @@
     "test:coverage:sdk": "rm -f coverage/sdk/lcov.info && bun test --timeout 120000 --coverage --coverage-reporter=lcov --coverage-dir=coverage/sdk ./packages/sdk/test ./tests/integration/sdk-*.test.ts ./tests/integration/rpc-sdk.test.ts && bun scripts/check-sdk-coverage.ts",
     "test:architecture": "bun scripts/architecture.ts && bun test ./tests/architecture",
     "test:smoke": "bun test --timeout 30000 ./tests/integration/cli-smoke.test.ts",
+    "test:e2e": "npm --prefix e2e test",
     "test:integration": "bun test --timeout 30000 ./tests/integration",
     "test:mcp:agent": "GETTOMO_MCP_AGENT=1 bun test --timeout 150000 ./tests/live/mcp-agent.test.ts",
     "test:live": "GETTOMO_LIVE_TIER=full bun test ./tests/live",
