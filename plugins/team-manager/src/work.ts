@@ -33,6 +33,8 @@ export type Work = {
   reply: string;
   updated: string;
   request?: string;
+  requestIds?: string[];
+  task?: number;
   group?: string;
   phase: (typeof phase)[keyof typeof phase];
 };

@@ -6,6 +6,7 @@ import type { Store, Pairing, Network } from "./state.ts";
 export interface PluginDestination {
   network: Network;
   pairing: string;
+  coverage?: (host: string, agent: string, task: number, requests: string[]) => Promise<string[]>;
   send: (
     card: RenderedActivityCard,
     valid: () => boolean,
@@ -48,6 +49,7 @@ export function connectPlugins(
     replace?: string,
   ) => Promise<string | undefined>,
   publishHome?: PluginDestination["publishHome"],
+  coverage?: PluginDestination["coverage"],
 ) {
   if (!host || p.friend !== undefined) return;
   const authorized = () => live() && !!chatPairing(s, p);
@@ -55,6 +57,7 @@ export function connectPlugins(
     network: s.network,
     pairing: p.id,
     valid: authorized,
+    ...(coverage ? { coverage } : {}),
     ...(publishHome ? { publishHome } : {}),
     send: async (card, valid, replace) => {
       if (!authorized() || !valid()) return null;

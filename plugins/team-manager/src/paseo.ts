@@ -55,7 +55,7 @@ export async function paseo(
           phase: state,
           updated: a.attentionTimestamp || a.updatedAt,
           ...(a.pendingPermissions.length
-            ? { request: a.pendingPermissions.map((request) => request.id).join(",") }
+            ? { requestIds: a.pendingPermissions.map((request) => request.id) }
             : {}),
         };
         input.items.push(item);

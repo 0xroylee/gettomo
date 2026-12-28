@@ -16,7 +16,7 @@ import {
   type TurnRef,
 } from "@gettomo/core";
 import { Effect } from "effect";
-import { toolPermission } from "./tool-permission.ts";
+import { toolPermissions } from "./tool-permission.ts";
 
 type RuntimeShape = (typeof AgentRuntime)["Service"];
 
@@ -98,7 +98,18 @@ async function matchingTail(handle: PaseoAgentHandle, messageId: string) {
   return { page, first };
 }
 
-async function verifiedTool(client: PaseoClient, turn: TurnRef) {
+function assistantReply({ page, first }: Awaited<ReturnType<typeof matchingTail>>) {
+  const last = page.entries.findLast((e) => e.item.type === "assistant_message");
+  if (
+    last?.item.type !== "assistant_message" ||
+    last.turnId !== first.turnId ||
+    last.seqStart <= first.seqEnd
+  )
+    return undefined;
+  return last.item.text;
+}
+
+async function verifiedTools(client: PaseoClient, turn: TurnRef) {
   if ((await client.hosts.list()).self?.serverId !== turn.host) return null;
   const handle = client.agents.ref(turn.agentId);
   const { page, first } = await matchingTail(handle, turn.messageId);
@@ -108,13 +119,11 @@ async function verifiedTool(client: PaseoClient, turn: TurnRef) {
     agent.id !== turn.agentId ||
     agent.archivedAt ||
     agent.providerUnavailable ||
-    (agent.activeTurn && agent.activeTurn.turnId !== first.turnId) ||
-    agent.pendingPermissions.length !== 1
+    (agent.activeTurn && agent.activeTurn.turnId !== first.turnId)
   )
     return null;
-  const request = agent.pendingPermissions[0]!;
-  const tool = toolPermission(turn, request);
-  return tool ? { handle, tool } : null;
+  const tools = toolPermissions(turn, agent.pendingPermissions);
+  return tools ? { handle, tools } : null;
 }
 
 /** The host accepted and answered with an error, so the request was not carried out. */
@@ -315,19 +324,19 @@ export const makePaseoRuntime = (
         },
         failWith("unavailable", "cannot discover Paseo sessions"),
       ),
-    pendingTool: (turn) =>
+    pendingTools: (turn) =>
       call(
-        async (client) => (await verifiedTool(client, turn))?.tool ?? null,
+        async (client) => (await verifiedTools(client, turn))?.tools ?? null,
         failWith("unavailable", "Cannot verify permission"),
       ),
     decideTool: (turn, decision) =>
       call(
         async (client) => {
-          const found = await verifiedTool(client, turn);
-          if (!found || found.tool.fingerprint !== decision.fingerprint || !decision.authorized())
-            return false;
+          const found = await verifiedTools(client, turn);
+          const tool = found?.tools.find((item) => item.fingerprint === decision.fingerprint);
+          if (!found || !tool || !decision.authorized()) return false;
           const response = { behavior: decision.behavior };
-          await found.handle.respondToPermission({ requestId: found.tool.id, response });
+          await found.handle.respondToPermission({ requestId: tool.id, response });
           return true;
         },
         failWith("uncertain", "Check permission status in Paseo"),
@@ -426,8 +435,17 @@ export const makePaseoRuntime = (
                 () => null,
               );
               const snapshot = matched?.page.agent;
+              // Paseo can close an inactive leader while its workers are still
+              // running. Require the exact saved assignment reply before wake-up.
+              const finishedLeader =
+                snapshot?.status === "closed" &&
+                snapshot.attentionReason === "finished" &&
+                !!request.expected.synthesisReply &&
+                !!matched &&
+                assistantReply(matched) === request.expected.synthesisReply;
               if (
-                snapshot?.status !== "idle" ||
+                !snapshot ||
+                (snapshot.status !== "idle" && !finishedLeader) ||
                 snapshot.id !== request.agentId ||
                 snapshot.cwd !== request.expected.cwd ||
                 `${snapshot.provider}/${snapshot.model}` !== request.expected.model ||
@@ -477,7 +495,8 @@ export const makePaseoRuntime = (
                 if (messageId !== null) {
                   // The wait is a wake-up, not evidence that this dispatch finished.
                   // Check the whole authoritative tail, including its user-message boundary.
-                  const { page, first } = await matchingTail(handle, messageId);
+                  const tail = await matchingTail(handle, messageId);
+                  const { page } = tail;
                   if (result.status === "idle") {
                     if (
                       page.agent?.activeTurn ||
@@ -485,15 +504,9 @@ export const makePaseoRuntime = (
                       page.agent?.status !== "idle"
                     )
                       throw mismatch();
-                    const last = page.entries.findLast((e) => e.item.type === "assistant_message");
-                    if (
-                      !last ||
-                      last.turnId !== first.turnId ||
-                      last.seqStart <= first.seqEnd ||
-                      last.item.type !== "assistant_message"
-                    )
-                      throw mismatch();
-                    text = last.item.text;
+                    const reply = assistantReply(tail);
+                    if (reply === undefined) throw mismatch();
+                    text = reply;
                   }
                 }
                 switch (result.status) {

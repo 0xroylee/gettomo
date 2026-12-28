@@ -550,6 +550,7 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
               "acting",
               "closed",
               "expired",
+              "refresh",
               "revoked",
             ].includes(row.state) ||
             (row.channel === null

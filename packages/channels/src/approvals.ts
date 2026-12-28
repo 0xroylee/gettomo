@@ -2,29 +2,46 @@ import {
   AgentRuntime,
   decideTool,
   Ledger,
-  pendingTool,
+  pendingTools,
   runtimeLabel,
   type Blocker,
+  type ToolPermission,
 } from "@gettomo/core";
 import { Effect } from "effect";
 import { chatAccess, chatPairing } from "./chat-access.ts";
 import type { Execute } from "./config.ts";
-import type { Transport } from "./socket.ts";
+import type { ApprovalCard, Transport } from "./socket.ts";
 import type { Message, Pairing, Store } from "./state.ts";
 import { parseStopCustomId, STOP_ACTION_ID } from "./turn-ux.ts";
 
 type Watch = () => readonly Blocker[] | null;
+const approvalLifetime = 10 * 60_000;
 type Card = {
   token: string;
   task: number;
   agent: string;
   host: string;
   fingerprint: string;
+  request: string;
   expires: number;
   channel: string;
   stamp: string;
-  state: "allow" | "deny";
+  app: string;
+  state: "allow" | "deny" | "refresh";
 };
+const approvalCard = (
+  alert: Blocker,
+  tool: ToolPermission,
+  label: string,
+  count: number,
+): ApprovalCard => ({
+  title: `🟡 ${alert.friend} needs approval · Task #${alert.task}`,
+  summary: tool.preview?.summary ?? `${alert.friend} requests ${tool.name}.`,
+  impact: tool.preview?.impact
+    ? "🔎 " + tool.preview.impact
+    : `⚠️ This may run other commands or change local data. Check the exact operation in ${label}.`,
+  context: `${count} pending · ${tool.name} · One request only · Expires in 10 minutes`,
+});
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" ? (value as Record<string, unknown>) : {};
 const enabled = (s: Store, p: Pairing) => {
@@ -53,7 +70,12 @@ export async function slackTaskStopCheck(
 
 // Claim synchronously before acknowledging the socket. Only the daemon drains
 // claims. A second click or redelivery can never change the first decision.
-export function acceptAction(s: Store, p: Pairing, body: Record<string, unknown>): boolean {
+export function acceptAction(
+  s: Store,
+  p: Pairing,
+  body: Record<string, unknown>,
+  client: Transport,
+): boolean {
   const actions = body["actions"],
     container = record(body["container"]),
     message = record(body["message"]);
@@ -111,24 +133,81 @@ export function acceptAction(s: Store, p: Pairing, body: Record<string, unknown>
       })
       .immediate();
   }
-  if (
-    !channel.startsWith("D") ||
-    message["user"] !== p.bot ||
-    !enabled(s, p) ||
-    (id !== "friends_allow" && id !== "friends_deny")
-  )
+  if (!channel.startsWith("D") || message["user"] !== p.bot || !enabled(s, p)) return false;
+  const key = [token, p.id, app, channel, stamp, Date.now()];
+  const identity = "token=? AND pairing=? AND app=? AND channel=? AND stamp=?";
+  if (id === "friends_refresh")
+    return (
+      s.db.run(
+        "UPDATE cards SET state='refresh' WHERE " +
+          identity +
+          " AND state='expired' AND expires<=?",
+        key,
+      ).changes > 0
+    );
+  const pending = identity + " AND state='pending' AND expires>?";
+  if (id === "friends_details") {
+    const trigger = body["trigger_id"],
+      text = message["text"];
+    if (
+      typeof trigger === "string" &&
+      trigger &&
+      typeof text === "string" &&
+      text &&
+      s.db.query("SELECT 1 FROM cards WHERE " + pending).get(...key)
+    ) {
+      // Slack supplies the original bot message. Reuse its argument-free fallback
+      // without consuming a decision or waiting for the modal before ACK.
+      void client.approvalDetails(trigger, text).catch(() => undefined);
+    }
     return false;
+  }
+  if (id !== "friends_allow" && id !== "friends_deny") return false;
   return (
-    s.db.run(
-      `UPDATE cards SET state=? WHERE token=? AND pairing=? AND app=? AND channel=? AND stamp=?
-    AND state='pending' AND expires>?`,
-      [id === "friends_allow" ? "allow" : "deny", token, p.id, app, channel, stamp, Date.now()],
-    ).changes > 0
+    s.db.run("UPDATE cards SET state=? WHERE " + pending, [
+      id === "friends_allow" ? "allow" : "deny",
+      ...key,
+    ]).changes > 0
   );
 }
 
 const same = (a: Blocker, b: Pick<Card, "host" | "agent" | "task">) =>
   a.kind === "permission" && a.task === b.task && a.host === b.host && a.agent === b.agent;
+
+// Only an acknowledged card with a still-valid first request covers its queue.
+// Never disclose other requests or the Slack action token to a plugin.
+export async function coveredRequests(
+  s: Store,
+  p: Pairing,
+  execute: Execute,
+  watch: Watch,
+  target: Pick<Card, "host" | "agent" | "task">,
+  requests: string[],
+) {
+  const alert = watch()?.find((a) => same(a, target));
+  if (!alert || !enabled(s, p)) return [];
+  const stopped = await slackTaskStopCheck(s, p, execute, target.task);
+  const tools = await execute(pendingTools(alert)).catch(() => null);
+  if (!tools?.length || stopped() || !enabled(s, p) || !watch()?.some((a) => same(a, target)))
+    return [];
+  const rows = s.db
+    .query<
+      Pick<Card, "request" | "fingerprint" | "expires"> & { state: string },
+      [string, string, string, number]
+    >(
+      "SELECT request,fingerprint,state,expires FROM cards WHERE pairing=? AND host=? AND agent=? AND task=?",
+    )
+    .all(p.id, target.host, target.agent, target.task);
+  const active = rows.find(
+    (r) =>
+      ((r.state === "pending" && r.expires > Date.now()) || r.state === "expired") &&
+      tools.some((t) => t.id === r.request && t.fingerprint === r.fingerprint),
+  );
+  if (!active) return [];
+  return requests.filter(
+    (id) => tools.some((t) => t.id === id) && !rows.some((r) => r.request === id && r !== active),
+  );
+}
 
 async function apply(
   s: Store,
@@ -153,6 +232,64 @@ async function apply(
         .catch(() => undefined);
     return;
   }
+  const alert = watch()?.find((a) => same(a, card));
+  const label = runtimeLabel(
+    (await execute(AgentRuntime.use(Effect.succeed)).catch(() => ({ name: "" }))).name,
+  );
+  if (card.state === "refresh") {
+    const dm = await client.ownerDmState?.(p.owner, card.channel);
+    const tools =
+      alert && dm === "match" ? await execute(pendingTools(alert)).catch(() => undefined) : null;
+    if (!enabled(s, p)) return;
+    if (dm === "error" || tools === undefined || watch() === null) {
+      s.db.run("UPDATE cards SET state='expired' WHERE token=? AND state='refresh'", [card.token]);
+      return;
+    }
+    const tool = tools?.find((item) => item.id === card.request);
+    if (
+      !alert ||
+      !tools ||
+      !tool ||
+      tool.fingerprint !== card.fingerprint ||
+      isStopped() ||
+      !watch()?.some((a) => same(a, card))
+    ) {
+      const closed = s.db.run("UPDATE cards SET state='closed' WHERE token=? AND state='refresh'", [
+        card.token,
+      ]);
+      if (closed.changes && dm === "match")
+        await client.resolveCard(
+          card.channel,
+          card.stamp,
+          `Task #${card.task} · Request expired or changed. Check ${label}.`,
+        );
+      return;
+    }
+    // Rotate the token before exposing buttons. An old Allow must stay invalid
+    // even when the same Slack message becomes actionable again.
+    const token = crypto.randomUUID();
+    const renewed = s.db.run(
+      "UPDATE cards SET state='pending',token=?,expires=? WHERE token=? AND state='refresh'",
+      [token, Date.now() + approvalLifetime, card.token],
+    );
+    if (!renewed.changes) return;
+    try {
+      await client.renewCard(
+        card.channel,
+        card.stamp,
+        token,
+        approvalCard(alert, tool, label, tools.length),
+      );
+    } catch {
+      // Leave the old refresh button usable on a failed edit. Never undo a
+      // decision or revocation that raced with the Slack response.
+      s.db.run(
+        "UPDATE cards SET state='expired',token=?,expires=? WHERE token=? AND state='pending'",
+        [card.token, card.expires, token],
+      );
+    }
+    return;
+  }
   const claimed = s.db
     .query("UPDATE cards SET state='acting' WHERE token=? AND state=?")
     .run(card.token, card.state);
@@ -163,11 +300,8 @@ async function apply(
     card.expires > Date.now() &&
     !!watch()?.some((a) => same(a, card)) &&
     !!s.db.query("SELECT 1 FROM cards WHERE token=? AND state='acting'").get(card.token);
-  const alert = watch()?.find((a) => same(a, card));
-  const label = runtimeLabel(
-    (await execute(AgentRuntime.use(Effect.succeed)).catch(() => ({ name: "" }))).name,
-  );
   let status = "Request expired or changed. Check " + label + ".";
+  let sent = false;
   try {
     if (
       alert &&
@@ -175,98 +309,175 @@ async function apply(
       (await execute(
         decideTool(alert, { fingerprint: card.fingerprint, behavior: card.state, authorized }),
       ))
-    )
+    ) {
+      sent = true;
       status =
         (card.state === "allow" ? "Approval" : "Denial") +
         " sent. Confirm the outcome in " +
         label +
         ".";
+    }
   } catch {
     status = "Decision unconfirmed. Check " + label + " before trying again.";
   }
   // An interrupted RPC is ambiguous. Never repeat it after a crash.
   s.db.run("UPDATE cards SET state='closed' WHERE token=? AND state='acting'", [card.token]);
+  if (
+    sent &&
+    alert &&
+    enabled(s, p) &&
+    !isStopped() &&
+    (await showNext(s, p, client, execute, watch, alert, label, card))
+  )
+    return;
   if (enabled(s, p))
     await client.resolveCard(card.channel, card.stamp, "Task #" + card.task + " · " + status);
 }
 
+async function showNext(
+  s: Store,
+  p: Pairing,
+  client: Transport,
+  execute: Execute,
+  watch: Watch,
+  alert: Blocker,
+  label: string,
+  previous?: Card,
+  counts?: Map<string, number>,
+) {
+  const isStopped = await slackTaskStopCheck(s, p, execute, alert.task);
+  if (isStopped()) return false;
+  const tools = await execute(pendingTools(alert)).catch(() => null);
+  if (!tools?.length || isStopped() || !enabled(s, p) || !watch()?.some((a) => same(a, alert)))
+    return false;
+
+  // Keep the displayed request pinned even if Paseo changes the order.
+  // A just-answered request can linger in a snapshot until the next scan.
+  const history = new Map(
+    s.db
+      .query<Omit<Card, "state"> & { state: string }, [string, number]>(
+        "SELECT * FROM cards WHERE pairing=? AND task=?",
+      )
+      .all(p.id, alert.task)
+      .map((row) => [row.request, row]),
+  );
+  const queue = tools.filter((item) => history.get(item.id)?.state !== "closed");
+  const pinned = queue.find((item) => history.get(item.id)?.state === "pending");
+  if (pinned && counts) {
+    const current = history.get(pinned.id)!;
+    const before = counts.get(current.token);
+    if (
+      before !== undefined &&
+      before !== queue.length &&
+      current.expires > Date.now() &&
+      current.fingerprint === pinned.fingerprint
+    ) {
+      const payload = approvalCard(alert, pinned, label, queue.length);
+      const minutes = Math.ceil((current.expires - Date.now()) / 60000);
+      await client.renewCard(current.channel, current.stamp, current.token, {
+        ...payload,
+        context: `${queue.length} pending · ${pinned.name} · One request only · ${minutes} min left`,
+      });
+    }
+    counts.set(current.token, queue.length);
+    return false;
+  }
+  const tool = queue[0];
+  if (!tool || queue.some((item) => history.has(item.id))) return false;
+  const token = crypto.randomUUID();
+  const inserted = s.db
+    .query(`INSERT INTO cards(token,pairing,host,agent,task,request,fingerprint,expires,state)
+          VALUES(?,?,?,?,?,?,?,?,'issuing') ON CONFLICT(pairing,task,request) DO NOTHING`)
+    .run(
+      token,
+      p.id,
+      alert.host,
+      alert.agent,
+      alert.task,
+      tool.id,
+      tool.fingerprint,
+      Date.now() + approvalLifetime,
+    );
+  if (!inserted.changes) return false;
+
+  const payload = approvalCard(alert, tool, label, queue.length);
+  if (previous) {
+    const sent = previous.state === "allow" ? "Approval sent" : "Denial sent";
+    try {
+      await client.renewCard(previous.channel, previous.stamp, token, {
+        ...payload,
+        context: sent + " · " + payload.context,
+      });
+    } catch {
+      // The original decision is final. Expire the unseen next card so the
+      // normal expiry pass offers a fresh review on this same message.
+      s.db.run(
+        "UPDATE cards SET channel=?,stamp=?,app=?,expires=?,state='pending' WHERE token=? AND state='issuing'",
+        [previous.channel, previous.stamp, previous.app, Date.now(), token],
+      );
+      return true;
+    }
+  }
+  const sent = previous ?? (await client.card(p.owner, token, payload));
+  counts?.set(token, queue.length);
+  if (isStopped()) {
+    s.db.run(
+      "UPDATE cards SET channel=?,stamp=?,app=?,state='revoked' WHERE token=? AND state='issuing'",
+      [sent.channel, sent.stamp, sent.app, token],
+    );
+    await client
+      .resolveCard(
+        sent.channel,
+        sent.stamp,
+        "Task #" + alert.task + " · Stopped from Slack thread.",
+      )
+      .catch(() => undefined);
+    return false;
+  }
+  s.db.run(
+    "UPDATE cards SET channel=?,stamp=?,app=?,state='pending' WHERE token=? AND state='issuing'",
+    [sent.channel, sent.stamp, sent.app, token],
+  );
+  return true;
+}
+
 export function approvalLoop(watch: Watch) {
   let nextScan = 0;
+  const counts = new Map<string, number>();
   return async (s: Store, p: Pairing, client: Transport, execute: Execute) => {
     if (!enabled(s, p)) return;
     const clicked = s.db
       .query<Card, [string]>(
-        "SELECT * FROM cards WHERE pairing=? AND state IN ('allow','deny') LIMIT 1",
+        "SELECT * FROM cards WHERE pairing=? AND state IN ('allow','deny','refresh') ORDER BY state='refresh' LIMIT 1",
       )
       .get(p.id);
-    if (clicked && clicked.expires > Date.now() && watch() === null) return;
+    if (
+      clicked &&
+      (clicked.state === "refresh" || clicked.expires > Date.now()) &&
+      watch() === null
+    )
+      return;
     if (clicked) return apply(s, p, client, execute, watch, clicked);
     if (Date.now() < nextScan) return;
     nextScan = Date.now() + 2000;
     const label = runtimeLabel(
       (await execute(AgentRuntime.use(Effect.succeed)).catch(() => ({ name: "" }))).name,
     );
+    if (counts.size > 256) counts.clear();
     const expired = s.db
       .query<Card, [string, number]>(
-        "UPDATE cards SET state='expired' WHERE token=(SELECT token FROM cards WHERE pairing=? AND state='pending' AND expires<=? LIMIT 1) RETURNING *",
+        "SELECT * FROM cards WHERE pairing=? AND state='pending' AND expires<=? LIMIT 1",
       )
       .get(p.id, Date.now());
-    if (expired)
-      await client.resolveCard(
-        expired.channel,
-        expired.stamp,
-        "Task #" + expired.task + " · Expired. Answer in " + label + ".",
-      );
+    if (expired) {
+      await client.expireCard(expired.channel, expired.stamp, expired.token, expired.task);
+      s.db.run("UPDATE cards SET state='expired' WHERE token=? AND state='pending'", [
+        expired.token,
+      ]);
+    }
     for (const alert of watch() ?? []) {
       if (alert.kind !== "permission") continue;
-      const isStopped = await slackTaskStopCheck(s, p, execute, alert.task);
-      if (isStopped()) continue;
-      const tool = await execute(pendingTool(alert)).catch(() => null);
-      if (!tool || isStopped() || !enabled(s, p) || !watch()?.some((a) => same(a, alert))) continue;
-      const token = crypto.randomUUID();
-      const inserted = s.db
-        .query(`INSERT INTO cards(token,pairing,host,agent,task,request,fingerprint,expires,state)
-          VALUES(?,?,?,?,?,?,?,?,'issuing') ON CONFLICT(pairing,task,request) DO NOTHING`)
-        .run(
-          token,
-          p.id,
-          alert.host,
-          alert.agent,
-          alert.task,
-          tool.id,
-          tool.fingerprint,
-          Date.now() + 600000,
-        );
-      if (!inserted.changes) continue;
-      const text =
-        "[" +
-        alert.friend +
-        "] Task #" +
-        alert.task +
-        " requests " +
-        tool.name +
-        ". Review the exact operation in " +
-        label +
-        ". Buttons expire in 10 minutes.";
-      const sent = await client.card(p.owner, token, text);
-      if (isStopped()) {
-        s.db.run(
-          "UPDATE cards SET channel=?,stamp=?,app=?,state='revoked' WHERE token=? AND state='issuing'",
-          [sent.channel, sent.stamp, sent.app, token],
-        );
-        await client
-          .resolveCard(
-            sent.channel,
-            sent.stamp,
-            "Task #" + alert.task + " · Stopped from Slack thread.",
-          )
-          .catch(() => undefined);
-        continue;
-      }
-      s.db.run(
-        "UPDATE cards SET channel=?,stamp=?,app=?,state='pending' WHERE token=? AND state='issuing'",
-        [sent.channel, sent.stamp, sent.app, token],
-      );
+      await showNext(s, p, client, execute, watch, alert, label, undefined, counts);
     }
   };
 }

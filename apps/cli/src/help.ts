@@ -101,9 +101,10 @@ const bridgeHelp = (cmd: "bridge" | "daemon", summary: string): ReadonlyArray<st
 const commandHelp: Record<string, ReadonlyArray<string>> = {
   plugin: [
     "Usage: gettomo plugin list",
-    "       gettomo plugin install team-manager [--from <trusted package directory>]",
-    "       gettomo plugin enable team-manager [--channels slack,telegram,discord]",
-    "       gettomo plugin disable|uninstall team-manager",
+    "       gettomo plugin install <name> [--from <trusted package directory>]",
+    "       gettomo plugin enable <name> [--channels slack,telegram,discord]",
+    "       gettomo plugin disable|uninstall <name>",
+    "Plugins: team-manager (/tomo today), github-review (/tomo prs owner/repo, Slack only).",
     "Only install trusted code. Plugins run as you. Choose paired owner DMs on first enable.",
     "Disable stops delivery. Uninstall retains plugin data.",
   ],

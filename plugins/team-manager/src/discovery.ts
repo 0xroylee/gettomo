@@ -241,6 +241,9 @@ export async function discover(
         cwd: field(row, "cwd"),
         updated,
         request: field(row, "permissionId", "requestId"),
+        ...(Array.isArray(row["requestIds"])
+          ? { requestIds: row["requestIds"].filter((id): id is string => typeof id === "string") }
+          : {}),
         phase:
           state === "closed" && row["attention"]
             ? phase.finished
@@ -399,6 +402,11 @@ export async function discover(
     const id = JSON.stringify([w.host, w.id]);
     if (own.has(id)) continue;
     const t = tasks.get(id);
+    if (w.requestIds?.length) {
+      w.requestIds = [...new Set(w.requestIds)].toSorted();
+      w.request = w.requestIds.join(",");
+      if (typeof t?.["id"] === "number") w.task = t["id"];
+    }
     if (t && w.phase === phase.finished && t["status"] === status.completed && !w.reply) {
       w.reply = field(t, "result").slice(-1800);
       w.updated = field(t, "updatedAt");

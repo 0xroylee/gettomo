@@ -235,7 +235,13 @@ export interface SendMessage {
   readonly lastMessageId?: string | undefined;
   /** When routing automatically, refuse to continue a session whose latest turn changed. */
   readonly expected?:
-    | { readonly messageId: string; readonly cwd: string; readonly model: string }
+    | {
+        readonly messageId: string;
+        readonly cwd: string;
+        readonly model: string;
+        /** Only a final team report may continue a finished, closed leader. */
+        readonly synthesisReply?: string;
+      }
     | undefined;
   readonly agentId: string;
   readonly prompt: string;
@@ -255,6 +261,8 @@ export interface ToolPermission {
   readonly id: string;
   readonly name: string;
   readonly fingerprint: string;
+  /** Fixed, argument-free copy from the adapter. Never forward provider descriptions. */
+  readonly preview?: { readonly summary: string; readonly impact?: string };
 }
 export interface ToolDecision {
   readonly fingerprint: string;
@@ -305,7 +313,9 @@ export class AgentRuntime extends Context.Service<
       FriendsError
     >;
     /** Omit when this runtime cannot verify one-time decisions against a live turn. */
-    readonly pendingTool?: (turn: TurnRef) => Effect.Effect<ToolPermission | null, FriendsError>;
+    readonly pendingTools?: (
+      turn: TurnRef,
+    ) => Effect.Effect<readonly ToolPermission[] | null, FriendsError>;
     readonly decideTool?: (
       turn: TurnRef,
       decision: ToolDecision,

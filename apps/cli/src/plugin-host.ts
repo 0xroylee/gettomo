@@ -26,6 +26,7 @@ const kind = {
   ping: "ping",
   pong: "pong",
   online: "online",
+  coverage: "coverage",
 } as const;
 type Network = PluginDestination["network"];
 type Button = { label: string; token: string; value?: string; primary?: boolean };
@@ -160,7 +161,29 @@ function start(
       queue.length = 0;
       return;
     }
-    if (!ready || m["kind"] !== kind.post) return;
+    if (!ready) return;
+    if (m["kind"] === kind.coverage) {
+      const { id, host, agent, task, requests, network } = m;
+      if (
+        typeof id !== "string" ||
+        typeof host !== "string" ||
+        typeof agent !== "string" ||
+        typeof task !== "number" ||
+        !Number.isSafeInteger(task) ||
+        !Array.isArray(requests) ||
+        requests.length > 128 ||
+        !requests.every((r) => typeof r === "string")
+      )
+        return;
+      const port = ports.get(network as Network);
+      const covered =
+        port && bound(port) && port.coverage
+          ? await port.coverage(host, agent, task, requests).catch(() => [])
+          : [];
+      if (valid()) send({ kind: kind.coverage, id, requests: port && bound(port) ? covered : [] });
+      return;
+    }
+    if (m["kind"] !== kind.post) return;
     const { id, network, text, context } = m;
     if (
       typeof text !== "string" ||

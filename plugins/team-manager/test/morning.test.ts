@@ -154,6 +154,57 @@ test("generic waiting stays quiet and changed requests on the same session both 
   expect(messages).toHaveLength(2);
 });
 
+test("Slack skips covered requests and keeps one fallback across reorder, partial resolution and restart", async () => {
+  const { s } = setup();
+  s.layouts = true;
+  const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  writeFileSync(
+    join(s.dataDir, "state.json"),
+    JSON.stringify({
+      sent: { slack: day },
+      alerts: {},
+      started: {},
+      reviewed: [],
+      deferred: {},
+      priorities: [],
+      backlog: [],
+    }),
+  );
+  const messages: string[] = [];
+  const post = async (_n: string, text: string) => {
+    messages.push(text);
+  };
+  let covered = ["a", "b", "c"];
+  const tick = async (...requestIds: string[]) => {
+    writeFileSync(
+      join(s.cwd, "sessions.json"),
+      JSON.stringify([
+        {
+          host: "host",
+          agentId: "qa",
+          status: "permission",
+          requestIds,
+          updatedAt: new Date().toISOString(),
+        },
+      ]),
+    );
+    await manager(s, post, async () => covered).tick(s.channels);
+  };
+  await tick("a", "b", "c");
+  await tick("c", "b");
+  expect(messages).toHaveLength(0);
+  await tick("b", "c", "question");
+  await tick("question", "c");
+  expect(messages).toHaveLength(1);
+  covered = [];
+  await tick("c", "question");
+  await tick("question", "c");
+  await tick("c");
+  expect(messages).toHaveLength(2);
+  await tick("new");
+  expect(messages).toHaveLength(3);
+});
+
 test("delegate results stay under their lead and offline outcomes stay visible", async () => {
   const { s } = setup();
   const updatedAt = new Date().toISOString();
