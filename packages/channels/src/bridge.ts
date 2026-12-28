@@ -994,7 +994,7 @@ export async function drain(
               },
               [string, number]
             >(
-              "SELECT token,task,channel,stamp,state FROM cards WHERE pairing=? AND task=? AND state IN ('issuing','pending','allow','deny')",
+              "SELECT token,task,channel,stamp,state FROM cards WHERE pairing=? AND task=? AND state IN ('issuing','pending','allow','deny','expired','refresh')",
             )
             .all(p.id, taskId);
           for (const card of cards) {

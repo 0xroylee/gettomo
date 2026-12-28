@@ -1,3 +1,4 @@
+import { connectPlugins, routePlugin, routePluginHome, type PluginBridge } from "./plugin-dm.ts";
 import {
   chatDmRequired,
   claimControlStamp,
@@ -30,7 +31,7 @@ import {
   briefingText,
 } from "@gettomo/core";
 import { Effect } from "effect";
-import { acceptAction, approvalLoop } from "./approvals.ts";
+import { acceptAction, approvalLoop, coveredRequests } from "./approvals.ts";
 import { setTimeout as schedule, clearTimeout as cancel } from "node:timers";
 import { createHash } from "node:crypto";
 import { chatAccess, chatPairing } from "./chat-access.ts";
@@ -176,6 +177,24 @@ async function slashCommand(
     ack({ response_type: "ephemeral", text: formatChat(message, "slack") });
   const dm = channel.startsWith("D");
   const args = typeof text === "string" ? text : "";
+  if (
+    dm &&
+    user === p.owner &&
+    typeof trigger === "string" &&
+    trigger &&
+    body["thread_ts"] === undefined &&
+    !body["is_ext_shared_channel"] &&
+    !body["is_shared"] &&
+    !body["is_ext_shared"] &&
+    routePlugin(
+      s,
+      p,
+      channel,
+      "native:" + createHash("sha256").update(trigger).digest("hex"),
+      (command + " " + args).trim(),
+    )
+  )
+    return ack();
   const request = parseActivityControl(command + " " + args, p.bot);
   if (request) {
     if (user !== p.owner) return ephemeral(activityOwnerOnly);
@@ -329,11 +348,17 @@ export function startSlack(
   execute: Execute,
   blockers: () => readonly Blocker[] | null,
   cachedBlockers?: () => readonly Blocker[],
+  plugins?: PluginBridge,
 ) {
   const viewBlockers = cachedBlockers ?? (() => blockers() ?? []);
   const enqueueControl = makeControlQueue();
   const statuses: LiveStatuses = new Map();
-  const activity = makeActivityControl(execute);
+  const activity = makeActivityControl(execute, Date.now, (channel, stamp, token) => {
+    const p = store?.current();
+    return store && p && p.id === pairing
+      ? routePlugin(store, p, channel, token, token, stamp)
+      : false;
+  });
   const approvals = approvalLoop(() => (stopped ? [] : blockers()));
   let store: Store | undefined;
   let client: Transport | undefined;
@@ -342,7 +367,9 @@ export function startSlack(
   let retry = 0;
   let current: Promise<void> | undefined;
   let instant: Promise<void> | undefined;
+  let detach: (() => void) | undefined;
   const disconnect = async () => {
+    detach?.();
     const old = client;
     client = undefined;
     pairing = undefined;
@@ -370,6 +397,26 @@ export function startSlack(
         const connected = () => !stopped && client === transport;
         const authorized = () => connected() && !!chatPairing(s, p);
         const activityAuthorized = () => authorized() && p.friend === undefined;
+        detach = connectPlugins(
+          plugins,
+          s,
+          p,
+          connected,
+          enqueueControl,
+          (channel) => slackOwnerDm(transport, p.owner, channel),
+          async (channel, text) =>
+            transport.ephemeral?.(channel, p.owner, text, activityAuthorized),
+          async () => (await transport.ownerDmChannel?.(p.owner)) ?? undefined,
+          async (channel, card, valid, replace) => {
+            if (!replace) return transport.postActivity?.(channel, card, valid);
+            return (await transport.editActivity?.(channel, replace, card, valid))
+              ? replace
+              : undefined;
+          },
+          async (card, valid) => transport.publishHome?.(p.owner, card, valid),
+          (host, agent, task, requests) =>
+            coveredRequests(s, p, execute, blockers, { host, agent, task }, requests),
+        );
         await transport.listen(
           (body) => {
             if (!connected()) return;
@@ -488,6 +535,26 @@ export function startSlack(
               const user = record(body["user"])["id"];
               const container = record(body["container"]);
               const message = record(body["message"]);
+              if (container["type"] === "view") {
+                const view = record(body["view"]);
+                const id = view["id"];
+                if (
+                  body["type"] === "block_actions" &&
+                  record(body["team"])["id"] === p.team &&
+                  user === p.owner &&
+                  activityAuthorized() &&
+                  view["type"] === "home" &&
+                  typeof id === "string" &&
+                  id &&
+                  container["view_id"] === id &&
+                  view["app_id"] === body["api_app_id"] &&
+                  action["type"] === "button" &&
+                  action["action_id"] === token &&
+                  token.startsWith("fp:")
+                )
+                  routePluginHome(s, p, id, token);
+                return;
+              }
               const stamp = container["message_ts"];
               if (
                 body["type"] !== "block_actions" ||
@@ -535,7 +602,8 @@ export function startSlack(
               }).catch(() => undefined);
               return;
             }
-            if (!stopped && client === transport && acceptAction(s, p, body)) onEnqueue();
+            if (!stopped && client === transport && acceptAction(s, p, body, transport))
+              onEnqueue();
           },
           (body, ack) => {
             // The handler ACKs as soon as a prompt has been authorized.

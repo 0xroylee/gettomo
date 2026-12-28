@@ -128,9 +128,17 @@ Replies show states, teammates, and task numbers only, never prompts, notes, or 
 
 Answer permissions in Paseo by default. To receive buttons for eligible tool requests, check **Interactivity & Shortcuts → Interactivity** in your [Slack app settings](https://docs.slack.dev/interactivity/handling-user-interaction/), then run `gettomo slack approvals on`. Use `gettomo slack status` to verify. This applies to active GetTomo turns on the connected Paseo host, including those started outside Slack. A linked session alone does not authorize a decision.
 
-Only the paired owner's DM receives **Approve once** and **Deny**. The card names the teammate, task, and tool. It omits arguments. Review the exact operation in Paseo before approving. A tool can run commands with your local privileges. Questions, plans, custom provider choices, and multiple simultaneous requests stay in Paseo.
+Only the paired owner's DM receives **Approve once**, **Deny**, and **Details**. Open **Details** to review what a one-time decision allows. Closing the window leaves the request pending.
 
-The first valid click wins. Buttons expire after ten minutes. Run `gettomo slack approvals off` to revoke outstanding buttons. This cannot undo a decision already sent. Check Paseo for the result, especially if Slack still shows old buttons after a restart. Delivery is never retried after an uncertain send.
+If several tools need permission on one task, Slack shows one at a time with a pending count. **Approve once** or **Deny** answers only the displayed request. The card then advances in place. A reordered list cannot redirect your click to another tool. Questions, plans, and custom provider choices stay in Paseo and are excluded from the count.
+
+Cards name the teammate, task, and tool. For recognized GitHub CLI queries, they also describe the requested PR information, such as CI results and mergeability. GetTomo hides arguments, paths, and agent descriptions. A script can show a topic hint alongside a warning. Review the full command in Paseo before approving. Topic hints cannot establish what else a script does, and tools run with your local privileges.
+
+The first valid decision wins. After ten minutes, choose **Request again** on the expired card. GetTomo verifies the owner DM, active task, and original tool request, including its arguments. If they still match, the same message shows fresh buttons for ten minutes. You still need to choose **Approve once** or **Deny**. Previous buttons stay invalid. If the request changed or ended, check Paseo.
+
+Run `gettomo slack approvals off` to revoke outstanding buttons, including **Request again**. This cannot undo a decision already sent. Check Paseo for the result, especially if Slack still shows old buttons after a restart. Delivery is never retried after an uncertain send.
+
+If Slack reports an expired message is missing, GetTomo retires that card. A temporary failure updating an expired card gets one more attempt on the next scan. Old buttons stay invalid. Handle any outstanding request without a working card in Paseo. A revoked or undelivered card does not prevent a different request on the same task from appearing.
 
 ## Visibility and access
 
@@ -196,3 +204,21 @@ When normalizing events, set `isPrivateDm` only for a private one-to-one DM and 
 Persist accepted messages in the listener's existing queue and process turns in order within a Slack thread. The example uses workspace, channel, and root timestamp as the thread ID, plus the message timestamp for a distinct request ID per turn. Retry the same message against the same checkout, host, and agent after an interrupted SDK call. The request ID recovers the existing operation, and a follow-up uses the original root timestamp with a new message timestamp. If a turn is still running, retry that queued turn before dispatching the next message in the thread.
 
 Implement `postOnce(key, reply)` with your app's durable delivery records and `chat.postMessage`. Use the supplied delivery key to skip an already sent reply. Record an attempt before sending and reconcile uncertain sends before retrying so a crash after Slack receives a post does not duplicate it. The example shares a bounded plain-text result only in the verified owner DM. Keep the returned operation ID for local inspection, and resolve permission requests in the connected runtime.
+
+## GitHub review in Slack
+
+With the optional [GitHub Review plugin](../plugins/github-review/README.md) enabled, send `/tomo prs 0xroylee/gettomo` in the paired owner DM. Choose **Allow this review** to read public PR metadata, CI, reviews and visible branch rules. **Refresh status** checks the same PR revisions for the remainder of the ten-minute window. **End review** discards that scope.
+
+The plugin cannot authorize a shell request or change an existing agent task. Use it for initial triage before deciding which changes need a code review or local tests.
+
+## Team Manager in Slack
+
+[Team Manager](../plugins/team-manager/README.md) adds a private morning card to the primary bot. Send `/tomo today` in its DM to try it now. The card works independently of the Home tab.
+
+The [bundled manifest](slack-manifest.yaml) enables the Home tab. For an existing app, open [Your Apps](https://api.slack.com/apps), choose the same app, and make these changes.
+
+1. Under **App Home**, enable **Home Tab**. Leave the Messages tab enabled.
+2. Under **Event Subscriptions**, subscribe to the [`app_home_opened` bot event](https://docs.slack.dev/reference/events/app_home_opened/) and save. Keep Socket Mode and Interactivity enabled. If Slack requests reinstallation, complete that step.
+3. In Slack, open **Apps → GetTomo → Home** as the paired owner. Opening Home reads the saved plan. Before the first report, choose **Prepare today’s plan** to request a scan.
+
+Slack stores the last [published Home view](https://docs.slack.dev/reference/methods/views.publish/). It may still show an old snapshot after disconnection or disablement. Its controls require a running bridge and the original active pairing. Reopen Home after restarting the bridge.

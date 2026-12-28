@@ -121,7 +121,7 @@ const fixture = (
       start: forbidden,
       send: forbidden,
       awaitTurn: forbidden,
-      pendingTool: forbidden,
+      pendingTools: forbidden,
       decideTool: forbidden,
     } as unknown as typeof AgentRuntime.Service),
   );

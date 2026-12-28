@@ -40,6 +40,7 @@ export const mainHelp = (version: string): string =>
     "  group list | group show <name>",
     "",
     "Chat bridge:",
+    "  plugin install|list|enable|disable|uninstall   Manage optional plugins",
     "  <slack|telegram|discord> setup          Pair a bot and bind channels",
     "  slack connect | status | bind           Set up Slack DMs and channel threads",
     "  bridge start | status | stop | run      Run the local chat bridge (alias: daemon)",
@@ -98,6 +99,15 @@ const bridgeHelp = (cmd: "bridge" | "daemon", summary: string): ReadonlyArray<st
 ];
 
 const commandHelp: Record<string, ReadonlyArray<string>> = {
+  plugin: [
+    "Usage: gettomo plugin list",
+    "       gettomo plugin install <name> [--from <trusted package directory>]",
+    "       gettomo plugin enable <name> [--channels slack,telegram,discord]",
+    "       gettomo plugin disable|uninstall <name>",
+    "Plugins: team-manager (/tomo today), github-review (/tomo prs owner/repo, Slack only).",
+    "Only install trusted code. Plugins run as you. Choose paired owner DMs on first enable.",
+    "Disable stops delivery. Uninstall retains plugin data.",
+  ],
   setup: [
     "Usage: gettomo setup [--yes | --non-interactive] [--start-daemon] [--herdr-session <name>] [--model <provider/model>] [--avatar-style <style>]",
     "Save runtime defaults and create the alex + max (@engineering) starter team.",

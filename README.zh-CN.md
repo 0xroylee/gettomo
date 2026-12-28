@@ -127,10 +127,10 @@ import GetTomo from "@gettomo/sdk";
 const tomo = new GetTomo();
 const team = await tomo.teams.retrieve("engineering");
 const run = await team.run("请让 max 检查项目，汇总发版风险。只读，不要修改文件。");
-console.log(run.result ?? run.error ?? `Run ${run.id} is ${run.status}`);
+console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(Boolean).join(" · "));
 ```
 
-脚本会打印最终报告或错误信息。如果审查仍在进行，会显示任务编号和状态。
+脚本会在审查完成后打印最终报告。否则，它会显示运行编号、状态和可能的错误信息。如果需要授权，请先在运行环境中处理权限请求，再用显示的运行编号调用 `await tomo.runs.resume(id)`。
 
 [用 TypeScript 创建团队](docs/sdk.md#run-a-review) · [继续团队任务](docs/sdk.md#resume-a-team-run) · [从 SDK 0.2 迁移](docs/sdk.md#migrate-from-sdk-02)
 

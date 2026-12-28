@@ -132,6 +132,7 @@ interface DispatchInput {
         readonly agentId: string;
         readonly host: string;
         readonly expectedMessageId?: string;
+        readonly synthesisReply?: string;
       };
 }
 
@@ -330,6 +331,9 @@ export const dispatch = (
                     messageId: input.session.expectedMessageId,
                     cwd: host.cwd,
                     model: input.friend.model,
+                    ...(input.kind === "synthesis" && input.session.synthesisReply
+                      ? { synthesisReply: input.session.synthesisReply }
+                      : {}),
                   },
           });
 

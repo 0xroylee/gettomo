@@ -111,6 +111,8 @@ The SDK calls the local CLI and can reuse your saved teams and teammates.
 
 <a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>The bridge also picks up [queued team runs](docs/groups.md#queue-a-group-run). Run `npx gettomo@latest bridge start` from a different project to switch the active chat project. `npx gettomo@latest daemon` remains an alias.
 
+[Install the optional Team Manager plugin](plugins/team-manager/README.md) to receive a private 09:00 Hong Kong report. Review decisions and start selected tasks from Slack cards, the Slack Home tab or a chat reply. The guide uses a local build.
+
 ## TypeScript SDK
 
 Install the SDK and CLI in the same project to run a release review with your saved team. Keep Bun 1.4.4+ on your `PATH` even if your app runs on Node.js 20+.
@@ -127,10 +129,10 @@ import GetTomo from "@gettomo/sdk";
 const tomo = new GetTomo();
 const team = await tomo.teams.retrieve("engineering");
 const run = await team.run("Have max review this project and summarize release risks. Read only.");
-console.log(run.result ?? run.error ?? `Run ${run.id} is ${run.status}`);
+console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(Boolean).join(" · "));
 ```
 
-The script prints the final report or an error. If the review is still in progress, it prints the run ID and status.
+The script prints the final report when ready. Otherwise, it shows the run ID, status and any error. If the run needs permission, resolve the request in your runtime, then call `await tomo.runs.resume(id)` with the displayed run ID.
 
 [Create a team in TypeScript](docs/sdk.md#run-a-review) · [Resume a run](docs/sdk.md#resume-a-team-run) · [Migrate from SDK 0.2](docs/sdk.md#migrate-from-sdk-02)
 

@@ -10,7 +10,7 @@ import {
 } from "@gettomo/core";
 import { openReadonlyDatabase, ReadonlyDatabaseChanged } from "@gettomo/platform";
 import { Effect } from "effect";
-import { type ToolRequest, toolPermission } from "./tool-permission.ts";
+import { type ToolRequest, toolPermissions } from "./tool-permission.ts";
 
 type RuntimeShape = (typeof AgentRuntime)["Service"];
 
@@ -35,6 +35,7 @@ export interface Scenario {
     readonly status?: LiveSession["status"];
     readonly permission?: boolean;
     readonly request?: ToolRequest;
+    readonly requests?: readonly ToolRequest[];
     readonly updatedAt?: string;
     readonly attention?: boolean;
     readonly archived?: boolean;
@@ -141,16 +142,17 @@ function pending(handle: Database, current: Scenario, turn: TurnRef, record = tr
   if (
     (current.host ?? "scripted-host") !== turn.host ||
     !entry?.permission ||
-    !entry.request ||
     entry.archived ||
-    lastId(handle, turn.agentId) !== turn.messageId ||
-    handle
-      .query("SELECT 1 FROM answers WHERE agent=? AND request=?")
-      .get(turn.agentId, entry.request.id)
+    lastId(handle, turn.agentId) !== turn.messageId
   )
     return null;
-  if (record) handle.run("INSERT OR IGNORE INTO inspections VALUES(?)", [entry.request.id]);
-  return toolPermission(turn, entry.request);
+  const requests = entry.requests ?? (entry.request ? [entry.request] : []);
+  const answered = handle.query("SELECT 1 FROM answers WHERE agent=? AND request=?");
+  const remaining = requests.filter((request) => !answered.get(turn.agentId, request.id));
+  if (record)
+    for (const request of remaining)
+      handle.run("INSERT OR IGNORE INTO inspections VALUES(?)", [request.id]);
+  return toolPermissions(turn, remaining);
 }
 
 const before = async (fault: DeliveryFault | undefined, current: Scenario) => {
@@ -297,15 +299,16 @@ export const makeScriptedRuntime = (
             ensureAvailable(current);
             return discoverSessions(handle, current, false);
           }),
-    pendingTool: (turn) =>
+    pendingTools: (turn) =>
       options?.readonly
         ? readState((handle, current) => (handle ? pending(handle, current, turn, false) : null))
         : run((handle, current) => pending(handle, current, turn)),
     decideTool: (turn, decision) =>
       mutate((handle, current) => {
-        const tool = pending(handle, current, turn);
-        if (!tool || tool.fingerprint !== decision.fingerprint || !decision.authorized())
-          return false;
+        const tool = pending(handle, current, turn)?.find(
+          (item) => item.fingerprint === decision.fingerprint,
+        );
+        if (!tool || !decision.authorized()) return false;
         handle.run("INSERT INTO answers VALUES(?,?,?)", [turn.agentId, tool.id, decision.behavior]);
         return true;
       }),
@@ -373,14 +376,18 @@ export const makeScriptedRuntime = (
             throw fail("conflict", "Session no longer visible in this workspace; nothing was sent");
         }
         if (request.expected) {
+          const session = current.sessions?.find((item) => item.id === request.agentId);
           const row = handle
-            .query<{ model: string; cwd: string }, [string]>(
-              "SELECT model,cwd FROM agents WHERE id=?",
+            .query<{ model: string; cwd: string; last_message: string | null }, [string]>(
+              "SELECT model,cwd,last_message FROM agents WHERE id=?",
             )
             .get(request.agentId);
           if (
             row?.model !== request.expected.model ||
             row.cwd !== request.expected.cwd ||
+            (session?.status === "closed" &&
+              (!request.expected.synthesisReply ||
+                (session.lastMessage ?? row.last_message) !== request.expected.synthesisReply)) ||
             lastId(handle, request.agentId) !== request.expected.messageId
           )
             throw fail("conflict", "The session changed. Nothing sent.");

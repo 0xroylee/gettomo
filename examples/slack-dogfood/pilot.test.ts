@@ -3,11 +3,13 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { runStatus, runtime } from "@gettomo/sdk";
-import { LogLevel, SocketModeClient } from "@slack/socket-mode";
+import { LogLevel } from "@slack/socket-mode";
 import { WebClient } from "@slack/web-api";
 import { CaseBook, command, Lab, type Post, wire as payload, rating } from "./lab.ts";
-import { connect, openDm, receive } from "./slack.ts";
+import { listen } from "./loopback-listener.ts";
+import { openDm, receive } from "./slack.ts";
 import { investigators, member } from "./team.ts";
 
 const fixtureType = {
@@ -29,13 +31,13 @@ function fixture() {
   const cwd = realpathSync(mkdtempSync(join(tmpdir(), "slack-pilot-")));
   fixtures.push(cwd);
   const scenario = join(cwd, "runtime.json");
-  const setup = (faults: Record<string, string> = {}) =>
+  const setup = (faults: Record<string, string> = {}, final = answer) =>
     writeFileSync(
       scenario,
       JSON.stringify({
         faults,
         replies: [
-          { match: "## Final report", text: answer },
+          { match: "## Final report", text: final },
           {
             match: goal,
             text: [
@@ -138,6 +140,58 @@ test("only a verified owner investigation yields a single final reply under its 
     expect(wire.sent[0]).toMatchObject({ channel: owner.channel, thread_ts: message.ts });
     expect(JSON.stringify(wire.sent)).toContain(answer);
     expect(JSON.stringify(wire.sent)).not.toContain("Plan only");
+  } finally {
+    lab.close();
+  }
+});
+
+test("Slack replies hide local roots before truncation and preserve useful references", async () => {
+  const { config, setup } = fixture();
+  config.cwd = join(config.cwd, "Project [a+b]");
+  mkdirSync(config.cwd);
+  const url = "https://example.org/home/manual?version=2";
+  const source = "packages/core/src/runs.ts:84";
+  const raw = [
+    `[source](${config.cwd}/${source})`,
+    `${encodeURI(config.cwd)}/docs/architecture.md:8:1`,
+    `${config.cwd}-other/README.md`,
+    pathToFileURL(join(config.cwd, "docs/sdk.md")).href + "#L25",
+    config.home + "/pilot.db",
+    config.env.HOME + "/notes.md",
+    `Checkout: ${config.cwd}.`,
+    "See /Users/another-user/some-project/config.txt and /tmp/build-log.txt",
+    "GET /api/reviews and ./home/manual",
+    url,
+    "docs/quick-start.md",
+    "x".repeat(1250) + " " + config.cwd + "/private.ts",
+    "x".repeat(1800),
+  ].join("\n");
+  setup({}, raw);
+  const transport = slack();
+  const lab = new Lab(config, owner, transport);
+  try {
+    lab.accept(incoming);
+    await lab.tick();
+    await lab.tick();
+    expect(transport.sent).toHaveLength(1);
+    const text = transport.sent[0]!.blocks[0].text.text;
+    expect(text).toContain(`[source](./${source})`);
+    expect(text).toContain("./docs/architecture.md:8:1");
+    expect(text).toContain("sdk.md:25");
+    expect(text).toContain("[pilot]/pilot.db");
+    expect(text).toContain("~/notes.md");
+    expect(text).toContain("Checkout: [project].");
+    expect(text).not.toContain("another-user");
+    expect(text).not.toContain("/tmp/build-log");
+    expect(text).toContain("GET /api/reviews and ./home/manual");
+    expect(text).not.toContain(".-other");
+    expect(text).toContain(url);
+    expect(text).toContain("docs/quick-start.md");
+    expect(text).toContain("see full run locally");
+    expect(JSON.stringify(transport.sent)).not.toContain(config.env.HOME);
+    expect(text).not.toContain("file://");
+    expect(text).not.toContain("Project%20");
+    expect((await investigators(config).get(1)).result).toContain(config.cwd);
   } finally {
     lab.close();
   }
@@ -256,6 +310,76 @@ test("a completed plan without delegation stays out of Slack", async () => {
   }
 });
 
+test("a slow assignment resumes after a restart without repeating the plan or a worker", async () => {
+  const { config, setup } = fixture();
+  const transport = slack();
+  const first = new Lab(config, owner, transport);
+  setup({ awaitWorker: "timeout" });
+  const id = first.accept(incoming)!;
+  let started: number[];
+  try {
+    await first.tick();
+    await first.tick();
+    const pending = first.inspect(id)!;
+    expect(pending).toMatchObject({ state: runStatus.running, held: 0, posted: null });
+    started = pending.tasks.map((t: { id: number }) => t.id);
+    expect(started).toHaveLength(3);
+    expect(transport.sent).toHaveLength(0);
+  } finally {
+    first.close();
+  }
+  setup();
+  const second = new Lab(config, owner, transport);
+  try {
+    expect(second.accept(incoming)).toBe(id);
+    await second.tick();
+    const final = second.inspect(id)!;
+    expect(final).toMatchObject({ run_id: 1, state: runStatus.completed, duplicates: 1 });
+    expect(final.tasks).toHaveLength(4);
+    expect(final.tasks.map((t: { id: number }) => t.id)).toEqual(expect.arrayContaining(started));
+    expect(transport.sent).toHaveLength(1);
+  } finally {
+    second.close();
+  }
+});
+
+test("switching projects requires a separate pilot home, even with the same DM and folder name", async () => {
+  const a = fixture();
+  const b = fixture();
+  for (const { config } of [a, b]) {
+    config.cwd = join(config.cwd, "project");
+    mkdirSync(config.cwd);
+  }
+  const wireA = slack();
+  const wireB = slack();
+  const first = new Lab(a.config, owner, wireA);
+  try {
+    first.accept(incoming);
+    await first.tick();
+    const wrongProject = { ...a.config, cwd: b.config.cwd };
+    expect(() => new Lab(wrongProject, owner, wireB)).toThrow("binding");
+    await expect(investigators(wrongProject).get(1)).rejects.toMatchObject({ code: "conflict" });
+    const second = new Lab(b.config, owner, wireB);
+    try {
+      const other = "Independent result for the second checkout.";
+      b.setup({}, other);
+      expect(second.report().total).toBe(0);
+      second.accept(incoming);
+      await second.tick();
+      await second.tick();
+      expect(wireB.sent[0]?.blocks[0].text.text).toContain(other);
+      expect(wireA.sent).toHaveLength(0);
+      await first.tick();
+      expect(wireA.sent[0]?.blocks[0].text.text).toContain(answer);
+      expect(wireA.sent[0]?.blocks[0].text.text).not.toContain(other);
+    } finally {
+      second.close();
+    }
+  } finally {
+    first.close();
+  }
+});
+
 test("the daily report separates an interrupted run from delivered and rated work", async () => {
   const { config, setup } = fixture();
   const wire = slack();
@@ -289,8 +413,9 @@ test("the daily report separates an interrupted run from delivered and rated wor
 });
 
 const ok = (fields: Record<string, unknown>) => Response.json({ ok: true, ...fields });
-const until = async (check: () => boolean) => {
-  for (let i = 0; i < 100; i++) {
+const until = async (check: () => boolean, timeoutMs = 2500) => {
+  const deadline = performance.now() + timeoutMs;
+  while (performance.now() < deadline) {
     if (check()) return;
     await Bun.sleep(25);
   }
@@ -448,11 +573,16 @@ test("a rejected post can be manually retried, an ambiguous one needs unique pag
   }
 });
 
-test("Socket Mode persists before ACK and survives a listener restart with one rated Slack answer", async () => {
-  const { config } = fixture();
+const crashAt = { before: "before", after: "after" } as const;
+function socketFixture(
+  config: ReturnType<typeof fixture>["config"],
+  crash?: (typeof crashAt)[keyof typeof crashAt],
+) {
   mkdirSync(config.home, { mode: 0o700 });
   const acks: string[] = [];
   const posts: Record<string, string>[] = [];
+  const release = Promise.withResolvers<void>();
+  let attempts = 0;
   const delivered = "1700000001.000003";
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -467,11 +597,27 @@ test("Socket Mode persists before ACK and survives a listener restart with one r
           return ok({ channel: { id: owner.channel } });
         case "apps.connections.open":
           return ok({ url: "ws://127.0.0.1:" + listener.port + "/socket" });
+        case "conversations.replies":
+          return ok({
+            messages: posts.map((post) => ({
+              user: owner.bot,
+              ts: delivered,
+              thread_ts: post["thread_ts"],
+              text: post["text"],
+            })),
+          });
         case "chat.postMessage": {
           const body = await req.text();
+          attempts++;
+          // Stop at the acceptance boundary. Never send the first receipt to the child.
+          if (attempts === 1 && crash === crashAt.before) {
+            await release.promise;
+            return new Response(null, { status: 503 });
+          }
           posts.push(
             body.startsWith("{") ? JSON.parse(body) : Object.fromEntries(new URLSearchParams(body)),
           );
+          if (attempts === 1 && crash === crashAt.after) await release.promise;
           return ok({ channel: owner.channel, ts: delivered });
         }
         default:
@@ -489,21 +635,103 @@ test("Socket Mode persists before ACK and survives a listener restart with one r
       },
     },
   });
-  const open = async () => {
-    const opts = { slackApiUrl: server.url.href, retryConfig: { retries: 0 } };
-    return connect(
-      config,
-      { workspace: owner.workspace, app: owner.app, user: owner.user },
-      new WebClient("test-only", opts),
-      new SocketModeClient({
-        appToken: "test-only",
-        clientOptions: opts,
-        autoReconnectEnabled: false,
-        logLevel: LogLevel.ERROR,
-      }),
-    );
+  const binding = { workspace: owner.workspace, app: owner.app, user: owner.user };
+  return {
+    server,
+    acks,
+    posts,
+    delivered,
+    binding,
+    release: release.resolve,
+    attempts: () => attempts,
+    open: () => listen(config, binding, server.port!),
   };
+}
 
+for (const crash of Object.values(crashAt)) {
+  test(`SIGKILL ${crash} Slack acceptance never replays a claimed reply`, async () => {
+    const { config } = fixture();
+    const mock = socketFixture(config, crash);
+    const child = Bun.spawn(
+      [process.execPath, "--no-env-file", join(import.meta.dir, "loopback-listener.ts")],
+      {
+        env: config.env,
+        stdin: new Blob([
+          JSON.stringify({ config, binding: mock.binding, port: mock.server.port }),
+        ]),
+        stdout: "ignore",
+        stderr: "inherit",
+      },
+    );
+    try {
+      await until(
+        () => (mock.attempts() > 0 && mock.acks.length > 0) || child.exitCode !== null,
+        15000,
+      );
+      expect(mock.attempts()).toBe(1);
+      const accepted = crash === crashAt.after;
+      expect(mock.posts).toHaveLength(Number(accepted));
+      child.kill("SIGKILL");
+      await child.exited;
+      expect(child.signalCode).toBe("SIGKILL");
+      mock.release();
+      const book = CaseBook.open(config.home);
+      const original = book.inspect("DOG-001");
+      book.close();
+      expect(original).toMatchObject({ run_id: 1, state: runStatus.completed, posted: null });
+      expect(original?.attempted).toBeNumber();
+      expect(original?.tasks).toHaveLength(4);
+      const restarted = await mock.open();
+      try {
+        await until(() => mock.acks.length === 2);
+        const { lab } = restarted;
+        await lab.tick();
+        expect(mock.attempts()).toBe(1);
+        expect(lab.report()).toMatchObject({
+          total: 1,
+          redeliveries: 1,
+          unconfirmed: 1,
+          delivered: 0,
+        });
+        expect(lab.resume("DOG-001")).toBe(false);
+        const web = new WebClient("test-only", {
+          slackApiUrl: mock.server.url.href,
+          retryConfig: { retries: 0 },
+        });
+        const readback = await openDm(config, mock.binding, web);
+        try {
+          expect(await readback.reconcile("DOG-001")).toBe(accepted);
+          expect(await readback.reconcile("DOG-001")).toBe(false);
+        } finally {
+          readback.lab.close();
+        }
+        await lab.tick();
+        expect(lab.report()).toMatchObject({
+          delivered: Number(accepted),
+          unconfirmed: Number(!accepted),
+          interventions: Number(accepted),
+        });
+        expect(lab.inspect("DOG-001")).toMatchObject({
+          run_id: 1,
+          tasks: original?.tasks,
+          posted: accepted ? mock.delivered : null,
+        });
+        expect(mock.attempts()).toBe(1);
+      } finally {
+        await restarted.close();
+      }
+    } finally {
+      if (child.exitCode === null && !child.signalCode) child.kill("SIGKILL");
+      await child.exited;
+      mock.release();
+      mock.server.stop(true);
+    }
+  });
+}
+
+test("Socket Mode persists before ACK and survives a listener restart with one rated Slack answer", async () => {
+  const { config } = fixture();
+  const { server, acks, posts, delivered, open } = socketFixture(config);
   try {
     const first = await open();
     try {

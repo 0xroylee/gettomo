@@ -13,6 +13,8 @@ The leader decides how to divide the work. Each assigned teammate gets its own s
 
 Use `gettomo resume <lead-task>` after a timeout, restart, or permission pause. Approve requests in Paseo. A failed prerequisite blocks its dependents and the final report. Use `gettomo task <teammate-task>` for the original result and `--json` to inspect the plan, assignments, and synthesis. A final report uses an additional model turn. Saved plans without dependencies or a synthesis request keep their original behavior.
 
+Paseo can close a finished leader session while teammates are still working. GetTomo can resume that session for the final report if the latest turn still matches the original delivery and the saved assignment reply. A changed session, archive, pending permission, or unfinished turn blocks the send. Completed teammate results remain available without rerunning their work.
+
 Teammates in a team run share a project directory. For isolated edits, use a [single teammate's editable terminal session](terminal-runtimes.md#let-a-friend-edit-files).
 
 ## <a name="queue-a-group-run"></a>Queue a team run

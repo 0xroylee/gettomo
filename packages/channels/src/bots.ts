@@ -1,3 +1,4 @@
+import { connectPlugins, routePlugin, type PluginBridge } from "./plugin-dm.ts";
 import {
   discordControlContext,
   chatThreadRefusal,
@@ -81,6 +82,7 @@ export function startBot(
   execute: Execute,
   blockers: () => readonly Blocker[] | null,
   cachedBlockers?: () => readonly Blocker[],
+  plugins?: PluginBridge,
 ) {
   const viewBlockers = cachedBlockers ?? (() => blockers() ?? []);
   let store: Store | undefined;
@@ -116,7 +118,7 @@ export function startBot(
       for (const p of pairings) {
         let worker = workers.get(p.id);
         if (!worker) {
-          worker = botWorker(s, p, execute, viewBlockers, wake, enqueueControl);
+          worker = botWorker(s, p, execute, viewBlockers, wake, enqueueControl, plugins);
           workers.set(p.id, worker);
         }
         const task = worker.tick(p);
@@ -339,6 +341,13 @@ async function discordInteraction(
     addressed: true,
     network: "discord",
   });
+  if (
+    dm &&
+    !s.thread(chat) &&
+    (metadata["type"] === undefined || metadata["type"] === 1) &&
+    routePlugin(s, p, destination, "native:" + id, command)
+  )
+    return reply("Checking the private plugin request.");
   if (activityRequest) {
     if (!claimControlStamp(s, p, destination, "native:" + id)) return;
     const authorized = () => connected() && !!chatPairing(s, p) && p.friend === undefined;
@@ -473,6 +482,7 @@ function botWorker(
   viewBlockers: () => readonly Blocker[],
   wake: () => void,
   enqueueControl: ControlQueue,
+  plugins?: PluginBridge,
 ) {
   const network = s.network as Bot;
   const table = original.friend === undefined ? "pairing" : "identities";
@@ -577,8 +587,12 @@ function botWorker(
     commandDigest = digest;
   };
 
-  const activity = makeActivityControl(execute);
+  const activity = makeActivityControl(execute, Date.now, (channel, stamp, token) =>
+    routePlugin(s, original, channel, token, token, stamp),
+  );
+  let detach: (() => void) | undefined;
   const disconnect = () => {
+    detach?.();
     activity.clear();
     connection?.abort.abort();
     connection = undefined;
@@ -615,6 +629,31 @@ function botWorker(
         const activityWire = activityOutput(network, call, dm.resolve);
         const activityAuthorized = () =>
           connected() && !!chatPairing(s, p) && p.friend === undefined;
+        detach = connectPlugins(
+          plugins,
+          s,
+          p,
+          connected,
+          enqueueControl,
+          async (channel) =>
+            network === "telegram"
+              ? channel === "D" + p.owner
+                ? "match"
+                : "non-match"
+              : verifyDiscordOwnerDm(s, p, channel.slice(1), dm.resolve),
+          async (channel, text) => {
+            if (network === "discord")
+              await call("channels/" + channel.slice(1) + "/messages", interactionMessage(text, 4));
+          },
+          async () => {
+            if (network === "telegram") return "D" + p.owner;
+            const chat = await dm.resolve();
+            return (await verifyDiscordOwnerDm(s, p, chat, dm.resolve)) === "match"
+              ? "D" + chat
+              : undefined;
+          },
+          (channel, card, valid) => activityWire.post(channel, card, valid),
+        );
         const handleControl: ControlHandler = (channel, control, guild, channelType, request) =>
           enqueueControl(async () => {
             if (!connected() || !chatPairing(s, p)) return;

@@ -19,7 +19,7 @@ export const ACTIVITY_PAGE_SIZE = 4;
 export const MAX_ACTIVITY_TOKENS = 256;
 export const ACTIVITY_TOKEN_TTL = 30 * 60 * 1000;
 const inboxPrefix = "fi:";
-export const activityToken = /^f[ai]:[a-f0-9]{24}$/u;
+export const activityToken = /^f[aip]:[a-f0-9]{24}$/u;
 export const activityDmOnly =
   "Use /tomo inbox or /tomo activity in your direct message with GetTomo.";
 export const activityThread =
@@ -32,9 +32,19 @@ const inboxExpired = "This inbox card has expired. Open /tomo inbox again.";
 export const activityOwnerOnly = "Only the paired owner can use Activity Center.";
 export type DmState = "match" | "non-match" | "error";
 
+export interface CardButton {
+  readonly label: string;
+  readonly token: string;
+  readonly primary?: boolean;
+}
 export interface RenderedActivityCard {
+  readonly layout?: {
+    title?: string;
+    markdown?: boolean;
+    sections: readonly { text?: string; note?: string; actions?: readonly CardButton[] }[];
+  };
   readonly text: string;
-  readonly rows: readonly (readonly { readonly label: string; readonly token: string }[])[];
+  readonly rows: readonly (readonly CardButton[])[];
 }
 
 type ActivityPage = { view: "activity" | "find"; page: number };
@@ -98,7 +108,11 @@ const excerpt = (raw: string, limit: number) => {
   return text.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, "") + "…";
 };
 
-export function makeActivityControl(execute: Execute, now = Date.now) {
+export function makeActivityControl(
+  execute: Execute,
+  now = Date.now,
+  plugin?: (channel: string, stamp: string, token: string) => boolean | undefined,
+) {
   const tokens = new Map<string, Entry>();
   let generation = 0;
   const render = async (
@@ -319,6 +333,8 @@ export function makeActivityControl(execute: Execute, now = Date.now) {
     ) {
       return safe(async () => {
         if (!authorized()) return null;
+        if (token.startsWith("fp:"))
+          return !inaccessible && plugin?.(channel, stamp, token) ? null : activityExpired;
         const entry = tokens.get(token);
         const inbox = token.startsWith(inboxPrefix);
         const expired = inbox ? inboxExpired : activityExpired;
