@@ -1,3 +1,4 @@
+import { pluginHost } from "./plugin-host.ts";
 import { configureChannel, startBot, startSlack } from "@gettomo/channels";
 import { AgentRuntime, discoverSessions, Friends, readActivity } from "@gettomo/core";
 import { coordinator } from "@gettomo/daemon";
@@ -62,12 +63,14 @@ export const bridgeCommand = (first: "bridge" | "daemon"): Command => ({
       {
         args: parsed.positionals,
         startChannels: (home, blockers, cachedBlockers) => {
+          const plugins = pluginHost(home, io, parsed);
           const stops = [
-            startSlack(home, execute, blockers, cachedBlockers),
-            startBot("telegram", home, execute, blockers, cachedBlockers),
-            startBot("discord", home, execute, blockers, cachedBlockers),
+            startSlack(home, execute, blockers, cachedBlockers, plugins),
+            startBot("telegram", home, execute, blockers, cachedBlockers, plugins),
+            startBot("discord", home, execute, blockers, cachedBlockers, plugins),
           ];
           return async () => {
+            plugins.stop();
             await Promise.all(stops.map((stop) => stop()));
           };
         },

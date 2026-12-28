@@ -154,6 +154,8 @@ test("the bundled Slack manifest matches docs/slack-manifest.yaml and Slack's sc
   );
   expect(Bun.YAML.parse(SLACK_APP_MANIFEST_YAML)).toEqual(SLACK_APP_MANIFEST);
   expect(JSON.parse(SLACK_APP_MANIFEST_JSON)).toEqual(SLACK_APP_MANIFEST);
+  expect(SLACK_APP_MANIFEST.features.app_home.home_tab_enabled).toBe(true);
+  expect(SLACK_APP_MANIFEST.settings.event_subscriptions.bot_events).toContain("app_home_opened");
   const scopes = SLACK_APP_MANIFEST.oauth_config.scopes.bot;
   expect(scopes[scopes.indexOf("chat:write") + 1]).toBe("chat:write.customize");
   expect(scopes).toContain("reactions:write");

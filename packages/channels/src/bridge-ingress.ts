@@ -1,3 +1,4 @@
+import { routePlugin, routePluginHome } from "./plugin-dm.ts";
 import {
   chatName,
   parseChatTargetPrefix,
@@ -142,6 +143,17 @@ export function receive(
     return;
   const e = event as Record<string, unknown>;
   const { channel, text, ts, thread_ts: thread, user, type } = e;
+  if (type === "app_home_opened") {
+    if (
+      e["tab"] === "home" &&
+      user === p.owner &&
+      user !== p.bot &&
+      !body["is_ext_shared_channel"] &&
+      (!e["team"] || e["team"] === p.team)
+    )
+      routePluginHome(s, p);
+    return;
+  }
   if (
     (type !== "message" && type !== "app_mention") ||
     user !== p.owner ||
@@ -182,6 +194,7 @@ export function receive(
     : scanned!.prompt;
   const controlText = leadingMention ? trimmed.slice(leadingMention[0].length) : trimmed;
   const shared = !!(body["is_ext_shared_channel"] || e["is_ext_shared"] || e["is_shared"]);
+  if (dm && !shared && routePlugin(s, p, channel, ts, controlText, thread)) return;
   if (parseActivityControl(controlText)) {
     control(channel, ts, controlText, addressed, controlAddressed, thread !== undefined, shared);
     return;

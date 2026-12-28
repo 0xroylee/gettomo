@@ -16,16 +16,35 @@ function fileReference(url: string) {
   return "`" + name + (lines ? ":" + lines[1] + (lines[2] ? "-" + lines[2] : "") : "") + "`";
 }
 
+const portableFiles = (part: string) =>
+  part.replace(
+    /\[[^\]\n]*\]\((file:\/\/\/[^\s)]+)\)|(file:\/\/\/[^\s<>)`]+)/g,
+    (_, linked: string | undefined, bare: string | undefined) =>
+      fileReference(linked ?? bare ?? ""),
+  );
+
+const codeParts = /(```[\s\S]*?(?:```|$)|`[^`\n]+`)/g;
+
+// Slack translates standard Markdown in messages. Leave code literal and never
+// pass user-authored Slack control sequences or local file links through as markup.
+export function slackMarkdown(text: string) {
+  return text
+    .split(codeParts)
+    .map((part, index) =>
+      index % 2
+        ? part
+        : portableFiles(part)
+            .replace(/<([^>\n]+)>/g, "&lt;$1&gt;")
+            .replace(/(^|\s)@(channel|everyone|here)\b/gi, "$1＠$2"),
+    )
+    .join("");
+}
 export function formatChat(text: string, network: Network) {
   return text
-    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]+`)/g)
+    .split(codeParts)
     .map((part, index) => {
       if (index % 2) return network === "slack" ? escapeSlack(part) : part;
-      const files = part.replace(
-        /\[[^\]\n]*\]\((file:\/\/\/[^\s)]+)\)|(file:\/\/\/[^\s<>)`]+)/g,
-        (_, linked: string | undefined, bare: string | undefined) =>
-          fileReference(linked ?? bare ?? ""),
-      );
+      const files = portableFiles(part);
       if (network !== "slack") return files;
       return files
         .split(/(\[[^\]\n]+\]\(https?:\/\/[^\s<>)|]+\)|https?:\/\/[^\s<>`|]+)/g)
@@ -47,6 +66,14 @@ export function formatChat(text: string, network: Network) {
             }
           }
           return escapeSlack(segment)
+            .replace(
+              /^([ \t]*)[-*+] +\[([ xX])\] +/gm,
+              (_, indent: string, checked: string) => indent + (checked === " " ? "☐ " : "☑ "),
+            )
+            .replace(/^([ \t]*)[-*+] +/gm, "$1• ")
+            .replace(/^&gt; /gm, "> ")
+            .replace(/~~([^~\n]+)~~/g, "~$1~")
+            .replace(/\b__([^_\n]+)__\b/g, "*$1*")
             .replace(
               /^#{1,6}[ \t]+(.+)$/gm,
               (_, heading: string) => "*" + heading.replaceAll("**", "") + "*",

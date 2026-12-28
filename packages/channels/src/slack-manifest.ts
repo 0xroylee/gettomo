@@ -24,7 +24,7 @@ export const SLACK_APP_MANIFEST = {
       },
     ],
     app_home: {
-      home_tab_enabled: false,
+      home_tab_enabled: true,
       messages_tab_enabled: true,
       messages_tab_read_only_enabled: false,
     },
@@ -56,7 +56,13 @@ export const SLACK_APP_MANIFEST = {
       is_enabled: true,
     },
     event_subscriptions: {
-      bot_events: ["app_mention", "message.channels", "message.groups", "message.im"],
+      bot_events: [
+        "app_home_opened",
+        "app_mention",
+        "message.channels",
+        "message.groups",
+        "message.im",
+      ],
     },
   },
 } as const;
@@ -84,7 +90,7 @@ features:
       should_escape: false
       usage_hint: "<command> [args]"
   app_home:
-    home_tab_enabled: false
+    home_tab_enabled: true
     messages_tab_enabled: true
     messages_tab_read_only_enabled: false
   bot_user:
@@ -110,6 +116,7 @@ settings:
     is_enabled: true
   event_subscriptions:
     bot_events:
+      - app_home_opened
       - app_mention
       - message.channels
       - message.groups
