@@ -10,12 +10,20 @@ import {
 import { Effect } from "effect";
 import { chatAccess, chatPairing } from "./chat-access.ts";
 import type { Execute } from "./config.ts";
-import type { ApprovalCard, Transport } from "./socket.ts";
+import { missingSlackMessage, type ApprovalCard, type Transport } from "./socket.ts";
 import type { Message, Pairing, Store } from "./state.ts";
 import { parseStopCustomId, STOP_ACTION_ID } from "./turn-ux.ts";
 
 type Watch = () => readonly Blocker[] | null;
 const approvalLifetime = 10 * 60_000;
+const cardState = {
+  pending: "pending",
+  expired: "expired",
+  revoked: "revoked",
+  allow: "allow",
+  deny: "deny",
+  refresh: "refresh",
+} as const;
 type Card = {
   token: string;
   task: number;
@@ -258,11 +266,13 @@ async function apply(
         card.token,
       ]);
       if (closed.changes && dm === "match")
-        await client.resolveCard(
-          card.channel,
-          card.stamp,
-          `Task #${card.task} · Request expired or changed. Check ${label}.`,
-        );
+        await client
+          .resolveCard(
+            card.channel,
+            card.stamp,
+            `Task #${card.task} · Request expired or changed. Check ${label}.`,
+          )
+          .catch(() => undefined);
       return;
     }
     // Rotate the token before exposing buttons. An old Allow must stay invalid
@@ -280,13 +290,15 @@ async function apply(
         token,
         approvalCard(alert, tool, label, tools.length),
       );
-    } catch {
+    } catch (error) {
       // Leave the old refresh button usable on a failed edit. Never undo a
       // decision or revocation that raced with the Slack response.
-      s.db.run(
-        "UPDATE cards SET state='expired',token=?,expires=? WHERE token=? AND state='pending'",
-        [card.token, card.expires, token],
-      );
+      s.db.run("UPDATE cards SET state=?,token=?,expires=? WHERE token=? AND state='pending'", [
+        missingSlackMessage(error) ? cardState.revoked : cardState.expired,
+        card.token,
+        card.expires,
+        token,
+      ]);
     }
     return;
   }
@@ -331,7 +343,9 @@ async function apply(
   )
     return;
   if (enabled(s, p))
-    await client.resolveCard(card.channel, card.stamp, "Task #" + card.task + " · " + status);
+    await client
+      .resolveCard(card.channel, card.stamp, "Task #" + card.task + " · " + status)
+      .catch(() => undefined);
 }
 
 async function showNext(
@@ -361,8 +375,21 @@ async function showNext(
       .all(p.id, alert.task)
       .map((row) => [row.request, row]),
   );
-  const queue = tools.filter((item) => history.get(item.id)?.state !== "closed");
-  const pinned = queue.find((item) => history.get(item.id)?.state === "pending");
+  // Only an actionable card or a decision waiting to be drained owns the
+  // queue. Never reissue an attempted ID, including an interrupted post.
+  const queue = tools.filter((item) => {
+    const prior = history.get(item.id);
+    if (!prior) return true;
+    return (
+      prior.fingerprint === item.fingerprint &&
+      (prior.state === cardState.pending ||
+        prior.state === cardState.expired ||
+        prior.state === cardState.allow ||
+        prior.state === cardState.deny ||
+        prior.state === cardState.refresh)
+    );
+  });
+  const pinned = queue.find((item) => history.get(item.id)?.state === cardState.pending);
   if (pinned && counts) {
     const current = history.get(pinned.id)!;
     const before = counts.get(current.token);
@@ -374,10 +401,17 @@ async function showNext(
     ) {
       const payload = approvalCard(alert, pinned, label, queue.length);
       const minutes = Math.ceil((current.expires - Date.now()) / 60000);
-      await client.renewCard(current.channel, current.stamp, current.token, {
-        ...payload,
-        context: `${queue.length} pending · ${pinned.name} · One request only · ${minutes} min left`,
-      });
+      try {
+        await client.renewCard(current.channel, current.stamp, current.token, {
+          ...payload,
+          context: `${queue.length} pending · ${pinned.name} · One request only · ${minutes} min left`,
+        });
+      } catch (error) {
+        if (missingSlackMessage(error))
+          s.db.run("UPDATE cards SET state='revoked' WHERE token=? AND state='pending'", [
+            current.token,
+          ]);
+      }
     }
     counts.set(current.token, queue.length);
     return false;
@@ -408,17 +442,28 @@ async function showNext(
         ...payload,
         context: sent + " · " + payload.context,
       });
-    } catch {
+    } catch (error) {
       // The original decision is final. Expire the unseen next card so the
       // normal expiry pass offers a fresh review on this same message.
       s.db.run(
-        "UPDATE cards SET channel=?,stamp=?,app=?,expires=?,state='pending' WHERE token=? AND state='issuing'",
-        [previous.channel, previous.stamp, previous.app, Date.now(), token],
+        "UPDATE cards SET channel=?,stamp=?,app=?,expires=?,state=? WHERE token=? AND state='issuing'",
+        [
+          previous.channel,
+          previous.stamp,
+          previous.app,
+          Date.now(),
+          missingSlackMessage(error) ? cardState.revoked : cardState.pending,
+          token,
+        ],
       );
       return true;
     }
   }
-  const sent = previous ?? (await client.card(p.owner, token, payload));
+  const sent = previous ?? (await client.card(p.owner, token, payload).catch(() => null));
+  if (!sent) {
+    s.db.run("UPDATE cards SET state='revoked' WHERE token=? AND state='issuing'", [token]);
+    return false;
+  }
   counts?.set(token, queue.length);
   if (isStopped()) {
     s.db.run(
@@ -443,6 +488,7 @@ async function showNext(
 
 export function approvalLoop(watch: Watch) {
   let nextScan = 0;
+  let retryExpiry: string | undefined;
   const counts = new Map<string, number>();
   return async (s: Store, p: Pairing, client: Transport, execute: Execute) => {
     if (!enabled(s, p)) return;
@@ -466,14 +512,27 @@ export function approvalLoop(watch: Watch) {
     if (counts.size > 256) counts.clear();
     const expired = s.db
       .query<Card, [string, number]>(
-        "SELECT * FROM cards WHERE pairing=? AND state='pending' AND expires<=? LIMIT 1",
+        "SELECT * FROM cards WHERE pairing=? AND state='pending' AND expires<=? ORDER BY expires,token LIMIT 1",
       )
       .get(p.id, Date.now());
     if (expired) {
-      await client.expireCard(expired.channel, expired.stamp, expired.token, expired.task);
-      s.db.run("UPDATE cards SET state='expired' WHERE token=? AND state='pending'", [
-        expired.token,
-      ]);
+      // Only an acknowledged edit can offer refresh. Give a transient
+      // failure one more scan, without interrupting the rest of the bridge.
+      const outcome = await client
+        .expireCard(expired.channel, expired.stamp, expired.token, expired.task)
+        .then(
+          () => cardState.expired,
+          (error: unknown) =>
+            missingSlackMessage(error) || retryExpiry === expired.token
+              ? cardState.revoked
+              : undefined,
+        );
+      retryExpiry = outcome ? undefined : expired.token;
+      if (outcome)
+        s.db.run("UPDATE cards SET state=? WHERE token=? AND state='pending'", [
+          outcome,
+          expired.token,
+        ]);
     }
     for (const alert of watch() ?? []) {
       if (alert.kind !== "permission") continue;

@@ -312,10 +312,9 @@ export function manager(s: Setup, deliver: Deliver, coverage?: (work: Work) => P
             n === service.slack && work.requestIds?.length && coverage
               ? await coverage(work).catch(() => [])
               : [];
-          const ids = notices(work).filter(
-            (_, index) => !covered.includes(work.requestIds?.[index] ?? ""),
-          );
-          return { work, ids };
+          const live = notices(work);
+          const ids = live.filter((_, index) => !covered.includes(work.requestIds?.[index] ?? ""));
+          return { work, ids, live };
         }),
       );
       const freshBlocks = outstanding
@@ -323,21 +322,30 @@ export function manager(s: Setup, deliver: Deliver, coverage?: (work: Work) => P
           ({ work, ids }) => !prior.includes(notice(work)) && ids.some((id) => !prior.includes(id)),
         )
         .map(({ work }) => work);
-      const ids = outstanding.flatMap((item) => item.ids);
-      if (inventory.missing.length)
-        for (const old of prior)
-          if (
-            !ids.includes(old) &&
-            !inventory.items.some((w) => w.phase !== phase.unknown && old.startsWith(key(w) + ":"))
-          )
-            ids.push(old);
+      // Card coverage affects visibility, not whether a fallback was already
+      // delivered. Forget that delivery only when the request resolves.
+      const visible = outstanding.flatMap((item) => item.ids);
+      const ids = outstanding.flatMap(({ live, ids: uncovered }) =>
+        live.filter((id) => prior.includes(id) || uncovered.includes(id)),
+      );
+      for (const old of prior) {
+        if (ids.includes(old)) continue;
+        const work = inventory.items.find((w) => old.startsWith(key(w) + ":"));
+        if (work?.phase === phase.unknown || (!work && inventory.missing.length)) {
+          ids.push(old);
+          visible.push(old);
+        }
+      }
       const interactive = n === service.slack && s.layouts;
-      if (digest(prior) !== digest(ids)) {
+      const retained = (state.pendingSlack ?? []).filter((i) =>
+        visible.some((id) => id.split(":")[0] === i.id.split(":")[0]),
+      );
+      if (
+        digest(prior) !== digest(ids) ||
+        (interactive && retained.length !== (state.pendingSlack?.length ?? 0))
+      ) {
         state.alerts[n] = ids;
         if (interactive) {
-          const retained = (state.pendingSlack ?? []).filter((i) =>
-            ids.some((id) => id.split(":")[0] === i.id.split(":")[0]),
-          );
           const added = freshBlocks.map((w) => ({
             id: key(w),
             title: clean(w.title) || "Pending request",

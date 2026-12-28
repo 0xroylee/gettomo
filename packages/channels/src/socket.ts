@@ -89,6 +89,14 @@ function missingScope(error: unknown, scope: string): "confirmed" | "ambiguous" 
     : false;
 }
 
+export function missingSlackMessage(error: unknown) {
+  const detail = record(error);
+  return (
+    detail["code"] === "slack_webapi_platform_error" &&
+    record(detail["data"])["error"] === "message_not_found"
+  );
+}
+
 export interface ApprovalCard {
   title: string;
   summary: string;

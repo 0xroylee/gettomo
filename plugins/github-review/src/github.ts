@@ -7,7 +7,7 @@ export function repository(input: string) {
     ? name
     : undefined;
 }
-type Head = { number: number; head: string; base: string; branch: string };
+type Head = { number: number; head: string; base: string; branch: string; invalidated?: boolean };
 export type Snapshot = { repo: string; heads: Head[]; pages: string[]; limited: boolean };
 type Read = (url: string, options: RequestInit) => Promise<Response>;
 const tier = { candidate: "🟢 Candidate", review: "🟡 Review", hold: "🔴 Hold" } as const;
@@ -37,12 +37,36 @@ function pin(value: unknown, repo: string): Head {
     throw Error("Invalid PR");
   return { number, head, base, branch };
 }
-function checks(runs: unknown, combined: unknown, sha: string) {
+const failures = new Set([
+  "failure",
+  "error",
+  "cancelled",
+  "timed_out",
+  "action_required",
+  "startup_failure",
+]);
+function checks(runs: unknown, combined: unknown, sha: string, partial: boolean) {
   const r = record(runs),
     c = record(combined),
     list = r["check_runs"],
     statuses = c["statuses"];
+  // A verified failure is conclusive even if the other source is missing.
+  // A pass needs both sources, complete and pinned to the same commit.
   if (
+    (c["sha"] === sha && (c["state"] === "failure" || c["state"] === "error")) ||
+    (Array.isArray(list) &&
+      list.some((item) => {
+        const run = record(item);
+        return (
+          run["head_sha"] === sha &&
+          run["status"] === "completed" &&
+          failures.has(String(run["conclusion"]))
+        );
+      }))
+  )
+    return "CI failed";
+  if (
+    partial ||
     !Array.isArray(list) ||
     !Array.isArray(statuses) ||
     r["total_count"] !== list.length ||
@@ -56,14 +80,6 @@ function checks(runs: unknown, combined: unknown, sha: string) {
   );
   if (statuses.length) results.push(c["state"]);
   if (!results.length) return "No CI evidence";
-  if (
-    results.some((v) =>
-      ["failure", "error", "cancelled", "timed_out", "action_required", "startup_failure"].includes(
-        String(v),
-      ),
-    )
-  )
-    return "CI failed";
   return results.every((v) => v === "success") ? "CI passed" : "CI incomplete";
 }
 function reviews(value: unknown, sha: string) {
@@ -88,6 +104,7 @@ export async function review(
   previous: Snapshot | undefined,
   expires: number,
   read: Read = fetch,
+  currentBinding?: () => Promise<boolean>,
 ): Promise<Snapshot> {
   if (
     !repo ||
@@ -100,9 +117,11 @@ export async function review(
   const deadline = Math.min(expires, Date.now() + 60000);
   let exhausted = false;
   let limited = previous?.limited ?? false;
-  async function get(path: string): Promise<unknown> {
+  async function get(path: string, onPartial?: () => void): Promise<unknown> {
+    if (exhausted || Date.now() >= deadline) return null;
+    if (currentBinding && !(await currentBinding())) throw Error("Review disabled");
     const left = deadline - Date.now();
-    if (left <= 0 || exhausted) return null;
+    if (left <= 0) return null;
     try {
       const res = await read("https://api.github.com/repos/" + repo + "/" + path, {
         method: "GET",
@@ -120,6 +139,7 @@ export async function review(
       if (!res.ok) return null;
       if (res.headers.get("link")?.includes('rel="next"')) {
         if (path.startsWith("pulls?")) limited = true;
+        else if (onPartial) onPartial();
         else return null;
       }
       return await res.json();
@@ -127,17 +147,21 @@ export async function review(
       return null;
     }
   }
-  let heads = previous?.heads;
-  if (!heads) {
+  const heads = previous?.heads.map((head) => ({ ...head })) ?? [];
+  if (!previous) {
     const open = await get("pulls?state=open&per_page=100");
     if (!Array.isArray(open) || open.length > 100) throw Error("Cannot list PRs");
-    heads = open.map((row) => pin(row, repo));
+    heads.push(...open.map((row) => pin(row, repo)));
   }
   const rules = new Map<string, string>();
   const items: Item[] = [];
   for (const expected of heads) {
     const { number, head, branch, base } = expected;
     const id = "#" + number + " · " + head.slice(0, 8);
+    if (expected.invalidated) {
+      items.push({ group: tier.hold, text: id + " · Revision changed. Start a new review." });
+      continue;
+    }
     const path = "pulls/" + number;
     const p = record(await get(path));
     if (!p["number"]) {
@@ -152,6 +176,7 @@ export async function review(
       current.base !== base ||
       current.branch !== branch
     ) {
+      expected.invalidated = true;
       items.push({
         group: tier.hold,
         text: id + " · Revision or target changed. Start a new review.",
@@ -178,11 +203,13 @@ export async function review(
     }
     const policy = rules.get(key)!;
     const votes = reviews(await get(path + "/reviews?per_page=100"), head);
-    const ci = checks(
-      await get("commits/" + head + "/check-runs?per_page=100"),
-      await get("commits/" + head + "/status?per_page=100"),
-      head,
-    );
+    let partial = false;
+    const markPartial = () => {
+      partial = true;
+    };
+    const runs = await get("commits/" + head + "/check-runs?per_page=100", markPartial);
+    const combined = await get("commits/" + head + "/status?per_page=100", markPartial);
+    const ci = checks(runs, combined, head, partial);
     const merge =
       p["mergeable"] === false
         ? "Conflict"
@@ -219,6 +246,7 @@ export async function review(
         final["mergeable"] !== true ||
         final["mergeable_state"] !== "clean"
       ) {
+        expected.invalidated = true;
         items.push({
           group: tier.hold,
           text: id + " · Revision or status changed. Start a new review.",

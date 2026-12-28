@@ -10,6 +10,7 @@ const kind = {
   message: "message",
   post: "post",
   receipt: "receipt",
+  checkBinding: "checkBinding",
 } as const;
 const action = {
   allow: "allow",
@@ -36,6 +37,20 @@ type EventData = {
 };
 const sessions = new Map<string, Scope>();
 const receipts = new Map<string, (ok: boolean) => void>();
+function request(message: object) {
+  const id = crypto.randomUUID();
+  return new Promise<boolean>((resolve) => {
+    const finish = (ok: boolean) => {
+      clearTimeout(timeout);
+      receipts.delete(id);
+      resolve(ok);
+    };
+    const timeout = setTimeout(() => finish(false), 15000);
+    receipts.set(id, finish);
+    self.postMessage({ api, id, network: slack, ...message }, []);
+  });
+}
+const currentBinding = () => request({ kind: kind.checkBinding });
 function post(
   title: string,
   body: string,
@@ -47,34 +62,20 @@ function post(
     body = title + "\n" + body;
     title = "GitHub PR review";
   }
-  const id = crypto.randomUUID();
   const context = crypto.randomUUID();
   if (scope) {
     if (sessions.size >= 64) sessions.delete(sessions.keys().next().value!);
     sessions.set(context, scope);
   }
-  return new Promise<boolean>((resolve) => {
-    const finish = (ok: boolean) => {
-      clearTimeout(timeout);
-      receipts.delete(id);
-      if (!ok) sessions.delete(context);
-      resolve(ok);
-    };
-    const timeout = setTimeout(() => finish(false), 15000);
-    receipts.set(id, finish);
-    self.postMessage(
-      {
-        api,
-        kind: kind.post,
-        id,
-        network: slack,
-        context,
-        replace,
-        text: title + "\n" + body,
-        layout: { title, sections: [{ text: body, actions: buttons }] },
-      },
-      [],
-    );
+  return request({
+    kind: kind.post,
+    context,
+    replace,
+    text: title + "\n" + body,
+    layout: { title, sections: [{ text: body, actions: buttons }] },
+  }).then((ok) => {
+    if (!ok) sessions.delete(context);
+    return ok;
   });
 }
 const usage = "In this DM, send /tomo prs owner/repository to start a new review.";
@@ -117,7 +118,13 @@ async function handle(m: EventData) {
       return;
     if (scope.expires <= Date.now()) return post("Review expired", usage, [], m.replace);
     try {
-      scope.snapshot = await review(scope.repo, scope.snapshot, scope.expires);
+      scope.snapshot = await review(
+        scope.repo,
+        scope.snapshot,
+        scope.expires,
+        fetch,
+        currentBinding,
+      );
       scope.page = 0;
     } catch {
       return post(

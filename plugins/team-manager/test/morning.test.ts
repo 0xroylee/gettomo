@@ -387,3 +387,42 @@ test("Slack pages simultaneous live blockers in one message and never re-alerts 
   await m.tick(s.channels);
   expect(deliveries).toHaveLength(2);
 });
+test("coverage loss does not duplicate an existing reminder", async () => {
+  const { s } = setup();
+  s.layouts = true;
+  const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  writeFileSync(
+    join(s.dataDir, "state.json"),
+    JSON.stringify({
+      sent: { slack: day },
+      alerts: {},
+      started: {},
+      reviewed: [],
+      deferred: {},
+      priorities: [],
+      backlog: [],
+    }),
+  );
+  writeFileSync(
+    join(s.cwd, "sessions.json"),
+    JSON.stringify([
+      {
+        host: "host",
+        agentId: "qa",
+        status: "permission",
+        requestIds: ["a"],
+        updatedAt: new Date().toISOString(),
+      },
+    ]),
+  );
+  const messages: string[] = [];
+  for (const covered of [[], ["a"], []])
+    await manager(
+      s,
+      async (_n, text) => {
+        messages.push(text);
+      },
+      async () => covered,
+    ).tick(s.channels);
+  expect(messages).toHaveLength(1);
+});

@@ -133,3 +133,53 @@ test("malformed or expired scope cannot read any endpoint", async () => {
   await expect(review(repo, undefined, Date.now() - 1, read)).rejects.toThrow();
   expect(calls).toHaveLength(0);
 });
+test("a pinned CI failure takes precedence over missing or paginated evidence", async () => {
+  const runs = "commits/" + sha + "/check-runs?per_page=100";
+  const status = "commits/" + sha + "/status?per_page=100";
+  const failed = {
+    total_count: 1,
+    check_runs: [{ head_sha: sha, status: "completed", conclusion: "failure" }],
+  };
+  for (const data of [
+    { [runs]: failed, [status]: null },
+    { [runs]: null, [status]: { sha, state: "failure" } },
+    { [runs]: failed },
+  ]) {
+    const io = fake(data);
+    const snap = await review(repo, undefined, limit(), async (url, init) => {
+      const res = await io.read(url, init);
+      if (url.endsWith(status)) res.headers.set("link", '<next>; rel="next"');
+      return res;
+    });
+    expect(snap.pages[0]).toContain("Hold");
+    expect(snap.pages[0]).toContain("CI failed");
+  }
+  const unrelated = fake({
+    [runs]: { ...failed, check_runs: [{ ...failed.check_runs[0], head_sha: base }] },
+  });
+  expect((await review(repo, undefined, limit(), unrelated.read)).pages[0]).toContain(
+    "CI unverified",
+  );
+});
+test("a changed revision stays out of scope even if restored, while sibling PRs refresh", async () => {
+  const stable = { "pulls/2": pr(2), "pulls/2/reviews?per_page=100": [] };
+  const first = await review(
+    repo,
+    undefined,
+    limit(),
+    fake({ ...stable, "pulls?state=open&per_page=100": [pr(1), pr(2)] }).read,
+  );
+  const changed = await review(
+    repo,
+    first,
+    limit(),
+    fake({ ...stable, "pulls/1": pr(1, base) }).read,
+  );
+  const io = fake(stable);
+  const returned = await review(repo, changed, limit(), io.read);
+  expect(io.calls).not.toContain("pulls/1");
+  expect(io.calls).toContain("pulls/2");
+  expect(returned.pages[0]).toContain("Hold · #1");
+  expect(returned.pages[0]).toContain("Review · #2");
+  expect(returned.pages[0]).not.toContain("Candidate");
+});

@@ -37,6 +37,7 @@ test("the worker keeps six PRs on one card, pages locally and stops at changed r
     return cards.at(-1)!;
   };
   worker.addEventListener("message", ({ data: m }) => {
+    if (m.kind === "checkBinding") send({ kind: "receipt", id: m.id, outcome: "sent" });
     if (m.kind === "read") calls.push(m.method + " " + m.url);
     if (m.kind === "post") {
       cards.push(m);
@@ -61,7 +62,7 @@ test("the worker keeps six PRs on one card, pages locally and stops at changed r
     expect(calls).toHaveLength(7);
     act(second, "refresh");
     const refreshed = await until(6);
-    expect(calls).toHaveLength(13);
+    expect(calls).toHaveLength(7);
     expect(
       calls.every((c) => c.startsWith("GET https://api.github.com/repos/org/project/pulls")),
     ).toBe(true);
@@ -69,7 +70,7 @@ test("the worker keeps six PRs on one card, pages locally and stops at changed r
     expect((await until(7)).text).toContain("Review closed");
     act(refreshed, "refresh");
     expect((await until(8)).text).toContain("expired");
-    expect(calls).toHaveLength(13);
+    expect(calls).toHaveLength(7);
     expect(cards.slice(1).every((c) => c.replace === "card")).toBe(true);
   } finally {
     worker.terminate();

@@ -71,6 +71,7 @@ const slackSandbox = () => {
   // Post faults: refuse the next N posts with ok:false, or hold the response of matching posts.
   let refusePosts = 0;
   let remainingFailedUpdates = 0;
+  let missingUpdate = false;
   let rejectNextMarkdown = false;
   let rateLimitTerminalUpdate = false;
   let uncertainPosts = 0;
@@ -254,7 +255,10 @@ const slackSandbox = () => {
             }
             if (remainingFailedUpdates > 0) {
               remainingFailedUpdates--;
-              return Response.json({ ok: false, error: "message_not_found" });
+              return Response.json({
+                ok: false,
+                error: missingUpdate ? "message_not_found" : "internal_error",
+              });
             }
             const previous = posts.find((_, i) => item.ts === "900." + (i + 1));
             if (previous) previous["text"] = item.text;
@@ -501,8 +505,9 @@ const slackSandbox = () => {
     refuse: (times: number) => {
       refusePosts = times;
     },
-    failUpdates: (times: number) => {
+    failUpdates: (times: number, missing = true) => {
       remainingFailedUpdates = times;
+      missingUpdate = missing;
     },
     hold: (match: string) => {
       const reached = Promise.withResolvers<void>();
@@ -1916,7 +1921,7 @@ describe("Slack CLI", () => {
       await command("slack", "approvals", "on");
       await start();
       await until(() => cards().length === 1);
-      failUpdates(1);
+      failUpdates(1, false);
       click(cards()[0]!, "allow");
       await until(() => edits.at(-1)?.["blocks"]?.includes("Request again") === true);
       click(edits.at(-1)!, "refresh");
@@ -1998,7 +2003,7 @@ describe("Slack CLI", () => {
       db.run("UPDATE cards SET expires=1");
       await until(() => edits.some((e) => e["text"]?.includes("Expired")));
       const expired = edits.at(-1)!;
-      failUpdates(1);
+      failUpdates(1, false);
       click(expired, "refresh");
       await until(() => acked() && edits.length === 2);
       pending("gh pr merge 42");
@@ -2007,6 +2012,125 @@ describe("Slack CLI", () => {
       expect(edits[2]?.["text"]).toContain("expired or changed");
       expect(edits[2]?.["blocks"]).toBe("[]");
       expect(cards()).toHaveLength(1);
+      expect(answers()).toEqual([]);
+    },
+  );
+
+  slackTest(
+    "a revoked permission stays unusable without blocking a new Slack request",
+    async ({ s, start, command, until, cards, answers, click, acked }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      const requests = ["first", "new"].map((id) => ({ kind: "tool", name: "Read", id }));
+      const seed = (n: number) =>
+        s.setScenario({
+          sessions: [{ id: task.agentId, permission: true, requests: requests.slice(0, n) }],
+        });
+      seed(1);
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+      await command("slack", "approvals", "off");
+      seed(2);
+      await command("slack", "approvals", "on");
+      await until(() => cards().length === 2);
+      expect(cards()[1]?.["blocks"]).toContain("1 pending");
+      click(cards()[0]!, "allow");
+      click(cards()[1]!, "deny");
+      await until(() => acked() && answers().length > 0);
+      expect(answers()).toEqual([{ request: "new", decision: "deny" }]);
+    },
+  );
+
+  slackTest(
+    "a missing expiry message leaves Slack connected for later cards and queued DMs",
+    async ({
+      s,
+      start,
+      command,
+      until,
+      cards,
+      edits,
+      disconnected,
+      failUpdates,
+      emit,
+      posts,
+      answers,
+      click,
+      acked,
+    }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      const first = {
+        id: task.agentId,
+        permission: true,
+        request: { id: "one", kind: "tool", name: "Read" },
+      };
+      s.setScenario({ sessions: [first] });
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+      using db = new Database(join(s.home, "slack.db"));
+      db.exec("PRAGMA busy_timeout=3000");
+      failUpdates(1);
+      db.run("UPDATE cards SET expires=1");
+      await until(() => edits.some((e) => e["text"]?.includes("Expired")));
+      const { task: second } = s.json(["ask", "max", "other", "--no-wait"]);
+      expect(disconnected()).toBeFalse();
+      click(cards()[0]!, "allow");
+      s.setScenario({
+        sessions: [
+          first,
+          { ...first, id: second.agentId, request: { ...first.request, id: "two" } },
+        ],
+      });
+      emit({ channel: "D11", ts: "450.001", text: "alex: check progress" });
+      await until(
+        () =>
+          acked() &&
+          cards().some((c) => c["text"]?.includes("Task #" + second.id)) &&
+          posts.some((p) => p["text"]?.includes("check progress")),
+      );
+      expect(edits.filter((e) => e["text"]?.includes("Expired"))).toHaveLength(1);
+      expect(answers()).toEqual([]);
+    },
+  );
+
+  slackTest(
+    "a transient expiry edit retries without restoring permission or losing Slack connectivity",
+    async ({
+      s,
+      start,
+      command,
+      cards,
+      until,
+      edits,
+      answers,
+      click,
+      acked,
+      failUpdates,
+      disconnected,
+    }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      s.setScenario({
+        sessions: [
+          {
+            id: task.agentId,
+            permission: true,
+            request: { id: "retry", kind: "tool", name: "Read" },
+          },
+        ],
+      });
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+      using db = new Database(join(s.home, "slack.db"));
+      db.exec("PRAGMA busy_timeout=3000");
+      failUpdates(1, false);
+      db.run("UPDATE cards SET expires=1");
+      await until(() => edits.length === 2);
+      expect(disconnected()).toBeFalse();
+      expect(edits[1]?.["blocks"]).toContain("Request again");
+      click(cards()[0]!, "allow");
+      await until(acked);
       expect(answers()).toEqual([]);
     },
   );
@@ -4023,6 +4147,47 @@ const briefingButton = (rows: any[], label: string) => {
   expect(result?.value).toMatch(/^fp:[a-f0-9]+$/);
   return result;
 };
+
+if (process.env["GETTOMO_TEST_GITHUB_REVIEW"] === "1")
+  slackTest(
+    "GitHub review asks the host before reading again after disable",
+    async ({ s, start, slash, posts, until, click }) => {
+      const dir = join(s.dir, "review");
+      mkdirSync(dir);
+      const dist = join(import.meta.dir, "../../plugins/github-review/dist");
+      const requests = join(s.dir, "reads.log"),
+        release = join(s.dir, "release");
+      writeFileSync(join(dir, "package.json"), readFileSync(join(dist, "package.json")));
+      writeFileSync(
+        join(dir, "worker.js"),
+        `
+ import { appendFileSync as recordRead, existsSync as released } from "node:fs";
+ globalThis.fetch=async(url,opts)=>{
+   recordRead(${JSON.stringify(requests)},url+"\\n");
+   if(!url.includes("/pulls?"))return Response.json({}, {status:404});
+   while(!released(${JSON.stringify(release)}))await Bun.sleep(5);
+   return Response.json([{number:42,state:"open",head:{sha:"a".repeat(40)},base:{ref:"main",sha:"b".repeat(40),repo:{full_name:"octo/example"}}}]);
+ };
+ ` + readFileSync(join(dist, "worker.js"), "utf8"),
+      );
+      s.json(["plugin", "install", "github-review", "--from", dir]);
+      s.json(["plugin", "enable", "github-review", "--channels", "slack"]);
+      await start();
+      slash("/tomo", "prs octo/example", { channel_id: "D11" });
+      await until(() => posts.some((p) => p["blocks"]?.includes("Allow this review")));
+      const card = posts.find((p) => p["blocks"]?.includes("Allow this review"))!;
+      click(card, "allow", {
+        actions: [briefingButton(JSON.parse(card["blocks"]!), "Allow this review")],
+      });
+      await until(() => existsSync(requests));
+      s.json(["plugin", "disable", "github-review"]);
+      writeFileSync(release, "ok");
+      await Bun.sleep(300);
+      const reads = readFileSync(requests, "utf8").trim().split("\n");
+
+      expect(reads).toHaveLength(1);
+    },
+  );
 
 if (process.env["GETTOMO_TEST_GITHUB_REVIEW"] === "1")
   slackTest(

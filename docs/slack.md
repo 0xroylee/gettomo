@@ -138,6 +138,8 @@ The first valid decision wins. After ten minutes, choose **Request again** on th
 
 Run `gettomo slack approvals off` to revoke outstanding buttons, including **Request again**. This cannot undo a decision already sent. Check Paseo for the result, especially if Slack still shows old buttons after a restart. Delivery is never retried after an uncertain send.
 
+If Slack reports an expired message is missing, GetTomo retires that card. A temporary failure updating an expired card gets one more attempt on the next scan. Old buttons stay invalid. Handle any outstanding request without a working card in Paseo. A revoked or undelivered card does not prevent a different request on the same task from appearing.
+
 ## Visibility and access
 
 The manifest requests channel and private-group read access for resolving names and checking membership. Message history scopes deliver unmentioned thread replies and DMs. Slack can send other channel messages to the app. The worker filters them before storage. It ignores other authors, bot messages, edits, external shared channels, and unrelated threads. Only invite the app to channels where this access is appropriate.
