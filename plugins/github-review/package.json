@@ -1,6 +1,13 @@
 {
   "name": "@gettomo/plugin-github-review",
   "version": "0.1.0",
+  "description": "Read-only public pull request reviews in your paired GetTomo Slack DM.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/0xroylee/gettomo.git",
+    "directory": "plugins/github-review"
+  },
   "type": "module",
   "files": [
     "worker.js"
@@ -10,7 +17,7 @@
     "command": "prs"
   },
   "scripts": {
-    "build": "bun build src/worker.ts --target=bun --outfile dist/worker.js && cp package.json dist/",
+    "build": "bun build src/worker.ts --target=bun --outfile dist/worker.js && cp package.json README.md ../../LICENSE dist/",
     "test": "bun test test",
     "typecheck": "tsc --noEmit",
     "test:e2e": "bun run build && cd ../.. && GETTOMO_TEST_GITHUB_REVIEW=1 bun test --timeout 120000 -t 'GitHub review asks' ./tests/integration/slack.test.ts",

@@ -83,6 +83,8 @@ try {
       "gettomo tasks",
       "```",
       "",
+      `Optional plugins use your paired bots. See [Team Manager](${docs("plugins/team-manager/README.md")}) for daily plans and [GitHub Review](${docs("plugins/github-review/README.md")}) for read-only PR checks in Slack.`,
+      "",
       "`gettomo --help` lists every command, and `gettomo <command> --help` explains one.",
       "",
       `[Documentation](${docs("README.md")}) · [Glossary](${docs("GLOSSARY.md")}) · [AI agent setup](${docs("docs/agent-setup.md")}) · [Slack](${docs("docs/slack.md")}) · [Telegram and Discord](${docs("docs/bots.md")}) · [Terminal runtimes](${docs("docs/terminal-runtimes.md")}) · [Releases](${docs("docs/release.md")})`,
