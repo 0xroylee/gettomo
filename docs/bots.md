@@ -1,6 +1,6 @@
 # Telegram and Discord
 
-Pair a dedicated Telegram or Discord bot with your numeric owner ID to use that chat app as headquarters. Each bot token configures a chat bridge between headquarters and your local GetTomo coordinator, separate from your teammates, models, and runtime. Discord also supports optional separate bot accounts for individual teammates via `--friend` under the same owner. An owner can start work in the directory where the GetTomo daemon runs. These requests can run local tools and consume provider credits. Keep bot tokens in your shell's secret store and out of chat, shell history, and the repository. See the [glossary](../GLOSSARY.md).
+Pair a dedicated Telegram or Discord bot with your numeric owner ID to use that chat app as headquarters. Each bot token configures a chat bridge between headquarters and your local GetTomo daemon, separate from your teammates, models, and runtime. Discord also supports optional separate bot accounts for individual teammates via `--friend` under the same owner. An owner can start work in the directory where the GetTomo daemon runs. These requests can run local tools and consume provider credits. Keep bot tokens in your shell's secret store and out of chat, shell history, and the repository. See the [glossary](../GLOSSARY.md).
 
 ## Guided pairing
 
@@ -127,11 +127,13 @@ GetTomo keeps up to the newest 20 messages from people, within 8 KB, and leaves 
 
 ## Continue a conversation
 
-Start `gettomo daemon start` in your trusted project directory. An already running coordinator picks up new pairings. Each chat bridge accepts messages only from its configured owner. The optional `--dm` names the default teammate or `@team`. In a headquarters DM, send `max: investigate the login issue` or `@engineering: plan the fix`. Normal follow-up DMs continue your current conversation automatically. Start a fresh session explicitly with `new: <request>`, `/new <request>`, or bare `/new` before your next message. Replying directly to an earlier bot message continues that specific session. An unrelated reply does not start work.
+Start `gettomo daemon start` in your trusted project directory. An already running daemon picks up new pairings. Each chat bridge accepts messages only from its configured owner. The optional `--dm` names the default teammate or `@team`. In a headquarters DM, send `max: investigate the login issue` or `@engineering: plan the fix`. Normal follow-up DMs continue your current conversation automatically. Start a fresh session explicitly with `new: <request>`, `/new <request>`, or bare `/new` before your next message. Replying directly to an earlier bot message continues that specific session. An unrelated reply does not start work.
 
 Send `tasks`, `sessions`, `status #12`, `suggest login redirect`, or `briefing` as a fresh DM. To move work from another channel, send `link #12` and reply to its confirmation, or send `resume #12 check the fix`. Use a completed task on the same host. A link sends no prompt. It continues the session with its current history, including work done elsewhere. Discord team continuations in the bot's verified DM include the leader's final report after successful assignments. DM results may include private project context. Telegram group chats show status only. Discord channels can [opt into full answers](#show-answers-in-a-trusted-discord-channel). Handle permissions in the configured runtime.
 
 Both services support `suggestions on|off` and `briefing HH:MM|off` with the same [owner DM behavior](slack.md#suggestions-and-daily-briefings). Settings are independent. For example, `gettomo telegram briefing 09:00` enables the daily Telegram briefing in headquarters. The bot needs an existing private chat. No schedule is enabled automatically.
+
+Add `--space` to send a daily briefing for SDK work in the checkout and runtime host selected when you set the schedule. The bridge sends it while running for that Space.
 
 Use `gettomo discord unbind 234567890123456789` or `gettomo telegram unbind -1001234567890` to retire a binding. Use `gettomo discord disconnect --friend max` to remove a teammate Discord pairing. `gettomo discord disconnect` removes the primary pairing and its readable teammate pairings and queued work. Use `gettomo telegram disconnect` to remove its bot pairing and queue. Revoke compromised tokens at the provider. Existing tasks and sessions remain available.
 
@@ -144,6 +146,8 @@ If GetTomo cannot verify the owner's Discord DM, status identifies the deferred 
 If a Discord pairing disagrees with its saved identity, GetTomo pauses that pairing and retains its queued requests. An unreadable primary credential pauses only the primary bot while the saved routing identity remains valid. You can still inspect or remove bindings, or turn off result sharing by rebinding a readable channel to the same target without `--share-results`. Queued work with inconsistent request or delivery records stays blocked until repaired. Check `gettomo discord status` for the affected pairing or request.
 
 ## Chat commands
+
+Send [`/tomo inbox`](sessions.md#what-needs-you) as a new owner DM to the primary bot to see blockers and replies to collect by project. On Discord choose `/tomo` and enter `inbox` in the arguments field. On Telegram you can also use `/tomo@YourBot inbox`. **View details** shares request and reply excerpts with that chat service. Use **Collect reply** to save a ready response or **Recent results** to review completed work.
 
 Use `/whats-going-on`, `/daily-review`, `/team`, `/tasks`, or `/help` for instant views in headquarters. Telegram's menu uses underscores, for example `/daily_review` or `/daily_review@YourBot`. Discord registers native commands on the primary bot. Discord native channel responses are private to the owner unless the binding shares results. Telegram group chats only show status and task metadata.
 

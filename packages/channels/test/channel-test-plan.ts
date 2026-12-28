@@ -49,6 +49,7 @@ const common = {
   unbind: runs,
   suggestions: runs,
   briefing: runs,
+  "briefing --space": runs,
   [liveChecks.rest]: runsCapability,
   [liveChecks.delivery]: runsCapability,
   [liveChecks.cleanup]: runsCapability,
@@ -60,7 +61,6 @@ const common = {
 const declarations = {
   slack: {
     ...common,
-    notify: runs,
     approvals: runs,
     "bind --share-results": runs,
     [liveChecks.socketMode]: runsCapability,
@@ -69,7 +69,6 @@ const declarations = {
   },
   telegram: {
     ...common,
-    notify: expectError(2, "Slack-only"),
     approvals: expectError(2, "Slack-only"),
     "bind --share-results": expectError(2, "Telegram does not share group results"),
     [liveChecks.turnUx]: runsCapability,
@@ -79,7 +78,6 @@ const declarations = {
   },
   discord: {
     ...common,
-    notify: expectError(2, "Slack-only"),
     approvals: expectError(2, "Slack-only"),
     "connect --friend": runs,
     "disconnect --friend": runs,
@@ -110,6 +108,7 @@ const e2eCommands = [
   "unbind",
   "suggestions",
   "briefing",
+  "briefing --space",
 ];
 const liveSteps = [liveChecks.rest, liveChecks.delivery, liveChecks.cleanup, httpRefusal];
 
@@ -126,7 +125,7 @@ function qualified(network: Network, step: Step): Step {
     : { entry: network + " " + step.entry, error: step.error };
 }
 
-export const slackOnlyRefusals = ["notify", "approvals"].map((entry) => ({
+export const slackOnlyRefusals = ["approvals"].map((entry) => ({
   entry,
   error: 2,
   args: [entry, "off"],
@@ -137,12 +136,7 @@ export const telegramShareRefusal = {
   args: ["bind", "-222", "max", "--share-results"],
 };
 export const cliScenarios = {
-  slack: scenario("slack", "slack.test.ts", [
-    ...e2eCommands,
-    "notify",
-    "approvals",
-    "bind --share-results",
-  ]),
+  slack: scenario("slack", "slack.test.ts", [...e2eCommands, "approvals", "bind --share-results"]),
   telegram: scenario("telegram", "bots.test.ts (telegram)", [
     ...e2eCommands,
     ...slackOnlyRefusals,

@@ -267,7 +267,7 @@ export async function inspectTelegramUpdates(token: string) {
 }
 
 export const WELCOME_DM =
-  "GetTomo paired with this account. Start 'gettomo daemon start' in your project and reply with: tasks, briefing, or alex: hello";
+  "GetTomo paired with this account. Start 'gettomo bridge start' in your project and reply with: tasks, briefing, or alex: hello";
 
 export async function sendWelcomeDm(
   network: Network,

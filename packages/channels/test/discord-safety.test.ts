@@ -184,9 +184,17 @@ function discordFixture(home: string) {
         tasks.set(id, task);
         return task;
       }),
-    settleReceipt: ({ requestId, status }) =>
+    settleReceipt: ({ requestId, status, detail, now }) =>
       Effect.sync(() => {
-        receipts.set(requestId, { ...receipts.get(requestId)!, status });
+        const saved = receipts.get(requestId)!;
+        const prior = tasks.get(saved.taskId)!;
+        if (saved.status === "delivered") return { task: prior, receipt: saved };
+        const receipt = { ...saved, status, detail, updatedAt: now };
+        const task =
+          status === "delivered" ? prior : { ...prior, status, error: detail, updatedAt: now };
+        receipts.set(requestId, receipt);
+        tasks.set(task.id, task);
+        return { task, receipt };
       }),
     receipt: (scope, request) =>
       Effect.sync(() => {
@@ -218,6 +226,9 @@ function discordFixture(home: string) {
             }
           : null;
       }),
+    sessionWatch: () => Effect.succeed(null),
+    listSessionWatches: () => Effect.succeed([]),
+    setSessionWatch: () => Effect.succeed({ changed: false, watch: null }),
     linkSession: (session) => Effect.succeed(session),
   } satisfies Partial<typeof Ledger.Service>;
   const runtime = {
@@ -1682,3 +1693,30 @@ test("Discord task-thread and human-thread card turns retry transient 429/503 er
     expect(store.turn(message("610")!.id)?.final_state).toBe("sent");
     expect(delivered.some((d) => d.channel === "C999" && d.text.includes("Result 610"))).toBe(true);
   }));
+
+const good = async () => "777";
+const unreachable = async () => {
+  throw new Error("temporarily unreachable");
+};
+
+test("Activity Discord DM verification rejects sibling routes and distinguishes lookup failure", async () => {
+  const { discordDM, verifyDiscordOwnerDm } = await import("../src/bot-output.ts");
+  const store = { binding: () => null, thread: () => null };
+  const pair = {};
+  expect(await verifyDiscordOwnerDm(store, pair, "777", good, undefined, 1, 1)).toBe("match");
+  for (const context of [0, 2])
+    expect(await verifyDiscordOwnerDm(store, pair, "777", unreachable, undefined, context)).toBe(
+      "non-match",
+    );
+  expect(await verifyDiscordOwnerDm(store, pair, "777", unreachable, "123")).toBe("non-match");
+  expect(await verifyDiscordOwnerDm(store, { friend: "max" }, "777", unreachable)).toBe(
+    "non-match",
+  );
+  expect(await verifyDiscordOwnerDm(store, pair, "777", unreachable, undefined, 1, 3)).toBe(
+    "non-match",
+  );
+  expect(await verifyDiscordOwnerDm(store, pair, "888", good)).toBe("non-match");
+  expect(await verifyDiscordOwnerDm(store, pair, "777", unreachable)).toBe("error");
+  const group = discordDM(async () => ({ id: "777", type: 3 }), "777");
+  expect(await verifyDiscordOwnerDm(store, pair, "777", group.resolve)).toBe("non-match");
+});

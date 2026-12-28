@@ -512,7 +512,7 @@ function slackStatusOnly(lines: readonly string[], finalTaskId: number, hasSynth
   return [...kept, omittedTasks(workers.length - kept.length + 1), ...tail].join("\n");
 }
 
-export function summarize(report: TurnReport, share: boolean, label: string, network?: Network) {
+export function turnProgress(report: TurnReport) {
   const tasks = [
     report.task,
     ...report.assignments.flatMap((a) => (a.child ? [a.child.task] : [])),
@@ -546,6 +546,11 @@ export function summarize(report: TurnReport, share: boolean, label: string, net
       : blocked
         ? "blocked"
         : "done";
+  return { state, tasks, blocked } as const;
+}
+
+export function summarize(report: TurnReport, share: boolean, label: string, network?: Network) {
+  const { state, tasks, blocked } = turnProgress(report);
   const lines = tasks.map((t) => {
     const result =
       share &&

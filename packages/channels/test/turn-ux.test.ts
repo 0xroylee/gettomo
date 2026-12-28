@@ -107,6 +107,14 @@ test("scanDiscordMention and scanTelegramMention handle inline mentions, backtic
   });
 });
 
+test("thread context keeps complete characters at the 1500-unit boundary", () => {
+  for (const length of [1498, 1499, 1500]) {
+    const prefix = "a".repeat(length);
+    const [entry] = sanitizeThreadContext([{ author: "A", ts: "1", text: prefix + "🙂" }]);
+    expect(entry?.text).toBe(length === 1498 ? prefix + "🙂" : prefix);
+  }
+});
+
 test("stopCustomId and sanitizeThreadContext enforce safe bounds across platforms", () => {
   expect(stopCustomId(42)).toBe("friends_stop:42");
   expect(Buffer.byteLength(stopCustomId(Number.MAX_SAFE_INTEGER), "utf8")).toBeLessThanOrEqual(64);

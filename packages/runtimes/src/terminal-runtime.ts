@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import {
   type AgentRuntime,
@@ -30,13 +31,20 @@ import {
   type Turn,
 } from "./terminal-store.ts";
 import { fingerprint, profileScope } from "./terminal-worker.ts";
-import { createWorktree, sourceCheckout, verifyWorktree, type WorktreeRecord } from "./worktree.ts";
+import {
+  changedFiles,
+  createWorktree,
+  sourceCheckout,
+  verifyWorktree,
+  type WorktreeRecord,
+} from "./worktree.ts";
 
 interface Options {
   kind: TerminalHost;
   home: string;
   entry: string;
   env: Environment;
+  readonly?: boolean;
 }
 type Runtime = (typeof AgentRuntime)["Service"];
 const status = (row: Turn): LiveSession["status"] =>
@@ -58,6 +66,7 @@ export function makeTerminalRuntime({
   home,
   entry,
   env,
+  readonly = false,
 }: Options): Runtime & { close: () => Promise<void> } {
   const path = join(home, kind + ".db");
   const profile =
@@ -79,11 +88,23 @@ export function makeTerminalRuntime({
   const use = <A>(f: (s: TerminalStore) => A | Promise<A>) =>
     Effect.tryPromise({
       try: async () => {
-        const s = (store ??= openTerminalStore(path, kind, scope, true));
+        const s = (store ??= openTerminalStore(path, kind, scope, true, readonly));
         s.verify();
         return f(s);
       },
       catch: (e) => (e instanceof FriendsError ? e : invalidStore()),
+    });
+
+  const read = <A>(missing: A, f: (s: TerminalStore) => A) =>
+    Effect.gen(function* () {
+      if (readonly && !store) {
+        const present = yield* Effect.try({
+          try: () => lstatSync(path, { throwIfNoEntry: false }) !== undefined,
+          catch: invalidStore,
+        });
+        if (!present) return missing;
+      }
+      return yield* use(f);
     });
 
   // Create or find the session worktree before any turn exists. A revoked
@@ -133,6 +154,11 @@ export function makeTerminalRuntime({
       .transaction(() => {
         const prior = s.latest(input.agentId);
         const message = first ? input.idempotencyKey : input.messageId;
+        if (!first && input.cwd !== undefined && prior && input.cwd !== prior.cwd)
+          throw problem(
+            "conflict",
+            "Session no longer visible in this workspace; nothing was sent",
+          );
         if (prior?.message === message && prior.state !== "queued") return null;
         if (first && prior) throw problem("conflict", "Session already exists.");
         if ((s.worktree(input.agentId)?.path ?? null) !== (tree?.path ?? null))
@@ -256,14 +282,14 @@ export function makeTerminalRuntime({
       store?.db.close();
       store = null;
     },
-    host: () => use((s) => s.host),
+    host: () => read(kind + ":uninitialized:" + scope, (s) => s.host),
     providers: () => use(() => providers(env)),
     unclaimedStarts: (cwd) => use((s) => s.unclaimedStarts(cwd)),
     discover: () =>
-      use((s) =>
+      read<LiveSession[]>([], (s) =>
         s.db
           .query<Turn, [string]>(
-            "SELECT * FROM turns WHERE seq IN (SELECT MAX(seq) FROM turns WHERE host=? GROUP BY agent)",
+            `SELECT *, ${s.legacy ? "'read-only'" : "access"} AS access FROM turns WHERE seq IN (SELECT MAX(seq) FROM turns WHERE host=? GROUP BY agent)`,
           )
           .all(s.host)
           .map((raw) => {
@@ -319,6 +345,7 @@ export function makeTerminalRuntime({
           ? null
           : {
               agentId: agent,
+              cwd: row.cwd,
               model: row.model,
               status: status(row),
               access: row.access,
@@ -335,6 +362,7 @@ export function makeTerminalRuntime({
         verifyWorktree(env, tree);
         return workspace(tree)!;
       }),
+    workspaceChanges: (tree) => use(() => changedFiles(env, tree)),
     awaitTurn: (agent, timeout, message) =>
       use(async (s): Promise<TurnOutcome> => {
         const deadline = Date.now() + timeout;

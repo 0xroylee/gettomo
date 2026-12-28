@@ -1,3 +1,4 @@
+import { connectPlugins, routePlugin, routePluginHome, type PluginBridge } from "./plugin-dm.ts";
 import {
   chatDmRequired,
   claimControlStamp,
@@ -6,18 +7,31 @@ import {
   makeControlQueue,
   type ControlQueue,
   parseChatControl,
+  parseActivityControl,
   unboundChannelHint,
 } from "./control.ts";
 import {
-  AgentRuntime,
+  activityDmOnly,
+  activityExpired,
+  activityOwnerOnly,
+  activityRefusal,
+  activityToken,
+  activityUnavailable,
+  makeActivityControl,
+  type ActivityControl,
+  type DmState,
+} from "./activity-control.ts";
+import { record } from "./bot-api.ts";
+import { stampPattern } from "./bridge-ingress.ts";
+import {
   type Blocker,
   dailyBriefing,
+  spaceBriefing,
   expandCommandPrompt,
   briefingText,
-  runtimeLabel,
 } from "@gettomo/core";
 import { Effect } from "effect";
-import { acceptAction, approvalLoop, slackTaskStopCheck } from "./approvals.ts";
+import { acceptAction, approvalLoop, coveredRequests } from "./approvals.ts";
 import { setTimeout as schedule, clearTimeout as cancel } from "node:timers";
 import { createHash } from "node:crypto";
 import { chatAccess, chatPairing } from "./chat-access.ts";
@@ -27,84 +41,14 @@ import {
   drainInstant,
   receive,
   enqueue,
-  announceStall,
   nextChatMessage,
-  privateSlackSlash,
-  resolveSlackIdentity,
   type LiveStatuses,
 } from "./bridge.ts";
-import { type Execute, socket } from "./config.ts";
+import { currentBriefingSpace, type Execute, socket } from "./config.ts";
 import { chatInvocation, instantCommand, resolveCommand, argumentsRequired } from "./commands.ts";
 import { formatChat } from "./format.ts";
 import type { SlashAck, Transport } from "./socket.ts";
-import { openStore, pathFor, type Store, type Pairing, type Message } from "./state.ts";
-
-type NextEvent = (
-  cursor: number,
-  since: number,
-) => { id: number; friend: string; task: number; kind: string } | null;
-
-async function notify(
-  s: Store,
-  p: Pairing,
-  client: Transport,
-  execute: Execute,
-  next: NextEvent,
-  label: string,
-) {
-  if (!p.notify) return;
-  const event = next(p.cursor, p.since);
-  if (!event) return;
-  const claimed = s.db
-    .query("UPDATE pairing SET cursor=? WHERE id=? AND notify=? AND since=? AND cursor=?")
-    .run(event.id, p.id, p.notify, p.since, p.cursor);
-  if (!claimed.changes) return;
-  const turn = s.db
-    .query<Pick<Message, "channel" | "revision" | "command" | "state">, [string, number]>(
-      "SELECT channel,revision,command,state FROM messages WHERE pairing=? AND task=?",
-    )
-    .get(p.id, event.task);
-  const isStopped = await slackTaskStopCheck(s, p, execute, event.task);
-  if (isStopped()) return;
-  // Slack tasks announce their confirmed outcome in drain. A directory
-  // transition can precede settlement and its action can change twice.
-  if (
-    turn &&
-    (event.kind !== "stalled" || turn.channel === p.notify || privateSlackSlash(s, p, turn))
-  )
-    return;
-  if (
-    event.kind === "stalled" &&
-    s.db
-      .query("SELECT 1 FROM notices WHERE pairing=? AND task=? AND channel=?")
-      .get(p.id, event.task, p.notify)
-  )
-    return;
-  const detail =
-    event.kind === "stalled"
-      ? "has no reported progress. Inspect the session in " + label
-      : event.kind === "permission"
-        ? "needs permission in " + label
-        : event.kind === "idle"
-          ? "is idle. Check the reply locally"
-          : "needs attention in " + label;
-  const identity =
-    event.kind === "error" || event.kind === "unavailable" || event.kind === "blocked"
-      ? undefined
-      : await resolveSlackIdentity(execute, event.friend);
-  await client.post(
-    p.notify,
-    "[" + event.friend + "] #" + event.task + " " + detail + ".",
-    () => {
-      const now = s.current();
-      return !isStopped() && now?.id === p.id && now.notify === p.notify && now.since === p.since;
-    },
-    undefined,
-    undefined,
-    false,
-    identity,
-  );
-}
+import { openStore, pathFor, type Store, type Pairing } from "./state.ts";
 
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -117,21 +61,52 @@ export async function sendBriefing(
   execute: Execute,
   stopped: () => boolean,
 ) {
-  if (!p.briefing) return;
+  const { briefing: time, briefingSpace: scope } = p;
+  if (!time) return;
   const now = new Date();
   const day = [now.getFullYear(), pad(now.getMonth() + 1), pad(now.getDate())].join("-");
-  if (
-    (p.lastBriefing && p.lastBriefing >= day) ||
-    pad(now.getHours()) + ":" + pad(now.getMinutes()) < p.briefing
-  )
-    return;
-  const report = await execute(dailyBriefing).catch(() => null);
-  if (!report || stopped() || s.current()?.id !== p.id) return;
+  const due = (pairing: Pairing) => (pairing.lastBriefing ?? "") < day;
+  if (!due(p) || pad(now.getHours()) + ":" + pad(now.getMinutes()) < time) return;
+  const program =
+    scope === undefined
+      ? dailyBriefing
+      : currentBriefingSpace.pipe(
+          Effect.flatMap(({ prefix, host }) =>
+            prefix === scope ? spaceBriefing(prefix, host) : Effect.succeed(null),
+          ),
+        );
+  const report = await execute(program).catch(() => null);
+  if (!report) return;
+
+  const selected = () => {
+    if (stopped() || s.damagedPairing()) return null;
+    const current = s.paired(p);
+    return current?.briefing === time &&
+      current.briefingSpace === scope &&
+      current.owner === p.owner &&
+      current.team === p.team &&
+      current.bot === p.bot &&
+      current.botToken === p.botToken &&
+      current.appToken === p.appToken
+      ? current
+      : null;
+  };
   const claimed = s.db
-    .query(`UPDATE pairing SET lastBriefing=? WHERE id=? AND owner=? AND briefing=?
-    AND (lastBriefing IS NULL OR lastBriefing<?)`)
-    .run(day, p.id, p.owner, p.briefing, day);
-  if (claimed.changes) await client.direct(p.owner, briefingText(report));
+    .transaction(() => {
+      const current = selected();
+      if (!current || !due(current)) return false;
+      const claim =
+        scope === undefined
+          ? s.db.run("UPDATE pairing SET lastBriefing=? WHERE id=?", [day, p.id])
+          : s.db.run("UPDATE space_briefings SET lastBriefing=? WHERE pairing=? AND scope=?", [
+              day,
+              p.id,
+              scope,
+            ]);
+      return claim.changes === 1;
+    })
+    .immediate();
+  if (claimed) await client.direct(p.owner, briefingText(report), () => selected() !== null);
 }
 
 function formatSlackControl(p: Pairing, text: string) {
@@ -153,6 +128,20 @@ export async function within<T>(operation: Promise<T>, milliseconds: number) {
   }
 }
 
+const slackOwnerDm = async (
+  client: Transport,
+  owner: string,
+  channel: string,
+): Promise<DmState> => {
+  if (!channel.startsWith("D")) return "non-match";
+  try {
+    if (client.ownerDmState) return await client.ownerDmState(owner, channel);
+    return (await client.ownerDmChannel?.(owner)) === channel ? "match" : "non-match";
+  } catch {
+    return "error";
+  }
+};
+
 async function slashCommand(
   s: Store,
   p: Pairing,
@@ -164,6 +153,7 @@ async function slashCommand(
   connected: () => boolean,
   wake: () => void,
   enqueueControl: ControlQueue,
+  activity: ActivityControl,
 ) {
   const {
     team_id: team,
@@ -177,7 +167,6 @@ async function slashCommand(
     !connected() ||
     !chatPairing(s, p) ||
     team !== p.team ||
-    user !== p.owner ||
     typeof channel !== "string" ||
     !/^[DCG][A-Z0-9]+$/.test(channel) ||
     typeof command !== "string" ||
@@ -188,6 +177,63 @@ async function slashCommand(
     ack({ response_type: "ephemeral", text: formatChat(message, "slack") });
   const dm = channel.startsWith("D");
   const args = typeof text === "string" ? text : "";
+  if (
+    dm &&
+    user === p.owner &&
+    typeof trigger === "string" &&
+    trigger &&
+    body["thread_ts"] === undefined &&
+    !body["is_ext_shared_channel"] &&
+    !body["is_shared"] &&
+    !body["is_ext_shared"] &&
+    routePlugin(
+      s,
+      p,
+      channel,
+      "native:" + createHash("sha256").update(trigger).digest("hex"),
+      (command + " " + args).trim(),
+    )
+  )
+    return ack();
+  const request = parseActivityControl(command + " " + args, p.bot);
+  if (request) {
+    if (user !== p.owner) return ephemeral(activityOwnerOnly);
+    if (typeof trigger !== "string" || !trigger) return ephemeral("Please retry this command.");
+    const stamp = "native:" + createHash("sha256").update(trigger).digest("hex");
+    if (!claimControlStamp(s, p, channel, stamp)) return ack();
+    if (body["is_ext_shared_channel"] || body["is_shared"] || body["is_ext_shared"]) return ack();
+    const authorized = () => connected() && !!chatPairing(s, p) && p.friend === undefined;
+    const operation = enqueueControl(async () => {
+      if (!dm) {
+        const state = await client.channelAccessState?.(channel).catch(() => "error");
+        return state === "private"
+          ? activityDmOnly
+          : state === "non-private"
+            ? null
+            : activityUnavailable;
+      }
+      return (
+        activityRefusal(
+          p.friend === undefined,
+          body["thread_ts"] !== undefined,
+          await slackOwnerDm(client, p.owner, channel),
+        ) ?? (await activity.open(channel, request, authorized))
+      );
+    }).catch(() => activityUnavailable);
+    const immediate = await within(operation, 1500);
+    if (typeof immediate === "string") return ephemeral(immediate);
+    await ack();
+    const result = await operation;
+    if (!result || !connected() || !chatPairing(s, p)) return;
+    if (typeof result === "string") {
+      await client.ephemeral?.(channel, p.owner, result, authorized);
+    } else {
+      const posted = await client.postActivity?.(channel, result.card, authorized);
+      if (posted) result.commit(posted);
+    }
+    return;
+  }
+  if (user !== p.owner) return ack();
   const control =
     p.friend === undefined
       ? parseChatControl(command + " " + args, { dm, addressed: true, network: "slack" })
@@ -300,11 +346,19 @@ async function slashCommand(
 export function startSlack(
   home: string,
   execute: Execute,
-  next: NextEvent,
   blockers: () => readonly Blocker[] | null,
+  cachedBlockers?: () => readonly Blocker[],
+  plugins?: PluginBridge,
 ) {
+  const viewBlockers = cachedBlockers ?? (() => blockers() ?? []);
   const enqueueControl = makeControlQueue();
   const statuses: LiveStatuses = new Map();
+  const activity = makeActivityControl(execute, Date.now, (channel, stamp, token) => {
+    const p = store?.current();
+    return store && p && p.id === pairing
+      ? routePlugin(store, p, channel, token, token, stamp)
+      : false;
+  });
   const approvals = approvalLoop(() => (stopped ? [] : blockers()));
   let store: Store | undefined;
   let client: Transport | undefined;
@@ -313,11 +367,14 @@ export function startSlack(
   let retry = 0;
   let current: Promise<void> | undefined;
   let instant: Promise<void> | undefined;
+  let detach: (() => void) | undefined;
   const disconnect = async () => {
+    detach?.();
     const old = client;
     client = undefined;
     pairing = undefined;
     statuses.clear();
+    activity.clear();
     await old?.disconnect().catch(() => undefined);
   };
   async function tick() {
@@ -339,72 +396,214 @@ export function startSlack(
         const onEnqueue = () => wake({ store: s, pairing: p, client: transport });
         const connected = () => !stopped && client === transport;
         const authorized = () => connected() && !!chatPairing(s, p);
+        const activityAuthorized = () => authorized() && p.friend === undefined;
+        detach = connectPlugins(
+          plugins,
+          s,
+          p,
+          connected,
+          enqueueControl,
+          (channel) => slackOwnerDm(transport, p.owner, channel),
+          async (channel, text) =>
+            transport.ephemeral?.(channel, p.owner, text, activityAuthorized),
+          async () => (await transport.ownerDmChannel?.(p.owner)) ?? undefined,
+          async (channel, card, valid, replace) => {
+            if (!replace) return transport.postActivity?.(channel, card, valid);
+            return (await transport.editActivity?.(channel, replace, card, valid))
+              ? replace
+              : undefined;
+          },
+          async (card, valid) => transport.publishHome?.(p.owner, card, valid),
+          (host, agent, task, requests) =>
+            coveredRequests(s, p, execute, blockers, { host, agent, task }, requests),
+        );
         await transport.listen(
           (body) => {
             if (!connected()) return;
             if (
-              receive(s, p, body, (channel, stamp, prompt, addressed, controlAddressed) => {
-                const pendingControl = ingressControl(
-                  s,
-                  p,
-                  channel,
-                  stamp,
-                  prompt,
-                  addressed,
-                  (control) =>
-                    enqueueControl(async () => {
-                      if (!authorized()) return;
-                      const dm = channel.startsWith("D");
-                      if (dm) {
-                        const verified = await transport
-                          .ownerDmChannel?.(p.owner)
-                          .catch(() => null);
-                        if (verified !== channel) {
-                          await transport.ephemeral?.(channel, p.owner, chatDmRequired, authorized);
+              receive(
+                s,
+                p,
+                body,
+                (channel, stamp, prompt, addressed, controlAddressed, thread, shared) => {
+                  const request = parseActivityControl(prompt, p.bot);
+                  if (request) {
+                    if (claimControlStamp(s, p, channel, stamp))
+                      void enqueueControl(async () => {
+                        if (!authorized() || shared) return;
+                        if (!channel.startsWith("D")) {
+                          if ((await transport.channelAccessState?.(channel)) === "private")
+                            await transport.ephemeral?.(
+                              channel,
+                              p.owner,
+                              activityDmOnly,
+                              activityAuthorized,
+                            );
                           return;
                         }
-                      } else if (!(await transport.channelPrivate?.(channel))) return;
-                      if (!authorized()) return;
-                      const message = control
-                        ? await executeChatControl(
-                            s,
-                            p,
+                        const refusal = activityRefusal(
+                          p.friend === undefined,
+                          !!thread,
+                          await slackOwnerDm(transport, p.owner, channel),
+                        );
+                        const result =
+                          refusal ?? (await activity.open(channel, request, activityAuthorized));
+                        if (typeof result === "string")
+                          await transport.ephemeral?.(channel, p.owner, result, authorized);
+                        else if (result) {
+                          const posted = await transport.postActivity?.(
                             channel,
-                            control,
-                            execute,
-                            transport,
+                            result.card,
+                            activityAuthorized,
+                          );
+                          if (posted) result.commit(posted);
+                        }
+                      }).catch(() => undefined);
+                    return true;
+                  }
+                  const pendingControl = ingressControl(
+                    s,
+                    p,
+                    channel,
+                    stamp,
+                    prompt,
+                    addressed,
+                    (control) =>
+                      enqueueControl(async () => {
+                        if (!authorized()) return;
+                        const dm = channel.startsWith("D");
+                        if (dm) {
+                          const verified = await transport
+                            .ownerDmChannel?.(p.owner)
+                            .catch(() => null);
+                          if (verified !== channel) {
+                            await transport.ephemeral?.(
+                              channel,
+                              p.owner,
+                              chatDmRequired,
+                              authorized,
+                            );
+                            return;
+                          }
+                        } else if (!(await transport.channelPrivate?.(channel))) return;
+                        if (!authorized()) return;
+                        const message = control
+                          ? await executeChatControl(
+                              s,
+                              p,
+                              channel,
+                              control,
+                              execute,
+                              transport,
+                              authorized,
+                            )
+                          : await unboundChannelHint(s, p, channel, execute);
+                        if (dm)
+                          await transport.post(
+                            channel,
+                            formatSlackControl(p, message),
                             authorized,
-                          )
-                        : await unboundChannelHint(s, p, channel, execute);
-                      if (dm)
-                        await transport.post(
-                          channel,
-                          formatSlackControl(p, message),
-                          authorized,
-                          undefined,
-                          undefined,
-                          true,
-                        );
-                      else
-                        await transport.ephemeral?.(
-                          channel,
-                          p.owner,
-                          formatSlackControl(p, message),
-                          authorized,
-                          undefined,
-                          true,
-                        );
-                    }),
-                  controlAddressed,
-                );
-                if (pendingControl) void pendingControl().catch(() => undefined);
-                return !!pendingControl;
-              })
+                            undefined,
+                            undefined,
+                            true,
+                          );
+                        else
+                          await transport.ephemeral?.(
+                            channel,
+                            p.owner,
+                            formatSlackControl(p, message),
+                            authorized,
+                            undefined,
+                            true,
+                          );
+                      }),
+                    controlAddressed,
+                  );
+                  if (pendingControl) void pendingControl().catch(() => undefined);
+                  return !!pendingControl;
+                },
+              )
             )
               onEnqueue();
           },
           (body) => {
-            if (!stopped && client === transport && acceptAction(s, p, body)) onEnqueue();
+            const actions = body["actions"];
+            const action = Array.isArray(actions) && actions.length === 1 ? record(actions[0]) : {};
+            const token = action["value"];
+            if (typeof token === "string" && activityToken.test(token)) {
+              const channel = record(body["channel"])["id"];
+              const user = record(body["user"])["id"];
+              const container = record(body["container"]);
+              const message = record(body["message"]);
+              if (container["type"] === "view") {
+                const view = record(body["view"]);
+                const id = view["id"];
+                if (
+                  body["type"] === "block_actions" &&
+                  record(body["team"])["id"] === p.team &&
+                  user === p.owner &&
+                  activityAuthorized() &&
+                  view["type"] === "home" &&
+                  typeof id === "string" &&
+                  id &&
+                  container["view_id"] === id &&
+                  view["app_id"] === body["api_app_id"] &&
+                  action["type"] === "button" &&
+                  action["action_id"] === token &&
+                  token.startsWith("fp:")
+                )
+                  routePluginHome(s, p, id, token);
+                return;
+              }
+              const stamp = container["message_ts"];
+              if (
+                body["type"] !== "block_actions" ||
+                record(body["team"])["id"] !== p.team ||
+                typeof channel !== "string" ||
+                !channel.startsWith("D") ||
+                container["channel_id"] !== channel ||
+                action["type"] !== "button" ||
+                !authorized()
+              )
+                return;
+              if (user !== p.owner) {
+                if (typeof user === "string")
+                  void transport
+                    .ephemeral?.(channel, user, activityOwnerOnly, authorized)
+                    ?.catch(() => undefined);
+                return;
+              }
+              if (
+                typeof stamp !== "string" ||
+                !stampPattern.test(stamp) ||
+                message["ts"] !== stamp ||
+                message["user"] !== p.bot
+              ) {
+                void transport
+                  .ephemeral?.(channel, p.owner, activityExpired, activityAuthorized)
+                  ?.catch(() => undefined);
+                return;
+              }
+              void enqueueControl(async () => {
+                const refusal = activityRefusal(
+                  p.friend === undefined,
+                  message["thread_ts"] !== undefined,
+                  await slackOwnerDm(transport, p.owner, channel),
+                );
+                const result =
+                  refusal ?? (await activity.click(channel, stamp, token, activityAuthorized));
+                if (typeof result === "string")
+                  await transport.ephemeral?.(channel, p.owner, result, activityAuthorized);
+                else if (
+                  result &&
+                  (await transport.editActivity?.(channel, stamp, result.card, activityAuthorized))
+                )
+                  result.commit(stamp);
+              }).catch(() => undefined);
+              return;
+            }
+            if (!stopped && client === transport && acceptAction(s, p, body, transport))
+              onEnqueue();
           },
           (body, ack) => {
             // The handler ACKs as soon as a prompt has been authorized.
@@ -419,12 +618,13 @@ export function startSlack(
               p,
               transport,
               execute,
-              blockers() ?? [],
+              viewBlockers(),
               body,
               once,
               () => !stopped && client === transport,
               onEnqueue,
               enqueueControl,
+              activity,
             ).catch(() => undefined);
             return Promise.resolve();
           },
@@ -434,17 +634,10 @@ export function startSlack(
       if (stopped || s.current()?.id !== p.id) return;
       if (Date.now() - p.heartbeat > 5000)
         s.db.run("UPDATE pairing SET heartbeat=? WHERE id=?", [Date.now(), p.id]);
-      const label = runtimeLabel((await execute(AgentRuntime.use(Effect.succeed))).name);
       await approvals(s, p, client, execute);
       if (stopped || s.current()?.id !== p.id) return;
-      await drain(s, p, client, execute, undefined, statuses, blockers() ?? []);
+      await drain(s, p, client, execute, undefined, statuses, viewBlockers());
       if (nextChatMessage(s, p)) pending = true;
-      if (!stopped) {
-        for (const alert of blockers() ?? []) {
-          if (alert.kind === "stalled") await announceStall(s, p, client, execute, alert);
-        }
-      }
-      if (!stopped) await notify(s, p, client, execute, next, label);
       if (!stopped) await sendBriefing(s, p, client, execute, () => stopped);
     } catch {
       retry = Date.now() + 10000;
@@ -467,7 +660,7 @@ export function startSlack(
           owner,
           transport,
           execute,
-          blockers() ?? [],
+          viewBlockers(),
           () => !stopped && client === transport,
         )
           .catch(() => undefined)

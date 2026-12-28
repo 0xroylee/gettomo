@@ -1,14 +1,24 @@
+import { createHash } from "node:crypto";
+import { lstatSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import {
   type Decision,
+  delegatedSlotStatuses,
   type DeliveryReceipt,
   FriendsError,
-  type Ledger,
+  isSdkSpaceScope,
+  Ledger,
+  type NewTask,
   receiptStatuses,
+  sessionOriginReceipt,
+  sessionTurnReceipt,
   type SessionLink,
+  type SessionWatch,
+  runtimeNames,
   type Task,
   type TaskEntry,
   type TaskPatch,
+  taskAttemptReceipt,
   taskKinds,
   taskOrigin,
   taskStatuses,
@@ -18,12 +28,14 @@ import {
   enableSqliteWal,
   isSqliteBusy,
   openExistingDatabase,
+  openReadonlyDatabase,
+  ReadonlyDatabaseChanged,
 } from "@gettomo/platform";
-import { Effect } from "effect";
+import { Effect, Layer } from "effect";
 
 type LedgerShape = (typeof Ledger)["Service"];
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 const SCHEMA_V1 = `
 CREATE TABLE tasks (
@@ -89,6 +101,20 @@ CREATE INDEX tasks_updated ON tasks(updated_at);
 CREATE UNIQUE INDEX tasks_retry ON tasks(retry_of_id) WHERE retry_of_id IS NOT NULL;
 `;
 
+const ADD_WATCHES = `
+ALTER TABLE sessions ADD COLUMN runtime TEXT;
+CREATE TABLE session_watches (
+  host TEXT NOT NULL,
+  agent_id TEXT NOT NULL REFERENCES sessions(agent_id),
+  followed INTEGER NOT NULL CHECK(followed IN (0, 1)),
+  revision INTEGER NOT NULL CHECK(revision >= 1),
+  runtime TEXT,
+  updated_at TEXT NOT NULL,
+  integrity TEXT NOT NULL,
+  PRIMARY KEY(host, agent_id)
+) STRICT;
+`;
+
 type Row = Record<string, unknown>;
 
 const str = (row: Row, key: string): string => {
@@ -145,7 +171,60 @@ const toReceipt = (row: Row): DeliveryReceipt => ({
   updatedAt: str(row, "updated_at"),
 });
 
+const storedRuntime = (row: Row) =>
+  row["runtime"] == null ? null : oneOf(row, "runtime", [...runtimeNames, "scripted"]);
+
+const watchFields = (watch: SessionWatch) =>
+  [
+    watch.host,
+    watch.agentId,
+    Number(watch.followed),
+    watch.revision,
+    watch.runtime,
+    watch.updatedAt,
+  ] as const;
+
+const integrity = (watch: SessionWatch) =>
+  createHash("sha256")
+    .update(JSON.stringify(watchFields(watch)))
+    .digest("hex");
+
+const readWatch = (row: Row): SessionWatch => {
+  try {
+    const followed = optInt(row, "followed");
+    const revision = optInt(row, "revision") ?? 0;
+    const watch = {
+      host: str(row, "host"),
+      agentId: str(row, "agent_id"),
+      followed: followed === 1,
+      revision,
+      runtime: storedRuntime(row),
+      updatedAt: str(row, "updated_at"),
+    };
+    if (
+      (followed !== 0 && followed !== 1) ||
+      !Number.isSafeInteger(revision) ||
+      revision < 1 ||
+      followed !== revision % 2 ||
+      !Number.isFinite(Date.parse(watch.updatedAt)) ||
+      integrity(watch) !== str(row, "integrity")
+    )
+      throw new Error("Invalid watch");
+    return watch;
+  } catch {
+    throw new Unreadable("invalid session watch");
+  }
+};
+
+const getWatch = (handle: Database, host: string, agentId: string) => {
+  const row = handle
+    .query<Row, [string, string]>("SELECT * FROM session_watches WHERE host = ? AND agent_id = ?")
+    .get(host, agentId);
+  return row === null ? null : readWatch(row);
+};
+
 const toSession = (row: Row): SessionLink => ({
+  runtime: storedRuntime(row),
   agentId: str(row, "agent_id"),
   host: str(row, "host"),
   friend: str(row, "friend"),
@@ -189,14 +268,18 @@ const readSchema = (handle: Database) =>
 const expectedV1 = SCHEMA_V1.split(";").map(normalizeSchema).filter(Boolean).toSorted();
 let expectedV2: readonly string[] | undefined;
 
-const currentSchema = () => {
-  if (expectedV2 === undefined) {
+let expectedV3: readonly string[] | undefined;
+
+const currentSchema = (version: number) => {
+  if (expectedV2 === undefined || expectedV3 === undefined) {
     using reference = new Database(":memory:");
     reference.exec(SCHEMA_V1);
     reference.exec(ADD_TASK_METADATA);
     expectedV2 = readSchema(reference);
+    reference.exec(ADD_WATCHES);
+    expectedV3 = readSchema(reference);
   }
-  return expectedV2;
+  return version === 2 ? expectedV2 : expectedV3;
 };
 
 const verify = (handle: Database): number => {
@@ -215,7 +298,11 @@ const verify = (handle: Database): number => {
       .deferred();
   } catch (error) {
     // Contention is not damage: let the caller report a retryable storage error.
-    if (isSqliteBusy(error)) throw error;
+    if (
+      isSqliteBusy(error) ||
+      String((error as { code?: string }).code).startsWith("SQLITE_CANTOPEN")
+    )
+      throw error;
     throw new Unreadable((error as Error).message);
   }
   if (version > SCHEMA_VERSION) {
@@ -227,7 +314,7 @@ const verify = (handle: Database): number => {
     return version;
   }
   // Backfill and journal changes require the constraints written by GetTomo.
-  const expected = version === 1 ? expectedV1 : currentSchema();
+  const expected = version === 1 ? expectedV1 : currentSchema(version);
   if (schema.length !== expected.length || schema.some((sql, i) => sql !== expected[i]))
     throw new Unreadable(`unrecognized v${version} task schema`);
   return version;
@@ -245,19 +332,16 @@ const taskEntry = (row: Row): TaskEntry => {
   }
 };
 
-// Linking a failed attempt can change its session, but the receipt still identifies
-// the original send. The owner-created link is evidence for reading history only.
+function sessionForTask(handle: Database, task: Pick<Task, "agentId">) {
+  const row = handle
+    .query<Row, [string]>("SELECT * FROM sessions WHERE agent_id = ?")
+    .get(task.agentId);
+  return row ? readSession(row) : null;
+}
+
 function matchingAttemptReceipt(handle: Database, task: Task, receipt: DeliveryReceipt | null) {
-  if (!receipt || receipt.taskId !== task.id || !receipt.messageId) return false;
-  if (receipt.agentId === task.agentId) return true;
-  return (
-    receipt.status === "delivered" &&
-    handle
-      .query(
-        "SELECT 1 FROM sessions WHERE agent_id=? AND host=? AND friend=? AND task_id=? AND origin='linked'",
-      )
-      .get(task.agentId, task.host, task.friend, task.id) !== null
-  );
+  const session = receipt && receipt.agentId !== task.agentId ? sessionForTask(handle, task) : null;
+  return taskAttemptReceipt(task, receipt, session);
 }
 
 function backfillMetadata(handle: Database) {
@@ -426,6 +510,133 @@ const checkConversation = (handle: Database, taskId: number) => {
   return { root, tasks: tasks.toSorted((a, b) => a.id - b.id) };
 };
 
+const validateConversationReceipts = (handle: Database, id: number, validated: Set<number>) => {
+  if (validated.has(id)) return;
+  for (const task of checkConversation(handle, id).tasks) {
+    if (validated.has(task.id)) continue;
+    const receipt = readReceipt(handle, task.requestScope, task.requestId);
+    const link = sessionForTask(handle, task);
+    if (!taskAttemptReceipt(task, receipt, link))
+      throw blockedConversation(task.id, "missing or inconsistent delivery receipt");
+    if (
+      link?.taskId === task.id &&
+      link.agentId === task.agentId &&
+      (link.host !== task.host ||
+        link.friend !== task.friend ||
+        !sessionOriginReceipt(task, link, receipt))
+    )
+      throw blockedConversation(task.id, "missing or inconsistent origin receipt");
+    validated.add(task.id);
+  }
+};
+
+// A superseded link keeps its origin task for history but no longer owns its turns.
+const validateSessionReceipts = (
+  handle: Database,
+  session: SessionLink,
+  validated = new Set<number>(),
+) => {
+  if (session.taskId === null) throw new Unreadable("session has no origin task");
+  const origin = readTask(handle, session.taskId);
+  if (origin.host !== session.host || origin.friend !== session.friend)
+    throw blockedConversation(origin.id, "inconsistent session origin");
+  if (origin.agentId !== session.agentId) return false;
+  validateConversationReceipts(handle, origin.id, validated);
+  const receipt = readReceipt(handle, origin.requestScope, origin.requestId);
+  if (!sessionOriginReceipt(origin, session, receipt))
+    throw blockedConversation(origin.id, "missing or inconsistent origin receipt");
+  const turns = handle
+    .query<{ id: number }, [string, string, number]>(
+      "SELECT id FROM tasks WHERE agent_id = ? AND host = ? AND id > ? ORDER BY id",
+    )
+    .all(session.agentId, session.host, origin.id);
+  for (const { id } of turns) {
+    const task = readTask(handle, id);
+    if (task.friend !== session.friend) continue;
+    validateConversationReceipts(handle, id, validated);
+    if (!sessionTurnReceipt(task, readReceipt(handle, task.requestScope, task.requestId)))
+      throw blockedConversation(id, "missing or inconsistent session receipt");
+  }
+  return true;
+};
+
+const validateMigrationRows = (handle: Database) => {
+  try {
+    if (handle.query("PRAGMA foreign_key_check").get() !== null)
+      throw new Unreadable("invalid ledger reference");
+    for (const row of handle.query<Row, []>("SELECT * FROM receipts").iterate()) {
+      const receipt = toReceipt(row);
+      const task = readTask(handle, receipt.taskId);
+      if (
+        !receipt.messageId ||
+        task.requestScope !== receipt.requestScope ||
+        task.requestId !== receipt.requestId
+      )
+        throw new Unreadable("receipt does not match its task");
+    }
+    for (const row of handle.query<Row, []>("SELECT * FROM decisions").iterate()) readDecision(row);
+    const seen = new Set<number>();
+    for (const { id } of handle.query<{ id: number }, []>("SELECT id FROM tasks").all())
+      validateConversationReceipts(handle, id, seen);
+    for (const row of handle.query<Row, []>("SELECT * FROM sessions").iterate())
+      validateSessionReceipts(handle, readSession(row), seen);
+  } catch (error) {
+    if (isSqliteBusy(error)) throw error;
+    throw new Unreadable("invalid ledger records before migration");
+  }
+};
+
+const ownershipConflict = () =>
+  new FriendsError({ code: "conflict", message: "Continue this thread through its owning Space." });
+
+// Claims reserve an agent before its session link exists. A historical attachment
+// or a superseded link must never make that agent available to another owner.
+const checkSessionOwner = (
+  handle: Database,
+  target: NewTask | SessionLink,
+  root: Task | null,
+  scope: string | null,
+) => {
+  const { agentId } = target;
+  const link = sessionForTask(handle, target);
+  if (scope !== null && isSdkSpaceScope(scope)) {
+    if (root === null) {
+      if (
+        !("sessionMode" in target) ||
+        target.sessionMode !== "new" ||
+        link ||
+        handle.query("SELECT 1 FROM tasks WHERE agent_id=? LIMIT 1").get(agentId)
+      )
+        throw ownershipConflict();
+      return;
+    }
+    const owner = link ?? ("origin" in target ? target : null);
+    if (
+      root.requestScope !== scope ||
+      root.sessionMode !== "new" ||
+      root.agentId !== agentId ||
+      root.host !== target.host ||
+      root.friend !== target.friend ||
+      owner?.origin !== "created" ||
+      owner.taskId !== root.id ||
+      owner.host !== root.host ||
+      owner.friend !== root.friend ||
+      !sessionOriginReceipt(root, owner, readReceipt(handle, scope, root.requestId))
+    )
+      throw ownershipConflict();
+    return;
+  }
+  if (root && isSdkSpaceScope(root.requestScope)) throw ownershipConflict();
+  const owners = handle
+    .query<{ request_scope: string }, [string, number | null]>(
+      "SELECT request_scope FROM tasks WHERE agent_id=? OR id=?",
+    )
+    .iterate(agentId, link?.taskId ?? null);
+  for (const row of owners) {
+    if (isSdkSpaceScope(row.request_scope)) throw ownershipConflict();
+  }
+};
+
 const UNSETTLED = "('dispatching', 'running', 'uncertain', 'needs-attention')";
 
 /** Another task on the same session whose reply is not recorded yet; its reply could be misread. */
@@ -442,8 +653,12 @@ const unsettledOn = (handle: Database, agentId: string, exceptTaskId: number | n
  * Tasks, receipts, session links and decisions in one SQLite file.
  * An existing file that is not a friends database is never modified.
  */
-export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: () => void } => {
+export const makeSqliteLedger = (
+  path: string,
+  options?: { readonly readonly?: boolean },
+): LedgerShape & { readonly close: () => void } => {
   let db: Database | null = null;
+  let wal = false;
 
   const blockedError = (reason: string) =>
     new FriendsError({
@@ -451,13 +666,52 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
       message: `the task database ${path} is unreadable (${reason}). It was left unchanged; commands that need tasks are blocked until it is restored or moved aside.`,
     });
 
-  const open = (): Database => {
-    if (db !== null) return db;
+  const databaseStat = () => {
+    const st = lstatSync(path, { throwIfNoEntry: false });
+    if (st && (!st.isFile() || (st.mode & 0o077) !== 0))
+      throw new Unreadable("invalid database file or permissions");
+    return st;
+  };
+
+  const read = <A>(empty: A, body: (handle: Database, version: number) => A): A => {
+    if (db !== null) return body(db, SCHEMA_VERSION);
+    const st = databaseStat();
+    if (!st?.size) return empty;
+    let handle: Database | undefined;
+    try {
+      handle = openReadonlyDatabase(path, 10000);
+      const version = verify(handle);
+      if (version === 0) throw new Unreadable("invalid schema version");
+      return body(handle, version);
+    } catch (error) {
+      if (error instanceof ReadonlyDatabaseChanged)
+        throw new FriendsError({
+          code: "storage",
+          message: "Task database changed. Retry the read.",
+        });
+      if (error instanceof FriendsError || error instanceof Unreadable || isSqliteBusy(error))
+        throw error;
+      throw new Unreadable((error as Error).message);
+    } finally {
+      handle?.close();
+    }
+  };
+
+  const open = (enableWal = true): Database => {
+    if (db !== null) {
+      if (enableWal && !wal) {
+        enableSqliteWal(db, 10000);
+        wal = true;
+      }
+      return db;
+    }
+    databaseStat();
     createPrivateDatabaseFile(path);
     let handle: Database;
     try {
       handle = openExistingDatabase(path);
     } catch (error) {
+      if (isSqliteBusy(error)) throw error;
       throw new Unreadable((error as Error).message);
     }
     try {
@@ -469,8 +723,9 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
           .transaction(() => {
             const version = verify(handle);
             if (version === SCHEMA_VERSION) return;
+            if (version > 0) validateMigrationRows(handle);
             if (version === 0) handle.exec(SCHEMA_V1);
-            handle.exec(ADD_TASK_METADATA);
+            if (version < 2) handle.exec(ADD_TASK_METADATA);
             if (version === 1) {
               try {
                 backfillMetadata(handle);
@@ -479,25 +734,38 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
                 throw new Unreadable("invalid v1 task metadata or retry lineage");
               }
             }
+            handle.exec(ADD_WATCHES);
             handle.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
           })
           .immediate();
-      enableSqliteWal(handle, 10000);
+      if (enableWal) enableSqliteWal(handle, 10000);
     } catch (error) {
       handle.close();
       throw error;
     }
     db = handle;
+    wal = enableWal;
     return handle;
   };
 
-  const use = <A>(action: string, body: (handle: Database) => A): Effect.Effect<A, FriendsError> =>
+  const perform = <A>(
+    action: string,
+    body: () => A,
+    busyConflict = false,
+  ): Effect.Effect<A, FriendsError> =>
     Effect.suspend(() => {
       try {
-        return Effect.succeed(body(open()));
+        return Effect.succeed(body());
       } catch (error) {
         if (error instanceof FriendsError) return Effect.fail(error);
         if (error instanceof Unreadable) return Effect.fail(blockedError(error.message));
+        if (busyConflict && isSqliteBusy(error))
+          return Effect.fail(
+            new FriendsError({
+              code: "conflict",
+              message: "Session watch database is busy. Retry the change.",
+            }),
+          );
         return Effect.fail(
           new FriendsError({
             code: "storage",
@@ -507,8 +775,132 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
       }
     });
 
+  const use = <A>(
+    action: string,
+    body: (handle: Database) => A,
+    enableWal = true,
+    busyConflict = false,
+  ) =>
+    perform(
+      action,
+      () => {
+        if (!options?.readonly) return body(open(enableWal));
+        const result = read(null as { value: A } | null, (handle) => ({ value: body(handle) }));
+        if (result) return result.value;
+        using empty = new Database(":memory:");
+        empty.exec(SCHEMA_V1);
+        empty.exec(ADD_TASK_METADATA);
+        empty.exec(ADD_WATCHES);
+        empty.run("PRAGMA query_only = ON");
+        return body(empty);
+      },
+      busyConflict,
+    );
+
   return {
     location: path,
+    ...(options?.readonly
+      ? {}
+      : {
+          readOnly: () => Layer.succeed(Ledger, makeSqliteLedger(path, { readonly: true })),
+        }),
+    sessionWatch: (host, agentId) =>
+      perform("read the session watch", () =>
+        read(null as SessionWatch | null, (handle, version) =>
+          version < 3 ? null : getWatch(handle, host, agentId),
+        ),
+      ),
+    listSessionWatches: (host) =>
+      perform("list session watches", () =>
+        read([] as SessionWatch[], (handle, version) =>
+          version < 3
+            ? []
+            : (host === undefined
+                ? handle
+                    .query<Row, []>("SELECT * FROM session_watches ORDER BY host, agent_id")
+                    .all()
+                : handle
+                    .query<Row, [string]>(
+                      "SELECT * FROM session_watches WHERE host = ? ORDER BY agent_id",
+                    )
+                    .all(host)
+              ).map(readWatch),
+        ),
+      ),
+    setSessionWatch: (input) =>
+      use(
+        "update the session watch",
+        (handle) =>
+          handle
+            .transaction(() => {
+              const current = getWatch(handle, input.host, input.agentId);
+              const revision = current?.revision ?? 0;
+              if (input.expectedRevision !== undefined && input.expectedRevision !== revision)
+                throw new FriendsError({ code: "conflict", message: "Session watch changed." });
+              const row = handle
+                .query<Row, [string]>("SELECT * FROM sessions WHERE agent_id = ?")
+                .get(input.agentId);
+              const session = row && readSession(row);
+              if (!session)
+                throw new FriendsError({
+                  code: "not-found",
+                  message: "Session link is missing.",
+                });
+              if (
+                session.host !== input.host ||
+                (session.runtime != null && session.runtime !== input.runtime) ||
+                (input.originTaskId !== undefined && session.taskId !== input.originTaskId)
+              )
+                throw new FriendsError({
+                  code: "conflict",
+                  message: "Session host or link changed.",
+                });
+              if (session.taskId === null)
+                throw new FriendsError({ code: "not-found", message: "Session has no task." });
+              if (!validateSessionReceipts(handle, session))
+                throw new FriendsError({ code: "conflict", message: "Session link changed." });
+              if ((current?.followed ?? false) === input.followed)
+                return { changed: false, watch: current };
+              const watch: SessionWatch = {
+                host: input.host,
+                agentId: input.agentId,
+                followed: input.followed,
+                revision: revision + 1,
+                runtime: input.runtime,
+                updatedAt: input.updatedAt,
+              };
+              const fields = watchFields(watch);
+              const digest = integrity(watch);
+              readWatch({
+                host: watch.host,
+                agent_id: watch.agentId,
+                followed: fields[2],
+                revision: watch.revision,
+                runtime: watch.runtime,
+                updated_at: watch.updatedAt,
+                integrity: digest,
+              });
+              if (input.authorized && !input.authorized())
+                throw new FriendsError({ code: "rejected", message: "Activity access changed." });
+              if (current) {
+                handle.run(
+                  "UPDATE session_watches SET followed=?, revision=?, runtime=?, updated_at=?, integrity=? WHERE host=? AND agent_id=?",
+                  [fields[2], fields[3], fields[4], fields[5], digest, fields[0], fields[1]],
+                );
+              } else
+                handle
+                  .query(
+                    `INSERT INTO session_watches (host, agent_id, followed, revision, runtime, updated_at, integrity)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                  )
+                  .run(...fields, digest);
+              return { changed: true, watch };
+            })
+            .immediate(),
+        // Preserve the journal mode on failed or rejected watch updates.
+        false,
+        true,
+      ),
     close: () => {
       db?.close();
       db = null;
@@ -520,8 +912,24 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
           .transaction(() => {
             const existing = readReceipt(handle, input.scope, input.requestId);
             // Nothing is claimed in a conversation that holds unreadable or inconsistent data.
-            if (existing !== null) checkConversation(handle, existing.taskId);
-            else if (input.task.parentId !== null) checkConversation(handle, input.task.parentId);
+            const source = existing?.taskId ?? input.task.parentId;
+            const root = source === null ? null : checkConversation(handle, source).root;
+            const target = existing ? readTask(handle, existing.taskId) : input.task;
+            if (existing === null || existing.status === "failed" || target.kind === "attached")
+              checkSessionOwner(handle, target, root, input.scope);
+            if (existing === null && input.expectedScopeHead !== undefined) {
+              const head = handle
+                .query<{ id: number }, [string]>(
+                  "SELECT id FROM tasks WHERE request_scope = ? ORDER BY id DESC LIMIT 1",
+                )
+                .get(input.scope);
+              if ((head?.id ?? null) !== input.expectedScopeHead) {
+                throw new FriendsError({
+                  code: "conflict",
+                  message: "Another turn advanced the thread.",
+                });
+              }
+            }
             if (existing !== null) {
               const task = readTask(handle, existing.taskId);
               if (
@@ -542,6 +950,7 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
             const reclaim =
               existing !== null &&
               existing.status === "failed" &&
+              input.expectedScopeHead === undefined &&
               !(
                 input.messageId.startsWith("friends-retry-") &&
                 existing.messageId === input.messageId
@@ -572,9 +981,9 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
                 const busy = handle
                   .query(
                     `SELECT COUNT(*) AS n FROM tasks WHERE parent_id = ? AND kind = 'delegated'
-                       AND status IN ('dispatching', 'running', 'needs-attention', 'uncertain')`,
+                       AND status IN (${delegatedSlotStatuses.map(() => "?").join(", ")})`,
                   )
-                  .get(input.guard.taskId) as { n: number };
+                  .get(input.guard.taskId, ...delegatedSlotStatuses) as { n: number };
                 if (busy.n >= input.guard.limit)
                   return { _tag: "AtCapacity" as const, inFlight: busy.n };
               }
@@ -672,18 +1081,45 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
           .immediate(),
       ),
     settleReceipt: (input) =>
-      use("update the delivery receipt", (handle) => {
-        // An unreadable receipt is never overwritten: reading it first fails with `blocked`.
-        readReceipt(handle, input.scope, input.requestId);
-        // A confirmed delivery is final: later failure or doubt never overwrites it.
-        const guard = input.status === "delivered" ? "" : " AND status <> 'delivered'";
+      use("update the delivery receipt", (handle) =>
         handle
-          .query(
-            `UPDATE receipts SET status = ?, detail = ?, updated_at = ?
-             WHERE request_scope = ? AND request_id = ?${guard}`,
-          )
-          .run(input.status, input.detail, input.now, input.scope, input.requestId);
-      }),
+          .transaction(() => {
+            const receipt = readReceipt(handle, input.scope, input.requestId);
+            if (!receipt) throw new Unreadable("missing delivery receipt");
+            const task = readTask(handle, receipt.taskId);
+            if (task.requestScope !== input.scope || task.requestId !== input.requestId)
+              throw new Unreadable("mismatched delivery receipt");
+            // A retry can reclaim a failure as soon as it commits. Never leave a task
+            // write from the old sender pending beyond that commit.
+            if (input.status !== "delivered") {
+              if (
+                receipt.status === "delivered" ||
+                receipt.status === "failed" ||
+                (task.status !== "dispatching" && task.status !== "uncertain")
+              )
+                return { task, receipt };
+              handle
+                .query("UPDATE tasks SET status=?, error=?, updated_at=? WHERE id=?")
+                .run(input.status, input.detail, input.now, task.id);
+            }
+            handle
+              .query(
+                `UPDATE receipts SET status = ?, detail = ?, updated_at = ?
+                 WHERE request_scope = ? AND request_id = ?`,
+              )
+              .run(input.status, input.detail, input.now, input.scope, input.requestId);
+            return {
+              task: input.status === "delivered" ? task : readTask(handle, task.id),
+              receipt: {
+                ...receipt,
+                status: input.status,
+                detail: input.detail,
+                updatedAt: input.now,
+              },
+            };
+          })
+          .immediate(),
+      ),
     receipt: (scope, requestId) =>
       use("read the delivery receipt", (handle) => readReceipt(handle, scope, requestId)),
     requestEvidence: (requestId) =>
@@ -730,10 +1166,16 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
       use(`check the conversation of task #${id}`, (handle) => checkConversation(handle, id)),
     unsettledOn: (agentId, exceptTaskId) =>
       use("read session tasks", (handle) => unsettledOn(handle, agentId, exceptTaskId)),
-    listTasks: () =>
-      use("list tasks", (handle) =>
-        (handle.query("SELECT * FROM tasks ORDER BY id").all() as Row[]).map(taskEntry),
-      ),
+    listTasks: (scope) =>
+      use("list tasks", (handle) => {
+        const rows =
+          scope === undefined
+            ? handle.query<Row, []>("SELECT * FROM tasks ORDER BY id").all()
+            : handle
+                .query<Row, [string]>("SELECT * FROM tasks WHERE request_scope = ? ORDER BY id")
+                .all(scope);
+        return rows.map(taskEntry);
+      }),
     tasksForSession: (agentId) =>
       use("read session history", (handle) =>
         (
@@ -757,15 +1199,22 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
       use("read assignment retry", (handle) =>
         handle
           .transaction(() => {
-            const row = handle
-              .query("SELECT * FROM tasks WHERE retry_of_id=?")
-              .get(task.id) as Row | null;
+            const legacy =
+              handle.query<{ user_version: number }, []>("PRAGMA user_version").get()!
+                .user_version === 1;
             const request = `retry-of:${task.id}`;
+            const row = legacy
+              ? handle
+                  .query<Row, [string, string]>(
+                    "SELECT * FROM tasks WHERE request_scope=? AND request_id=? AND kind='delegated'",
+                  )
+                  .get(task.requestScope, request)
+              : handle.query<Row, [number]>("SELECT * FROM tasks WHERE retry_of_id=?").get(task.id);
             const receipt = readReceipt(handle, task.requestScope, request);
             if (!row && !receipt) return null;
             // An ordinary first claim by a teammate named retry-of can have this key.
             if (
-              !row &&
+              (!row || legacy) &&
               receipt &&
               handle
                 .query(`SELECT 1 FROM tasks t JOIN decisions d ON d.child_task_id=t.id
@@ -801,32 +1250,44 @@ export const makeSqliteLedger = (path: string): LedgerShape & { readonly close: 
         ).map((row) => readTask(handle, row.id)),
       ),
     linkSession: (link) =>
-      use("record the session link", (handle) => {
+      use("record the session link", (handle) =>
         handle
-          .query(
-            `INSERT INTO sessions (agent_id, host, friend, model, task_id, origin, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT (agent_id) DO NOTHING`,
-          )
-          .run(
-            link.agentId,
-            link.host,
-            link.friend,
-            link.model,
-            link.taskId,
-            link.origin,
-            link.createdAt,
-          );
-        return readSession(
-          handle.query("SELECT * FROM sessions WHERE agent_id = ?").get(link.agentId) as Row,
-        );
-      }),
+          .transaction(() => {
+            const root = link.taskId === null ? null : checkConversation(handle, link.taskId).root;
+            const scope = link.origin === "created" ? (root?.requestScope ?? null) : null;
+            checkSessionOwner(handle, link, root, scope);
+            handle
+              .query(
+                `INSERT INTO sessions (agent_id, host, friend, model, task_id, origin, created_at, runtime)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (agent_id) DO NOTHING`,
+              )
+              .run(
+                link.agentId,
+                link.host,
+                link.friend,
+                link.model,
+                link.taskId,
+                link.origin,
+                link.createdAt,
+                link.runtime ?? null,
+              );
+            return sessionForTask(handle, link)!;
+          })
+          .immediate(),
+      ),
     session: (agentId) =>
-      use("read the session link", (handle) => {
-        const row = handle
-          .query("SELECT * FROM sessions WHERE agent_id = ?")
-          .get(agentId) as Row | null;
-        return row === null ? null : readSession(row);
-      }),
+      use("read the session link", (handle) => sessionForTask(handle, { agentId })),
+    listSessionIds: () =>
+      perform("list session identities", () =>
+        read([] as string[], (handle) =>
+          handle
+            .query<{ agent_id: string }, []>(
+              "SELECT agent_id FROM sessions WHERE typeof(agent_id) = 'text' ORDER BY agent_id",
+            )
+            .all()
+            .map(({ agent_id }) => agent_id),
+        ),
+      ),
     listSessions: () =>
       use("list sessions", (handle) =>
         (

@@ -3,6 +3,10 @@ import {
   existsSync,
   mkdirSync,
   lstatSync,
+  linkSync,
+  mkdtempSync,
+  renameSync,
+  rmSync,
   readdirSync,
   readFileSync,
   statSync,
@@ -39,6 +43,7 @@ export { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE };
 type RegistryShape = (typeof FriendRegistry)["Service"];
 
 const CONFIG_HEADER = "# Friend settings. Edit freely; 'model' applies to new sessions only.\n";
+const MODEL_BINDING_COMMENT = "# gettomo model binding: ";
 const GROUP_HEADER = "# Group settings. The lead coordinates; members may receive assignments.\n";
 
 /** Marks a file the user must repair. Carried as an exception so read helpers stay simple. */
@@ -126,6 +131,24 @@ function parseCommands(source: string): CommandEntry[] {
   return [...commands.values()].map((command) => ({ _tag: "Command", command }));
 }
 
+// Keep the binding in the same atomic write as the model, using a YAML comment for older CLIs.
+const readRequestedModel = (text: string, model: string): string | undefined => {
+  const line = text.split(/\r?\n/, 2)[1];
+  if (!line?.startsWith(MODEL_BINDING_COMMENT)) return undefined;
+  try {
+    const binding: unknown = JSON.parse(line.slice(MODEL_BINDING_COMMENT.length));
+    if (!Array.isArray(binding) || binding.length !== 2 || binding[0] !== model) return undefined;
+    const selector: unknown = binding[1];
+    if (typeof selector !== "string" || selector === model) return undefined;
+    const requested = parseModelRef(selector);
+    return requested && requested.provider === parseModelRef(model)?.provider
+      ? selector
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 const parseFriendConfig = (text: string, name: string): FriendConfig => {
   const label = "friend.yaml";
   try {
@@ -156,10 +179,12 @@ const parseFriendConfig = (text: string, name: string): FriendConfig => {
   }
   const description = data["description"] ?? "";
   if (typeof description !== "string") throw new Damaged(`${label} description must be a string`);
+  const requestedModel = readRequestedModel(text, model);
   return {
     name,
     preset,
     model,
+    ...(requestedModel !== undefined ? { requestedModel } : {}),
     description,
     ...(avatar !== undefined ? { avatar } : {}),
     createdAt: field(data, "createdAt", label),
@@ -195,6 +220,9 @@ const privateFile = { flag: "wx", mode: PRIVATE_FILE_MODE } as const;
 
 const friendYaml = (config: FriendConfig): string =>
   CONFIG_HEADER +
+  (config.requestedModel === undefined
+    ? ""
+    : `${MODEL_BINDING_COMMENT}${JSON.stringify([config.model, config.requestedModel])}\n`) +
   Bun.YAML.stringify(
     {
       name: config.name,
@@ -236,19 +264,20 @@ const entries = (dir: string, accept: (entry: string) => boolean): Array<string>
     .toSorted();
 };
 
+const profilePaths = (dir: string): FriendPaths => {
+  return {
+    dir,
+    config: join(dir, "friend.yaml"),
+    role: join(dir, "ROLE.md"),
+    memory: join(dir, "MEMORY.md"),
+  };
+};
+
 /** Friends and groups as editable files under one home directory. */
 export const makeFileRegistry = (home: string): RegistryShape => {
   const friendsDir = join(home, "friends");
   const groupsDir = join(home, "groups");
-  const paths = (name: string): FriendPaths => {
-    const dir = join(friendsDir, name);
-    return {
-      dir,
-      config: join(dir, "friend.yaml"),
-      role: join(dir, "ROLE.md"),
-      memory: join(dir, "MEMORY.md"),
-    };
-  };
+  const paths = (name: string): FriendPaths => profilePaths(join(friendsDir, name));
   const groupPath = (name: string) => join(groupsDir, `${name}.yaml`);
 
   const loadFriend = (name: string): FriendProfile | "missing" => {
@@ -357,7 +386,12 @@ export const makeFileRegistry = (home: string): RegistryShape => {
             try {
               const loaded = loadFriend(name);
               if (loaded !== "missing") {
-                const { role: _role, memory: _memory, ...friend } = loaded;
+                const {
+                  role: _role,
+                  memory: _memory,
+                  requestedModel: _requestedModel,
+                  ...friend
+                } = loaded;
                 result.push({ _tag: "Readable", friend });
               }
             } catch (error) {
@@ -376,14 +410,23 @@ export const makeFileRegistry = (home: string): RegistryShape => {
         try: () => {
           const p = paths(profile.name);
           mkdirSync(friendsDir, { recursive: true, mode: PRIVATE_DIR_MODE });
-          mkdirSync(p.dir, { mode: PRIVATE_DIR_MODE });
-          writeFileSync(p.config, friendYaml(profile), privateFile);
-          writeFileSync(p.role, profile.role, privateFile);
-          writeFileSync(p.memory, profile.memory, privateFile);
+          // Keep unfinished profiles invisible to concurrent readers and retries.
+          if (lstatSync(p.dir, { throwIfNoEntry: false }))
+            throw Object.assign(new Error(), { code: "EEXIST" });
+          const staged = profilePaths(mkdtempSync(join(friendsDir, ".new-")));
+          try {
+            writeFileSync(staged.config, friendYaml(profile), privateFile);
+            writeFileSync(staged.role, profile.role, privateFile);
+            writeFileSync(staged.memory, profile.memory, privateFile);
+            renameSync(staged.dir, p.dir);
+          } catch (error) {
+            rmSync(staged.dir, { recursive: true, force: true });
+            throw error;
+          }
           return p;
         },
         catch: (error) =>
-          errnoCode(error) === "EEXIST"
+          errnoCode(error) === "EEXIST" || errnoCode(error) === "ENOTEMPTY"
             ? new FriendsError({
                 code: "conflict",
                 message: `friend "${profile.name}" already exists (${paths(profile.name).dir})`,
@@ -446,7 +489,14 @@ export const makeFileRegistry = (home: string): RegistryShape => {
         try: () => {
           const path = groupPath(group.name);
           mkdirSync(dirname(path), { recursive: true, mode: PRIVATE_DIR_MODE });
-          writeFileSync(path, groupYaml(group), privateFile);
+          const staged = mkdtempSync(join(groupsDir, ".new-"));
+          try {
+            const file = join(staged, "group.yaml");
+            writeFileSync(file, groupYaml(group), privateFile);
+            linkSync(file, path);
+          } finally {
+            rmSync(staged, { recursive: true, force: true });
+          }
           return path;
         },
         catch: (error) =>

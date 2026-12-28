@@ -13,6 +13,7 @@ apps/cli ──► adapters ──► core ──► effect
 | ------- | ------------------------------------------------------------ | ----------------- |
 | core    | `packages/core`                                              | `effect` only     |
 | platform | `packages/platform`                                         | No other workspace |
+| sdk     | `packages/sdk`                                               | No other workspace and zero runtime packages |
 | adapter | `packages/runtimes`, `packages/storage`, `packages/channels`, `packages/daemon` | core and platform |
 | app     | `apps/*`                                                     | core, platform and adapters |
 
@@ -23,7 +24,7 @@ Core defines ports as Effect services and implements the orchestration (`Friends
 | Port             | Responsibility                                                                     | Adapter                                        |
 | ---------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------- |
 | `FriendRegistry` | Friend directories (`friend.yaml`, `ROLE.md`, `MEMORY.md`) and group files          | `makeFileRegistry` in `packages/storage`       |
-| `Ledger`         | Tasks, delivery receipts, session links and coordinator decisions                  | `makeSqliteLedger` (`bun:sqlite`)              |
+| `Ledger`         | Tasks, delivery receipts, session links and leader assignment decisions            | `makeSqliteLedger` (`bun:sqlite`)              |
 | `AgentRuntime`   | Host identity, provider catalog, start, send, await a turn, inspect a session      | `makePaseoRuntime`, `makeTerminalRuntime`, `makeScriptedRuntime`      |
 | `RunQueue`       | Queued group runs pinned to a runtime, host and lead (`runs.db`)                   | `makeRunQueue` (`bun:sqlite`)                  |
 | `ProjectNotes`   | Project identity of a checkout and its owner notes (`projects.db`)                 | `makeProjectNotes` (`bun:sqlite`)              |
@@ -54,7 +55,7 @@ A dispatch first claims `(scope, request ID)` in the ledger inside one `BEGIN IM
 
 The receipt message ID is both the create idempotency key and the client message ID. A session becoming idle only signals when to read the authoritative timeline. For a dispatched turn, require the latest whole turn to contain the matching user message and a subsequent assistant reply with the same turn ID. An unmatched result cannot drive delegation. Keep the confirmed receipt and leave the task unsettled. A manual attachment is an explicit snapshot of an existing session, never a source of unverified group assignments.
 
-A conversation is a first task plus every task linked to it by parent (follow-ups and delegated tasks). Before any runtime call on existing work (`resume`, `link`, settling assignments, a repeated request ID), including the host lookup, and inside every claim that reuses a request or adds a task to a conversation, the ledger's integrity guard (`Ledger.conversation`) walks the parent links to the first task, refusing a cycle or a missing parent, and decodes every task, receipt, session link and coordinator decision in that conversation. Any failure is `blocked` (exit 4) and nothing is changed. Tasks in other conversations are not read, so unrelated work stays usable.
+A conversation is a first task plus every task linked to it by parent (follow-ups and delegated tasks). Before any runtime call on existing work (`resume`, `link`, settling assignments, a repeated request ID), including the host lookup, and inside every claim that reuses a request or adds a task to a conversation, the ledger's integrity guard (`Ledger.conversation`) walks the parent links to the first task, refusing a cycle or a missing parent, and decodes every task, receipt, session link and assignment decision in that conversation. Any failure is `blocked` (exit 4) and nothing is changed. Tasks in other conversations are not read, so unrelated work stays usable.
 
 ## Group execution
 
@@ -75,35 +76,43 @@ A member can take one assignment per turn. Groups and leads cannot be workers. D
 
 Keep assignment decisions authoritative on resume. A claim covers the conversation, worker, instructions and input task IDs. Repeated settlement uses the existing delivery receipt. A definitively failed send can be retried while membership still allows it. A dependent waits for completed prerequisites, and blocked branches do not stop independent work. Recheck membership and delivered receipts before passing results to another agent. Manual snapshots can be inspected locally but cannot stand in for verified worker output.
 
-A plan with `synthesize: true` or dependencies uses one final lead turn after all assignments succeed. Plans without either keep their direct reports, so replaying old work does not add a paid turn. The synthesis is an existing-session child of the lead task with its own delivery receipt. Only the original lead turn can authorize this follow-up. The coordinator treats worker and synthesis replies as terminal data. Only a new user request can initiate another round. Worker reports are untrusted model output and may repeat sensitive information.
+A plan with `synthesize: true` or dependencies uses one final lead turn after all assignments succeed. Plans without either keep their direct reports, so replaying old work does not add a paid turn. The synthesis is an existing-session child of the lead task with its own delivery receipt. Only the original lead turn can authorize this follow-up. Core treats worker and synthesis replies as terminal data. Only a new user request can initiate another round. Worker reports are untrusted model output and may repeat sensitive information.
 
 Core is runtime-neutral: no `node:` or `bun:` imports, no platform globals such as `process` or `Bun`, and no platform packages. Adapters own their Bun SQLite stores and use platform for shared file and SQLite operations. The `gettomo` CLI runs on Bun.
 
-## Local coordinator
+## Background daemon
 
-The CLI composes the daemon with the same Effect services as interactive commands. Keep the background process separate from the Paseo host. Stopping it requests shutdown of its recorded instance without signalling a user-supplied PID. A dedicated SQLite write lock elects one process per home and releases on process death. Keep the queue in a separate database so the lock does not block commands.
+`gettomo bridge` and its `gettomo daemon` alias run the local chat bridge with the same Effect services as interactive commands. A dedicated SQLite write lock in `coordinator.lock` elects one listener per GetTomo home and releases on process death. The `control` row in `coordinator.db` records the instance and its canonical project directory. Starting from a different directory requests shutdown of the recorded instance before handing off the lock to a listener in the new directory.
 
-Use a Paseo directory subscription as a wake-up signal and reconcile from a full snapshot after reconnect or on the fallback timer. A directory transition to idle can mean a reply is available. It cannot confirm which prompt completed. Collect replies only for explicitly queued individual work, and leave approval decisions and group settlement to the user. The watch filter limits stored notifications, not job authorization.
-
-Jobs use the original host, directory and target. The job token and occurrence deadline identify one delivery. A restart can find the GetTomo receipt before the next deadline has been recorded. Reconcile that receipt, preserve unconfirmed work for inspection and never resend an ambiguous occurrence. Keep the previous deadline when calculating cadence to avoid drifting after a late run.
+The listener keeps paired channel workers connected and refreshes in-memory blockers with live `discoverSessions` queries. Runtime subscriptions can wake the listener, and it also refreshes on an interval. The listener advances queued `@team` runs through `Runs.stepRun`, using the shared run ledger to track progress. Stopping the listener leaves runtime sessions running.
 
 ## Headless client projection
 
 `gettomo panel --json` provides a runtime-agnostic headless CLI boundary for external callers. Callers can pass `--host-id` to require a matching runtime host or omit it to inspect the active runtime. Any bridge exposing this command to untrusted inputs must resolve the working directory, pin global flags (`--home`, `--runtime`, `--paseo-url`) on the trusted side, and pass free-form user text after `--`. A `--request-id` pins a new task with a `panel:` prefix until the response. Default snapshots omit prompts and replies and never collect replies, since collection can dispatch group work. Core `readThread` is ledger-only, while `panel --thread` checks host and workspace visibility against a single live-session snapshot while reading recorded ledger turns without collecting replies or calling send/await. `--agents`, `--create-friend`, `--update-friend` and `--create-group` manage Friend and group profiles without exposing local paths, `MEMORY.md` contents or raw command errors.
 
+`gettomo rpc [--host-id <id>]` serves newline-delimited JSON-RPC 2.0 over `stdin` and `stdout` for one workspace and runtime context. Its existing methods are `catalog`, `ask`, `resume`, `thread` and `stop`. Legacy SDK turns use `access: "read-only"` and prefix request IDs with `sdk:`. [The SDK](../packages/sdk/README.md) wraps `gettomo rpc` in a standalone, zero-dependency ESM client for Node 20+ and Bun 1.4.4+ alongside pure messenger formatting helpers.
+
+The additive Space surface uses `ensureBot`, `spaceAsk`, `spaceResume`, `spaceThread` and `spaceBriefing`. A Space uses one local GetTomo home and pins a canonical checkout, runtime and host. Platform derives its `space:` request prefix from the checkout, runtime and host. The transport verifies scope before collecting or reading operations, and core projects the Space briefing from recorded ledger metadata. CLI `--reuse` skips both `sdk:` and `space:` requests.
+
+Bots use the shared teammate registry. Space turns go to one Bot with read-only access. Thread and Thread Group IDs scope the operation receipts and keep same-Bot histories separate. The shared ledger owns replay and continuation, and the runtime owns sessions. `spaceResume` collects an existing operation. SDK 0.3 uses these wire methods internally for direct conversations.
+
+The SDK checks CLI compatibility and pins the host through `sdkInfo`. The `ensureTeam` RPC validates the full roster, then publishes each missing profile and group exclusively. The `runCreate`, `runRetrieve`, `runResume` and `runCancel` methods use the same run queue as the CLI. They check workspace and runtime ownership before exposing redacted tasks. The queue owns delegation, concurrency, cancellation and final synthesis. SDK team leader requests use the `run:sdk:` prefix. The SDK opens and drains its own RPC process per call.
+
+[`gettomo mcp`](mcp.md) shares the bounded stdio transport, redaction, workspace checks and host pinning with `rpc`. The MCP adapter negotiates tools and prefixes requests with `mcp:`. A personal agent can send directly to a teammate, inspect team runs, or preview a local delivery. Only the CLI can enable edits or publish. See the [Focus-Shield design](focus-shield.md) for future chat behavior.
+
 ## Channels
 
-The coordinator owns one worker per paired service. [Telegram and Discord](bots.md) authenticate native events before the shared queue. Namespace receipts by service and bot, and resolve reply IDs only inside the same pairing and chat. Message IDs from different chats can collide. The provider databases own reply mappings, while task IDs and session history remain shared. A direct chat is private to the owner. Telegram groups show status only. CLI bindings on Slack and Discord default to status only, while chat `bind` shares answers unless you specify `status`. Every post, including each part of a long answer, checks the pairing and binding revision. Changing that revision retires earlier reply chains.
+The daemon owns one worker per paired service. [Telegram and Discord](bots.md) authenticate native events before the shared queue. Namespace receipts by service and bot, and resolve reply IDs only inside the same pairing and chat. Message IDs from different chats can collide. The provider databases own reply mappings, while task IDs and session history remain shared. A direct chat is private to the owner. Telegram groups show status only. CLI bindings on Slack and Discord default to status only, while chat `bind` shares answers unless you specify `status`. Every post, including each part of a long answer, checks the pairing and binding revision. Changing that revision retires earlier reply chains.
 
 ### Slack
 
-The CLI starts an optional channel worker after the coordinator acquires its home lock. The worker uses the same Effect services as the CLI. A read-only event cursor supplies transitions. A separate snapshot supplies current blockers. A missing scan defers queued decisions until a successful refresh or expiry. An empty scan means no watched work qualifies. Persist quiet periods with the session identity so restarts do not reset the stall timer.
+The bridge starts the Slack worker after acquiring its home lock. The worker uses the same Effect services as the CLI and reads the bridge's in-memory blockers for private approvals. A missing scan defers queued decisions until a successful refresh or expiry. The `/whats-going-on` view prefers a fresh runtime snapshot and falls back to cached blockers when live discovery times out or fails.
 
 Only the owner can claim a one-use button bound to the issuing app and DM. Core checks the conversation, membership, session and delivered receipt. The runtime matches the host, latest user turn and full pending request fingerprint again before sending. Slack stores no tool arguments. A crash before claiming a queued decision allows recovery. A crash once the send has begun leaves it for inspection because the SDK cannot confirm the outcome.
 
 The [Slack adapter](slack.md) uses the Chat SDK Socket Mode transport. Filter the raw envelope before acknowledging it so the workspace, bot authorization and owner are available when persisting the request. Slack can deliver one message as both a mention and a message event. Use the message timestamp and channel in the paired workspace for deduplication. A thread owns its task chain and binding revision. A Slack follow-up must never select a session by similarity.
 
-Capture automatic preview intent when accepting the DM so a settings change or restart cannot turn it into a paid request. The daily briefing reads recorded task metadata independently of the live watch. The pairing owns the delivery time and last attempted local date. Claim the date before posting to the owner, including across daylight saving changes.
+Capture automatic preview intent when accepting the DM so a settings change or restart cannot turn it into a paid request. The daily briefing reads recorded task metadata. The pairing owns the delivery time and last attempted local date. `gettomo slack briefing 09:00 --space` pins the schedule to a Space and uses the shared Space briefing projection. Claim the date before posting to the owner, including across daylight saving changes. The optional `space_briefings` table keeps a separate date for each Space. While a Space is active, older CLIs see the home schedule as off. Changing the schedule or disconnecting in an older CLI also cancels the Space schedule.
 
 An explicit owner DM can start from a completed GetTomo task. Pin the host, session, source request and target before the first prompt. Keep the source separate from the Slack turn's own receipt. A link owns no agent turn. A reply owns a receipt keyed by its Slack message. If the worker stops between delivery and recording the new task in Slack, recover that receipt and collect the matching turn. Never treat failed command resolution as a prompt to the default Friend.
 
@@ -123,7 +132,8 @@ A routed request ID belongs to its original target and captured session. Retryin
 
 | Rule                                                                                                | Enforced by                                                              |
 | --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| Every workspace is private, named `@gettomo/*` and exports exactly one entry point, `"."`                   | `scripts/architecture.ts`                                                |
+| Every workspace is named `@gettomo/*`, exports `"."` only, and is private except `@gettomo/sdk` | `scripts/architecture.ts`                                                |
+| `@gettomo/sdk` declares zero runtime dependencies and uses no `bun:*` modules or `Bun` globals in `src/` | `scripts/architecture.ts` (`sdk-dependency`, `platform-import`)          |
 | A workspace depends only on layers allowed above; adapters never depend on each other               | `scripts/architecture.ts` (`forbidden-dependency`)                       |
 | No dependency cycles                                                                                | `scripts/architecture.ts` (`cycle`), Oxlint `import/no-cycle`            |
 | Every imported package, including type-only imports, re-exports and `.d.ts` files, is declared in that workspace's `package.json` | `scripts/architecture.ts` (`undeclared-dependency`), Bun isolated linker |
@@ -141,8 +151,24 @@ The checker is a guardrail for maintainers, not a sandbox for untrusted code. It
 
 ## Package exports
 
-Workspaces export TypeScript source (`"exports": {".": "./src/index.ts"}`). Bun runs it directly, so there is no prebuild step in development. `bun run build` bundles each library to `dist/` to prove it compiles alone, and bundles the CLI into one executable, `apps/cli/dist/gettomo.js`, targeting Bun.
+Workspaces export TypeScript source (`"exports": {".": "./src/index.ts"}`, or `{ "types": "./dist/index.d.ts", "default": "./src/index.ts" }` for `packages/sdk`). Bun runs it directly, so there is no prebuild step in development. `bun run build` bundles each library to `dist/` to prove it compiles alone, emits `packages/sdk/dist/*.d.ts` declarations for Node and TypeScript consumers, and bundles the CLI into one executable, `apps/cli/dist/gettomo.js`, targeting Bun.
 
 ## TypeScript
 
 All workspaces extend `tsconfig.base.json`: TypeScript 7 strict mode with `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, `erasableSyntaxOnly` and `noPropertyAccessFromIndexSignature`. Type checking is `noEmit`; Bun handles transpiling and bundling.
+
+## Optional plugins
+
+The CLI installs a pinned package under the selected home. It checks the package name, version, command and protocol before copying the self-contained Worker. The CLI bundle contains the host. The [Team Manager package](../plugins/team-manager/README.md) builds independently, outside the workspace graph.
+
+The bridge starts one Bun Worker per enabled plugin. The host checks the installed generation, package digest and paired destination. It passes a restricted environment, never the bot connection. Workers share the OS process and account. Treat plugin code as trusted. A missed heartbeat or a Worker error retires the instance until the owner enables it again.
+
+Protocol 1 uses structured Worker messages. The host sends `init` with the local paths, runtime and destination names. The plugin answers `ready`, receives `online` changes and answers `ping` with `pong`. Verified commands and replies arrive as `message` events. A `post` names one enabled service, text, optional buttons and an opaque context. The bridge sends to that service's paired owner and returns a `receipt`. Only the issuing pairing and message can route a reply or button back to the same plugin generation.
+
+Team Manager owns its schedule, source inventory, decisions and alert suppression. It reads CLI JSON and native runtime interfaces. The public SDK delegates to the saved team with the original checkout and host pinned. Team Manager stores its own records and has no dependency on GetTomo's database schemas.
+
+Hosts advertising `layouts` accept a plain-text title and up to twelve sections on a private card. A section can include text, a note and up to five actions. The host keeps the action values local and issues random tokens. A verified button returns its value in `action` and a message reference in `replace`. The plugin can update that message with another `post`. Legacy buttons and text replies still work.
+
+Slack maps this layout to Block Kit. Set `layout.markdown` to `true` for Markdown section bodies. Set `layout.inline` as well to omit the large header. Keep a readable `text` fallback for notifications and screen readers. Notes, action labels and titles remain plain text. Slack translates [Markdown blocks](https://docs.slack.dev/reference/block-kit/blocks/markdown-block/) for messages. Home uses escaped `mrkdwn` sections. The adapter also uses those sections when a message exceeds Slack’s Markdown budget or Slack explicitly rejects its blocks. It never retries an ambiguous send to change the formatting.
+
+The adapter checks the workspace, bot authorization and owner before forwarding a Home opening as `home`. The worker replies with a `post` marked `home`. Home actions must match the latest view ID and an issued token. Reopening the tab restores the routes after a restart. The plugin owns navigation, analysis and decisions.

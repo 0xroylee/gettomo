@@ -1,0 +1,24 @@
+{
+  "name": "@gettomo/plugin-team-manager",
+  "version": "0.1.0",
+  "type": "module",
+  "files": [
+    "worker.js"
+  ],
+  "gettomoPlugin": {
+    "api": 1,
+    "command": "today"
+  },
+  "scripts": {
+    "build": "bun build src/worker.ts --target=bun --outfile dist/worker.js && cp package.json dist/",
+    "test": "bun test test",
+    "test:e2e": "bun run build && cd ../.. && GETTOMO_TEST_TEAM_MANAGER=1 bun test --timeout 120000 -t 'Team Manager morning|Activity Center owner DM watch' ./tests/integration/slack.test.ts ./tests/integration/bots.test.ts",
+    "pack:plugin": "bun run build && cd dist && npm pack --ignore-scripts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@getpaseo/client": "0.22.1",
+    "@gettomo/sdk": "0.3.0",
+    "@types/bun": "1.4.4"
+  }
+}

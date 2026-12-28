@@ -116,6 +116,8 @@ export interface FriendConfig {
   readonly preset: FriendPreset;
   /** `provider/model`, for example `claude/claude-opus-5-5`. Applies to new sessions only. */
   readonly model: string;
+  /** Original selector for an aliased Bot binding. */
+  readonly requestedModel?: string | undefined;
   readonly description: string;
   readonly avatar?: string | undefined;
   readonly createdAt: string;
@@ -161,15 +163,16 @@ export const taskKinds = [
 ] as const;
 export type TaskKind = (typeof taskKinds)[number];
 
-export const taskStatuses = [
-  "dispatching",
-  "running",
-  "completed",
-  "failed",
-  "uncertain",
-  "needs-attention",
-] as const;
-export type TaskStatus = (typeof taskStatuses)[number];
+export const status = {
+  dispatching: "dispatching",
+  running: "running",
+  completed: "completed",
+  failed: "failed",
+  uncertain: "uncertain",
+  needsAttention: "needs-attention",
+} as const;
+export type TaskStatus = (typeof status)[keyof typeof status];
+export const taskStatuses = Object.values(status);
 
 export type SessionMode = "new" | "existing";
 
@@ -247,18 +250,17 @@ export interface LiveSession {
   readonly workspace?: Workspace | undefined;
 }
 
-/** A transition requiring attention in the current watch. Contains no prompt or tool arguments. */
+/** A live session blocker requiring attention. Contains no prompt or tool arguments. */
 export interface Blocker {
   readonly agent: string;
   readonly host: string;
   readonly friend: string;
   readonly task: number;
-  readonly kind: "permission" | "error" | "unavailable" | "blocked" | "stalled";
-  readonly message: string;
-  readonly at: number;
+  readonly kind: "permission" | "error" | "unavailable" | "blocked";
 }
 
 export interface SessionLink {
+  readonly runtime?: RuntimeName | "scripted" | null | undefined;
   readonly agentId: string;
   readonly host: string;
   readonly friend: string;
@@ -266,6 +268,26 @@ export interface SessionLink {
   readonly taskId: number | null;
   readonly origin: "created" | "linked";
   readonly createdAt: string;
+}
+
+export interface SessionWatch {
+  readonly host: string;
+  readonly agentId: string;
+  readonly followed: boolean;
+  readonly revision: number;
+  readonly runtime: RuntimeName | "scripted" | null;
+  readonly updatedAt: string;
+}
+
+export interface SetSessionWatchInput extends Omit<SessionWatch, "revision"> {
+  readonly originTaskId?: number | null | undefined;
+  readonly expectedRevision?: number | undefined;
+  readonly authorized?: (() => boolean) | undefined;
+}
+
+export interface SetSessionWatchResult {
+  readonly changed: boolean;
+  readonly watch: SessionWatch | null;
 }
 
 export interface Decision {
@@ -280,16 +302,17 @@ export interface Decision {
   readonly createdAt: string;
 }
 
-export const runStates = [
-  "queued",
-  "starting",
-  "active",
-  "completed",
-  "failed",
-  "blocked",
-  "cancelled",
-  "uncertain",
-] as const;
+export const runState = {
+  queued: "queued",
+  starting: "starting",
+  active: "active",
+  completed: "completed",
+  failed: "failed",
+  blocked: "blocked",
+  cancelled: "cancelled",
+  uncertain: "uncertain",
+} as const;
+export const runStates = Object.values(runState);
 /** `starting`: the lead request may be in flight. Terminal states stop automatic stepping. */
 export type RunState = (typeof runStates)[number];
 
@@ -396,7 +419,16 @@ export const ADAPTER_REQUEST_PREFIXES = [
   "discord-slash:",
   "daemon:",
   "panel:",
+  "sdk:",
+  "run:sdk:",
+  "space:",
+  "mcp:",
 ] as const;
+
+export const isSdkSpacePrefix = (value: string): boolean => /^space:[0-9a-f]{32}:$/.test(value);
+
+export const isSdkSpaceScope = (scope: string): boolean =>
+  isSdkSpacePrefix(scope.slice(0, scope.lastIndexOf(":") + 1));
 
 export const taskOrigin = (requestId: string): string =>
   ADAPTER_REQUEST_PREFIXES.find((prefix) => requestId.startsWith(prefix))?.slice(0, -1) ?? "local";
@@ -407,6 +439,9 @@ export const runtimeNames = ["paseo", "orca", "herdr", "rex"] as const;
 export type RuntimeName = (typeof runtimeNames)[number];
 export const isRuntimeName = (value: string): value is RuntimeName =>
   (runtimeNames as ReadonlyArray<string>).includes(value);
+
+export const sessionRuntime = (name: string) =>
+  name === "scripted" || isRuntimeName(name) ? name : null;
 
 export interface HomeConfig {
   readonly runtime: RuntimeName;

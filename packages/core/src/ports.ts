@@ -1,4 +1,4 @@
-import { Context, type Effect } from "effect";
+import { Context, type Effect, type Layer } from "effect";
 import type { FriendsError } from "./errors.ts";
 import type {
   CommandEntry,
@@ -21,6 +21,9 @@ import type {
   RunState,
   SessionAccess,
   SessionLink,
+  SessionWatch,
+  SetSessionWatchInput,
+  SetSessionWatchResult,
   SessionMode,
   Task,
   TaskEntry,
@@ -72,6 +75,8 @@ export interface ClaimInput {
   readonly messageId: string;
   readonly task: NewTask;
   readonly now: string;
+  /** An append must still have this scope head when claimed. Its request IDs are single-use. */
+  readonly expectedScopeHead?: number | null | undefined;
   /**
    * An assignment slot. A new or retried claim is refused once the slot holds a rejection.
    * With `limit`, it is also refused while that many assignments of the same turn are in
@@ -131,15 +136,18 @@ export class Ledger extends Context.Service<
   Ledger,
   {
     readonly location: string;
+    readonly readOnly?: () => Layer.Layer<Ledger>;
     readonly init: () => Effect.Effect<void, FriendsError>;
     readonly claim: (input: ClaimInput) => Effect.Effect<ClaimResult, FriendsError>;
+    /** Settle failure or doubt with the task in one transaction. On confirmation the
+     * caller links the session before promoting the returned task snapshot to running. */
     readonly settleReceipt: (input: {
       readonly scope: string;
       readonly requestId: string;
       readonly status: "delivered" | "failed" | "uncertain";
       readonly detail: string | null;
       readonly now: string;
-    }) => Effect.Effect<void, FriendsError>;
+    }) => Effect.Effect<{ readonly task: Task; readonly receipt: DeliveryReceipt }, FriendsError>;
     /** Fails with `blocked` when the receipt is unreadable. */
     readonly receipt: (
       scope: string,
@@ -175,7 +183,7 @@ export class Ledger extends Context.Service<
       agentId: string,
       exceptTaskId: number | null,
     ) => Effect.Effect<Task | null, FriendsError>;
-    readonly listTasks: () => Effect.Effect<ReadonlyArray<TaskEntry>, FriendsError>;
+    readonly listTasks: (scope?: string) => Effect.Effect<ReadonlyArray<TaskEntry>, FriendsError>;
     /** Complete per-session history, newest task ID first. Origin is internal routing metadata. */
     readonly tasksForSession: (
       agentId: string,
@@ -185,8 +193,19 @@ export class Ledger extends Context.Service<
     readonly retryAfter: (task: Task) => Effect.Effect<Task | null, FriendsError>;
     readonly children: (parentId: number) => Effect.Effect<ReadonlyArray<Task>, FriendsError>;
     /** Inserts once per agent ID and returns the stored link. */
+    readonly sessionWatch: (
+      host: string,
+      agentId: string,
+    ) => Effect.Effect<SessionWatch | null, FriendsError>;
+    readonly listSessionWatches: (
+      host?: string,
+    ) => Effect.Effect<ReadonlyArray<SessionWatch>, FriendsError>;
+    readonly setSessionWatch: (
+      input: SetSessionWatchInput,
+    ) => Effect.Effect<SetSessionWatchResult, FriendsError>;
     readonly linkSession: (link: SessionLink) => Effect.Effect<SessionLink, FriendsError>;
     readonly session: (agentId: string) => Effect.Effect<SessionLink | null, FriendsError>;
+    readonly listSessionIds: () => Effect.Effect<readonly string[], FriendsError>;
     readonly listSessions: () => Effect.Effect<ReadonlyArray<SessionLink>, FriendsError>;
     /** Inserts once per (task, ordinal); a later call only fills a missing child task. */
     readonly recordDecision: (decision: Decision) => Effect.Effect<Decision, FriendsError>;
@@ -211,11 +230,18 @@ export interface StartSession {
 }
 
 export interface SendMessage {
+  readonly cwd?: string | undefined;
   /** When present, recheck the ledger's last delivery while claiming the turn. */
   readonly lastMessageId?: string | undefined;
   /** When routing automatically, refuse to continue a session whose latest turn changed. */
   readonly expected?:
-    | { readonly messageId: string; readonly cwd: string; readonly model: string }
+    | {
+        readonly messageId: string;
+        readonly cwd: string;
+        readonly model: string;
+        /** Only a final team report may continue a finished, closed leader. */
+        readonly synthesisReply?: string;
+      }
     | undefined;
   readonly agentId: string;
   readonly prompt: string;
@@ -235,6 +261,8 @@ export interface ToolPermission {
   readonly id: string;
   readonly name: string;
   readonly fingerprint: string;
+  /** Fixed, argument-free copy from the adapter. Never forward provider descriptions. */
+  readonly preview?: { readonly summary: string; readonly impact?: string };
 }
 export interface ToolDecision {
   readonly fingerprint: string;
@@ -250,6 +278,7 @@ export type TurnOutcome =
 
 export interface SessionState {
   readonly agentId: string;
+  readonly cwd?: string | undefined;
   readonly model: string | null;
   readonly status: string;
   /** Reported by runtimes that support editing. Absent means read-only. */
@@ -284,7 +313,9 @@ export class AgentRuntime extends Context.Service<
       FriendsError
     >;
     /** Omit when this runtime cannot verify one-time decisions against a live turn. */
-    readonly pendingTool?: (turn: TurnRef) => Effect.Effect<ToolPermission | null, FriendsError>;
+    readonly pendingTools?: (
+      turn: TurnRef,
+    ) => Effect.Effect<readonly ToolPermission[] | null, FriendsError>;
     readonly decideTool?: (
       turn: TurnRef,
       decision: ToolDecision,
@@ -314,6 +345,10 @@ export class AgentRuntime extends Context.Service<
      * Fails with `blocked` for a missing or replaced worktree. Omitted without editing support.
      */
     readonly verifyWorkspace?: (agentId: string) => Effect.Effect<Workspace, FriendsError>;
+    /** Read changed file names in a verified editable workspace without preparing a delivery. */
+    readonly workspaceChanges?: (
+      workspace: Workspace,
+    ) => Effect.Effect<readonly string[], FriendsError>;
   }
 >()("@gettomo/core/AgentRuntime") {}
 
@@ -391,6 +426,7 @@ export class HostEnv extends Context.Service<
   HostEnv,
   {
     readonly cwd: string;
+    readonly home?: string | undefined;
     readonly now: () => string;
     readonly newId: () => string;
   }

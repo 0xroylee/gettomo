@@ -243,7 +243,8 @@ export function sanitizeThreadContext(
     const text = replaced
       .replace(/[^\P{Cc}\n\t]/gu, "")
       .trim()
-      .slice(0, 1500);
+      .slice(0, 1500)
+      .replace(/[\uD800-\uDBFF]$/u, "");
     if (text) cleaned.push({ author: entry.author, ts: entry.ts, text });
   }
   const recent = cleaned.slice(-20);

@@ -1,11 +1,13 @@
 import { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -23,18 +25,31 @@ import {
 
 beforeAll(buildCli);
 
-// Recreate the v1 layout around real CLI-generated rows in an isolated test home.
-const restoreV1Layout = (home: string) => {
+// Recreate a legacy layout around real CLI-generated rows in an isolated test home.
+const restoreLegacyLayout = (home: string, version = 1) => {
   const path = join(home, "friends.db");
   using db = new Database(path);
   db.exec(`PRAGMA journal_mode=DELETE;
-    DROP INDEX tasks_retry;
-    DROP INDEX tasks_agent;
-    DROP INDEX tasks_updated;
-    ALTER TABLE tasks DROP COLUMN retry_of_id;
-    ALTER TABLE tasks DROP COLUMN origin;
-    PRAGMA user_version=1;`);
+    DROP TABLE session_watches;
+    ALTER TABLE sessions DROP COLUMN runtime;`);
+  if (version === 1)
+    db.exec(`DROP INDEX tasks_retry;
+      DROP INDEX tasks_agent;
+      DROP INDEX tasks_updated;
+      ALTER TABLE tasks DROP COLUMN retry_of_id;
+      ALTER TABLE tasks DROP COLUMN origin;`);
+  db.exec(`PRAGMA user_version=${version}`);
   return path;
+};
+
+const followInActivity = (
+  home: string,
+  task: { host: string; agentId: string; updatedAt: string },
+) => {
+  using db = new Database(join(home, "friends.db"));
+  const fields = [task.host, task.agentId, 1, 1, "scripted", task.updatedAt] as const;
+  const digest = createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+  db.run("INSERT INTO session_watches VALUES (?, ?, ?, ?, ?, ?, ?)", [...fields, digest]);
 };
 
 test("v1 ledger upgrades once across concurrent CLI opens, preserving public views and routing", async () => {
@@ -66,14 +81,23 @@ test("v1 ledger upgrades once across concurrent CLI opens, preserving public vie
     expected.panel.sessions.find((row: { taskId: number }) => row.taskId === lead.id)?.canCollect,
   ).toBe(true);
   const sent = s.state().messages.length;
-  const path = restoreV1Layout(s.home);
+  const path = restoreLegacyLayout(s.home);
   const rows = () => {
     using db = new Database(path, { readonly: true });
     return ["receipts", "sessions", "decisions"].map((table) =>
-      db.query("SELECT * FROM " + table + " ORDER BY rowid").all(),
+      db
+        .query(
+          table === "sessions"
+            ? "SELECT agent_id, host, friend, model, task_id, origin, created_at FROM sessions ORDER BY rowid"
+            : "SELECT * FROM " + table + " ORDER BY rowid",
+        )
+        .all(),
     );
   };
   const saved = rows();
+  const beforeActivity = readFileSync(path);
+  expect(s.json(["activity"]).followedCount).toBe(0);
+  expect(readFileSync(path)).toEqual(beforeActivity);
   const opens = await Promise.all(Array.from({ length: 4 }, () => s.runAsync(["tasks", "--json"])));
   for (const result of opens) {
     expect(result.status).toBe(0);
@@ -88,7 +112,7 @@ test("v1 ledger upgrades once across concurrent CLI opens, preserving public vie
   writeFileSync(roster, group);
   expect(s.state().messages).toHaveLength(sent);
   using db = new Database(path, { readonly: true });
-  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 2 });
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
   for (const origin of origins)
     expect(
       db.query("SELECT origin,retry_of_id FROM tasks WHERE request_id=?").get(origin + ":entry"),
@@ -106,14 +130,15 @@ test("the CLI refuses foreign and future task database layouts without changing 
     "CREATE TABLE tasks(x); CREATE TABLE receipts(x); CREATE TABLE sessions(x); CREATE TABLE decisions(x); PRAGMA user_version=2",
     "CREATE TABLE tasks(origin TEXT,retry_of_id INTEGER); CREATE TABLE receipts(x); CREATE TABLE sessions(x); CREATE TABLE decisions(x); PRAGMA user_version=2",
     "CREATE VIEW unrelated AS SELECT 42 AS x",
-    "PRAGMA user_version=3",
+    "PRAGMA user_version=4",
   ]) {
     const s = sandbox();
     s.setup();
     const path = join(s.home, "friends.db");
     unlinkSync(path);
+    writeFileSync(path, "", { mode: 0o600 });
     {
-      using db = new Database(path, { create: true });
+      using db = new Database(path);
       db.exec(schema);
     }
     const before = readFileSync(path);
@@ -419,7 +444,272 @@ describe("coordinated group work", () => {
     s.json(["link", "2", "--agent", "manual"]);
     expect(s.json(["resume", "2"]).task.result).toBe("UNRELATED PRIVATE RESULT");
     expect(s.run(["resume", "1"]).status).toBe(4);
+    followInActivity(s.home, s.json(["task", "1"]).task);
+    expect(s.json(["activity"]).groups.needsYou).toMatchObject([
+      { taskId: 1, reason: "blocked", taskStatus: "completed" },
+    ]);
     expect(s.state().messages).toHaveLength(1);
+  });
+
+  test("Activity resolves pending capabilities and blocks undispatchable assignments", () => {
+    for (const [assignment, profile, group, reason, taskStatus] of [
+      [{ capability: "engineer" }, "healthy", "waiting", "awaiting-team", "completed"],
+      [{ capability: "nonexistent-skill" }, "healthy", "needsYou", "blocked", "completed"],
+      [{ member: "alex" }, "healthy", "needsYou", "blocked", "completed"],
+      [{ member: "@team" }, "healthy", "needsYou", "blocked", "completed"],
+      [{ member: "max" }, "missing", "needsYou", "blocked", "completed"],
+      [{ capability: "engineer" }, "missing", "needsYou", "blocked", "completed"],
+      [{ member: "max" }, "unreadable", "needsYou", "blocked", "completed"],
+      [{ capability: "engineer" }, "unreadable", "needsYou", "blocked", "completed"],
+    ] as const) {
+      const s = setup();
+      const reply = assignmentPlan([{ ...assignment, instructions: "audit" }]);
+      const { task } = s.json(["ask", "@team", "audit redirect", "--no-wait"]);
+      // Model a collected lead snapshot before settlement claims any worker.
+      {
+        using db = new Database(join(s.home, "friends.db"));
+        db.run("UPDATE tasks SET status='completed',result=? WHERE id=?", [reply, task.id]);
+      }
+      followInActivity(s.home, s.json(["task", String(task.id)]).task);
+      const workerDir = join(s.home, "friends", "max");
+      if (profile === "missing") renameSync(workerDir, join(s.home, "missing-max"));
+      if (profile === "unreadable") writeFileSync(join(workerDir, "friend.yaml"), "broken: [");
+      expect(
+        s.json(["activity"]).groups[group],
+        JSON.stringify({ assignment, profile }),
+      ).toMatchObject([{ taskId: task.id, reason, taskStatus }]);
+      expect(s.state().messages).toHaveLength(1);
+    }
+  }, 30000);
+
+  test("Activity waits when the delivered prerequisite can be forwarded to a pending dependent", () => {
+    const s = setup();
+    s.setScenario({ replies: [{ match: "## Group @team", text: COORDINATOR_REPLY }] });
+    const { task } = s.json(["ask", "@team", "prepare a prerequisite"]);
+    const chain = assignmentPlan([
+      { member: "max", instructions: "Check the auth logs for the login failure" },
+      { member: "qa", instructions: "dependent", dependsOn: ["max"] },
+    ]);
+    {
+      using db = new Database(join(s.home, "friends.db"));
+      db.run("UPDATE tasks SET result=? WHERE id=?", [chain, task.id]);
+    }
+    followInActivity(s.home, task);
+    const before = s.state().messages;
+    expect(s.json(["activity"]).groups.waiting).toMatchObject([
+      { taskId: task.id, reason: "awaiting-team", taskStatus: "completed" },
+    ]);
+    const maxProfile = join(s.home, "friends", "max", "friend.yaml");
+    const maxConfig = readFileSync(maxProfile);
+    writeFileSync(maxProfile, "broken: [");
+    expect(s.run(["resume", String(task.id)]).status).toBe(4);
+    expect(s.json(["activity"]).groups.needsYou).toMatchObject([
+      { taskId: task.id, reason: "blocked" },
+    ]);
+    writeFileSync(maxProfile, maxConfig);
+
+    {
+      using db = new Database(join(s.home, "friends.db"));
+      db.run("UPDATE tasks SET result=? WHERE id=?", [
+        planText({
+          synthesize: true,
+          assignments: [
+            { member: "max", instructions: "Check the auth logs for the login failure" },
+          ],
+        }),
+        task.id,
+      ]);
+    }
+    expect(s.json(["activity"]).groups.waiting).toMatchObject([
+      { taskId: task.id, reason: "awaiting-team" },
+    ]);
+    for (const friend of ["max", "alex"]) {
+      const path = join(s.home, "friends", friend, "friend.yaml");
+      const saved = readFileSync(path);
+      writeFileSync(path, "broken: [");
+      expect(s.json(["activity"]).groups.needsYou, friend).toMatchObject([
+        { taskId: task.id, reason: "blocked" },
+      ]);
+      writeFileSync(path, saved);
+    }
+    {
+      using db = new Database(join(s.home, "friends.db"));
+      db.run("UPDATE tasks SET result=? WHERE id=?", [chain, task.id]);
+    }
+    const group = join(s.home, "groups", "team.yaml");
+    const config = readFileSync(group, "utf8");
+    writeFileSync(group, config.replace(/\n\s*- max/, ""));
+    expect(s.json(["activity"]).groups.needsYou).toMatchObject([
+      { taskId: task.id, reason: "blocked", taskStatus: "completed" },
+    ]);
+    expect(s.state().messages).toEqual(before);
+  });
+
+  test("Activity preserves the latest coordinator turn when external state is unreadable", () => {
+    const s = setup();
+    s.setScenario({});
+    const first = s.json(["ask", "@team", "prepare a plan"]).task;
+    s.setScenario({ replies: [{ match: "follow-up checkpoint", text: COORDINATOR_REPLY }] });
+    const { task: latest } = s.json(["resume", String(first.id), "follow-up checkpoint"]);
+    expect(latest).toMatchObject({ id: 2, target: "@team", status: "completed" });
+    expect(s.json(["task", "3"]).task).toMatchObject({
+      kind: "delegated",
+      friend: "max",
+      status: "completed",
+      parentId: latest.id,
+    });
+    const prerequisite = {
+      member: "max",
+      instructions: "Check the auth logs for the login failure",
+    };
+    const setPlan = (reply: string) => {
+      using db = new Database(join(s.home, "friends.db"));
+      db.run("UPDATE tasks SET result=? WHERE id=?", [reply, latest.id]);
+    };
+    const pending = assignmentPlan([
+      prerequisite,
+      { member: "qa", instructions: "verify the audit", dependsOn: ["max"] },
+    ]);
+    setPlan(pending);
+    expect(s.json(["activity"]).followedCount).toBe(0);
+    followInActivity(s.home, first);
+    expect(s.json(["activity"]).groups.waiting).toMatchObject([
+      { taskId: latest.id, reason: "awaiting-team" },
+    ]);
+    const expected = {
+      taskId: 2,
+      originTaskId: 1,
+      target: "@team",
+      friend: "alex",
+      group: "needs-you",
+      reason: "blocked",
+      taskStatus: "completed",
+      updatedAt: latest.updatedAt,
+    };
+    const before = s.state().messages;
+    for (const file of [
+      "friends/max/friend.yaml",
+      "groups/team.yaml",
+      "friends/alex/friend.yaml",
+    ]) {
+      setPlan(
+        file.endsWith("alex/friend.yaml")
+          ? planText({ synthesize: true, assignments: [prerequisite] })
+          : pending,
+      );
+      const path = join(s.home, file);
+      const saved = readFileSync(path);
+      writeFileSync(path, "broken: [");
+      expect(s.json(["activity"]).groups.needsYou, file).toMatchObject([expected]);
+      writeFileSync(path, saved);
+    }
+    setPlan(pending);
+    // Mark the origin as a queued turn so Activity consults the run queue.
+    {
+      using db = new Database(join(s.home, "friends.db"));
+      db.run("UPDATE tasks SET request_scope='run:@team', request_id='run:queued' WHERE id=1");
+      db.run(
+        "UPDATE receipts SET request_scope='run:@team', request_id='run:queued' WHERE task_id=1",
+      );
+    }
+    const queue = join(s.home, "runs.db");
+    const invalid = Buffer.from("not a run database");
+    writeFileSync(queue, invalid, { mode: 0o600 });
+    expect(s.json(["activity"]).groups.needsYou, "runs.db").toMatchObject([expected]);
+    expect(readFileSync(queue)).toEqual(invalid);
+    expect(s.state().messages).toEqual(before);
+  });
+
+  test.each([
+    ["reclaimed worker", true, false],
+    ["new worker", false, false],
+    ["non-reclaimable repeat", true, true],
+  ] as const)(
+    "Activity projects a %s across coordinator turns",
+    (_label, sameInstructions, delivered) => {
+      const s = setup();
+      const initialReplies = [{ match: "## Group @team", text: COORDINATOR_REPLY }];
+      s.setScenario({ replies: initialReplies, rejectWorkers: delivered ? [] : ["max"] });
+      s.run(["ask", "@team", "prepare a plan"]);
+      const first = s.json(["task", "1"]).task;
+      expect(first).toMatchObject({ id: 1, status: "completed" });
+      expect(s.json(["task", "2"])).toMatchObject({
+        task: { parentId: 1, status: delivered ? "completed" : "failed" },
+        receipt: { status: delivered ? "delivered" : "failed", attempts: 1 },
+      });
+
+      s.setScenario({});
+      const { task: followup } = s.json(["resume", "1", "continue the audit", "--no-wait"]);
+      expect(followup).toMatchObject({ id: 3, parentId: 1, agentId: first.agentId });
+      // Collect only the lead's plan so the worker's dispatch and collection can be observed separately.
+      const reply = sameInstructions
+        ? COORDINATOR_REPLY
+        : planText({ assignments: [{ member: "max", instructions: "verify the auth redirect" }] });
+      {
+        using db = new Database(join(s.home, "friends.db"));
+        db.run("UPDATE tasks SET status='completed',result=? WHERE id=3", [reply]);
+      }
+      expect(s.json(["activity"]).followedCount).toBe(0);
+      followInActivity(s.home, first);
+      const item = { taskId: 3, originTaskId: 1, taskStatus: "completed" };
+
+      if (delivered) {
+        const before = s.state().messages;
+        expect(s.json(["activity"]).groups.needsYou).toMatchObject([
+          { ...item, reason: "blocked" },
+        ]);
+        const settlement = s.json(["resume", "3", "--no-wait"]);
+        expect(settlement.assignments[0]).toMatchObject({ outcome: "rejected" });
+        expect(s.state().messages).toEqual(before);
+        return;
+      }
+
+      expect(s.json(["activity"]).groups.waiting).toMatchObject([
+        { ...item, reason: "awaiting-team" },
+      ]);
+      const workerId = sameInstructions ? 2 : 4;
+      const settlement = s.json(["resume", "3", "--no-wait"]);
+      expect(settlement.assignments[0]).toMatchObject({
+        outcome: "assigned",
+        child: { task: { id: workerId, parentId: sameInstructions ? 1 : 3, status: "running" } },
+      });
+      expect(s.json(["task", String(workerId)]).receipt).toMatchObject({
+        status: "delivered",
+        attempts: sameInstructions ? 2 : 1,
+      });
+      expect(s.json(["activity"]).groups.waiting).toMatchObject([
+        { ...item, reason: "awaiting-team" },
+      ]);
+      expect(s.json(["resume", String(workerId)]).task.status).toBe("completed");
+      expect(s.json(["activity"]).groups.recentlyFinished).toMatchObject([
+        { ...item, reason: "completed" },
+      ]);
+    },
+  );
+
+  test("Activity marks a followed lead unreadable when a worker receipt is damaged", () => {
+    for (const damage of [
+      "DELETE FROM receipts WHERE task_id=2",
+      "UPDATE receipts SET agent_id='wrong-agent' WHERE task_id=2",
+    ]) {
+      const s = setup();
+      s.setScenario({ replies: [{ match: "## Group @team", text: COORDINATOR_REPLY }] });
+      const { task } = s.json(["ask", "@team", "complete a group turn"]);
+      expect(s.json(["task", "2"]).task).toMatchObject({
+        kind: "delegated",
+        status: "completed",
+      });
+      expect(s.json(["task", "2"]).task.agentId).not.toBe(task.agentId);
+      followInActivity(s.home, task);
+      expect(s.json(["activity"]).groups.recentlyFinished).toMatchObject([{ taskId: task.id }]);
+      {
+        using db = new Database(join(s.home, "friends.db"));
+        db.run(damage);
+      }
+      expect(s.json(["activity"]).groups.needsYou, damage).toMatchObject([
+        { taskId: task.id, taskStatus: "unreadable", reason: "blocked", revision: 1 },
+      ]);
+    }
   });
   test("removing a prerequisite before resume stops downstream sharing", () => {
     const s = pendingChain();
@@ -530,13 +820,17 @@ describe("gettomo e2e (scripted runtime)", () => {
     expect(s.json(["suggest", "search indexing"]).decision).toBe("none");
     s.setScenario({});
     const other = s.json(["ask", "alex", "different session"]);
+    const before = s.state().messages;
+    expect(before).toHaveLength(2);
+    expect(s.json(["suggest", "search indexing"]).taskId).toBe(task.id);
     const db = new Database(join(s.home, "friends.db"));
     db.run("UPDATE sessions SET task_id=? WHERE agent_id=?", [other.task.id, task.agentId]);
     db.close();
-    const mismatch = s.json(["suggest", "search indexing"]);
-    expect(mismatch.decision).toBe("blocked");
-    expect(mismatch.reason).toContain("session link");
-    expect(s.state().messages).toHaveLength(2);
+    // A mismatched link fails the integrity check before a suggestion can be returned.
+    expect(s.json(["suggest", "search indexing"], 4)).toEqual({
+      error: { code: "blocked", message: "Cannot verify the previous turn for reuse." },
+    });
+    expect(s.state().messages).toEqual(before);
   }, 10000);
   test("daily briefing includes open work across days and recent outcomes without private content", () => {
     const s = sandbox();
@@ -1185,7 +1479,7 @@ describe("gettomo e2e (scripted runtime)", () => {
 
     const asked = s.run(["ask", "@engineering", "Investigate the login issue"]);
     expect(asked.status).toBe(0);
-    expect(asked.stdout).toContain("Task #1 → alex (@engineering lead): completed");
+    expect(asked.stdout).toContain("Task #1 → alex (@engineering leader): completed");
     expect(asked.stdout).toContain("Task #2 → max: completed");
 
     const tasks = s.json<Array<any>>(["tasks"]);
@@ -1326,6 +1620,31 @@ describe("gettomo e2e (scripted runtime)", () => {
     // Reusing the ID for a different prompt is a conflict, not a silent replay.
     expect(s.run(["ask", "max", "Something else", "--request-id", "fix-1"]).status).toBe(5);
   });
+
+  test("a successful start supersedes a concurrent resume that saw no session yet", async () => {
+    const s = sandbox({ holdStart: true });
+    s.setup();
+    const gate = s.scenarioPath + ".hold-start";
+    writeFileSync(gate, "");
+    const args = ["ask", "max", "Check", "--request-id", "race", "--no-wait"];
+    const sending = s.runAsync([...args, "--json"]);
+    try {
+      await eventually(() => existsSync(s.scenarioPath + ".start-ready"), 5000);
+      expect(s.run(["resume", "1", "--no-wait"]).status).toBe(5);
+      expect(s.json(["task", "1"]).task.status).toBe("uncertain");
+    } finally {
+      unlinkSync(gate);
+    }
+    const sent = await sending;
+    expect(sent.status).toBe(0);
+    expect(JSON.parse(sent.stdout)).toMatchObject({
+      delivery: "sent",
+      task: { status: "running", error: null },
+    });
+    expect(s.json(args)).toMatchObject({ delivery: "already-sent", task: { status: "running" } });
+    expect(s.json(["resume", "1"]).task.status).toBe("completed");
+    expect(s.state().messages).toHaveLength(1);
+  }, 12000);
 
   test("a lost acknowledgement is confirmed at once by looking up the pre-assigned agent ID", () => {
     const s = sandbox({ faults: { start: "uncertain-after" } });
@@ -1509,6 +1828,38 @@ describe("gettomo e2e (scripted runtime)", () => {
     expect(moved.stderr).toContain("host-b");
     expect(s.run(["link", "max", "--agent", "existing-1"]).status).toBe(5);
     expect(s.state().messages).toHaveLength(1);
+  });
+
+  test("Activity and legacy migration accept a genuine relinked attachment", () => {
+    for (const version of [1, 2]) {
+      const sessions = [{ id: "original", lastMessage: "First snapshot" }, { id: "replacement" }];
+      const s = sandbox({ sessions });
+      s.setup();
+      expect(s.json(["link", "max", "--agent", "original"]).task.kind).toBe("attached");
+      s.setScenario({ sessions, faults: { await: "error" } });
+      expect(s.run(["resume", "1"]).status).toBe(1);
+      expect(s.json(["task", "1"]).task.status).toBe("failed");
+      s.setScenario({ sessions });
+      const { task } = s.json(["link", "1", "--agent", "replacement"]);
+      const path = restoreLegacyLayout(s.home, version);
+      const listed = s.run(["tasks", "--json"]);
+      expect(listed.status).toBe(0);
+      expect(JSON.parse(listed.stdout)).toMatchObject([
+        { _tag: "Task", task: { id: 1, kind: "attached" } },
+      ]);
+      expect(s.json(["task", "1"]).receipt).toMatchObject({
+        agentId: "original",
+        messageId: "attach-original",
+        status: "delivered",
+      });
+      using db = new Database(path, { readonly: true });
+      expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 3 });
+      followInActivity(s.home, task);
+      expect(s.json(["activity"]).groups.waiting).toMatchObject([
+        { taskId: 1, reason: "attached", taskStatus: "running" },
+      ]);
+      expect(s.state().messages).toHaveLength(0);
+    }
   });
 
   test("a busy session is refused without sending; the follow-up can be retried", () => {
@@ -2246,253 +2597,82 @@ const eventually = async (condition: () => boolean, timeout = 9000) => {
   }
 };
 
-describe("local coordinator", () => {
-  test("stalled work alerts once per quiet period across restarts and clears on progress", async () => {
+describe("local chat bridge daemon", () => {
+  test("bridge and daemon share one detached listener per home, recover after SIGKILL and send no automatic prompts", async () => {
     const s = sandbox();
     s.setup();
-    const { task } = s.json(["ask", "max", "look", "--no-wait"]);
-    const running = { id: task.agentId, status: "running" };
-    s.setScenario({ sessions: [running] });
-    const blockers = () => s.json(["daemon", "blockers"]);
-    const start = () => s.json(["daemon", "start", "--interval", "1", "--stall-after", "2s"]);
-    const events = () => s.json(["daemon", "events"]).filter((e: any) => e.kind === "stalled");
+    s.json(["ask", "max", "audit"]);
+    expect(s.json(["bridge", "status"]).running).toBe(false);
+    const stopped = s.run(["bridge", "status"]);
+    expect(stopped.status).toBe(0);
+    expect(stopped.stdout).toStartWith("GetTomo daemon stopped\nLast scan: ");
     try {
-      expect(s.run(["daemon", "start", "--stall-after", "0s"]).status).toBe(2);
-      start();
-      await eventually(() =>
-        blockers().some((b: any) => b.kind === "stalled" && b.task === task.id),
-      );
-      expect(s.json(["daemon", "status"]).stalled).toBe(1);
-      s.json(["daemon", "stop"]);
-      start();
-      await eventually(() => s.json(["daemon", "status"]).lastScan !== null);
-      expect(events()).toHaveLength(1);
-      s.setScenario({ sessions: [{ ...running, updatedAt: new Date().toISOString() }] });
-      await eventually(() => blockers().length === 0);
-      await eventually(() => events().length === 2);
-      s.setScenario({ sessions: [{ ...running, status: "unavailable" }] });
-      await eventually(() => blockers()[0]?.kind === "unavailable");
-      expect(s.json(["daemon", "status"]).stalled).toBe(0);
-      expect(s.state().messages).toHaveLength(1);
-    } finally {
-      s.run(["daemon", "stop"]);
-    }
-  }, 20000);
-  test("one detached monitor per home, durable watches, transitions and no auto-send", async () => {
-    const s = sandbox();
-    s.setup();
-    const started = s.json(["ask", "max", "audit"]);
-    const session = { id: started.task.agentId };
-    const status = () => s.json(["daemon", "status"]);
-    const events = () => s.json(["daemon", "events"]);
-    expect(status().running).toBe(false);
-    expect(s.json(["watch", "@engineering"]).group).toBe("engineering");
-    try {
-      const runs = await Promise.all(
-        [1, 2].map(() => s.runAsync(["daemon", "start", "--interval", "1", "--json"])),
-      );
+      const runs = await Promise.all([
+        s.runAsync(["bridge", "start", "--interval", "1", "--json"]),
+        s.runAsync(["daemon", "start", "--interval", "1", "--json"]),
+      ]);
       expect(runs.map((r) => r.status)).toEqual([0, 0]);
-      const first = status();
+      const first = s.json(["bridge", "status"]);
       expect(first.running).toBe(true);
       expect(runs.map((r) => JSON.parse(r.stdout).pid)).toEqual([first.pid, first.pid]);
-      await eventually(() => status().monitored === 1);
-      s.setScenario({ sessions: [{ ...session, permission: true }] });
-      await eventually(() => events().some((e: any) => e.kind === "permission"));
-      expect(s.json(["daemon", "digest"]).attention).toBe(1);
-      expect(s.json(["daemon", "stop"]).running).toBe(false);
-      expect(status().running).toBe(false);
-      s.json(["daemon", "start", "--interval", "1"]);
-      await eventually(() => status().monitored === 1);
-      expect(events().filter((e: any) => e.kind === "permission")).toHaveLength(1);
-      s.setScenario({ sessions: [{ ...session, status: "running" }] });
-      await eventually(() => events().some((e: any) => e.kind === "running"));
-      s.setScenario({ sessions: [{ ...session, status: "idle" }] });
-      await eventually(() => events().some((e: any) => e.kind === "idle"));
+      await eventually(() => s.json(["bridge", "status"]).lastScan !== null);
+      const running = s.run(["bridge", "status"]);
+      expect(running.status).toBe(0);
+      expect(running.stdout).toContain(`GetTomo daemon running (PID ${first.pid})\n`);
+      expect(running.stdout).toContain(`Project: ${realpathSync(s.dir)}\n`);
+      expect(running.stdout).toMatch(/Last scan: \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} UTC\n/u);
+      expect(s.json(["daemon", "status"])).toMatchObject({
+        running: true,
+        pid: first.pid,
+      });
+      process.kill(first.pid, "SIGKILL");
+      await eventually(() => !s.json(["bridge", "status"]).running);
+      const second = s.json(["bridge", "start", "--interval", "1"]);
+      expect(second.pid).not.toBe(first.pid);
       expect(s.state().messages).toHaveLength(1);
-      expect(status().group).toBe("engineering");
-      expect(s.json(["watch", "--all"]).group).toBeNull();
+      expect(s.json(["bridge", "stop"]).running).toBe(false);
     } finally {
-      s.run(["daemon", "stop"]);
-    }
-  }, 30000);
-  test("durable follow-up waits for permissions, survives restart and only sends once", async () => {
-    const s = sandbox();
-    s.setup();
-    const task = s.json(["ask", "max", "investigate"]).task;
-    const job = s.json(["daemon", "follow", "1", "check the fix"]);
-    s.setScenario({ sessions: [{ id: task.agentId, permission: true }] });
-    const jobs = () => s.json(["daemon", "jobs"]);
-    try {
-      s.json(["daemon", "start", "--interval", "1"]);
-      await eventually(() => jobs()[0].state === "waiting");
-      s.json(["daemon", "stop"]);
-      expect(s.state().messages).toHaveLength(1);
-      s.setScenario({});
-      s.json(["daemon", "start", "--interval", "1"]);
-      await eventually(() => jobs()[0].state === "sent");
-      expect(jobs()[0].id).toBe(job.id);
-      s.json(["daemon", "stop"]);
-      s.json(["daemon", "start", "--interval", "1"]);
-      await eventually(() => s.json(["daemon", "status"]).monitored === 1);
-      expect(
-        s
-          .state()
-          .messages.map((m) => m.prompt)
-          .slice(1),
-      ).toEqual(["check the fix"]);
-    } finally {
-      s.run(["daemon", "stop"]);
+      s.run(["bridge", "stop"]);
     }
   }, 25000);
-});
 
-test("recurring jobs enforce host ownership, resume without a burst, and can be cancelled", async () => {
-  const s = sandbox();
-  s.setup();
-  const schedule = ["daemon", "schedule", "max", "routine", "--every"];
-  expect(s.run([...schedule, "10s"]).status).toBe(2);
-  expect(s.run(["daemon", "schedule", "@engineering", "no", "--every", "1h"]).status).toBe(2);
-  const first = s.json([...schedule, "1h", "--after", "0s"]);
-  const job = () => s.json(["daemon", "jobs"])[0];
-  try {
-    s.setScenario({ host: "other" });
-    s.json(["daemon", "start", "--interval", "1"]);
-    await eventually(() => job().state === "waiting");
-    expect(s.state().messages).toHaveLength(0);
-    s.setScenario({ faults: { inspect: "unavailable" } });
-    await eventually(() => Boolean(s.json(["daemon", "status"]).problem));
-    s.setScenario({});
-    await eventually(() => job().lastTask === 1);
-    expect(job().due).toBe(first.due + 3600000);
-    expect(s.state().messages).toHaveLength(1);
-    expect(s.json(["daemon", "cancel", String(first.id)]).state).toBe("cancelled");
-    s.json(["daemon", "stop"]);
-    expect(job().state).toBe("cancelled");
-    expect(s.json(["daemon", "events"]).some((e: any) => e.kind === "reconnected")).toBe(true);
-  } finally {
-    s.run(["daemon", "stop"]);
-  }
-}, 30000);
-
-test("a killed coordinator releases its lock and retains a pending job", async () => {
-  const s = sandbox();
-  s.setup();
-  s.json(["daemon", "schedule", "max", "future", "--every", "1d"]);
-  const status = () => s.json(["daemon", "status"]);
-  try {
-    const first = s.json(["daemon", "start"]);
-    expect(first.pid).toBeGreaterThan(1);
-    expect(first.pid).not.toBe(process.pid);
-    process.kill(first.pid, "SIGKILL");
-    await eventually(() => !status().running);
-    const second = s.json(["daemon", "start"]);
-    expect(second.pid).not.toBe(first.pid);
-    expect(status().pending).toBe(1);
-    expect(s.json(["daemon", "jobs"])[0].state).toBe("queued");
-  } finally {
-    s.run(["daemon", "stop"]);
-  }
-}, 20000);
-
-test("a pair of queued follow-ups use the same session in order and preserve the second job", async () => {
-  const s = sandbox();
-  s.setup();
-  const original = s.json(["ask", "max", "start"]).task;
-  s.json(["daemon", "follow", "1", "first"]);
-  s.json(["daemon", "follow", "1", "second"]);
-  try {
-    s.json(["daemon", "start", "--interval", "1"]);
-    await eventually(
-      () => s.json(["daemon", "jobs"]).every((job: any) => job.state === "sent"),
-      6500,
-    );
-    const messages = s.state().messages.slice(1);
-    expect(messages.map((m) => m.prompt)).toEqual(["first", "second"]);
-    expect(messages.every((m) => m.agent_id === original.agentId)).toBe(true);
-  } finally {
-    s.run(["daemon", "stop"]);
-  }
-}, 15000);
-
-test("restart reconciles a recurring send acknowledged only in the delivery ledger", async () => {
-  const s = sandbox();
-  s.setup();
-  const job = s.json(["daemon", "schedule", "max", "heartbeat", "--every", "1h", "--after", "0s"]);
-  const db = new Database(join(s.home, "coordinator.db"));
-  const { token } = db.query("SELECT token FROM jobs").get() as { token: string };
-  const turn = s.json(["ask", "max", "heartbeat", "--request-id", `daemon:${token}:${job.due}`]);
-  // Simulate a crash immediately after the durable receipt, before core
-  // linked the new session or changed the task from dispatching to running.
-  const ledger = new Database(join(s.home, "friends.db"));
-  ledger.run("DELETE FROM sessions");
-  ledger.run("UPDATE tasks SET status='dispatching',result=NULL");
-  ledger.close();
-  db.run("UPDATE jobs SET state='sending'");
-  db.close();
-  try {
-    s.json(["daemon", "start", "--interval", "1"]);
-    await eventually(() => s.json(["daemon", "status"]).lastScan !== null);
-    expect(s.json(["daemon", "jobs"])[0]).toMatchObject({
-      state: "queued",
-      lastTask: turn.task.id,
-      due: job.due + 3600000,
-    });
-    expect(s.json(["sessions"])[0].agentId).toBe(turn.task.agentId);
-    expect(s.json(["task", "1"]).task.status).toBe("running");
-    expect(s.state().messages).toHaveLength(1);
-  } finally {
-    s.run(["daemon", "stop"]);
-  }
-}, 15000);
-
-test("restart preserves pending jobs but never resends an unconfirmed delivery", async () => {
-  const s = sandbox();
-  s.setup();
-  for (let n = 0; n < 2; n++) s.json(["daemon", "schedule", "max", "heartbeat", "--every", "1d"]);
-  const db = new Database(join(s.home, "coordinator.db"));
-  db.run("UPDATE jobs SET state='sending' WHERE id=1");
-  db.close();
-  try {
-    for (let n = 0; n < 2; n++) {
-      s.json(["daemon", "start", "--interval", "1"]);
-      await eventually(() => s.json(["daemon", "status"]).lastScan !== null);
-      expect(s.json(["daemon", "jobs"]).map((job: any) => job.state)).toEqual([
-        "uncertain",
-        "queued",
-      ]);
-      expect(s.state().messages).toHaveLength(0);
-      s.json(["daemon", "stop"]);
+  test("bridge status preserves a legacy database with an invalid cwd column", () => {
+    const s = sandbox();
+    s.setup();
+    expect(s.run(["bridge", "status"]).status).toBe(0);
+    const file = join(s.home, "coordinator.db");
+    const db = new Database(file);
+    try {
+      db.exec(`ALTER TABLE control DROP COLUMN cwd;
+        ALTER TABLE control ADD COLUMN groupName TEXT;
+        ALTER TABLE control ADD COLUMN cwd INTEGER;
+        PRAGMA user_version=2;`);
+    } finally {
+      db.close();
     }
-  } finally {
-    s.run(["daemon", "stop"]);
-  }
-}, 20000);
+    const before = readFileSync(file);
+    expect(s.run(["bridge", "status"]).status).toBe(4);
+    expect(readFileSync(file)).toEqual(before);
+  });
 
-test("a delivered receipt with an uncertain task and missing session cannot advance a schedule", async () => {
-  const s = sandbox();
-  s.setup();
-  const job = s.json(["daemon", "schedule", "max", "heartbeat", "--every", "1h", "--after", "0s"]);
-  const db = new Database(join(s.home, "coordinator.db"));
-  const { token } = db.query("SELECT token FROM jobs").get() as { token: string };
-  s.json(["ask", "max", "heartbeat", "--request-id", `daemon:${token}:${job.due}`]);
-  db.run("UPDATE jobs SET state='sending'");
-  db.close();
-  const ledger = new Database(join(s.home, "friends.db"));
-  ledger.run("DELETE FROM sessions");
-  ledger.run("UPDATE tasks SET status='uncertain'");
-  ledger.close();
-  const runtime = new Database(s.scenarioPath + ".state.db");
-  runtime.run("DELETE FROM agents");
-  runtime.close();
-  try {
-    s.json(["daemon", "start", "--interval", "1"]);
-    await eventually(() => s.json(["daemon", "status"]).lastScan !== null);
-    expect(s.json(["daemon", "jobs"])[0]).toMatchObject({ state: "uncertain", due: job.due });
-    expect(s.state().messages).toHaveLength(1);
-  } finally {
-    s.run(["daemon", "stop"]);
-  }
-}, 15000);
+  test.each([
+    [["watch", "@engineering"]],
+    [["watch", "--all"]],
+    [["daemon", "schedule", "max", "routine", "--every", "1h"]],
+    [["daemon", "follow", "1", "next"]],
+    [["daemon", "jobs"]],
+    [["daemon", "cancel", "1"]],
+    [["daemon", "events"]],
+    [["daemon", "blockers"]],
+    [["daemon", "digest"]],
+    [["bridge", "start", "--stall-after", "2s"]],
+    [["slack", "notify", "off"]],
+  ])("rejects removed coordinator command %p with usage exit code 2", (args) => {
+    const s = sandbox();
+    s.setup();
+    expect(s.run(args).status).toBe(2);
+  });
+});
 
 describe("queued group runs", () => {
   const plan = assignmentPlan([
@@ -2755,12 +2935,33 @@ describe("group run limits and races", () => {
     s.run(retry);
     expect(attempts()).toBe(after);
     // A new request id is a new, deliberate retry.
-    s.json(["run", "retry", "1", "max", "--to", "backup", "--request-id", "owner-2"]);
+    const retried = s.json([
+      "run",
+      "retry",
+      "1",
+      "max",
+      "--to",
+      "backup",
+      "--request-id",
+      "owner-2",
+    ]);
     expect(attempts()).toBe(after + 1);
+    expect(s.json(["resume", String(retried.result.task.id)]).task.status).toBe("completed");
     const view = s.json(["run", "show", "1"]);
+    expect(view.plan.slots[0]).toMatchObject({ state: "completed" });
+    expect(view.plan.synthesis).toBeNull();
+    const lead = s.json(["task", String(view.run.leadTask)]).task;
+    followInActivity(s.home, lead);
+    const originalProfile = join(s.home, "friends", "max", "friend.yaml");
+    const savedProfile = readFileSync(originalProfile);
+    writeFileSync(originalProfile, "broken: [");
+    expect(s.json(["activity"]).groups.waiting).toMatchObject([
+      { taskId: lead.id, reason: "awaiting-team" },
+    ]);
+    writeFileSync(originalProfile, savedProfile);
     const chain: number[] = view.plan.slots[0].attempts;
     const sent = s.state().messages;
-    const path = restoreV1Layout(s.home);
+    const path = restoreLegacyLayout(s.home);
     const backup = readFileSync(path);
     // A replacement with a mismatched receipt must roll back DDL and backfill.
     {
@@ -2926,13 +3127,27 @@ describe("queued runs own their conversation", () => {
     expect(view.run.state).toBe("uncertain");
     const sent = countDelegated(s);
     s.setScenario(scenarioFor(independent));
+    const lead = s.json(["task", String(view.run.leadTask)]).task;
+    followInActivity(s.home, lead);
+    const runPath = join(s.home, "runs.db");
+    const runBytes = readFileSync(runPath);
+    expect(s.json(["activity"]).groups.needsYou).toMatchObject([
+      { taskId: lead.id, taskStatus: "completed", reason: "blocked" },
+    ]);
+    expect(readFileSync(runPath)).toEqual(runBytes);
     s.run(["run", "step", "1"]);
     expect(countDelegated(s)).toBe(sent);
     s.run(["resume", String(view.plan.slots[0].taskId)]);
+    expect(s.json(["activity"]).groups.waiting).toMatchObject([
+      { taskId: lead.id, reason: "awaiting-team" },
+    ]);
     for (let i = 0; i < 4 && s.json(["run", "show", "1"]).run.state !== "completed"; i++)
       s.run(["run", "step", "1"]);
     view = s.json(["run", "show", "1"]);
     expect(view.run.state).toBe("completed");
+    expect(s.json(["activity"]).groups.recentlyFinished).toMatchObject([
+      { originTaskId: lead.id, reason: "completed" },
+    ]);
     expect(s.state().messages.filter((m) => m.prompt.includes("check the idea"))).toHaveLength(1);
   }, 60000);
 
@@ -3222,4 +3437,348 @@ describe("built CLI --color and rich format modes", () => {
     expect(panelRainbow.stdout + panelRainbow.stderr).not.toContain("rainbow-secret");
     expect(panelRainbow.stdout + panelRainbow.stderr).not.toContain("\x1b");
   });
+});
+
+test("Activity watch streams only changed snapshots from the built CLI", async () => {
+  const s = sandbox();
+  s.setup();
+  const { task } = s.json(["ask", "max", "ACTIVITY PRIVATE PROMPT"]);
+  {
+    using db = new Database(join(s.home, "friends.db"));
+    const fields = [task.host, task.agentId, 1, 1, "scripted", task.updatedAt] as const;
+    const digest = createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+    db.run("INSERT INTO session_watches VALUES (?, ?, ?, ?, ?, ?, ?)", [...fields, digest]);
+  }
+
+  const child = Bun.spawn([bin, "activity", "--watch", "--json"], {
+    cwd: s.dir,
+    env: s.env({}),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const reader = child.stdout.getReader();
+  const decoder = new TextDecoder();
+  const readLine = async () => {
+    let line = "";
+    while (!line.includes("\n")) {
+      const chunk = await reader.read();
+      if (chunk.done) throw new Error("Activity watch ended early");
+      line += decoder.decode(chunk.value, { stream: true });
+    }
+    expect(line.trim().split("\n")).toHaveLength(1);
+    expect(line).not.toContain("ACTIVITY PRIVATE");
+    return JSON.parse(line);
+  };
+  try {
+    expect(await readLine()).toMatchObject({
+      followedCount: 1,
+      groups: { recentlyFinished: [{ taskId: task.id }] },
+    });
+    const next = readLine();
+    expect(await Promise.race([next, Bun.sleep(5750).then(() => "unchanged")])).toBe("unchanged");
+    s.setScenario({ sessions: [{ id: task.agentId, permission: true }] });
+    expect(await next).toMatchObject({
+      groups: { needsYou: [{ taskId: task.id, reason: "permission" }] },
+    });
+  } finally {
+    child.kill();
+    await child.exited;
+    reader.releaseLock();
+  }
+}, 20000);
+
+test("ask --reuse fails closed on a matching corrupt receipt without starting a new session", () => {
+  const s = sandbox();
+  s.setup();
+  const prompt = "investigate login redirect";
+  const { task } = s.json(["ask", "max", prompt]);
+  const before = s.state();
+  {
+    using db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE receipts SET status='broken' WHERE task_id=?", [task.id]);
+  }
+  const result = s.run(["ask", "max", prompt, "--reuse", "--request-id", "fresh-reuse", "--json"]);
+  expect(result.status).toBe(4);
+  expect(JSON.parse(result.stdout).error.code).toBe("blocked");
+  expect(s.state().agents).toEqual(before.agents);
+  expect(s.state().messages).toEqual(before.messages);
+});
+
+test("ask --reuse fails closed on missing or mismatched receipts across the five-prompt window", () => {
+  for (const corrupt of [
+    "DELETE FROM receipts WHERE task_id=?",
+    "UPDATE receipts SET agent_id='different-agent' WHERE task_id=?",
+  ]) {
+    for (const origin of [true, false]) {
+      const s = sandbox();
+      s.setup();
+      const prompt = "investigate login redirect";
+      const first = s.json(["ask", "max", origin ? prompt : "billing invoice totals"]).task;
+      let head = first;
+      if (!origin) {
+        for (const text of [
+          "billing reconcile duplicate charges",
+          "billing audit subscription renewals",
+          "billing export receipts",
+          "billing review overdue payments",
+          prompt,
+        ]) {
+          head = s.json(["resume", String(head.id), text]).task;
+          expect(head.agentId).toBe(first.agentId);
+          expect(head.status).toBe("completed");
+        }
+        expect(head.id).toBe(6);
+      }
+      const before = s.state();
+      {
+        using db = new Database(join(s.home, "friends.db"));
+        db.run(corrupt, [head.id]);
+      }
+      const result = s.run([
+        "ask",
+        "max",
+        prompt,
+        "--reuse",
+        "--request-id",
+        "fresh-reuse",
+        "--json",
+      ]);
+      expect(result.status, corrupt).toBe(4);
+      expect(JSON.parse(result.stdout).error.code).toBe("blocked");
+      expect(s.state().agents).toEqual(before.agents);
+      expect(s.state().messages).toEqual(before.messages);
+    }
+  }
+});
+
+test.each([
+  ["refused local follow-up", "local-refused-2", true, true],
+  ["refused Slack follow-up", "slack:dm:2", true, false],
+  ["refused SDK follow-up", "sdk:2", true, false],
+  ["delivered Slack follow-up", "slack:dm:2", false, false],
+] as const)(
+  "ask --reuse checks session provenance after a %s",
+  (_case, requestId, refused, reuse) => {
+    const s = sandbox();
+    s.setup();
+    const topic = "warehouse schedules";
+    const first = s.json(["ask", "alex", topic]).task;
+    if (refused) s.setScenario({ faults: { send: "rejected" } });
+    expect(s.run(["resume", "1", "update shipping labels", "--request-id", requestId]).status).toBe(
+      refused ? 1 : 0,
+    );
+    expect(s.json(["task", "2"]).receipt.status).toBe(refused ? "failed" : "delivered");
+    s.setScenario({});
+    expect(s.json(["resume", refused ? "1" : "2", "review invoice totals"]).task).toMatchObject({
+      id: 3,
+      status: "completed",
+      agentId: first.agentId,
+    });
+
+    const before = s.state();
+    expect(s.json(["route", "alex", topic])).toMatchObject({
+      decision: "reuse",
+      match: { taskId: 3, agentId: first.agentId },
+    });
+    expect(s.state().messages).toEqual(before.messages);
+    const result = s.json(["ask", "alex", topic, "--reuse", "--request-id", "fresh-reuse"]).task;
+    expect(result.parentId, requestId).toBe(reuse ? 3 : null);
+    if (reuse) expect(result.agentId).toBe(first.agentId);
+    else expect(result.agentId).not.toBe(first.agentId);
+    expect(s.state().agents).toHaveLength(before.agents.length + (reuse ? 0 : 1));
+    expect(s.state().messages).toHaveLength(before.messages.length + 1);
+  },
+);
+
+test("routing isolates a refused follow-up's unreadable receipt from healthy sessions", () => {
+  const s = sandbox();
+  s.setup();
+  const alexTopics = [
+    "review invoice audits",
+    "adjust warehouse schedules",
+    "prepare tax reconciliation",
+  ];
+  const first = s.json(["ask", "alex", alexTopics[0]!]).task;
+  s.setScenario({ faults: { send: "rejected" } });
+  expect(s.run(["resume", String(first.id), alexTopics[1]!]).status).toBe(1);
+  s.setScenario({});
+  expect(s.json(["resume", String(first.id), alexTopics[2]!]).task.id).toBe(3);
+  const max = s.json(["ask", "max", "login redirect"]).task;
+  expect(max.id).toBe(4);
+  {
+    using db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE receipts SET status='broken' WHERE task_id=2");
+  }
+  const before = s.state();
+  for (const topic of alexTopics) {
+    expect(s.json(["route", "alex", topic], 4).error.code).toBe("blocked");
+    expect(s.json(["ask", "alex", topic, "--reuse"], 4).error.code).toBe("blocked");
+  }
+  for (const target of ["max", "@engineering"]) {
+    expect(s.json(["route", target, "login redirect"])).toMatchObject({
+      decision: "reuse",
+      match: { taskId: 4, agentId: max.agentId },
+    });
+  }
+  expect(s.state().agents).toEqual(before.agents);
+  expect(s.state().messages).toEqual(before.messages);
+  expect(s.json(["ask", "max", "login redirect", "--reuse"]).task).toMatchObject({
+    parentId: 4,
+    agentId: max.agentId,
+  });
+  expect(s.state().agents).toEqual(before.agents);
+  expect(s.state().messages).toHaveLength(before.messages.length + 1);
+});
+
+test("ask --reuse excludes a refused follow-up even when earlier receipt evidence is damaged", () => {
+  const prompt = "investigate login redirect";
+  const refused = "redesign password recovery";
+  for (const damage of [
+    "DELETE FROM receipts WHERE task_id=5",
+    "UPDATE receipts SET agent_id='different-agent' WHERE task_id=5",
+    "UPDATE receipts SET status='broken' WHERE task_id=6",
+    "DELETE FROM receipts WHERE task_id=6",
+    "",
+  ]) {
+    const s = sandbox();
+    s.setup();
+    const first = s.json(["ask", "max", prompt]).task;
+    let head = first;
+    for (const text of [
+      "billing invoice totals",
+      "billing reconcile duplicate charges",
+      "billing audit subscription renewals",
+      "billing export receipts",
+    ]) {
+      head = s.json(["resume", String(head.id), text]).task;
+      expect(head.agentId).toBe(first.agentId);
+      expect(head.status).toBe("completed");
+    }
+    expect(head.id).toBe(5);
+    s.setScenario({ faults: { send: "rejected" } });
+    expect(s.run(["resume", "5", refused]).status).toBe(1);
+    expect(s.json(["task", "6"])).toMatchObject({
+      task: { kind: "followup", status: "failed" },
+      receipt: { status: "failed" },
+    });
+    s.setScenario({});
+    const before = s.state();
+    if (damage) {
+      using db = new Database(join(s.home, "friends.db"));
+      db.run(damage);
+    }
+    if (damage === "DELETE FROM receipts WHERE task_id=6") {
+      expect(s.json(["route", "max", prompt]).decision).toBe("none");
+      expect(s.json(["route", "max", refused], 4).error.code).toBe("blocked");
+    } else {
+      const reuse = ["ask", "max", prompt, "--reuse", "--request-id", "after-refusal"];
+      if (damage) {
+        const result = s.run([...reuse, "--json"]);
+        expect(result.status, damage).toBe(4);
+        expect(JSON.parse(result.stdout).error.code).toBe("blocked");
+      } else {
+        expect(s.json(reuse).task).toMatchObject({ agentId: first.agentId, parentId: 5 });
+      }
+    }
+    expect(s.state().agents).toEqual(before.agents);
+    if (damage) expect(s.state().messages).toEqual(before.messages);
+    else expect(s.state().messages).toHaveLength(before.messages.length + 1);
+  }
+}, 30000);
+
+test("ask --reuse excludes an older refused follow-up behind a retried turn", () => {
+  const s = sandbox();
+  s.setup();
+  const prompt = "investigate login redirect";
+  const first = s.json(["ask", "max", prompt]).task;
+  const retry = ["resume", "1", "billing invoice totals", "--request-id", "late-retry"];
+  s.setScenario({ faults: { send: "rejected" } });
+  expect(s.run(retry).status).toBe(1);
+  expect(s.run(["resume", "1", "redesign password recovery"]).status).toBe(1);
+  s.setScenario({});
+  let head = first;
+  for (const text of [
+    "billing reconcile duplicate charges",
+    "billing audit subscription renewals",
+    "billing export receipts",
+  ]) {
+    head = s.json(["resume", String(head.id), text]).task;
+    expect(head.status).toBe("completed");
+  }
+  expect(head.id).toBe(6);
+  expect(s.json(retry).task).toMatchObject({ id: 2, status: "completed" });
+  expect(s.json(["ask", "max", prompt, "--reuse"]).task).toMatchObject({
+    agentId: first.agentId,
+    parentId: 2,
+  });
+}, 20000);
+
+test("Activity and ask --reuse keep the executed head after reaffirming a link", () => {
+  const s = sandbox();
+  s.setup();
+  const prompt = "investigate login redirect";
+  const first = s.json(["ask", "max", prompt]);
+  const second = s.json(["resume", String(first.task.id), prompt]);
+  const fields = [
+    first.task.host,
+    first.task.agentId,
+    1,
+    1,
+    "scripted",
+    first.task.updatedAt,
+  ] as const;
+  {
+    using db = new Database(join(s.home, "friends.db"));
+    const digest = createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+    db.run("INSERT INTO session_watches VALUES (?, ?, ?, ?, ?, ?, ?)", [...fields, digest]);
+  }
+  const originalReceipt = s.json(["task", String(first.task.id)]).receipt;
+  s.json(["link", String(first.task.id), "--agent", first.task.agentId]);
+  const reaffirmed = s.json(["task", String(first.task.id)]);
+  expect(reaffirmed.task.updatedAt > second.task.updatedAt).toBe(true);
+  expect(reaffirmed.receipt.updatedAt).toBe(originalReceipt.updatedAt);
+  expect(s.json(["activity"]).groups.recentlyFinished).toMatchObject([{ taskId: 2 }]);
+  expect(s.json(["sessions", "--live"])).toMatchObject([{ taskId: 2 }]);
+  expect(s.json(["ask", "max", prompt, "--reuse"]).task).toMatchObject({
+    parentId: 2,
+    agentId: first.task.agentId,
+  });
+});
+
+test("Activity on a fresh scripted scenario creates no state database", () => {
+  for (const [scenario, exitCode] of [
+    [{ sessions: [{ id: "local", permission: true }] }, 0],
+    [{ faults: { host: "unavailable" } }, 6],
+    [{ faults: { inspect: "unavailable" } }, 6],
+  ] as const) {
+    const s = sandbox(scenario);
+    expect(s.run(["activity", "--json"]).status).toBe(exitCode);
+    expect(existsSync(s.scenarioPath + ".state.db")).toBe(false);
+    expect(existsSync(s.scenarioPath + ".state.db-wal")).toBe(false);
+    expect(existsSync(s.scenarioPath + ".state.db-shm")).toBe(false);
+    expect(existsSync(s.home)).toBe(false);
+  }
+
+  const existing = sandbox();
+  existing.setup();
+  const { task } = existing.json(["ask", "max", "Existing scripted Activity session"]);
+  const path = existing.scenarioPath + ".state.db";
+  {
+    using db = new Database(join(existing.home, "friends.db"));
+    const watch = [task.host, task.agentId, 1, 1, "scripted", task.updatedAt] as const;
+    const digest = createHash("sha256").update(JSON.stringify(watch)).digest("hex");
+    db.run("INSERT INTO session_watches VALUES (?, ?, ?, ?, ?, ?, ?)", [...watch, digest]);
+  }
+  const before = readFileSync(path);
+  existing.setScenario({
+    sessions: [
+      { id: task.agentId, permission: true },
+      { id: "transient-fixture", title: "Never persist this fixture from Activity" },
+    ],
+  });
+  expect(existing.json(["activity"]).groups.needsYou).toMatchObject([
+    { taskId: task.id, liveStatus: "permission" },
+  ]);
+  expect(Buffer.compare(before, readFileSync(path))).toBe(0);
+  expect(existing.state().agents).toHaveLength(1);
 });

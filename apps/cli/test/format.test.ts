@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { Task, TurnReport } from "@gettomo/core";
 import {
-  formatCoordinator,
+  formatActivity,
+  formatBridgeStatus,
   formatDirectory,
   formatFriends,
   formatGroups,
@@ -93,7 +94,7 @@ describe("table", () => {
       ["#12", "@team", "alex", "running", "agent-9"],
       ["-", "-", "—", "queued", "agent-0"],
     ];
-    const headers = ["ID", "TARGET", "FRIEND", "STATUS", "SESSION"];
+    const headers = ["ID", "TARGET", "TEAMMATE", "STATUS", "SESSION"];
 
     const tc = table(headers, rows, tcTheme);
     expect(tc).toContain(`${truecolorPalette.iris}@team${truecolorPalette.reset}`);
@@ -160,7 +161,7 @@ describe("formatTurn, formatTaskDetail, formatRun, and formatDirectory", () => {
 
     const plain = formatTurn(report, plainTheme);
     expect(plain).toStartWith(
-      "Task #1 → alex (@engineering lead): completed (already delivered)\n",
+      "Task #1 → alex (@engineering leader): completed (already delivered)\n",
     );
     expect(plain).toContain("  Reused the session from task #9.");
     expect(plain).toContain("  Edits:    /tmp/wt-1 (from abcdef123456 in /tmp/repo)");
@@ -173,7 +174,7 @@ describe("formatTurn, formatTaskDetail, formatRun, and formatDirectory", () => {
     // Markdown stays untouched
     expect(rich).toContain("  Coordinating **plan**");
     const stripped = Bun.stripANSI(rich);
-    expect(stripped).toStartWith("⏺ alex @engineering lead #1 · completed (already delivered)\n");
+    expect(stripped).toStartWith("⏺ alex @engineering leader #1 · completed (already delivered)\n");
     expect(stripped).toContain("  ⎿  Reused the session from task #9.\n");
     expect(stripped).toContain(
       '  ⎿  Edits:    /tmp/wt-1 (from abcdef123456 in /tmp/repo)\n     Review:   git -C /tmp/wt-1 status && git -C /tmp/wt-1 diff\n     Continue: gettomo resume 1 "<prompt>" --edit\n',
@@ -351,7 +352,7 @@ describe("formatTurn, formatTaskDetail, formatRun, and formatDirectory", () => {
     const strippedRun = Bun.stripANSI(runOut);
     expect(strippedRun).toStartWith("⏺ @engineering Run #4 · active (limit 4)\n");
     expect(strippedRun).toContain(
-      "  ⎿  Lead:    task #10 (completed)\n     Project: /tmp/project\n",
+      "  ⎿  Leader:  task #10 (completed)\n     Project: /tmp/project\n",
     );
     expect(strippedRun).toContain("  ⎿  Final report: after every assignment succeeds\n");
   });
@@ -382,33 +383,69 @@ describe("formatTurn, formatTaskDetail, formatRun, and formatDirectory", () => {
     expect(dir).toContain(`${truecolorPalette.signal}1 running${truecolorPalette.reset}`);
     expect(dir).toContain(`${truecolorPalette.signal}1 needs attention${truecolorPalette.reset}`);
 
-    // Coordinator daemon status prose remains identical even when passed tcTheme
-    const statusData = {
-      running: true,
-      pid: 42,
-      cwd: "/tmp/proj",
-      group: "engineering",
-      monitored: 2,
-      active: 1,
-      stalled: 0,
-      attention: 0,
-      pending: 0,
-      lastScan: 1_700_000_000_000,
-    };
-    expect(formatCoordinator(statusData, tcTheme)).toBe(formatCoordinator(statusData, plainTheme));
+    expect(
+      formatBridgeStatus({
+        running: true,
+        pid: 42,
+        cwd: "/tmp/proj",
+        started: 1_700_000_000_000,
+        lastScan: 1_700_000_000_000,
+        problem: null,
+      }),
+    ).toBe(
+      "GetTomo daemon running (PID 42)\nProject: /tmp/proj\nLast scan: 2023-11-14 22:13:20 UTC\n",
+    );
 
     // Table formatters preserve byte-exact plain text when !theme.rich
     expect(formatModels([], false, plainTheme)).toBe("No models available.\n");
     expect(formatFriends([], plainTheme)).toBe(
-      "No friends yet. Create one with 'gettomo create'.\n",
+      "No teammates yet. Create one with 'gettomo create'.\n",
     );
     expect(formatGroups([], plainTheme)).toBe(
-      "No groups yet. Create one with 'gettomo group create'.\n",
+      "No teams yet. Create one with 'gettomo group create'.\n",
     );
     expect(formatTasks([], plainTheme)).toBe("No tasks yet.\n");
     expect(formatSessions([], plainTheme)).toBe("No sessions yet.\n");
     expect(formatRuns([], plainTheme)).toBe(
-      "No runs. Queue one with 'gettomo run add @group \"<prompt>\"'.\n",
+      "No runs. Queue one with 'gettomo run add @team \"<prompt>\"'.\n",
     );
   });
+});
+
+test("Activity format labels every group and sanitizes the rendered text", () => {
+  const snapshot = {
+    version: 1,
+    runtimeLabel: "Test\x1b[31m",
+    followedCount: 1,
+    groups: {
+      needsYou: [
+        {
+          taskId: 2,
+          originTaskId: 1,
+          friend: "alex\x1b[31m",
+          target: "@team",
+          group: "needs-you",
+          reason: "permission",
+          liveStatus: "permission",
+          taskStatus: "completed",
+          origin: "created",
+          runtimeLabel: "Test",
+          updatedAt: "",
+          revision: 1,
+        },
+      ],
+      running: [],
+      waiting: [],
+      recentlyFinished: [],
+    },
+  } as const;
+  const plain = formatActivity(snapshot);
+  for (const title of ["Needs you", "Running", "Waiting", "Recently finished"])
+    expect(plain).toContain(title);
+  expect(plain).toContain("#2 [alex] @team");
+  expect(plain).not.toContain("\x1b[");
+  expect(formatActivity(snapshot, noColorTtyTheme)).toBe(plain);
+  const colored = formatActivity(snapshot, ansiTheme);
+  expect(colored).toContain("\x1b[");
+  expect(Bun.stripANSI(colored)).toBe(plain);
 });

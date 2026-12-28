@@ -1,14 +1,18 @@
 export { type AdapterDescriptor, type AdapterKind, defineAdapterPackage } from "./adapter.ts";
 export { ErrorCode, exitCodeFor, FriendsError, failWith } from "./errors.ts";
 export * from "./model.ts";
-export { dailyBriefing, briefingText, type Briefing } from "./briefing.ts";
+export { dailyBriefing, spaceBriefing, briefingText, type Briefing } from "./briefing.ts";
 export {
   discoverSessions,
+  sessionBlockerKind,
   planRoute,
   suggestWork,
   canContinue,
   delivered,
   sessionOrigin,
+  sessionOriginReceipt,
+  sessionTurnReceipt,
+  taskAttemptReceipt,
   linkedSessionReplacement,
   type Suggestion,
   type RoutePlan,
@@ -52,10 +56,12 @@ export {
   type ThreadContextMessage,
   threadContextNotes,
 } from "./prompts.ts";
-export { pendingTool, decideTool } from "./permissions.ts";
+export { pendingTools, decideTool } from "./permissions.ts";
 export * as Friends from "./service.ts";
 export * as Runs from "./runs.ts";
 export * as Notes from "./notes.ts";
+export { delegatedSlotStatuses } from "./plans.ts";
+export { AT_CAPACITY } from "./dispatch.ts";
 export {
   CANCELLED,
   isCancelledAssignment,
@@ -82,6 +88,7 @@ export type {
   WaitOptions,
 } from "./service.ts";
 export * from "./views.ts";
+export * from "./activity.ts";
 
 export {
   parseTarget,

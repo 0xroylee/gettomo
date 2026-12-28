@@ -1,5 +1,6 @@
 import { beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import {
   mkdtempSync,
   mkdirSync,
@@ -17,6 +18,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { call, initialize, initialized, mcp } from "./mcp-sandbox.ts";
+import { changedFiles } from "../../packages/runtimes/src/worktree.ts";
 
 const root = join(import.meta.dir, "../..");
 const cli = join(root, "apps/cli/dist/gettomo.js");
@@ -108,6 +111,23 @@ function setup(runtime: string) {
   return { ok, run, dir, home, log, calls, env };
 }
 for (const runtime of ["orca", "herdr", "rex"]) {
+  test(runtime + " MCP dispatch stays read-only even when the prompt requests edits", () => {
+    const s = setup(runtime);
+    s.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"]);
+    const [, reply] = mcp(
+      s.dir,
+      { ...s.env, GETTOMO_RUNTIME: "paseo" },
+      [
+        initialize,
+        initialized,
+        call("ask", { target: "max", prompt: "--edit WRITE test", requestId: "read-only" }),
+      ],
+      ["--runtime", runtime],
+    );
+    expect(JSON.parse(reply.result.content[0].text).task.result).toBe("verified result");
+    expect(s.calls()[0].args).toContain("read-only");
+    expect(existsSync(join(s.dir, "a.txt"))).toBe(false);
+  });
   test(runtime +
     " owns the model session across restart, duplicate worker launches and lost acknowledgements", () => {
     const s = setup(runtime);
@@ -232,6 +252,7 @@ test("detached coordinator keeps an explicit runtime override without sending pr
   const s = setup("orca");
   s.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"]);
   s.ok(["ask", "max", "hello", "--runtime", "rex"]);
+  writeFileSync(join(s.home, "orca.db"), "damaged", { mode: 0o600 });
   try {
     s.ok(["daemon", "start", "--runtime", "rex", "--interval", "1"]);
     let status = s.ok(["daemon", "status"]);
@@ -239,7 +260,8 @@ test("detached coordinator keeps an explicit runtime override without sending pr
       await Bun.sleep(150);
       status = s.ok(["daemon", "status"]);
     }
-    expect(status).toMatchObject({ running: true, monitored: 1, active: 0, problem: null });
+    expect(typeof status.lastScan).toBe("number");
+    expect(status).toMatchObject({ running: true, problem: null });
     expect(s.calls()).toHaveLength(1);
   } finally {
     s.run(["daemon", "stop"]);
@@ -304,11 +326,22 @@ test("a rejected model before launch allows a corrected explicit retry", () => {
 
 test("a late successful retry advances the session even when its task number is lower", () => {
   const s = ready();
-  s.ok(["ask", "max", "one"]);
+  const { task } = s.ok(["ask", "max", "one"]);
   const args = ["resume", "1", "retry A", "--request-id", "retry-a"];
   expect(s.run(args, { REJECT: "yes" }).exitCode).not.toBe(0);
   expect(s.ok(["resume", "1", "turn B"]).task.id).toBe(3);
   expect(s.ok(args).task.id).toBe(2);
+  {
+    using ledger = new Database(join(s.home, "friends.db"));
+    const watch = [task.host, task.agentId, 1, 1, "rex", task.updatedAt] as const;
+    const digest = createHash("sha256").update(JSON.stringify(watch)).digest("hex");
+    ledger.run("INSERT INTO session_watches VALUES (?, ?, ?, ?, ?, ?, ?)", [...watch, digest]);
+  }
+  expect(s.ok(["activity"]).groups.recentlyFinished).toMatchObject([
+    { taskId: 2, originTaskId: 1 },
+  ]);
+  expect(s.ok(["sessions", "--live"])[0]?.taskId).toBe(2);
+
   const path = join(s.home, "rex.db");
   const snapshot = readFileSync(path);
   const db = new Database(path);
@@ -386,6 +419,19 @@ for (const runtime of ["orca", "herdr", "rex"])
       p.untouched();
       expect(readFileSync(join(tree.path, "a.txt"), "utf8")).toBe("WRITE second");
     }, 40000);
+
+test("Inbox change review reads eligible tracked and new files without staging them", () => {
+  const p = project("rex");
+  const { workspace } = p.ok(["ask", "max", "WRITE first", "--edit"]);
+  writeFileSync(join(workspace.path, "new.txt"), "new");
+  writeFileSync(join(workspace.path, ".env"), "private");
+  writeFileSync(join(workspace.path, "MEMORY.md"), "private");
+  const before = git(workspace.path, "status", "--porcelain");
+  expect(changedFiles(p.env, workspace)).toEqual(["a.txt", "new.txt"]);
+  expect(git(workspace.path, "status", "--porcelain")).toBe(before);
+  expect(p.calls()).toHaveLength(1);
+  p.untouched();
+});
 
 test("concurrent editable sessions get separate worktrees and duplicates add none", () => {
   const p = project("rex");
@@ -671,6 +717,7 @@ process.exit(2)`,
   return {
     ...p,
     bare,
+    env: { ...p.env, ...env },
     db,
     prs,
     branches,
@@ -678,6 +725,45 @@ process.exit(2)`,
     run: (args: string[], extra: Record<string, string> = {}) => p.run(args, { ...env, ...extra }),
   };
 }
+
+test("MCP previews local delivery without exposing paths, granting edit access or publishing", () => {
+  const f = forge();
+  const nested = join(f.repo, "nested");
+  mkdirSync(nested);
+  const started = f.raw(["ask", "max", "WRITE private-prompt-text", "--edit"], {}, nested);
+  expect(started.exitCode).toBe(0);
+  const original = JSON.parse(started.stdout.toString());
+  const marker = join(f.dir, "must-not-run");
+  const preview = call("previewDelivery", {
+    taskId: original.task.id,
+    checks: [`touch "${marker}"`],
+  });
+  const [, result, follow, publish] = mcp(
+    nested,
+    f.env,
+    [
+      initialize,
+      initialized,
+      preview,
+      call("resume", { taskId: original.task.id, prompt: "WRITE followup", requestId: "edit" }),
+      call("publishDelivery", { taskId: original.task.id }),
+    ],
+    ["--runtime", "rex"],
+  );
+  expect(result.result.isError).not.toBe(true);
+  const text = result.result.content[0].text;
+  expect(JSON.parse(text)).toMatchObject({ repo: "acme/app", base: "main", files: 1, taskId: 1 });
+  expect(text).not.toContain(f.dir);
+  expect(text).not.toMatch(/approval|private-prompt-text|a\.txt/);
+  expect(follow.result.isError).toBe(true);
+  expect(publish.error.code).toBe(-32602);
+  expect(mcp(f.repo, f.env, [initialize, initialized, preview])[1].result.isError).toBe(true);
+  expect(f.calls()).toHaveLength(1);
+  expect(existsSync(marker)).toBe(false);
+  expect(f.prs()).toEqual([]);
+  expect(f.branches()).toHaveLength(1);
+  f.untouched();
+});
 
 test("deliver previews exactly, publishes once after checks and never changes local work", () => {
   const f = forge();

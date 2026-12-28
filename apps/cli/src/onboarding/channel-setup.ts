@@ -266,7 +266,7 @@ export async function setupChannel(
           : []),
         ...team.groups.map(({ name }) => ({
           label: "@" + name,
-          description: "Team lead coordinates teammates on plain DMs",
+          description: "Team leader coordinates teammates on plain DMs",
           value: { kind: "target" as const, target: "@" + name },
         })),
         ...team.friends.map(({ name }) => ({
@@ -643,7 +643,7 @@ export async function setupChannel(
             "",
             "Next steps:",
             "gettomo " + network + " status",
-            ...(daemonStatus?.running ? [] : ["gettomo daemon start"]),
+            ...(daemonStatus?.running ? [] : ["gettomo bridge start"]),
           ],
           theme,
         )

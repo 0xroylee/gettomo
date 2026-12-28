@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { bin, buildCli, sandbox } from "./cli-sandbox.ts";
+import { assignmentPlan, bin, buildCli, sandbox } from "./cli-sandbox.ts";
 
 beforeAll(buildCli);
 
@@ -22,13 +22,56 @@ test("setup guards non-TTY, JSON, and damaged config before changing it", () => 
   }
 });
 
+const runtime = { rex: "rex" } as const;
+const taskKind = { group: "group" } as const;
+const rexEnv = {
+  GETTOMO_REX_BIN: "/bin/sh",
+  GETTOMO_CODEX_BIN: "/bin/sh",
+  GETTOMO_CODEX_MODELS: "fixture-model",
+};
+
+test("README quick start shows the starter team, delegated task and final report", () => {
+  const testScript = "bun test";
+  const answer = `The test command is ${testScript}.`;
+  const s = sandbox({
+    replies: [
+      { match: "## Final report", text: answer },
+      {
+        match: "## Group @engineering",
+        text: assignmentPlan([
+          { member: "max", instructions: "Read scripts.test in package.json" },
+        ]),
+      },
+      { match: "## Assignment from alex", text: testScript },
+    ],
+  });
+  try {
+    writeFileSync(join(s.dir, "package.json"), JSON.stringify({ scripts: { test: testScript } }));
+    // Use the fixture model catalog for setup and the scripted runtime for all agent turns.
+    const setup = s.run(["setup", "--yes", "--runtime", runtime.rex], rexEnv);
+    expect(setup.status).toBe(0);
+    expect(setup.stdout).toContain("Teammates: alex, max");
+    expect(setup.stdout).toContain("Teams: @engineering");
+    const readme = readFileSync(join(import.meta.dir, "../../README.md"), "utf8");
+    const prompt = readme.match(/^npx gettomo@latest ask @engineering "([^"\n]+)"$/m)?.[1];
+    if (!prompt) throw new Error("Missing README team prompt");
+    const ask = s.run(["ask", "@engineering", prompt]);
+    expect(ask.status).toBe(0);
+    expect(ask.stdout).toContain(answer);
+    expect(readme).toContain("```console\n" + ask.stdout + "```");
+    expect(s.state().messages.at(-1)?.prompt).toContain(testScript);
+    const tasks = s.run(["tasks"]);
+    expect(tasks.stdout).toContain("TEAMMATE");
+    expect(tasks.stdout).toMatch(/#1\s+team\s+@engineering\s+alex/);
+    expect(tasks.stdout).toMatch(/#2\s+delegated\s+max\s+max/);
+    expect(s.json(["task", "1"]).task).toMatchObject({ kind: taskKind.group, friend: "alex" });
+  } finally {
+    rmSync(s.dir, { recursive: true, force: true });
+  }
+});
+
 test("setup bootstraps Rex, keeps existing memory and starts the daemon only on request", () => {
   const s = sandbox();
-  const env = {
-    GETTOMO_REX_BIN: "/bin/sh",
-    GETTOMO_CODEX_BIN: "/bin/sh",
-    GETTOMO_CODEX_MODELS: "fixture-model",
-  };
   const observedChild = join(s.dir, "daemon-child.json");
   const executable = join(s.dir, "setup.js");
   const project = join(s.dir, "project");
@@ -54,7 +97,7 @@ test("setup bootstraps Rex, keeps existing memory and starts the daemon only on 
   const invoke = (args: string[]) =>
     Bun.spawnSync(["bun", executable, ...args], {
       cwd: project,
-      env: { PATH: process.env["PATH"], HOME: s.dir, GETTOMO_HOME: s.home, ...env },
+      env: { PATH: process.env["PATH"], HOME: s.dir, GETTOMO_HOME: s.home, ...rexEnv },
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -65,7 +108,7 @@ test("setup bootstraps Rex, keeps existing memory and starts the daemon only on 
     return JSON.parse(result.stdout.toString());
   };
   try {
-    const first = setup("--runtime", "rex");
+    const first = setup("--runtime", runtime.rex);
     expect(
       first.friends.map((friend: { name: string; model: string }) => [friend.name, friend.model]),
     ).toEqual([

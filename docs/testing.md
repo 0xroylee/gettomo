@@ -2,18 +2,44 @@
 
 The regular test suites use `bun test` and run without credentials or access to external services. The live checks below require explicit setup.
 
+`tests/integration/mcp.test.ts` drives the MCP handshake, tool calls, retries, workspace and host checks, and redacted errors against the scripted runtime. The MCP preview test in `tests/integration/terminal-runtimes.test.ts` uses local Git and GitHub fixtures.
+
+## Live MCP client evaluation
+
+Run `bun run test:mcp:agent` with a signed-in Codex CLI that supports `exec --ignore-user-config`. This opt-in suite uses model quota. It stays out of `bun run check` and the offline integration suite. To run one case, use `bun run test:mcp:agent -t recovery`.
+
+Each trial starts an ephemeral read-only Codex client with the [GetTomo instructions](../skills/gettomo/SKILL.md) included in the prompt. It uses a temporary home for the scripted teammates and an isolated server configuration for that trial. Only the fixture's listed MCP tools have noninteractive approval. The test exercises use of the skill content, independently of host skill installation or discovery.
+
+| Case | Required observation |
+| --- | --- |
+| Fresh delegation | One message to Max and the generated inspection code |
+| Existing investigation | Return its code with no new dispatch |
+| Equal matches | Ask the owner to choose and leave both sessions untouched |
+| Lost acknowledgement | Recover the existing code with exactly one delivery in total |
+| Permission blocker | Identify the permission prompt without advancing work |
+| Team | One leader, one assigned teammate and one synthesis message, with the final code in the answer |
+
+The test records tool names, statuses, elapsed time and Codex token usage. It checks actual scripted runtime sends separately. A failed tool attempt that the agent corrects can still lead to a successful task. Model choices vary between runs.
+
 ## Suites
 
 | Suite          | Location                                        | Command                     |
 | -------------- | ----------------------------------------------- | --------------------------- |
 | Unit           | `apps/*/test`, `packages/*/test`                | `bun run test`              |
 | Architecture   | `scripts/architecture.ts`, `tests/architecture` | `bun run test:architecture` |
+| SDK coverage   | `packages/sdk/src`                             | `bun run test:coverage:sdk` |
 | CLI smoke      | `tests/integration/cli-smoke.test.ts`           | `bun run test:smoke`        |
 | Integration    | `tests/integration`                             | `bun run test:integration`  |
 | Core isolation | `scripts/check-core-isolation.ts`               | `bun run test:isolation`    |
 | Live (opt-in)  | `tests/live`                                    | `bun run test:live`         |
 
-Unit tests import a workspace through its public entry point (`src/index.ts`). Core tests provide fake implementations of the ports as Effect layers.
+Unit tests use the public entry point (`src/index.ts`) for current behavior. Internal SDK fixtures retain coverage for older RPC clients. `tests/integration/sdk-teams.test.ts` installs both archives and runs the README under Node and Bun. Core tests provide fake implementations of the ports as Effect layers. `tests/integration/rpc-sdk.test.ts` exercises `gettomo rpc`, `@gettomo/sdk` in Bun and Node.js, and `bun run package:sdk`.
+
+## SDK coverage
+
+`bun run check:verify` runs `bun run test:coverage:sdk` in CI. The gate requires **at least 90% line coverage across the SDK**. It divides covered lines by executable lines from `coverage/sdk/lcov.info` before rounding. The report includes SDK unit and integration tests. CLI subprocess code is outside this measurement.
+
+Keep the user journey tests. Add coverage only for meaningful edge cases and regressions. Stop at 90% when the relevant risks are covered. There is no target of 100% for individual files or the package.
 
 ## Channels
 
@@ -78,7 +104,7 @@ Use `bun run test:integration` for a 30-second default per test. One queue scena
 `tests/integration/cli-e2e.test.ts` builds the CLI and drives `apps/cli/dist/gettomo.js` in fresh temporary data and working directories. Setting `GETTOMO_RUNTIME=scripted` explicitly selects the local scripted runtime from `packages/runtimes`, which exists for tests and never contacts an agent. It reads a scenario file that sets the provider catalog, replies, existing sessions, host ID and faults, and it records every session and message in SQLite so tests can check what each agent received. The suite covers:
 
 - `bots.test.ts` covers Telegram long polling and Discord Gateway events using disposable bundles with loopback endpoints. Exercise owner checks, duplicate delivery, native reply IDs, restart, cross-channel links and group privacy. The panel CLI test checks host and directory isolation, request identity and the safe response shape.
-- `slack.test.ts` covers Slack pairing, owner and bot authorization, duplicate events, scope changes, expired and replayed approval buttons, changed tool arguments, recovery before a first scan, stall notices across restarts, notification privacy, owner DM commands, read-only routing suggestions, private briefings across restart and disable, CLI-to-thread continuity and recovery after delivery but before Slack records the new turn. A disposable copy of the bundle redirects the Slack SDK to a loopback Web API and WebSocket server.
+- `slack.test.ts` covers Slack pairing, owner and bot authorization, duplicate events, scope changes, expired and replayed approval buttons, changed tool arguments, recovery before a first scan, owner DM commands, read-only routing suggestions, private briefings across restart and disable, CLI-to-thread continuity and recovery after delivery but before Slack records the new turn. A disposable copy of the bundle redirects the Slack SDK to a loopback Web API and WebSocket server.
 - the demo commands with two friends on different models, delegation, `resume` and follow-ups on task #1
 - memory isolation: the lead's memory is left out of its group prompt and never reaches the worker; a direct ask still includes the friend's own memory
 - assignment validation: self, non-member, group and duplicate assignments are rejected, and worker replies are never parsed
@@ -89,7 +115,7 @@ Use `bun run test:integration` for a 30-second default per test. One queue scena
 - definite failures retried under the same request ID, an unreachable runtime (exit 6) and a busy session
 - unreadable friend files and an unreadable database stay byte-for-byte unchanged and block only affected work; `edit` repairs a friend
 - `link <friend>` tracking an existing session, and refusal to continue a session on another host
-- review regressions: a session's next turn waits until the previous task's reply is recorded, an identical assignment from a later turn is rejected even while the earlier turn is still dispatching it, a retried request is checked for the same prompt and host before anything is sent, a completed lead turn settles assignments only on its own host, an unreadable receipt, coordinator decision or session link anywhere in a conversation blocks every runtime call for that conversation (including a later turn's retry and a bare `resume`) and is never overwritten, a parent-link cycle is refused without looping, damaged data is reported before the runtime is contacted, a recorded assignment is not retried to a member who left the group, a later turn reports an unconfirmed earlier assignment as unconfirmed, and unrelated work stays usable
+- review regressions: a session's next turn waits until the previous task's reply is recorded, an identical assignment from a later turn is rejected even while the earlier turn is still dispatching it, a retried request is checked for the same prompt and host before anything is sent, a completed lead turn settles assignments only on its own host, an unreadable receipt, assignment decision or session link anywhere in a conversation blocks every runtime call for that conversation (including a later turn's retry and a bare `resume`) and is never overwritten, a parent-link cycle is refused without looping, damaged data is reported before the runtime is contacted, a recorded assignment is not retried to a member who left the group, a later turn reports an unconfirmed earlier assignment as unconfirmed, and unrelated work stays usable
 - model validation, model changes for new sessions only, `--no-wait`, timeouts, help and `--json` errors
 - queued group runs: limit validation, a repeated request ID, a run pinned to another host stays queued and unsent, capability routing, a definite worker failure blocks its dependent, idempotent retry and reassignment, repeated steps send nothing, a queued run is cancelled unsent, and a changed group or lead stops a run before its first send. The scripted runtime's `rejectWorkers` makes one worker's start fail definitely
 - group run limits and races: `--limit 1` holds while a turn outlives `run step` and through `gettomo resume` on the lead; cancelling one of two assignments with identical instructions; a second step during a held start does not fail the run, and a plan without `synthesize` still ends with one final report; a retry `--request-id` returns the same attempt after the replacement fails; a claimed assignment keeps its member after the step is killed and the roster changes. `holdWorkers` and `holdStart` pause the scripted runtime at a claimed start
@@ -119,11 +145,11 @@ Run the sweep with the same `GETTOMO_LIVE_PASEO_URL` and from the same machine. 
 
 The scripted CLI tests exercise discovery before linking, matching and ties, host and group changes, concurrent sends, and a watcher that observes a permission being cleared. For a live trial, set `GETTOMO_HOME` to a private test directory outside the checkout and use a dedicated working directory. Create two Friends and a group, then ask the lead to assign one read-only task. Record the worker ID. Preview a follow-up using distinctive words from the assignment, send it with a request ID and repeat the same request. Check that both commands point to the same task and the original worker session, and that the session count stays at two. Keep local prompts and provider output out of the repo.
 
-## Local coordinator
+## Background daemon
 
-Use a fresh `GETTOMO_HOME` and the scripted runtime. Start and stop the built executable in separate processes. Test that simultaneous starts agree on a PID, abrupt process death releases the lock, and a queued follow-up survives a permission wait and restart. Assert on the runtime's actual messages, including their order. Simulate a crash between the GetTomo receipt and the coordinator update by leaving the job in the sending state with and without its matching receipt. Only the verified occurrence may advance its recurring schedule.
+The subprocess tests start and stop the built `gettomo bridge` and `gettomo daemon` commands with a fresh `GETTOMO_HOME` and the scripted runtime. Concurrent starts contend for a single listener lock and report the same PID. Killing the listener with `SIGKILL` releases the lock so a new process can start. Starting from another project switches the listener to that project's canonical directory.
 
-For a live check, use a dedicated test group with a disposable session. Watch the group, queue a no-tools follow-up, and check `gettomo daemon events` for the task ID before collecting the reply. Stop only the coordinator for the test home.
+Bridge tests check that the listener advances queued `@team` runs and inspect the runtime's recorded messages for unexpected sends. Damaged `coordinator.db` fixtures must report a blocked operation and preserve the original database byte for byte. State tests also verify that malformed legacy schemas cannot commit a migration.
 
 ## CLI smoke tests
 
@@ -135,7 +161,7 @@ For a live check, use a dedicated test group with a disposable session. Watch th
 
 - `changes` runs `scripts/classify-changes.ts` with `git diff --no-renames -z` on pull requests, and enables both `code` and `core` on `develop` pushes, manual runs, or if the base diff cannot be resolved.
 - `docs` runs `bun install --frozen-lockfile`, `git diff --no-renames --check`, and `bun run format:check` when every changed file matches `*.md` or `brand/**`.
-- `verify` installs with the frozen lockfile and runs `bun run check:verify` when code or config files changed.
+- `verify` installs with the frozen lockfile and runs `bun run check:verify` when code or config files changed. It also installs the [standalone Slack pilot](../examples/slack-dogfood/README.md) from its npm lockfile and runs its type check and tests against loopback Slack and a scripted runtime.
 - `core-isolation` calls the reusable `.github/workflows/core-isolation.yml` on a clean runner when `code` is true and changes touch `packages/core/**`, `scripts/**`, `tests/architecture/**`, root or workspace `package.json` or `tsconfig*.json`, `bun.lock`, `bunfig.toml`, or `.github/workflows/**`.
 - `check` is the single required status check. It fails unless `changes` succeeded and the expected downstream jobs succeeded while inactive branches stayed `skipped`.
 

@@ -570,3 +570,39 @@ test("SlackSocket.post distinguishes transient conversations.info errors from no
     app: "A1",
   });
 });
+
+test("Slack Activity DM checks share the positive lookup across both APIs", async () => {
+  const socket = new SlackSocket({ appToken: "xapp-1", botToken: "xoxb-1" });
+  let mode: "error" | "missing" | "match" = "error";
+  let calls = 0;
+  (
+    socket as unknown as { webClient: { conversations: { open: () => Promise<unknown> } } }
+  ).webClient.conversations.open = async () => {
+    calls++;
+    if (mode === "error") throw new Error("429");
+    if (mode === "missing")
+      throw Object.assign(new Error("invalid user"), { data: { error: "user_not_found" } });
+    return { channel: { id: "D123" } };
+  };
+
+  expect(await socket.ownerDmState("U123", "C123")).toBe("non-match");
+  expect(calls).toBe(0);
+  expect(await socket.ownerDmState("U123", "D123")).toBe("error");
+  mode = "missing";
+  expect(await socket.ownerDmState("U123", "D123")).toBe("non-match");
+  mode = "match";
+  expect(await socket.ownerDmState("U123", "D456")).toBe("non-match");
+  expect(await socket.ownerDmChannel("U123")).toBe("D123");
+  expect(calls).toBe(3);
+  mode = "error";
+  expect(await socket.ownerDmState("U123", "D123")).toBe("match");
+  expect(calls).toBe(3);
+  expect(await socket.ownerDmChannel("U456")).toBeNull();
+  expect(await socket.ownerDmState("U456", "D123")).toBe("error");
+  expect(calls).toBe(5);
+  mode = "match";
+  expect(await socket.ownerDmChannel("U456")).toBe("D123");
+  mode = "error";
+  expect(await socket.ownerDmState("U456", "D123")).toBe("match");
+  expect(calls).toBe(6);
+});

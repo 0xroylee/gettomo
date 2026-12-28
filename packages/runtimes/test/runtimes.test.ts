@@ -1,16 +1,30 @@
+import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  unlinkSync,
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FriendsError } from "@gettomo/core";
+import { DaemonRpcError } from "@getpaseo/client";
 import { Effect } from "effect";
 import {
   descriptor,
   makePaseoRuntime,
   makeScriptedRuntime,
+  makeTerminalRuntime,
   probeTerminalHost,
 } from "../src/index.ts";
 
+import { openTerminalStore } from "../src/terminal-store.ts";
+
+const delay300 = () => new Promise((resolve) => setTimeout(resolve, 300));
 const run = <A>(effect: Effect.Effect<A, FriendsError>) => Effect.runPromise(effect);
 const flip = <A>(effect: Effect.Effect<A, FriendsError>) => Effect.runPromise(Effect.flip(effect));
 
@@ -20,7 +34,478 @@ test("exports a runtime adapter descriptor through the public entry point", () =
   expect(descriptor.adapters).toEqual(["paseo", "orca", "herdr", "rex", "scripted"]);
 });
 
+const shellRequest = (id: string, command: string) => ({
+  kind: "tool",
+  name: "CodexBash",
+  id,
+  input: { command },
+});
+
 describe("paseo runtime", () => {
+  test("Paseo can resume a closed leader only for synthesis of the verified completed turn", async () => {
+    const lead = {
+      id: "lead",
+      status: "closed",
+      attentionReason: "finished",
+      cwd: "/project",
+      provider: "codex",
+      model: "model",
+      pendingPermissions: [],
+    };
+    const user = {
+      turnId: "plan",
+      seqEnd: 3,
+      item: { type: "user_message", clientMessageId: "original" },
+    };
+    const reply = {
+      turnId: "plan",
+      seqStart: 4,
+      item: { type: "assistant_message", text: "The saved plan" },
+    };
+    const tail = { agentId: lead.id, agent: lead, entries: [user, reply] };
+    let page: object = tail;
+    const sent: unknown[] = [];
+    const client = {
+      connect: async () => {},
+      close: async () => {},
+      agents: {
+        ref: () => ({
+          id: lead.id,
+          refresh: async () => ({ agent: lead }),
+          timeline: { refetch: async () => page },
+          send: async (text: string, options: object) => {
+            sent.push({ text, options });
+          },
+        }),
+      },
+    };
+    const runtime = makePaseoRuntime({
+      url: "ws://127.0.0.1:6767",
+      createClient: (() => client) as never,
+    });
+    const expected = { cwd: lead.cwd, model: "codex/model", messageId: "original" };
+    const send = (check: typeof expected & { synthesisReply?: string }) =>
+      runtime.send({
+        agentId: lead.id,
+        access: "read-only",
+        prompt: "Summarize",
+        messageId: "final",
+        expected: check,
+      });
+    const synthesis = { ...expected, synthesisReply: reply.item.text };
+    try {
+      expect((await flip(send(expected))).code).toBe("conflict");
+      for (const changed of [
+        { gap: true },
+        { hasNewer: true },
+        { staleCursor: true },
+        { agentId: "moved" },
+        { entries: [user] },
+        { entries: [user, { ...reply, turnId: "other" }] },
+        { entries: [user, { ...reply, seqStart: 2 }] },
+        { entries: [user, { ...reply, item: { ...reply.item, text: "different" } }] },
+        { entries: [{ ...user, item: { ...user.item, clientMessageId: "later" } }, reply] },
+        ...[
+          { id: "other" },
+          { cwd: "/elsewhere" },
+          { model: "different" },
+          { status: "error" },
+          { attentionReason: "permission" },
+          { attentionReason: "error" },
+          { activeTurn: {} },
+          { nextTurnPending: true },
+          { archivedAt: "today" },
+          { providerUnavailable: true },
+          { pendingPermissions: [{}] },
+        ].map((change) => ({ agent: { ...lead, ...change } })),
+      ]) {
+        page = { ...tail, ...changed };
+        expect((await flip(send(synthesis))).code).toBe("conflict");
+      }
+      expect(sent).toHaveLength(0);
+      page = tail;
+      await run(send(synthesis));
+      expect(sent).toEqual([
+        { text: "Summarize", options: { messageId: "final", activeTurnBehavior: "queue" } },
+      ]);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  test("Paseo targets a single verified tool after reorder and rejects changed or duplicate requests", async () => {
+    const turn = { agentId: "agent", messageId: "message", host: "host" };
+    const rules = shellRequest("rules", "gh api repos/private/project/branches/develop/protection");
+    const reviews = shellRequest(
+      "reviews",
+      "gh api graphql -f query='{pullRequests {latestReviews statusCheckRollup}}'",
+    );
+    const checkout = shellRequest(
+      "checkout",
+      'git -c key="value" clone private /tmp/local && git fetch origin refs/pull/42/head',
+    );
+    const question = { ...rules, kind: "question", id: "question" };
+    const agent = { id: turn.agentId, pendingPermissions: [rules, reviews, checkout, question] };
+    const decisions: unknown[] = [];
+    const client = {
+      connect: async () => {},
+      close: async () => {},
+      getConnectionState: () => ({ status: "connected" }),
+      hosts: { list: async () => ({ self: { serverId: turn.host } }) },
+      agents: {
+        ref: () => ({
+          id: agent.id,
+          timeline: {
+            refetch: async () => ({
+              agentId: agent.id,
+              agent,
+              entries: [
+                { turnId: "turn", item: { type: "user_message", messageId: turn.messageId } },
+              ],
+            }),
+          },
+          respondToPermission: async (answer: unknown) => {
+            decisions.push(answer);
+          },
+        }),
+      },
+    };
+    const runtime = makePaseoRuntime({
+      url: "ws://127.0.0.1:6767",
+      createClient: (() => client) as never,
+    });
+    try {
+      const tools = await run(runtime.pendingTools!(turn));
+      expect(tools?.map((t) => t.id)).toEqual(["rules", "reviews", "checkout"]);
+      expect(tools?.map((t) => t.preview?.summary)).toEqual([
+        "Script mentions GitHub branch protection",
+        "Script mentions PR reviews and CI",
+        "Script mentions cloning a repository and fetching PRs",
+      ]);
+      expect(JSON.stringify(tools)).not.toMatch(/private|No merge requested|\/tmp\/local/);
+      const decide = () =>
+        run(
+          runtime.decideTool!(turn, {
+            fingerprint: tools![1]!.fingerprint,
+            behavior: "allow",
+            authorized: () => true,
+          }),
+        );
+      agent.pendingPermissions = [reviews, { ...question, id: reviews.id }];
+      expect(await decide()).toBe(false);
+      agent.pendingPermissions = [shellRequest("reviews", "gh pr merge 42"), rules];
+      expect(await decide()).toBe(false);
+      agent.pendingPermissions = [reviews, checkout, rules];
+      expect(await decide()).toBe(true);
+      expect(decisions).toEqual([{ requestId: "reviews", response: { behavior: "allow" } }]);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  test("reconnect checks the pinned host and classifies read failures", async () => {
+    for (const nextHost of ["one", "two"]) {
+      let connected = true;
+      let calls = 0;
+      const clients = ["one", nextHost].map((id, index) => ({
+        connect: async () => {},
+        close: async () => {},
+        getConnectionState: () => ({
+          status: index === 0 && !connected ? "disconnected" : "connected",
+        }),
+        hosts: { list: async () => ({ self: { serverId: id } }) },
+        agents: {
+          ref: () => ({
+            refresh: async () => {
+              calls++;
+              return null;
+            },
+          }),
+        },
+      }));
+      let index = 0;
+      const runtime = makePaseoRuntime({
+        url: "ws://127.0.0.1:6767",
+        createClient: (() => clients[index++]!) as never,
+      });
+      expect(await run(runtime.host())).toBe("one");
+      connected = false;
+      if (nextHost === "one") {
+        expect(await run(runtime.inspect("id"))).toBeNull();
+        expect(calls).toBe(1);
+      } else {
+        expect((await flip(runtime.inspect("id"))).code).toBe("conflict");
+        expect(calls).toBe(0);
+      }
+      await runtime.close();
+    }
+    for (const error of [
+      new Error("dropped"),
+      new DaemonRpcError({ requestId: "r", error: "refused" }),
+    ]) {
+      const client = {
+        connect: async () => {},
+        close: async () => {},
+        getConnectionState: () => ({ status: "connected" }),
+        agents: {
+          ref: () => ({
+            refresh: async () => {
+              throw error;
+            },
+          }),
+        },
+      };
+      const runtime = makePaseoRuntime({
+        url: "ws://127.0.0.1:6767",
+        createClient: (() => client) as never,
+      });
+      const expected = error instanceof DaemonRpcError ? "failed" : "unavailable";
+      expect((await flip(runtime.inspect("id"))).code).toBe(expected);
+      expect((await flip(runtime.awaitTurn("id", 50, null))).code).toBe(expected);
+      await runtime.close();
+    }
+  });
+  test("close aborts an unanswered handshake and retains the pinned host", async () => {
+    let connected = true;
+    let rejectHandshake: ((error: Error) => void) | undefined;
+    let handshakeTimer: ReturnType<typeof setTimeout> | undefined;
+    const begun = Promise.withResolvers<void>();
+    let index = 0;
+    let closes = 0;
+    const clients = [
+      {
+        connect: async () => {},
+        close: async () => {},
+        getConnectionState: () => ({ status: connected ? "connected" : "disconnected" }),
+        hosts: { list: async () => ({ self: { serverId: "one" } }) },
+      },
+      {
+        connect: () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectHandshake = reject;
+            handshakeTimer = setTimeout(() => reject(new Error("timeout")), 5_000);
+            begun.resolve();
+          }),
+        close: async () => {
+          closes++;
+          if (handshakeTimer) clearTimeout(handshakeTimer);
+          rejectHandshake?.(new Error("closed"));
+        },
+        getConnectionState: () => ({ status: "connected" }),
+      },
+      {
+        connect: async () => {},
+        close: async () => {},
+        getConnectionState: () => ({ status: "connected" }),
+        hosts: { list: async () => ({ self: { serverId: "two" } }) },
+      },
+    ];
+    const runtime = makePaseoRuntime({
+      url: "ws://127.0.0.1:6767",
+      createClient: (() => clients[index++]!) as never,
+    });
+    expect(await run(runtime.host())).toBe("one");
+    connected = false;
+    const pending = flip(runtime.host());
+    await begun.promise;
+    const start = Date.now();
+    await runtime.close();
+    expect(Date.now() - start).toBeLessThan(100);
+    expect(closes).toBeGreaterThanOrEqual(1);
+    expect((await pending).code).toBe("unavailable");
+    expect((await flip(runtime.host())).code).toBe("conflict");
+    await runtime.close();
+  });
+
+  test("close remains bounded when a client close hangs", async () => {
+    const client = {
+      connect: async () => {},
+      close: () => new Promise<void>(() => {}),
+      getConnectionState: () => ({ status: "connected" }),
+      hosts: { list: async () => ({ self: { serverId: "one" } }) },
+    };
+    const runtime = makePaseoRuntime({
+      url: "ws://127.0.0.1:6767",
+      createClient: (() => client) as never,
+    });
+    expect(await run(runtime.host())).toBe("one");
+    const start = Date.now();
+    await runtime.close();
+    expect(Date.now() - start).toBeGreaterThanOrEqual(200);
+    expect(Date.now() - start).toBeLessThan(600);
+  });
+
+  test("failed reconnect never loses host pin", async () => {
+    let connected = true;
+    let calls = 0;
+    const make = (id: string, fail = false) => ({
+      connect: async () => {
+        if (fail) throw new Error("down");
+      },
+      close: async () => {},
+      getConnectionState: () => ({
+        status: id === "one" && !connected ? "disconnected" : "connected",
+      }),
+      hosts: { list: async () => ({ self: { serverId: id } }) },
+      agents: {
+        ref: () => ({
+          refresh: async () => {
+            calls++;
+            return null;
+          },
+        }),
+      },
+    });
+    const clients = [make("one"), make("one", true), make("two")];
+    const runtime = makePaseoRuntime({
+      url: "ws://127.0.0.1:6767",
+      createClient: (() => clients.shift()!) as never,
+    });
+    expect(await run(runtime.host())).toBe("one");
+    connected = false;
+    expect((await flip(runtime.inspect("id"))).code).toBe("unavailable");
+    expect((await flip(runtime.inspect("id"))).code).toBe("conflict");
+    expect(calls).toBe(0);
+    await runtime.close();
+  });
+
+  test("await budget includes refresh and bounds an unresponsive finish wait", async () => {
+    for (const slowRefresh of [true, false]) {
+      let waited = 0;
+      const client = {
+        connect: async () => {},
+        close: async () => {},
+        getConnectionState: () => ({ status: "connected" }),
+        agents: {
+          ref: () => ({
+            refresh: async () => {
+              if (slowRefresh) await new Promise((resolve) => setTimeout(resolve, 65));
+              return {};
+            },
+            waitForFinish: async () => {
+              waited++;
+              return new Promise(() => {});
+            },
+          }),
+        },
+      };
+      const runtime = makePaseoRuntime({
+        url: "ws://127.0.0.1:6767",
+        createClient: (() => client) as never,
+      });
+      const start = Date.now();
+      expect(await run(runtime.awaitTurn("id", 20, null))).toEqual({ status: "running" });
+      expect(Date.now() - start).toBeLessThan(150);
+      expect(waited).toBe(slowRefresh ? 0 : 1);
+      await runtime.close();
+    }
+  });
+  test("refresh and tail reads cannot exceed the turn budget", async () => {
+    for (const slow of ["refresh", "tail"] as const) {
+      const client = {
+        connect: async () => {},
+        close: async () => {},
+        getConnectionState: () => ({ status: "connected" }),
+        agents: {
+          ref: () => ({
+            id: "a",
+            refresh: async () => {
+              if (slow === "refresh") await delay300();
+              return {};
+            },
+            waitForFinish: async () => ({ status: "idle", lastMessage: "unverified" }),
+            timeline: {
+              refetch: async () => {
+                await delay300();
+                throw new Error("late");
+              },
+            },
+          }),
+        },
+      };
+      const runtime = makePaseoRuntime({
+        url: "ws://127.0.0.1:6767",
+        createClient: (() => client) as never,
+      });
+      const started = Date.now();
+      expect(await run(runtime.awaitTurn("a", 20, "message"))).toEqual({ status: "running" });
+      expect(Date.now() - started).toBeLessThan(120);
+      await runtime.close();
+    }
+  });
+  test("await deadline covers reconnect host verification", async () => {
+    let connected = true;
+    let calls = 0;
+    let index = 0;
+    const clients = ["first", "replacement"].map((which) => ({
+      connect: async () => {},
+      close: async () => {},
+      getConnectionState: () => ({
+        status: which === "first" && !connected ? "disconnected" : "connected",
+      }),
+      hosts: {
+        list: async () => {
+          if (which === "replacement") await delay300();
+          return { self: { serverId: "one" } };
+        },
+      },
+      agents: {
+        ref: () => ({
+          refresh: async () => {
+            calls++;
+            return {};
+          },
+          waitForFinish: async () => ({ status: "timeout" }),
+        }),
+      },
+    }));
+    const runtime = makePaseoRuntime({
+      url: "ws://127.0.0.1:6767",
+      createClient: (() => clients[index++]!) as never,
+    });
+    expect(await run(runtime.host())).toBe("one");
+    connected = false;
+    const start = Date.now();
+    expect(await run(runtime.awaitTurn("id", 20, null))).toEqual({ status: "running" });
+    expect(Date.now() - start).toBeLessThan(120);
+    expect(calls).toBe(0);
+    await runtime.close();
+  });
+
+  test("paseo refuses a moved session before send", async () => {
+    let sent = 0;
+    const client = {
+      connect: async () => {},
+      close: async () => {},
+      getConnectionState: () => ({ status: "connected" }),
+      agents: {
+        ref: () => ({
+          refresh: async () => ({
+            agent: { cwd: "/other", pendingPermissions: [], status: "idle" },
+          }),
+          send: async () => {
+            sent++;
+          },
+        }),
+      },
+    };
+    const runtime = makePaseoRuntime({
+      url: "ws://127.0.0.1:6767",
+      createClient: (() => client) as never,
+    });
+    const error = await flip(
+      runtime.send({
+        agentId: "id",
+        prompt: "hi",
+        messageId: "m",
+        access: "read-only",
+        cwd: "/local",
+      }),
+    );
+    expect(error.code).toBe("conflict");
+    expect(sent).toBe(0);
+    await runtime.close();
+  });
   test("an unreachable daemon is reported as unavailable: nothing was sent", async () => {
     const runtime = makePaseoRuntime({ url: "ws://127.0.0.1:9/ws", connectTimeoutMs: 2_000 });
     const start = {
@@ -138,5 +623,84 @@ test("Paseo refuses credentials, queries and fragments before calling the SDK", 
     } finally {
       await runtime.close();
     }
+  }
+});
+
+test("read-only terminal activity accepts intact v1 and v2 stores without migration", async () => {
+  const home = mkdtempSync(join(tmpdir(), "activity-terminal-"));
+  const file = join(home, "herdr.db");
+  const runtime = makeTerminalRuntime({ kind: "herdr", home, entry: "", env: {}, readonly: true });
+  try {
+    expect(await run(runtime.host())).toMatch(/^herdr:uninitialized:/);
+    expect(await run(runtime.discover())).toEqual([]);
+    openTerminalStore(file, "herdr", "test", true).db.close();
+    const current = readFileSync(file);
+    const host = await run(runtime.host());
+    expect(host).toMatch(/^herdr:[0-9a-f-]{36}:/);
+    expect(await run(runtime.discover())).toEqual([]);
+    await runtime.close();
+    expect(readFileSync(file)).toEqual(current);
+    {
+      using db = new Database(file);
+      db.exec("DROP TABLE worktrees; ALTER TABLE turns DROP COLUMN access; PRAGMA user_version=1;");
+    }
+    const legacy = readFileSync(file);
+    expect(await run(runtime.host())).toBe(host);
+    expect(await run(runtime.discover())).toEqual([]);
+    await runtime.close();
+    expect(readFileSync(file)).toEqual(legacy);
+    chmodSync(file, 0o644);
+    expect((await flip(runtime.host())).code).toBe("blocked");
+    expect(readFileSync(file)).toEqual(legacy);
+  } finally {
+    await runtime.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("bridge scans and inbox reads can wait at the same scripted host gate", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gettomo-host-gate-"));
+  const scenarioPath = join(dir, "scenario.json");
+  const hold = scenarioPath + ".hold-host";
+  const runtime = makeScriptedRuntime(scenarioPath);
+  try {
+    writeFileSync(scenarioPath, JSON.stringify({ holdHost: true }));
+    writeFileSync(hold, "");
+    const readers = Promise.all([run(runtime.host()), run(runtime.host())]);
+    try {
+      expect(await Promise.race([readers, Bun.sleep(85).then(() => "held")])).toBe("held");
+    } finally {
+      unlinkSync(hold);
+    }
+    expect(await readers).toEqual(["scripted-host", "scripted-host"]);
+  } finally {
+    await runtime.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("read-only scripted Activity waits at a host gate without writing a ready marker", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "gettomo-readonly-host-"));
+  const scenarioPath = join(dir, "scenario.json");
+  const hold = scenarioPath + ".hold-host";
+  const ready = scenarioPath + ".host-ready";
+  const runtime = makeScriptedRuntime(scenarioPath, { readonly: true });
+  try {
+    writeFileSync(scenarioPath, JSON.stringify({ holdHost: true }));
+    writeFileSync(hold, "");
+    const pending = run(runtime.host());
+    try {
+      expect(await Promise.race([pending, Bun.sleep(85).then(() => "held")])).toBe("held");
+      expect(existsSync(ready)).toBe(false);
+    } finally {
+      unlinkSync(hold);
+      await pending;
+    }
+    expect(await pending).toBe("scripted-host");
+    expect(existsSync(ready)).toBe(false);
+    expect(existsSync(scenarioPath + ".state.db")).toBe(false);
+  } finally {
+    await runtime.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 });

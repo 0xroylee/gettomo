@@ -11,6 +11,8 @@ export type ChatControl =
   | { action: "bind"; channel: string | null; target: string | null; mode: Mode | null }
   | { action: "unbind"; channel: string | null }
   | { action: "channels" }
+  | { action: "activity" }
+  | { action: "inbox" }
   | { action: "usage"; text: string };
 
 const channelRefs = {
@@ -24,10 +26,33 @@ const modeOf = (word: string | undefined): Mode | null => {
   return mode === "status" || mode === "share" ? mode : null;
 };
 
+const activityUsage = "Use /tomo activity.";
+export function parseActivityControl(
+  text: string,
+  bot?: string,
+  username?: string,
+): ChatControl | null {
+  let input = text.trim();
+  const mention = /^<@!?([A-Z0-9]+)(?:\|[^<>]*)?>\s+/i.exec(input);
+  if (mention && mention[1] === bot) input = input.slice(mention[0].length);
+  const match = /^\/tomo(?:@(\w+))?\s+(activity|inbox)(?:\s+(.*))?$/is.exec(input);
+  if (!match || (match[1] && match[1].toLowerCase() !== username?.toLowerCase())) return null;
+  const action = match[2]?.toLowerCase() === "inbox" ? "inbox" : "activity";
+  return match[3] ? { action: "usage", text: `Use /tomo ${action}.` } : { action };
+}
+
 export function parseChatControl(
   text: string,
-  { dm, addressed, network }: { dm: boolean; addressed: boolean; network: Network },
+  {
+    dm,
+    addressed,
+    network,
+    bot,
+    username,
+  }: { dm: boolean; addressed: boolean; network: Network; bot?: string; username?: string },
 ): ChatControl | null {
+  const activity = parseActivityControl(text, bot, network === "telegram" ? username : undefined);
+  if (activity) return activity;
   const input = text.trim();
   const slash = input.startsWith("/");
   if (!slash && (dm ? parseChatTargetPrefix(input) : !addressed)) return null;
@@ -177,6 +202,8 @@ export async function executeChatControl(
   const authorized = () => connected() && !!chatPairing(s, p) && p.friend === undefined;
   if (!authorized()) return "Pairing changed. Try again.";
   if (control.action === "usage") return control.text;
+  if (control.action === "activity") return activityUsage;
+  if (control.action === "inbox") return "Use /tomo inbox.";
   if (control.action === "channels") return channelList(s, p, transport);
   const mode = control.action === "bind" ? control.mode : null;
   if (network === "telegram" && mode === "share")

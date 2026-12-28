@@ -2,6 +2,43 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-27
+
+### Added
+
+- Define persistent teams from TypeScript and give their leader one goal. Inspect, resume and cancel SDK runs using the CLI queue. See the [SDK guide](https://github.com/0xroylee/gettomo/blob/v0.5.0/docs/sdk.md).
+
+### Changed
+
+- SDK 0.3 replaces the public client, Space factories and workflow combinators with `new GetTomo()`. It requires CLI 0.5.0 or later. Existing CLI commands and RPC methods remain available.
+
+### Fixed
+
+- Empty turn replies now display their actual state while work is pending or failed.
+
+## [0.4.0] - 2026-12-27
+
+Pair `gettomo@0.4.0` with `@gettomo/sdk@0.2.0` for the new [Space and workflow APIs](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md). Existing `createTomoClient` callers can keep their current integrations.
+
+### Added
+
+- Define reusable Bots, run independent Threads in parallel, and resume individual operations after an app restart. Track progress with optional Goals and report permission blockers to the owner. (#54)
+- Schedule a daily Slack briefing for one Space with `gettomo slack briefing 09:00 --space`.
+- Added [private inbox cards](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sessions.md#what-needs-you) to Slack, Telegram and Discord. The paired owner can inspect task details, collect an existing reply without starting team work, review recent worktree changes and prepare a revision request.
+- Added [`gettomo mcp`](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/mcp.md) for personal agents to discover teammates, inspect sessions and team runs, dispatch read-only work, collect replies and preview delivery over stdio. (#49)
+- Added structured MCP results, recovery guidance, a reusable [GetTomo skill](https://github.com/0xroylee/gettomo/blob/v0.4.0/skills/gettomo/SKILL.md) and an opt-in live Codex evaluation. MCP returns the original client request ID for safe retries and reports the whole team’s answer. (#49)
+- Documented the [Focus-Shield design](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/focus-shield.md) for notifications, opt-in channel participation and a single round of peer review. (#50)
+
+## [0.3.8] - 2026-12-25
+
+### Added
+
+- Added persistent `gettomo rpc [--host-id <id>]` stdio NDJSON JSON-RPC 2.0 worker (`catalog`, `ask`, `resume`, `thread`, `stop`) with single-workspace session visibility, SQLite workspace provenance, durable host pinning, deadline-bounded resets, and output redaction, alongside the zero-dependency `@gettomo/sdk` TypeScript client and messenger helpers for Node 20+ and Bun 1.4.4+. (#107)
+
+### Changed
+
+- Slimmed `@gettomo/daemon` to the local chat bridge listener (`gettomo bridge`, with `gettomo daemon` kept as a compatibility alias), removed scheduled job and stall-timer features that belong in runtimes, preserved cached live blockers across transient refresh failures, and updated `GLOSSARY.md` and docs to distinguish headquarters, chat bridge, teammates, models, and runtimes. (#104, #105)
+
 ## [0.3.7] - 2026-12-25
 
 ### Added

@@ -1,11 +1,7 @@
-# gettomo
+# <img src="brand/logo/icon-128.png" width="36" alt="" />GetTomo
 
 <p align="center">
-  <img src="brand/logo/icon-128.png" alt="GetTomo" width="100" />
-</p>
-
-<p align="center">
-  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#安装">安装</a> · <a href="#让-ai-自动安装与配置">AI 配置</a> · <a name="quick-start" href="docs/quick-start.md">快速开始</a> · <a href="docs/README.md">文档</a> · <a href="#里程碑">里程碑</a>
+  <a href="https://www.npmjs.com/package/gettomo">npm</a> · <a href="#快速开始">快速开始</a> · <a href="#聊天指挥部">聊天指挥部</a> · <a href="#typescript-sdk">TypeScript SDK</a> · <a href="#让-ai-自动安装与配置">AI 配置</a> · <a href="#文档">文档</a> · <a href="#里程碑">里程碑</a>
 </p>
 
 <p align="center">
@@ -20,90 +16,170 @@
   <a href="https://github.com/0xroylee/gettomo/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/0xroylee/gettomo/ci.yml?branch=develop&label=CI&labelColor=333333&color=666666" alt="develop 分支的构建状态" /></a>
 </p>
 
----
+**给本地编程智能体一个共同目标，让团队负责人汇总结果。**
 
-[![GetTomo：在同一个会话串里和编程成员协作。点击观看 44 秒演示。](brand/applications/gettomo-readme.png)](https://raw.githubusercontent.com/0xroylee/gettomo/develop/brand/demo/GetTomo.mp4)
+问问 GetTomo：“明明登录成功了，怎么又跳回登录页了？” 负责人可以让一个 AI 编程助手查跳转逻辑，另一个看测试有没有覆盖这种情况。你只要看一条回复，不用在几个窗口之间来回复制。
 
-[44 秒演示 · 100 多个会话，一个指挥部](brand/demo/README.md) · [当前支持的运行环境](docs/terminal-runtimes.md) · [术语表](GLOSSARY.md)
+这些助手在你的电脑上运行。你可以在终端、Slack、Discord 或 Telegram 里提问。
 
-**把本机编程成员桥接到 Slack、Discord 和 Telegram，把聊天窗口变成你的指挥部。**
+[观看 44 秒演示](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [团队如何协作（英文）](docs/concepts.md)
 
-- **统一聊天指挥部与成员头像。** 通过一次性配对码 `pair <CODE>` 连接 [Slack](docs/slack.md) 和 [Discord](docs/bots.md#discord)，或通过 `/start` 连接 [Telegram](docs/bots.md#telegram)，在频道里发 `@GetTomo bind` 即可绑定，Slack 回复会直接以对应成员的名字和头像发出，并支持 `gettomo set <name> avatar` 自定义。
-- **原生 `/` 斜杠命令与零 token 视图。** 在 Slack、Discord 和 Telegram 中输入 `/` 即可调出 `/whats-going-on`、`/daily-review`、`/team`、`/tasks` 和 `/tomo help`，Telegram 使用下划线格式，还可以在 `commands.yaml` 中扩展只读 `$ARGUMENTS` 模板命令。
-- **负责人调度团队与多会话管理。** 在指挥部向 `@engineering` 发送一条任务，由团队负责人 `alex` 拆解分派给 `max` 等成员、统筹多个本地会话并向指挥部汇报汇总结果；也可以通过 `suggest <主题>`、`link #12` 和 `resume #12` 在终端和聊天之间接力。[团队协作 →](docs/groups.md) · [会话管理 →](docs/sessions.md)
-- **自动切换项目与后台卡顿监控。** 在任意项目目录运行 `gettomo daemon start` 即可自动切换当前项目，限制团队并发运行数，并在终端关闭后继续跟踪卡顿与权限请求。[协调器 →](docs/coordinator.md)
-- **本地角色、记忆与隔离工作树交付。** 为每位成员在本地配置模型、角色和记忆。Paseo 遵循其自身的工具权限模式；在 Orca、Herdr 和 Rex 等终端运行环境中，会话默认只读，仅在本地显式传入 `--edit` 时于独立 Git 工作树中修改代码并在创建 PR 前预览校验。[本地数据 →](docs/configuration.md) · [终端运行环境 →](docs/terminal-runtimes.md)
+## <a name="quick-start"></a><a name="install"></a><a name="安装"></a><a name="terminal"></a><a name="终端命令行"></a><a name="或在终端手动安装"></a>快速开始
 
----
-
-## 安装
-
-需要 [Bun](https://bun.sh) 1.4.4 或更高版本和 npm。[本地构建](docs/release.md) · [从 Agent Friends 升级](docs/release.md#upgrade-and-roll-back)
-
-### 让 AI 自动安装与配置
-
-点击下方代码块右上角的复制按钮，粘贴到你项目里的 Claude Code、Codex、Cursor、Windsurf 或 Paseo：
-
-```text
-请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.3.7/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。
-```
-
-### 或在终端手动安装
-
-启动 [Paseo](https://paseo.sh) 并登录模型服务商，或[选择终端运行环境](docs/terminal-runtimes.md#choose-a-host)后执行：
+[Node.js](https://nodejs.org/) 自带 `npx`，GetTomo 本身需要 [Bun](https://bun.sh) 1.4.4 或更高版本。先在终端查一下版本。
 
 ```bash
-npm install -g gettomo@latest
-gettomo setup
-gettomo ask @engineering "Have max inspect the repository root and summarize the stack and test commands. Inspect files only; do not run commands."
+npx --version
+bun --version
 ```
 
-本地运行 Paseo 时，`gettomo setup` 会自动选中它，只需选择服务商和模型，即可在全新环境中创建 `@engineering` 初始团队，其中 `alex` 担任负责人、`max` 作为成员；已有环境会保留现有团队，请替换为 `setup` 输出的实际团队或成员名称，且每次 `ask` 都会消耗模型服务商额度。需要接入聊天指挥部时，运行 `gettomo slack setup`、`gettomo telegram setup` 或 `gettomo discord setup`。[快速开始 →](docs/quick-start.md) · [AI 自动配置指南 →](docs/agent-setup.md)
+打开你平时用来运行编程助手的应用。GetTomo 把它叫作“运行环境”，选一个就够了。
 
-## 工作方式与数据边界
+- 用 [Paseo](https://paseo.sh) 的话，沿用已经登录的账号就行。
+- 用 [Orca、Herdr 或 Rex](docs/terminal-runtimes.md#choose-a-host) 的话，先确认能在终端里使用 Codex 或 Claude Code。
+
+### 1. 配置团队
+
+选一个你信任的项目，打开 `package.json`，看看 `scripts` 下面有没有 `test`。待会儿要用它核对答案。在这个文件所在的目录里运行下面的命令，无需全局安装。
+
+```bash
+npx gettomo@latest setup
+```
+
+按提示选平时用的模型，设置会保存在本机。首次配置时，GetTomo 会创建一个叫 `@engineering` 的团队，由 Alex 负责，Max 是工程师。如果你已经有团队，记得把下面的名字换成自己的。
+
+### <a name="2-问一个可以核对答案的问题"></a>2. 找出测试命令
+
+发给 `@engineering` 的问题会先交给 Alex。这次请 Alex 让 Max 看看你刚才打开的文件。
+
+模型服务商会收到你的问题和助手发过去的代码。每次回复都可能占用额度或产生费用。即使你写了“只读”，助手能改哪些文件仍然取决于[应用的权限设置](docs/configuration.md#what-is-not-protected)。
+
+```bash
+npx gettomo@latest ask @engineering "让 max 看看 package.json，告诉我怎么跑测试。只读，不要改文件。"
+```
+
+### 3. 核对结果
+
+如果文件里写的是 `"test": "bun test"`，你可能会看到这样的回复。
+
+```console
+Task #1 → alex (@engineering leader): completed
+  Task #2 → max: completed
+
+Final report from alex (#3, completed)
+    测试命令是 bun test。
+```
+
+把 Alex 的回答和 `test` 里的命令对照一下。想知道 Max 接到了哪个任务，可以查看任务列表。你的任务编号可能和示例不同。
+
+```bash
+npx gettomo@latest tasks
+```
+
+### 常见问题
+
+| 遇到的问题 | 解决方法 |
+| --- | --- |
+| 找不到 `npx` 或 `bun` | 缺 `npx` 就安装 Node.js，缺 `bun` 就安装 Bun，然后重新打开终端。 |
+| 向导找不到运行环境，或自动选了其他环境 | 启动运行环境，运行 `npx gettomo@latest setup --runtime orca`，将 `orca` 换成实际名称。用 `npx gettomo@latest --help` 查看支持的运行环境。 |
+| 提示“No ready models” | 设置已经保存，但团队还没建好。登录后运行 `npx gettomo@latest models`，看到可用的模型后再跑一次 `setup`。 |
+| 找不到 `@engineering` | 用 `npx gettomo@latest group list` 查看团队，用 `npx gettomo@latest list` 查看成员。用列出的名字，或重新运行配置向导。[为什么命令里写的是 `group`？](docs/concepts.md#why-does-the-cli-say-group) |
+| 任务暂停或还没收到最终报告 | 在运行环境中查看是否有待处理的权限请求。运行 `npx gettomo@latest resume 1`，把 `1` 换成 `tasks` 里负责人的任务编号。 |
+
+[CLI 快速开始](docs/quick-start.md) · [让 AI 帮你配置](#ai-setup) · <a name="install-a-local-release" href="docs/release.md">本地构建</a> · [升级指南](docs/release.md#upgrade-and-roll-back)
+
+### CLI 和 SDK 怎么选？
+
+| 你想做什么 | 使用方式 | 发版审查示例 |
+| --- | --- | --- |
+| 直接给团队分派任务 | [CLI](#terminal) 或[内置聊天桥接](#chat-headquarters) | 在终端或 Slack 里请团队检查发版风险 |
+| 在自己的应用中调用团队 | [TypeScript SDK](#typescript-sdk) | 在发版脚本中自动发起同一项审查 |
+
+SDK 调用本地 CLI，可以直接使用已保存的团队和成员。
+
+## <a name="chat-headquarters"></a>聊天指挥部
+
+[![GetTomo：在同一个会话串里和编程成员协作。点击观看 44 秒演示。](brand/applications/gettomo-readme.png)](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4)
+
+[44 秒演示 · 100 多个会话，一个指挥部](brand/demo/README.md) · [Slack](docs/slack.md) · [Discord](docs/bots.md#discord) · [Telegram](docs/bots.md#telegram)
+
+<a name="slack"></a><a name="telegram-and-discord"></a>运行 `npx gettomo@latest slack setup`、`npx gettomo@latest discord setup` 或 `npx gettomo@latest telegram setup`，按向导提示配对。在项目目录运行 `npx gettomo@latest bridge start` 启动[本地聊天桥接](docs/coordinator.md)。
+
+**选择谁能看见回复。** 从终端连接频道后，频道里的人默认只能看到进度。在 Slack 和 Discord 频道里发送 `@GetTomo bind` 会向该频道所有人分享回复。希望只显示进度时，请发送 `@GetTomo bind status`。Telegram 群组始终只显示状态。
+
+<a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>在私信中发送 `@engineering: 这次发版有什么风险？`，或单独问 Max `max: 哪些测试还没覆盖？`。用 [`/tomo inbox`](docs/sessions.md#what-needs-you) 查看新回复和等你批准的请求。[在聊天中继续终端会话](docs/sessions.md)
+
+<a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>聊天桥接也会推进[排队的团队任务](docs/groups.md#queue-a-group-run)。在另一个项目目录运行 `npx gettomo@latest bridge start` 即可切换聊天所用的项目。`npx gettomo@latest daemon` 仍可作为别名使用。
+
+## TypeScript SDK
+
+在刚才的项目中安装 SDK 和 CLI，即可用代码让同一个团队审查发版风险。即使用 Node.js 20 或更高版本运行应用，也要确保 `PATH` 中有 Bun 1.4.4 或更高版本。
+
+```sh
+bun add @gettomo/sdk@0.3.0 gettomo@0.5.0
+```
+
+将以下代码保存为 `review.mjs`，运行 `bun review.mjs` 或 `node review.mjs`。
+
+```ts
+import GetTomo from "@gettomo/sdk";
+
+const tomo = new GetTomo();
+const team = await tomo.teams.retrieve("engineering");
+const run = await team.run("请让 max 检查项目，汇总发版风险。只读，不要修改文件。");
+console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(Boolean).join(" · "));
+```
+
+脚本会在审查完成后打印最终报告。否则，它会显示运行编号、状态和可能的错误信息。如果需要授权，请先在运行环境中处理权限请求，再用显示的运行编号调用 `await tomo.runs.resume(id)`。
+
+[用 TypeScript 创建团队](docs/sdk.md#run-a-review) · [继续团队任务](docs/sdk.md#resume-a-team-run) · [从 SDK 0.2 迁移](docs/sdk.md#migrate-from-sdk-02)
+
+## <a name="ai-setup"></a>让 AI 自动安装与配置
+
+也可以让编程助手引导你完成配置。在项目中打开 Claude Code、Codex、Cursor、Windsurf 或 Paseo，粘贴以下提示词。
+
+```text
+请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。所有 CLI 命令都用 npx gettomo@latest 运行，跳过全局安装。
+```
+
+## <a name="how-it-works-and-data-boundaries"></a>工作方式与数据边界
 
 ![在 Slack、Telegram 或 Discord 指挥部向 @engineering 分派任务。负责人 Alex 让 Max 和 Luna 分别在本地会话中处理任务，再将结果汇总回指挥部。](brand/applications/gettomo-diagram.zh-CN.png)
 
-**指挥部、团队负责人与本地会话如何协作？** 在已配对的聊天窗口里发送 `@engineering: 为什么登录后跳转到了 /home？`。图中，负责人 Alex 让 Max 排查跳转逻辑，让 Luna 检查登录界面。两人在本机的不同会话里同时处理任务，Alex 再把两人的发现汇总成一条消息发回**指挥部**。
+图中展示的是扩充后的团队。Alex 让 Max 追踪登录跳转逻辑，让 Luna 检查登录界面，再汇总两人的发现。初始团队 `@engineering` 只有 Alex 和 Max。[团队指南](docs/groups.md) 演示了如何另外创建包含 Luna 和 QA 的 `@delivery` 团队。
 
-初始团队只有 Alex 和 Max。图中的示例团队[增加了 Luna](docs/groups.md)。你也可以直接发消息给单个成员，例如 `max: 哪个测试失败了？`。
+<a name="share-project-notes"></a><a name="how-it-works"></a><a name="other-execution-hosts"></a>**任务在哪里运行？** 默认运行环境 [Paseo](https://paseo.sh) 使用自身的权限设置。[Orca、Herdr 和 Rex](docs/terminal-runtimes.md) 默认启动只读会话。需要修改文件时，在 CLI 中使用 `--edit` 即可在独立 Git 工作树中操作。GetTomo 不提供额外的文件系统沙箱。
 
-为本地会话[选择一个运行环境](docs/terminal-runtimes.md#choose-a-host)。默认使用 Paseo，也可以选择 Orca、Herdr 或 Rex。为保持兼容，命令行和本地文件仍沿用 `group`、`--lead` 和 `friends/` 等名称，详见[术语表](GLOSSARY.md)。
+**哪些数据会被共享？** 角色和记忆保存在本机，相关内容会随提示词发送给模型。成员之间可以共享[项目备注](docs/configuration.md#share-project-notes)和任务结果。模型服务商会收到提示词和上下文，聊天平台会收到通过它发送的消息，`npx gettomo@latest deliver` 会连接 GitHub。GetTomo 不设云端中继。
 
-**成员、模型、运行环境与聊天桥接有什么区别？** 把所有层级都叫做“bot”容易混淆四个完全不同的概念：
+**别把 GetTomo 的数据目录分享出去。** 里面的数据库可能以明文保存机器人令牌和回复。在 Unix 系统上，GetTomo 创建这些文件时只允许你的账号读写（`0600`）。[权限与隐私](docs/configuration.md#what-is-not-protected)
 
-| 层级 | 规范术语 | 示例 | 实际作用 |
-| --- | --- | --- | --- |
-| 聊天接入 | **聊天桥接 / Chat bridge** | Slack 应用、Discord 机器人、Telegram 机器人 | 把聊天里的**指挥部**连接到本机的 GetTomo **协调器**。 |
-| 协作角色 | **成员 / 团队 / 负责人** | `alex`、`max`、`@engineering` | 拥有独立职责、私有记忆与指定模型的智能体身份。 |
-| 大脑引擎 | **模型 / Model** | Grok、Claude、Codex | 驱动成员思考的模型服务商与具体模型，本身不是独立的机器人软件。 |
-| 执行宿主 | **运行环境 / Runtime** | Paseo、Orca、Herdr、Rex | 在本机启动和托管实时**会话**的本地环境，不是大模型也不是聊天机器人。 |
+## <a name="docs"></a>文档
 
-**我的数据会流向哪里？** GetTomo 本身没有托管后端或云端中继，新建的本地状态文件在 POSIX 上默认使用 `0600` 权限，其中包括保存明文机器人令牌的 SQLite 数据库。外部流量只流向你自己接入的服务：模型服务商会收到提示词和本地上下文，聊天平台会看到你发出的提示词、状态更新，以及私信或共享频道中的回复，仅同步状态的频道不包含智能体回复内容，`gettomo deliver` 会与 GitHub 通信。GetTomo 自身不额外提供文件系统沙箱，详情见[权限与隐私](docs/configuration.md#what-is-not-protected)。
+[TypeScript SDK 指南](docs/sdk.md) · [SDK 快速上手与方法说明](packages/sdk/README.md) · [从 SDK 0.2 迁移](docs/sdk.md#migrate-from-sdk-02)
 
-## 文档
+[全部指南](docs/README.md) · [术语表](GLOSSARY.md) · [快速开始](docs/quick-start.md) · [AI 自动配置](docs/agent-setup.md) · <a name="find-the-right-friend" href="docs/sessions.md#find-the-right-friend">成员与会话推荐</a> · [会话复用](docs/sessions.md) · [团队协作](docs/groups.md) · [本地聊天桥接](docs/coordinator.md) · [运行环境定时任务](docs/coordinator.md#queue-work-explicitly) · [MCP 工具](docs/mcp.md) · [配置与本地数据](docs/configuration.md) · <a name="what-is-not-protected" href="docs/configuration.md#what-is-not-protected">权限与隐私</a> · [Slack](docs/slack.md) · [Telegram](docs/bots.md#telegram) · [Discord](docs/bots.md#discord) · [GitHub 交付](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [更新日志](CHANGELOG.md)
 
-[全部指南](docs/README.md) · [术语表](GLOSSARY.md) · [快速开始](docs/quick-start.md) · [推荐合适的成员](docs/sessions.md#find-the-right-friend) · [复用会话](docs/sessions.md) · [团队](docs/groups.md) · [定时任务](docs/coordinator.md#queue-work-explicitly) · [配置](docs/configuration.md) · [权限与隐私](docs/configuration.md#what-is-not-protected) · [Slack](docs/slack.md) · [Telegram](docs/bots.md#telegram) · [Discord](docs/bots.md#discord) · [GitHub 交付](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [更新日志](CHANGELOG.md)
+## <a name="milestones"></a>里程碑
 
-## 里程碑
+在 [GitHub 里程碑](https://github.com/0xroylee/gettomo/milestones)跟踪开发进度，在 [CHANGELOG.md](CHANGELOG.md) 查看各版本完整变更记录。
 
-在 [GitHub 里程碑](https://github.com/0xroylee/gettomo/milestones) 查看进度，在 [CHANGELOG.md](CHANGELOG.md) 查看已发布版本的变更记录。
+- [x] [**v0.5.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.5.0) — [SDK 0.3.0](docs/sdk.md) 与 CLI 共用本地团队。通过 `team.run(goal)` 交给团队一个目标，随后可以查看、继续或取消任务。[SDK 不兼容变更与迁移指南](docs/sdk.md#migrate-from-sdk-02)
+- [x] [**v0.4.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.4.0) — [SDK 0.2 的 Space 和工作流](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md)、[MCP 工具](docs/mcp.md)和 Slack 每日简报。
+- [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0) — 本地运行环境、独立工作树编辑、团队队列和聊天桥接。
+- [ ] [**v0.6.0**](https://github.com/0xroylee/gettomo/milestone/4)。可复用的团队技能、按需加载的成员技能，以及用于对比模型并提出角色改进建议的 `gettomo bench`。[#52](https://github.com/0xroylee/gettomo/issues/52) · [#53](https://github.com/0xroylee/gettomo/issues/53)
+- [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5)。稳定 SDK、无界面入口与运行环境契约，并提供带版本号的 SQLite 迁移保障。[#54](https://github.com/0xroylee/gettomo/issues/54)
+- [ ] **后续计划。** 按 token 预算组装上下文、自动会话摘要、`MEMORY.md` 压缩，以及跨运行环境的精简交接包。[#51](https://github.com/0xroylee/gettomo/issues/51)
 
-- [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/milestone/1)，[已发布](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0)：面向 Paseo、Orca、Herdr 和 Rex 的无界面命令行版本，支持隔离工作树修改、经校验的 PR 交付、团队队列、Slack/Telegram/Discord 桥接与按角色区分的 Discord 机器人身份。[#45](https://github.com/0xroylee/gettomo/issues/45) · [#48](https://github.com/0xroylee/gettomo/issues/48)
-- [ ] [**v0.4.0**](https://github.com/0xroylee/gettomo/milestone/2)：面向个人智能体的无界面 `gettomo mcp` 服务、有界多机器人团队讨论和主动会话分流。[#49](https://github.com/0xroylee/gettomo/issues/49) · [#50](https://github.com/0xroylee/gettomo/issues/50)
-- [ ] [**v0.5.0**](https://github.com/0xroylee/gettomo/milestone/3)：按 token 预算组装上下文、自动会话摘要、`MEMORY.md` 压缩以及跨运行环境的精简交接包。[#51](https://github.com/0xroylee/gettomo/issues/51)
-- [ ] [**v0.6.0**](https://github.com/0xroylee/gettomo/milestone/4)：在隔离工作树中运行有界 `@group` 修改、审查、检查与修复流水线，`gettomo bench` 多模型基准测试，以及 Meta-Optimizer 角色与笔记改进建议。[#52](https://github.com/0xroylee/gettomo/issues/52) · [#53](https://github.com/0xroylee/gettomo/issues/53)
-- [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5)：发布公开的 `@gettomo/sdk` TypeScript 包、稳定的无界面入口与运行环境控制器契约，以及带版本号的 SQLite 迁移保障。[#54](https://github.com/0xroylee/gettomo/issues/54)
+## <a name="thanks"></a>致谢
 
-## 致谢
+感谢各位[贡献者](https://github.com/0xroylee/gettomo/graphs/contributors)以及在自身项目中测试 GetTomo 的开发者。[反馈问题 →](https://github.com/0xroylee/gettomo/issues/new/choose)
 
-感谢[贡献者](https://github.com/0xroylee/gettomo/graphs/contributors)和在自己的项目里试用 GetTomo 的开发者。[反馈问题 →](https://github.com/0xroylee/gettomo/issues/new/choose)
+## <a name="agent-instructions"></a>智能体须知
 
-## 智能体须知
+修改代码前请阅读 [AGENTS.md](AGENTS.md)，提交议题或 PR 前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
-修改仓库前请阅读 [AGENTS.md](AGENTS.md)，提交议题或 PR 前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
-
-## 开发
+## <a name="development"></a>开发
 
 ```bash
 git clone https://github.com/0xroylee/gettomo.git
@@ -111,12 +187,13 @@ cd gettomo
 bun install --frozen-lockfile
 bun run build
 
-bun run test     # 单元测试
-bun run check    # 快速本地检查（完整 e2e 使用 check:release）
+bun run test           # 单元测试
+bun run check          # 快速本地检查
+bun run check:release  # 完整子进程 e2e 测试套件
 ```
 
 [开发指南](docs/development.md) · [架构](docs/architecture.md) · [测试](docs/testing.md) · [品牌素材](brand/README.md)
 
-## 许可证
+## <a name="license"></a>许可证
 
-采用 [MIT](LICENSE) 许可证。[brand/fonts](brand/fonts/) 目录下的随附字体继续遵循其各自的 SIL Open Font License 1.1 协议。
+采用 [MIT](LICENSE) 许可证。[brand/fonts](brand/fonts/) 目录下的随附字体继续保留各自的 SIL Open Font License 1.1 声明。

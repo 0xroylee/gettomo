@@ -1,6 +1,6 @@
 # gettomo agent guide
 
-Bun monorepo for the `gettomo` CLI. Seven private workspaces: `apps/cli` and `packages/{core,platform,runtimes,storage,channels,daemon}`, all `@gettomo/*`. Bun 1.4.4, TypeScript 7 strict, Effect 4, Oxlint, Biome.
+Bun monorepo for the `gettomo` CLI and `@gettomo/sdk`. Eight `@gettomo/*` workspaces: seven private (`apps/cli` and `packages/{core,platform,runtimes,storage,channels,daemon}`) plus public standalone `packages/sdk`. Bun 1.4.4, TypeScript 7 strict, Effect 4, Oxlint, Biome.
 
 ## Commands
 
@@ -24,20 +24,34 @@ Focused checks: `bun run test`, `bun run test:architecture`, `bun run test:smoke
 
 ## Docs
 
-| Doc                    | Covers                                             |
-| ---------------------- | -------------------------------------------------- |
-| `docs/architecture.md` | Layers, ports, rule-to-enforcement table           |
-| `docs/development.md`  | Command table, adding a workspace                  |
-| `docs/testing.md`      | Suites, boundary fixtures, core isolation, CI jobs |
-| `CONTRIBUTING.md`      | Branches, PRs, commit style, secrets               |
+| Doc                              | Covers                                             |
+| -------------------------------- | -------------------------------------------------- |
+| `docs/architecture.md`           | Layers, ports, rule-to-enforcement table           |
+| `docs/development.md`            | Command table, adding a workspace                  |
+| [SDK vision](docs/sdk-vision.md) | SDK direction and shared contracts                 |
+| `docs/testing.md`                | Suites, boundary fixtures, core isolation, CI jobs |
+| `CONTRIBUTING.md`                | Branches, PRs, commit style, secrets               |
 
 Read a doc when the task needs it; use `rg` for literals.
 
 ## Practices
 
 1. **Deliver small changes.** State the observable acceptance condition, implement the shortest production path, run focused checks, then `bun run check`. Claim a speedup only against a measured baseline.
-2. **Reuse the owner.** Trace callers before adding a function, port or fixture. Extend the canonical implementation (for example, a new boundary rule goes in `scripts/architecture.ts`) while keeping existing callers working.
+2. **Reuse the owner.** Trace callers before adding a function, port, parser, or fixture. Keep one canonical owner for shared behavior across CLI, SDK, MCP, chat, and adapters. Compose reusable primitives and keep surface-specific transport, input handling, and rendering thin. Respect workspace boundaries and preserve existing callers. Keep the SDK dependency-free and verify contract parity with core.
 3. **Turn fixes into executable properties.** Keep each bug's original failing case and generalize it over meaningful inputs. Example: `tests/architecture/boundaries.test.ts` builds one valid fixture that must pass, then breaks exactly one rule per case and asserts only that rule fails.
 4. **Start with e2e.** Exercise the supported entry point first: the built `gettomo` executable or `bun run dev` (see `tests/integration`). Drop to unit tests only when e2e cannot observe the behavior, and say why.
 5. **Test implicit invariants.** State each property's domain and consequence, for example "core builds with only its declared dependencies" (`scripts/check-core-isolation.ts`). Keep confirmed defects as regressions and report unproven claims.
 6. **Load context on demand.** Keep this file short. Read the local `AGENTS.md` in `apps/cli`, `packages/*`, or `tests/integration` before searching a directory, and keep area-specific rules and owner maps there.
+7. **Name finite choices.** In new code, tests, and examples, use typed constants such as `runtime.paseo`, `preset.manager`, and `status.completed` wherever you reference a finite choice. Define the values in `as const` objects and derive types and validation from them. Narrow raw text at config, wire, SQLite, and CLI boundaries. Preserve existing string callers and wire values.
+
+<!-- deliver-code:start -->
+## Deliver Code navigation
+
+- Domain language: `CONTEXT.md`
+- Current architecture: `docs/architecture.md`
+- Durable decisions: `docs/adr/`
+- Bounded designs: `docs/design/`
+- Approved specifications: `docs/specs/`
+- Local tickets and resume state: `.scratch/deliver-code/`
+- Heavy research and source material: `../<checkout-name>.knowledge`
+<!-- deliver-code:end -->

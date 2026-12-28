@@ -1,5 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import packageJson from "../package.json" with { type: "json" };
@@ -34,12 +42,16 @@ describe("cli", () => {
     const result = await run(["ask", "--help"]);
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("--request-id");
-    expect((await run(["help", "link"])).stdout).toContain("link <friend> --agent <id>");
+    expect((await run(["help", "link"])).stdout).toContain("link <teammate> --agent <id>");
   });
 
   test("main help lists every command and every command supports --help", async () => {
     const main = await run(["--help"]);
     expect(main.exitCode).toBe(0);
+    expect(main.stdout).toContain("Teammates:");
+    expect(main.stdout).toContain("Teams:");
+    expect(main.stdout).toContain("ask <teammate|@team>");
+    expect(main.stdout).toContain("group create <name> --lead <teammate>");
     for (const cmd of commands) {
       expect(main.stdout).toMatch(new RegExp(`\\b${cmd}\\b`));
       const help = await run(cmd === "help" ? ["help", "help"] : [cmd, "--help"]);
@@ -526,6 +538,9 @@ test("interactive setup can select Paseo over a saved terminal runtime with a UR
     expect(selectLabels[0]).toContain("Runtime");
     expect(screen).toContain("FRIENDS_PASEO_URL overrides");
     expect(screen).toContain("No ready models found on Paseo");
+    expect(screen).toContain("Settings saved. No team created.");
+    expect(guided.stdout).toContain("Teams: none");
+    expect(guided.stdout).not.toContain("gettomo ask");
     expect(readFileSync(path, "utf8")).toContain("runtime: paseo");
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -547,14 +562,14 @@ test("interactive setup offers optional Winkfold avatars for new friends and tea
     expect(JSON.parse(fresh.stdout).config.avatarStyle).toBe("builtin");
     expect(readFileSync(join(home, "config.yaml"), "utf8")).not.toContain("avatarStyle:");
 
-    // 2. Adding a custom Friend via interactive setup lets the user choose a Winkfold pack.
+    // 2. Adding a custom teammate via interactive setup lets the user choose a Winkfold pack.
     const addPrompts: PromptDriver = {
       async select(label, options) {
         if (label.includes("Runtime")) return options.find(({ value }) => value === "rex")!.value;
-        if (label.includes("Team")) return options.find(({ value }) => value === "custom")!.value;
+        if (label.endsWith("Team")) return options.find(({ value }) => value === "custom")!.value;
         if (label === "Add to your team")
           return options.find(({ value }) => value === false)!.value;
-        if (label === "Friend role")
+        if (label === "Teammate role")
           return options.find(({ value }) => value === "engineer")!.value;
         if (label.startsWith("Model for ")) return options[0]!.value;
         if (label.startsWith("Avatar for "))
@@ -565,14 +580,14 @@ test("interactive setup offers optional Winkfold avatars for new friends and tea
         throw new Error("Unexpected multiSelect");
       },
       async text(label) {
-        if (label === "Friend name") return "nova";
+        if (label === "Teammate name") return "nova";
         throw new Error("Unexpected text: " + label);
       },
       async secret() {
         throw new Error("Unexpected secret");
       },
       async confirm(label) {
-        if (label.startsWith("Create a group")) return false;
+        if (label.startsWith("Create a team")) return false;
         throw new Error("Unexpected confirm: " + label);
       },
     };
@@ -825,5 +840,85 @@ test("interactive Slack setup orders all three app methods and limits clipboard 
     }
   } finally {
     rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("Activity uses a read-only terminal runtime on an uninitialized home", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "activity-cli-"));
+  try {
+    const home = join(dir, "absent");
+    const io = { env: { HOME: dir }, cwd: dir };
+    const options = ["--home", home, "--runtime", "herdr"];
+    const plain = await run(["activity", ...options], io);
+    expect(plain.exitCode).toBe(0);
+    expect(plain.stdout).toContain("/tomo activity");
+    expect(plain.stdout).not.toContain("\x1b[");
+    const ansi = await run(["activity", ...options, "--color", "always"], io);
+    expect(ansi.stdout).toContain("\x1b[");
+    expect(Bun.stripANSI(ansi.stdout)).toBe(plain.stdout);
+    const neutral = await run(["activity", ...options], {
+      ...io,
+      stdoutTTY: true,
+      env: { ...io.env, NO_COLOR: "1" },
+    });
+    expect(neutral.stdout).toBe(plain.stdout);
+    const result = await run(["activity", ...options, "--json"], io);
+    expect(JSON.parse(result.stdout)).toMatchObject({
+      version: 1,
+      followedCount: 0,
+      groups: {
+        needsYou: [],
+        running: [],
+        waiting: [],
+        recentlyFinished: [],
+      },
+    });
+    expect(existsSync(home)).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Activity redacts argument, runtime and storage failures, including watch startup", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "activity-cli-"));
+  try {
+    const home = join(dir, "redaction-home");
+    const scenario = join(dir, "redaction-provider.json");
+    const args = ["activity", "--home", home, "--json"];
+    const env = { GETTOMO_RUNTIME: "scripted", GETTOMO_SCRIPTED_SCENARIO: scenario };
+    const io = {
+      cwd: dir,
+      env,
+      publish: () => {
+        throw new Error("Failure must not publish");
+      },
+    };
+    for (const bad of ["follow", "--all", "--live", "--search=https://redaction.example"]) {
+      const result = await run([...args, bad], io);
+      expect(result.exitCode).toBe(2);
+      expect(result.stdout + result.stderr).not.toContain("redaction");
+    }
+    const startup = await run([...args, "--watch"], {
+      ...io,
+      env: { GETTOMO_RUNTIME: "redaction-invalid" },
+    });
+    expect(startup.exitCode).toBe(2);
+    expect(startup.stdout + startup.stderr).not.toContain("redaction");
+    writeFileSync(scenario, JSON.stringify({ faults: { host: "unavailable" } }));
+    for (const watch of [[], ["--watch"]]) {
+      const unavailable = await run([...args, ...watch], io);
+      expect(unavailable.exitCode).toBe(6);
+      expect(unavailable.stdout).not.toContain("scripted runtime is unreachable");
+    }
+    mkdirSync(home);
+    writeFileSync(join(home, "friends.db"), "redaction corrupt data", { mode: 0o600 });
+    for (const watch of [[], ["--watch"]]) {
+      const blocked = await run([...args, ...watch], io);
+      expect(blocked.exitCode).toBe(4);
+      expect(blocked.stdout + blocked.stderr).not.toContain("redaction");
+      expect(blocked.stdout + blocked.stderr).not.toContain("friends.db");
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

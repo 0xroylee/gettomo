@@ -67,7 +67,6 @@ import {
 } from "./turn-ux.ts";
 import {
   active,
-  announceStall,
   completedDiscordEvidence,
   enqueue,
   key,
@@ -92,7 +91,6 @@ import {
 } from "./bridge-checklist.ts";
 
 export {
-  announceStall,
   enqueue,
   nextChatMessage,
   privateSlackSlash,
@@ -996,7 +994,7 @@ export async function drain(
               },
               [string, number]
             >(
-              "SELECT token,task,channel,stamp,state FROM cards WHERE pairing=? AND task=? AND state IN ('issuing','pending','allow','deny')",
+              "SELECT token,task,channel,stamp,state FROM cards WHERE pairing=? AND task=? AND state IN ('issuing','pending','allow','deny','expired','refresh')",
             )
             .all(p.id, taskId);
           for (const card of cards) {
@@ -1442,31 +1440,6 @@ export async function drain(
       commands,
       share,
       verifyCompleted,
-      identity,
-    );
-  }
-  const destination = s.network === "slack" && !privateSlash ? s.current()?.notify : undefined;
-  if (
-    destination &&
-    destination !== m.channel &&
-    !stopRequested() &&
-    active(s, p, m) &&
-    state !== m.state &&
-    state !== "waiting"
-  ) {
-    const status =
-      state === "done"
-        ? "completed"
-        : state === "attention"
-          ? "needs permission in " + label
-          : "needs attention in GetTomo";
-    await client.post(
-      destination,
-      "[" + report.task.friend + "] #" + report.task.id + " " + status + ".",
-      () => !stopRequested() && active(s, p, m) && s.current()?.notify === destination,
-      undefined,
-      undefined,
-      false,
       identity,
     );
   }

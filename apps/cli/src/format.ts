@@ -1,4 +1,6 @@
 import {
+  ACTIVITY_GROUPS,
+  type ActivitySnapshot,
   type AssignmentReport,
   type Decision,
   type DeliveryReceipt,
@@ -16,6 +18,7 @@ import {
   type TurnReport,
   type Workspace,
 } from "@gettomo/core";
+import type { BridgeStatus } from "@gettomo/daemon";
 import {
   inline,
   plainTheme,
@@ -34,12 +37,12 @@ const styleTableCell = (header: string, raw: string, theme: Theme): string => {
       return tone ? theme.paint(tone, raw) : raw;
     }
     case "TARGET":
-    case "GROUP":
+    case "TEAM":
     case "NAME":
       if (raw === "-" || raw === "—") return theme.paint("dim", raw);
       return raw.startsWith("@") ? theme.paint("iris", raw) : theme.paint("bold", raw);
-    case "FRIEND":
-    case "LEAD":
+    case "TEAMMATE":
+    case "LEADER":
     case "MEMBER":
       return raw === "-" || raw === "—" ? theme.paint("dim", raw) : theme.paint("bold", raw);
     case "ID":
@@ -152,7 +155,7 @@ export const formatFriends = (
   theme: Theme = plainTheme,
 ): string =>
   entries.length === 0
-    ? "No friends yet. Create one with 'gettomo create'.\n"
+    ? "No teammates yet. Create one with 'gettomo create'.\n"
     : table(
         ["NAME", "PRESET", "MODEL", "STATUS", "DESCRIPTION"],
         entries.map((e) =>
@@ -174,9 +177,9 @@ export const formatGroups = (
   theme: Theme = plainTheme,
 ): string =>
   entries.length === 0
-    ? "No groups yet. Create one with 'gettomo group create'.\n"
+    ? "No teams yet. Create one with 'gettomo group create'.\n"
     : table(
-        ["NAME", "LEAD", "MEMBERS", "STATUS"],
+        ["NAME", "LEADER", "MEMBERS", "STATUS"],
         entries.map((e) =>
           e._tag === "Readable"
             ? [`@${e.group.name}`, e.group.lead, e.group.members.join(","), "ok"]
@@ -185,6 +188,8 @@ export const formatGroups = (
         theme,
       );
 
+const taskKindLabel = (kind: Task["kind"]) => (kind === "group" ? "team" : kind);
+
 export const formatTasks = (
   entries: ReadonlyArray<TaskEntry>,
   theme: Theme = plainTheme,
@@ -192,12 +197,12 @@ export const formatTasks = (
   entries.length === 0
     ? "No tasks yet.\n"
     : table(
-        ["ID", "KIND", "TARGET", "FRIEND", "STATUS", "PARENT", "PROMPT"],
+        ["ID", "KIND", "TARGET", "TEAMMATE", "STATUS", "PARENT", "PROMPT"],
         entries.map((e) =>
           e._tag === "Task"
             ? [
                 `#${e.task.id}`,
-                e.task.kind,
+                taskKindLabel(e.task.kind),
                 e.task.target,
                 e.task.friend,
                 e.task.status,
@@ -218,7 +223,7 @@ export const formatSessions = (
   sessions.length === 0
     ? "No sessions yet.\n"
     : table(
-        ["AGENT", "FRIEND", "MODEL", "TASK", "ORIGIN", "HOST"],
+        ["AGENT", "TEAMMATE", "MODEL", "TASK", "ORIGIN", "HOST"],
         sessions.map((s) => [
           s.agentId,
           s.friend,
@@ -233,7 +238,7 @@ export const formatSessions = (
 const statusLine = (task: Task): string => {
   const who =
     task.kind === "group" || (task.target.startsWith("@") && task.kind === "followup")
-      ? `${task.friend} (${task.target} lead)`
+      ? `${task.friend} (${task.target} leader)`
       : task.friend;
   return `Task #${task.id} → ${who}: ${task.status}`;
 };
@@ -297,7 +302,7 @@ const richTaskHeader = (task: Task, theme: Theme, suffix = ""): string => {
   const isGroupLead =
     task.kind === "group" || (task.target.startsWith("@") && task.kind === "followup");
   const who = isGroupLead
-    ? `${theme.paint("bold", inline(task.friend))} ${theme.paint("iris", inline(task.target))} ${theme.paint("dim", "lead")}`
+    ? `${theme.paint("bold", inline(task.friend))} ${theme.paint("iris", inline(task.target))} ${theme.paint("dim", "leader")}`
     : theme.paint("bold", inline(task.friend));
   return `${dot(task.status, theme)} ${who} ${theme.paint("dim", `#${task.id}`)}${sep(theme)}${paintStatus(task.status, theme)}${suffix}`;
 };
@@ -462,7 +467,7 @@ export const formatTaskDetail = (
   if (!theme.rich) {
     const lines = [
       statusLine(task),
-      `  Kind:     ${task.kind}${task.parentId === null ? "" : ` (from #${task.parentId})`}`,
+      `  Kind:     ${taskKindLabel(task.kind)}${task.parentId === null ? "" : ` (from #${task.parentId})`}`,
       `  Target:   ${task.target}`,
       `  Session:  ${task.agentId} on ${task.host}`,
       `  Request:  ${task.requestScope} ${task.requestId}`,
@@ -485,7 +490,7 @@ export const formatTaskDetail = (
     if (detail.children.length > 0) {
       lines.push("", "Subtasks:");
       for (const child of detail.children) {
-        lines.push(`  #${child.id} ${child.kind} ${child.friend}: ${child.status}`);
+        lines.push(`  #${child.id} ${taskKindLabel(child.kind)} ${child.friend}: ${child.status}`);
       }
     }
     return lines.join("\n") + "\n";
@@ -503,7 +508,7 @@ export const formatTaskDetail = (
     richTaskHeader(task, theme),
     subRow(
       [
-        `${theme.paint("dim", "Kind:")}     ${inline(task.kind)}${task.parentId === null ? "" : theme.paint("dim", ` (from #${task.parentId})`)}`,
+        `${theme.paint("dim", "Kind:")}     ${inline(taskKindLabel(task.kind))}${task.parentId === null ? "" : theme.paint("dim", ` (from #${task.parentId})`)}`,
         `${theme.paint("dim", "Target:")}   ${targetStyled}`,
         `${theme.paint("dim", "Session:")}  ${theme.paint("dim", `${inline(task.agentId)} on ${inline(task.host)}`)}`,
         `${theme.paint("dim", "Request:")}  ${theme.paint("dim", `${inline(task.requestScope)} ${inline(task.requestId)}`)}`,
@@ -540,7 +545,7 @@ export const formatTaskDetail = (
   for (const child of detail.children) {
     lines.push(
       subRow(
-        `${dot(child.status, theme)} ${theme.paint("bold", inline(child.friend))} ${theme.paint("dim", `#${child.id}`)}${sep(theme)}${theme.paint("dim", inline(child.kind))}${sep(theme)}${paintStatus(child.status, theme)}`,
+        `${dot(child.status, theme)} ${theme.paint("bold", inline(child.friend))} ${theme.paint("dim", `#${child.id}`)}${sep(theme)}${theme.paint("dim", inline(taskKindLabel(child.kind)))}${sep(theme)}${paintStatus(child.status, theme)}`,
         theme,
       ),
     );
@@ -575,7 +580,7 @@ export const formatDirectory = (
     heading +
     "\n" +
     table(
-      ["STATUS", "FRIEND", "TASK", "DIRECTORY", "SESSION", "SUMMARY / NEXT ACTION"],
+      ["STATUS", "TEAMMATE", "TASK", "DIRECTORY", "SESSION", "SUMMARY / NEXT ACTION"],
       sessions.map((s) => [
         s.status,
         s.friend ?? "—",
@@ -620,80 +625,26 @@ const stamp = (time: unknown) =>
         .replace("T", " ")
         .replace(/\.\d{3}Z$/u, " UTC")
     : "—";
-type Fields = Record<string, unknown>;
-const totals = (row: Fields) =>
-  `${row["monitored"]} monitored · ${row["active"]} running · ${row["stalled"]} stalled · ${row["attention"]} need attention · ${row["pending"]} pending jobs`;
-
-export function formatCoordinator(data: unknown, theme: Theme = plainTheme): string {
-  if (Array.isArray(data)) {
-    const rows = data as Fields[];
-    if (!rows.length) return "No entries.\n";
-    if (rows[0] && "kind" in rows[0])
-      return table(
-        ["TIME", "EVENT", "FRIEND", "TASK", "DETAIL"],
-        rows.map((row) => [
-          stamp(row["at"]),
-          String(row["kind"]),
-          String(row["friend"] ?? "—"),
-          row["task"] ? "#" + String(row["task"]) : "—",
-          String(row["message"]),
-        ]),
-        theme,
-      );
-    return table(
-      ["JOB", "FRIEND", "STATE", "DUE", "TASK", "DETAIL"],
-      rows.map((row) => [
-        "#" + String(row["id"]),
-        String(row["target"]),
-        String(row["state"]),
-        ["queued", "waiting"].includes(String(row["state"])) ? stamp(row["due"]) : "—",
-        row["lastTask"] ? "#" + String(row["lastTask"]) : "—",
-        String(
-          row["note"] ??
-            (row["source"]
-              ? "Follow #" + String(row["source"])
-              : "Every " + String(Number(row["period"]) / 60000) + " min"),
-        ),
-      ]),
-      theme,
-    );
-  }
-  const row = data as Fields;
-  if ("running" in row || "days" in row) {
-    const lines: string[] = [];
-    if ("running" in row) {
-      lines.push(
-        row["running"]
-          ? (row["switchedFrom"]
-              ? "Switched GetTomo daemon to " + String(row["cwd"])
-              : "GetTomo daemon running") +
-              " (PID " +
-              String(row["pid"]) +
-              ")"
-          : "GetTomo daemon stopped",
-      );
-      if (row["running"] && typeof row["cwd"] === "string") lines.push("Project: " + row["cwd"]);
-      lines.push("Watching " + (row["group"] ? "@" + String(row["group"]) : "all linked Friends"));
-    }
-    lines.push(totals(row), "Last scan: " + stamp(row["lastScan"]));
-    if (row["problem"]) lines.push(String(row["problem"]));
-    if (Array.isArray(row["days"]))
-      for (const day of row["days"] as Fields[]) lines.push(String(day["summary"]));
-    return lines.join("\n") + "\n";
-  }
-  if ("group" in row)
-    return (
-      "Watch set to " + (row["group"] ? "@" + String(row["group"]) : "all linked Friends") + ".\n"
-    );
-  if (row["state"] === "cancelled") return "Cancelled job #" + String(row["id"]) + ".\n";
-  return `Queued job #${row["id"]} for ${row["target"]} at ${stamp(row["due"])}. Run 'gettomo daemon status' to check the worker.\n`;
+export function formatBridgeStatus(row: BridgeStatus): string {
+  const lines = [
+    row.running
+      ? (row.switchedFrom ? "Switched GetTomo daemon to " + row.cwd : "GetTomo daemon running") +
+        " (PID " +
+        row.pid +
+        ")"
+      : "GetTomo daemon stopped",
+  ];
+  if (row.running && row.cwd !== null) lines.push("Project: " + row.cwd);
+  lines.push("Last scan: " + stamp(row.lastScan));
+  if (row.problem) lines.push(row.problem);
+  return lines.join("\n") + "\n";
 }
 
 export const formatRuns = (entries: ReadonlyArray<RunEntry>, theme: Theme = plainTheme): string =>
   entries.length === 0
-    ? "No runs. Queue one with 'gettomo run add @group \"<prompt>\"'.\n"
+    ? "No runs. Queue one with 'gettomo run add @team \"<prompt>\"'.\n"
     : table(
-        ["RUN", "STATE", "GROUP", "LIMIT", "LEAD", "PROMPT"],
+        ["RUN", "STATE", "TEAM", "LIMIT", "LEADER", "PROMPT"],
         entries.map((e) =>
           e._tag === "Run"
             ? [
@@ -714,7 +665,7 @@ export const formatRun = (view: RunView, theme: Theme = plainTheme): string => {
   if (!theme.rich) {
     const lines = [
       `Run #${run.id} @${run.group}: ${run.state} (limit ${run.limit})`,
-      `  Lead:    ${run.leadTask === null ? "not sent yet" : `task #${run.leadTask} (${plan?.lead.status ?? "unknown"})`}`,
+      `  Leader:  ${run.leadTask === null ? "not sent yet" : `task #${run.leadTask} (${plan?.lead.status ?? "unknown"})`}`,
       `  Project: ${run.cwd}`,
     ];
     if (run.note && run.note !== "closed") lines.push(`  Note:    ${oneLine(run.note, 200)}`);
@@ -753,7 +704,7 @@ export const formatRun = (view: RunView, theme: Theme = plainTheme): string => {
       ? theme.paint("dim", "not sent yet")
       : `${theme.paint("dim", `task #${run.leadTask}`)} (${paintStatus(plan?.lead.status ?? "unknown", theme)})`;
   const metaRows = [
-    `${theme.paint("dim", "Lead:")}    ${leadDetail}`,
+    `${theme.paint("dim", "Leader:")}  ${leadDetail}`,
     `${theme.paint("dim", "Project:")} ${inline(run.cwd)}`,
     ...(run.note && run.note !== "closed"
       ? [`${theme.paint("dim", "Note:")}    ${cleanLine(run.note, 200, theme)}`]
@@ -795,3 +746,22 @@ export const formatRun = (view: RunView, theme: Theme = plainTheme): string => {
   }
   return lines.join("\n") + "\n";
 };
+
+export function formatActivity(snapshot: ActivitySnapshot, theme: Theme = plainTheme): string {
+  const lines = [
+    theme.paint("bold", "Activity Center"),
+    sanitizeTerminalText(snapshot.runtimeLabel) + " · " + snapshot.followedCount + " followed",
+  ];
+  if (!snapshot.followedCount) lines.push("Follow sessions with /tomo activity in your bot DM.");
+  for (const [key, title] of ACTIVITY_GROUPS) {
+    lines.push("", theme.paint("bold", title));
+    const rows = snapshot.groups[key];
+    if (!rows.length) lines.push(theme.paint("dim", "None"));
+    for (const row of rows) {
+      const target = row.target.startsWith("@") ? " " + row.target : "";
+      const task = row.taskId ? "#" + row.taskId : "Unknown task";
+      lines.push(sanitizeTerminalText(`${task} [${row.friend}]${target} · ${row.reason}`));
+    }
+  }
+  return lines.join("\n") + "\n";
+}

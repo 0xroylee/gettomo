@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import {
   type AgentRuntime,
   FriendsError,
@@ -8,8 +8,9 @@ import {
   type TurnOutcome,
   type TurnRef,
 } from "@gettomo/core";
+import { openReadonlyDatabase, ReadonlyDatabaseChanged } from "@gettomo/platform";
 import { Effect } from "effect";
-import { type ToolRequest, toolPermission } from "./tool-permission.ts";
+import { type ToolRequest, toolPermissions } from "./tool-permission.ts";
 
 type RuntimeShape = (typeof AgentRuntime)["Service"];
 
@@ -34,20 +35,25 @@ export interface Scenario {
     readonly status?: LiveSession["status"];
     readonly permission?: boolean;
     readonly request?: ToolRequest;
+    readonly requests?: readonly ToolRequest[];
     readonly updatedAt?: string;
     readonly attention?: boolean;
     readonly archived?: boolean;
     readonly background?: boolean;
   }>;
   readonly faults?: {
+    readonly host?: "unavailable";
     readonly start?: DeliveryFault;
     readonly send?: DeliveryFault;
     readonly await?: "timeout" | "error" | "permission";
+    readonly awaitSynthesis?: "error" | "permission" | "timeout";
+    readonly awaitWorker?: "error" | "permission" | "timeout";
     /** Makes session lookups fail, as when the connection drops right after a send. */
     readonly inspect?: "unavailable";
   };
   /** Delay inside start and send, to widen race windows in concurrency tests. */
   readonly delayMs?: number;
+  readonly awaitDelayMs?: number;
   /** For overlapping process tests, block starts while the scenario's .hold-start file exists. */
   readonly holdStart?: boolean;
   /** Test independent starts without depending on elapsed time. */
@@ -114,31 +120,39 @@ const lastId = (handle: Database, agentId: string) =>
 const exists = (handle: Database, id: string) =>
   handle.query("SELECT id FROM agents WHERE id = ?").get(id) !== null;
 
+const ensureAvailable = (current: Scenario) => {
+  if (current.faults?.inspect === "unavailable")
+    throw fail("unavailable", "scripted runtime is unreachable");
+};
+
+const defaultModel = "codex/gpt-6.2-sol";
+
 const seed = (handle: Database, current: Scenario) => {
   for (const session of current.sessions ?? []) {
     handle
       .query(
         "INSERT OR IGNORE INTO agents (id, model, last_message, created_at) VALUES (?, ?, ?, ?)",
       )
-      .run(session.id, session.model ?? "codex/gpt-6.2-sol", session.lastMessage ?? "", now());
+      .run(session.id, session.model ?? defaultModel, session.lastMessage ?? "", now());
   }
 };
 
-function pending(handle: Database, current: Scenario, turn: TurnRef) {
+function pending(handle: Database, current: Scenario, turn: TurnRef, record = true) {
   const entry = current.sessions?.find((s) => s.id === turn.agentId);
   if (
     (current.host ?? "scripted-host") !== turn.host ||
     !entry?.permission ||
-    !entry.request ||
     entry.archived ||
-    lastId(handle, turn.agentId) !== turn.messageId ||
-    handle
-      .query("SELECT 1 FROM answers WHERE agent=? AND request=?")
-      .get(turn.agentId, entry.request.id)
+    lastId(handle, turn.agentId) !== turn.messageId
   )
     return null;
-  handle.run("INSERT OR IGNORE INTO inspections VALUES(?)", [entry.request.id]);
-  return toolPermission(turn, entry.request);
+  const requests = entry.requests ?? (entry.request ? [entry.request] : []);
+  const answered = handle.query("SELECT 1 FROM answers WHERE agent=? AND request=?");
+  const remaining = requests.filter((request) => !answered.get(turn.agentId, request.id));
+  if (record)
+    for (const request of remaining)
+      handle.run("INSERT OR IGNORE INTO inspections VALUES(?)", [request.id]);
+  return toolPermissions(turn, remaining);
 }
 
 const before = async (fault: DeliveryFault | undefined, current: Scenario) => {
@@ -149,41 +163,124 @@ const before = async (fault: DeliveryFault | undefined, current: Scenario) => {
   if (fault === "uncertain-before") throw fail("uncertain", "scripted connection dropped");
 };
 
+type AgentRow = {
+  id: string;
+  model: string;
+  cwd: string | null;
+  title: string | null;
+  created_at: string;
+};
+
+const discoverSessions = (handle: Database | null, current: Scenario, includeFixtures: boolean) => {
+  const fixtures = new Map(current.sessions?.map((session) => [session.id, session]));
+  const rows =
+    handle?.query<AgentRow, []>("SELECT id, model, cwd, title, created_at FROM agents").all() ?? [];
+  if (includeFixtures) {
+    const stored = new Set(rows.map((row) => row.id));
+    for (const entry of fixtures.values()) {
+      if (stored.has(entry.id)) continue;
+      rows.push({
+        id: entry.id,
+        model: entry.model ?? defaultModel,
+        cwd: null,
+        title: null,
+        created_at: new Date(0).toISOString(),
+      });
+    }
+  }
+  return rows.flatMap((row): LiveSession[] => {
+    const entry = fixtures.get(row.id);
+    if (entry?.background || entry?.archived) return [];
+    return [
+      {
+        agentId: row.id,
+        model: row.model,
+        cwd: entry?.cwd ?? row.cwd ?? process.cwd(),
+        title: entry?.title ?? row.title ?? "",
+        status: entry?.permission ? "permission" : (entry?.status ?? "idle"),
+        attention: entry?.attention ?? false,
+        updatedAt: entry?.updatedAt ?? row.created_at,
+      },
+    ];
+  });
+};
+
 /** Deterministic runtime for tests and demos without a daemon or credentials. */
 export const makeScriptedRuntime = (
   scenarioPath: string,
+  options?: { readonly readonly?: boolean },
 ): RuntimeShape & { readonly close: () => Promise<void> } => {
   let db: Database | null = null;
+  const statePath = scenarioPath + ".state.db";
   const scenario = (): Scenario => JSON.parse(readFileSync(scenarioPath, "utf8")) as Scenario;
   const open = (): Database => {
     if (db !== null) return db;
-    const handle = new Database(`${scenarioPath}.state.db`, { create: true, strict: true });
+    const handle = new Database(statePath, { create: true, strict: true });
     handle.run("PRAGMA busy_timeout = 10000");
     handle.run("PRAGMA journal_mode = WAL");
     handle.run(SCHEMA);
     db = handle;
     return handle;
   };
-  const run = <A>(body: (handle: Database, current: Scenario) => Promise<A> | A) =>
+  const read = async <A>(body: (handle: Database | null) => A | Promise<A>): Promise<A> => {
+    if (!lstatSync(statePath, { throwIfNoEntry: false })) return body(null);
+    try {
+      using handle = openReadonlyDatabase(statePath, 10000);
+      return await body(handle);
+    } catch (error) {
+      if (error instanceof ReadonlyDatabaseChanged)
+        throw fail("unavailable", "Scripted runtime state changed. Retry the read.");
+      throw error;
+    }
+  };
+  const withScenario = <A>(body: (current: Scenario) => Promise<A> | A) =>
     Effect.tryPromise({
-      try: async () => {
-        const current = scenario();
-        const handle = open();
-        seed(handle, current);
-        return body(handle, current);
-      },
+      try: async () => body(scenario()),
       catch: (error) =>
         error instanceof FriendsError
           ? error
           : fail("failed", `scripted runtime: ${String(error)}`),
     });
+  const run = <A>(body: (handle: Database, current: Scenario) => Promise<A> | A) =>
+    withScenario((current) => {
+      const handle = open();
+      seed(handle, current);
+      return body(handle, current);
+    });
+  const readState = <A>(body: (handle: Database | null, current: Scenario) => A) =>
+    withScenario((current) => read((handle) => body(handle, current)));
+  const queryState = <A>(body: (handle: Database, current: Scenario) => A | Promise<A>) =>
+    options?.readonly
+      ? withScenario((current) =>
+          read((handle) => {
+            if (!handle) throw fail("not-found", "Scripted runtime state is missing.");
+            return body(handle, current);
+          }),
+        )
+      : run(body);
+  const mutate = <A>(body: (handle: Database, current: Scenario) => Promise<A> | A) =>
+    options?.readonly ? Effect.fail(fail("rejected", "Scripted runtime is read-only.")) : run(body);
   const gate = async (stage: "start" | "host" | `worker-${string}`) => {
-    writeFileSync(scenarioPath + "." + stage + "-ready", "", { flag: "wx", mode: 0o600 });
+    if (!options?.readonly) {
+      try {
+        writeFileSync(scenarioPath + "." + stage + "-ready", "", { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        // A background scan and a card refresh can observe the same held host.
+        // Start and worker markers still reject a second dispatch.
+        if (stage !== "host" || (error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+    }
     const deadline = Date.now() + 10000;
     while (existsSync(scenarioPath + ".hold-" + stage)) {
       if (Date.now() >= deadline) throw fail("rejected", "scripted " + stage + " gate timed out");
       await sleep(20);
     }
+  };
+  const host = async (current: Scenario) => {
+    if (current.faults?.host === "unavailable")
+      throw fail("unavailable", "scripted runtime is unreachable");
+    if (current.holdHost && existsSync(scenarioPath + ".hold-host")) await gate("host");
+    return current.host ?? "scripted-host";
   };
   return {
     name: "scripted",
@@ -191,53 +288,36 @@ export const makeScriptedRuntime = (
       db?.close();
       db = null;
     },
-    host: () =>
-      run(async (_handle, current) => {
-        if (current.holdHost && existsSync(scenarioPath + ".hold-host")) await gate("host");
-        return current.host ?? "scripted-host";
-      }),
+    host: () => (options?.readonly ? withScenario(host) : run((_handle, current) => host(current))),
     discover: () =>
-      run((handle, current) => {
-        if (current.faults?.inspect === "unavailable")
-          throw fail("unavailable", "scripted runtime is unreachable");
-        const fixtures = new Map(current.sessions?.map((s) => [s.id, s]));
-        const rows = handle
-          .query("SELECT id, model, cwd, title, created_at FROM agents")
-          .all() as Array<{
-          id: string;
-          model: string;
-          cwd: string | null;
-          title: string | null;
-          created_at: string;
-        }>;
-        return rows.flatMap((row): LiveSession[] => {
-          const entry = fixtures.get(row.id);
-          if (entry?.background || entry?.archived) return [];
-          return [
-            {
-              agentId: row.id,
-              model: row.model,
-              cwd: entry?.cwd ?? row.cwd ?? process.cwd(),
-              title: entry?.title ?? row.title ?? "",
-              status: entry?.permission ? "permission" : (entry?.status ?? "idle"),
-              attention: entry?.attention ?? false,
-              updatedAt: entry?.updatedAt ?? row.created_at,
-            },
-          ];
-        });
-      }),
-    pendingTool: (turn) => run((handle, current) => pending(handle, current, turn)),
+      options?.readonly
+        ? withScenario((current) => {
+            ensureAvailable(current);
+            return read((handle) => discoverSessions(handle, current, true));
+          })
+        : run((handle, current) => {
+            ensureAvailable(current);
+            return discoverSessions(handle, current, false);
+          }),
+    pendingTools: (turn) =>
+      options?.readonly
+        ? readState((handle, current) => (handle ? pending(handle, current, turn, false) : null))
+        : run((handle, current) => pending(handle, current, turn)),
     decideTool: (turn, decision) =>
-      run((handle, current) => {
-        const tool = pending(handle, current, turn);
-        if (!tool || tool.fingerprint !== decision.fingerprint || !decision.authorized())
-          return false;
+      mutate((handle, current) => {
+        const tool = pending(handle, current, turn)?.find(
+          (item) => item.fingerprint === decision.fingerprint,
+        );
+        if (!tool || !decision.authorized()) return false;
         handle.run("INSERT INTO answers VALUES(?,?,?)", [turn.agentId, tool.id, decision.behavior]);
         return true;
       }),
-    providers: () => run((_handle, current) => current.providers ?? defaultScenarioProviders),
+    providers: () =>
+      options?.readonly
+        ? withScenario((current) => current.providers ?? defaultScenarioProviders)
+        : run((_handle, current) => current.providers ?? defaultScenarioProviders),
     start: (request) =>
-      run(async (handle, current) => {
+      mutate(async (handle, current) => {
         if (request.access === "edit") throw fail("rejected", "scripted sessions are read-only");
         const worker = request.labels["agent-friends.friend"];
         if (worker && current.holdWorkers?.includes(worker)) await gate(`worker-${worker}`);
@@ -283,18 +363,31 @@ export const makeScriptedRuntime = (
         }
       }),
     send: (request) =>
-      run(async (handle, current) => {
+      mutate(async (handle, current) => {
         if (request.access === "edit") throw fail("rejected", "scripted sessions are read-only");
         await before(current.faults?.send, current);
-        if (request.expected) {
+        if (request.cwd !== undefined) {
           const row = handle
-            .query<{ model: string; cwd: string }, [string]>(
-              "SELECT model,cwd FROM agents WHERE id=?",
+            .query<{ cwd: string | null }, [string]>("SELECT cwd FROM agents WHERE id = ?")
+            .get(request.agentId);
+          const cwd =
+            current.sessions?.find((item) => item.id === request.agentId)?.cwd ?? row?.cwd;
+          if (cwd != null && cwd !== request.cwd)
+            throw fail("conflict", "Session no longer visible in this workspace; nothing was sent");
+        }
+        if (request.expected) {
+          const session = current.sessions?.find((item) => item.id === request.agentId);
+          const row = handle
+            .query<{ model: string; cwd: string; last_message: string | null }, [string]>(
+              "SELECT model,cwd,last_message FROM agents WHERE id=?",
             )
             .get(request.agentId);
           if (
             row?.model !== request.expected.model ||
             row.cwd !== request.expected.cwd ||
+            (session?.status === "closed" &&
+              (!request.expected.synthesisReply ||
+                (session.lastMessage ?? row.last_message) !== request.expected.synthesisReply)) ||
             lastId(handle, request.agentId) !== request.expected.messageId
           )
             throw fail("conflict", "The session changed. Nothing sent.");
@@ -318,8 +411,12 @@ export const makeScriptedRuntime = (
           throw fail("uncertain", "scripted acknowledgement was lost");
         }
       }),
-    awaitTurn: (agentId, _timeoutMs, messageId) =>
-      run((handle, current): TurnOutcome => {
+    awaitTurn: (agentId, timeoutMs, messageId) =>
+      queryState(async (handle, current): Promise<TurnOutcome> => {
+        if (current.awaitDelayMs !== undefined) {
+          await sleep(Math.min(timeoutMs, current.awaitDelayMs));
+          if (current.awaitDelayMs > timeoutMs) return { status: "running" };
+        }
         const row = handle.query("SELECT last_message FROM agents WHERE id = ?").get(agentId) as {
           last_message: string | null;
         } | null;
@@ -328,7 +425,21 @@ export const makeScriptedRuntime = (
           if (lastId(handle, agentId) !== messageId)
             throw fail("uncertain", "Cannot identify the requested turn. No reply was collected.");
         }
-        switch (current.faults?.await) {
+        const message =
+          messageId === null
+            ? null
+            : handle
+                .query<{ prompt: string }, [string]>(
+                  "SELECT prompt FROM messages WHERE message_id = ?",
+                )
+                .get(messageId);
+        const fault =
+          current.faults?.awaitSynthesis && message?.prompt.startsWith("## Final report")
+            ? current.faults.awaitSynthesis
+            : current.faults?.awaitWorker && message?.prompt.includes("## Assignment from ")
+              ? current.faults.awaitWorker
+              : current.faults?.await;
+        switch (fault) {
           case "timeout":
             return { status: "running" };
           case "error":
@@ -340,15 +451,26 @@ export const makeScriptedRuntime = (
         }
       }),
     inspect: (agentId) =>
-      run((handle, current) => {
+      queryState((handle, current) => {
         if (current.faults?.inspect === "unavailable") {
           throw fail("unavailable", "scripted runtime is unreachable");
         }
-        const row = handle.query("SELECT id, model FROM agents WHERE id = ?").get(agentId) as {
+        const row = handle.query("SELECT id, model, cwd FROM agents WHERE id = ?").get(agentId) as {
           id: string;
           model: string;
+          cwd: string | null;
         } | null;
-        return row === null ? null : { agentId: row.id, model: row.model, status: "idle" };
+        return row === null
+          ? null
+          : {
+              agentId: row.id,
+              model: row.model,
+              status: "idle",
+              cwd:
+                current.sessions?.find((entry) => entry.id === agentId)?.cwd ??
+                row.cwd ??
+                undefined,
+            };
       }),
   };
 };

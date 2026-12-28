@@ -1,13 +1,11 @@
+import { routePlugin, routePluginHome } from "./plugin-dm.ts";
 import {
-  AgentRuntime,
   chatName,
   parseChatTargetPrefix,
   FriendRegistry,
   Ledger,
   nameProblem,
-  runtimeLabel,
   type Task,
-  type Blocker,
 } from "@gettomo/core";
 import { Effect } from "effect";
 import { isPairingCodeDmText } from "./pairing-code.ts";
@@ -20,9 +18,10 @@ import {
   promptSlash,
   isInstantStoredCommand,
 } from "./commands.ts";
+import { parseActivityControl } from "./control.ts";
 import { chatAccess, chatPairing } from "./chat-access.ts";
 import type { Execute } from "./config.ts";
-import type { SlackIdentity, Transport } from "./socket.ts";
+import type { SlackIdentity } from "./socket.ts";
 import type { DiscordReplyRoute, Message, Pairing, Store } from "./state.ts";
 import { discordId, readableSuggestions, validTarget } from "./state.ts";
 import { discordRequestTask, discordTaskEvidence } from "./discord-evidence.ts";
@@ -113,104 +112,6 @@ export const completedDiscordEvidence = (tasks: readonly Task[]) =>
     }),
   );
 
-// A worker or synthesis belongs to the Slack turn that dispatched it.
-// Validate the original message against the ledger before posting any metadata.
-export async function announceStall(
-  s: Store,
-  p: Pairing,
-  client: Pick<Transport, "post" | "ephemeral">,
-  execute: Execute,
-  alert: Blocker,
-) {
-  if (
-    s.db
-      .query("SELECT 1 FROM notices WHERE pairing=? AND task=? AND at=?")
-      .get(p.id, alert.task, alert.at)
-  )
-    return;
-  if (
-    !s.db
-      .query("SELECT 1 FROM messages WHERE pairing=? AND state IN ('waiting','attention') LIMIT 1")
-      .get(p.id)
-  )
-    return;
-  const work = await execute(Ledger.use((l) => l.conversation(alert.task))).catch(() => null);
-  const task = work?.tasks.find((t) => t.id === alert.task);
-  if (
-    !task ||
-    task.host !== alert.host ||
-    task.agentId !== alert.agent ||
-    task.friend !== alert.friend
-  )
-    return;
-  const turn =
-    task.kind === "delegated" || task.kind === "synthesis"
-      ? work?.tasks.find((t) => t.id === task.parentId)
-      : task;
-  if (!turn) return;
-  const m = s.db
-    .query<Message, [string, number]>(
-      "SELECT * FROM messages WHERE pairing=? AND task=? AND state IN ('waiting','attention')",
-    )
-    .get(p.id, turn.id);
-  if (
-    !m ||
-    m.discord_thread ||
-    m.discord_chat ||
-    s.thread(m.root) ||
-    turn.requestId !== key(s, p, m) ||
-    turn.target !== m.target ||
-    s.taskStopped(p.id, turn.id) ||
-    !(s.network === "discord"
-      ? s.discordRoute(p, m).state === "active" &&
-        ownsDiscordTask(p, turn, m.target, key(s, p, m)) &&
-        !nameProblem("friend", alert.friend)
-      : active(s, p, m))
-  )
-    return;
-  s.db.run("INSERT OR REPLACE INTO notices VALUES(?,?,?,?)", [
-    p.id,
-    alert.task,
-    alert.at,
-    m.channel,
-  ]);
-  const label = runtimeLabel((await execute(AgentRuntime.use(Effect.succeed))).name);
-  const text =
-    "[" +
-    alert.friend +
-    "] #" +
-    alert.task +
-    " has no reported progress. Inspect the session in " +
-    label +
-    ".";
-  const authorized = () =>
-    !s.taskStopped(p.id, turn.id) &&
-    (s.network === "discord" ? s.discordRoute(p, m).state === "active" : active(s, p, m));
-  const identity =
-    s.network === "slack" ? await resolveSlackIdentity(execute, alert.friend) : undefined;
-  if (privateSlackSlash(s, p, m)) {
-    await client.ephemeral?.(
-      m.channel,
-      p.owner,
-      text,
-      authorized,
-      m.command?.startsWith("native-prompt:") ? undefined : m.root,
-      false,
-      identity,
-    );
-  } else {
-    await client.post(
-      m.channel,
-      text,
-      authorized,
-      m.command?.startsWith("native-prompt:") ? (m.anchor ?? undefined) : m.root,
-      undefined,
-      false,
-      identity,
-    );
-  }
-}
-
 export function receive(
   s: Store,
   p: Pairing,
@@ -221,13 +122,14 @@ export function receive(
     prompt: string,
     addressed: boolean,
     controlAddressed?: boolean,
+    thread?: boolean,
+    shared?: boolean,
   ) => boolean,
 ) {
   const event = body["event"];
   if (
     body["type"] !== "event_callback" ||
     body["team_id"] !== p.team ||
-    body["is_ext_shared_channel"] ||
     !event ||
     typeof event !== "object" ||
     s.current()?.id !== p.id
@@ -241,6 +143,40 @@ export function receive(
     return;
   const e = event as Record<string, unknown>;
   const { channel, text, ts, thread_ts: thread, user, type } = e;
+  if (type === "message" && e["subtype"] === "message_deleted") {
+    const deleted = e["deleted_ts"];
+    if (
+      s.network === "slack" &&
+      !body["is_ext_shared_channel"] &&
+      !e["is_shared"] &&
+      !e["is_ext_shared"] &&
+      (!e["team"] || e["team"] === p.team) &&
+      typeof channel === "string" &&
+      /^D[A-Z0-9]+$/.test(channel) &&
+      typeof deleted === "string" &&
+      stampPattern.test(deleted) &&
+      chatPairing(s, p)
+    ) {
+      // Only retire the bot card recorded at this exact DM timestamp.
+      // A deletion never grants, denies or replays a pending operation.
+      s.db.run(
+        "UPDATE cards SET state='revoked' WHERE pairing=? AND channel=? AND stamp=? AND state IN ('pending','expired','refresh')",
+        [p.id, channel, deleted],
+      );
+    }
+    return;
+  }
+  if (type === "app_home_opened") {
+    if (
+      e["tab"] === "home" &&
+      user === p.owner &&
+      user !== p.bot &&
+      !body["is_ext_shared_channel"] &&
+      (!e["team"] || e["team"] === p.team)
+    )
+      routePluginHome(s, p);
+    return;
+  }
   if (
     (type !== "message" && type !== "app_mention") ||
     user !== p.owner ||
@@ -280,6 +216,13 @@ export function receive(
       : trimmed
     : scanned!.prompt;
   const controlText = leadingMention ? trimmed.slice(leadingMention[0].length) : trimmed;
+  const shared = !!(body["is_ext_shared_channel"] || e["is_ext_shared"] || e["is_shared"]);
+  if (dm && !shared && routePlugin(s, p, channel, ts, controlText, thread)) return;
+  if (parseActivityControl(controlText)) {
+    control(channel, ts, controlText, addressed, controlAddressed, thread !== undefined, shared);
+    return;
+  }
+  if (shared) return;
   if (thread === undefined && control(channel, ts, controlText, addressed, controlAddressed))
     return;
   return enqueue(s, p, channel, ts, root, prompt, addressed);

@@ -291,7 +291,7 @@ export const rosterCommands: Record<string, Command> = {
         return exec(Friends.showGroup(groupName)).pipe(
           Effect.map(({ group, path }) => ({
             data: { group, path },
-            text: `@${group.name}\n  Lead:    ${group.lead}\n  Members: ${group.members.join(", ")}\n  File:    ${path}\n`,
+            text: `@${group.name}\n  Leader:  ${group.lead}\n  Members: ${group.members.join(", ")}\n  File:    ${path}\n`,
           })),
         );
       }
@@ -299,7 +299,7 @@ export const rosterCommands: Record<string, Command> = {
         const lead = parsed.values.get("lead");
         const members = parsed.values.get("members");
         if (lead === undefined || members === undefined) {
-          throw new UsageError("group create needs --lead <friend> and --members <a,b,...>");
+          throw new UsageError("group create needs --lead <teammate> and --members <a,b,...>");
         }
         return exec(
           Friends.createGroup({
@@ -313,7 +313,7 @@ export const rosterCommands: Record<string, Command> = {
         ).pipe(
           Effect.map(({ group, path }) => ({
             data: { group, path },
-            text: `Created @${group.name}: lead ${group.lead}, members ${group.members.join(", ")}.\nFile: ${path}\n`,
+            text: `Created @${group.name}: leader ${group.lead}, members ${group.members.join(", ")}.\nFile: ${path}\n`,
           })),
         );
       }

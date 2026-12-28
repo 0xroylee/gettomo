@@ -1,3 +1,4 @@
+export type { PluginBridge, PluginDestination } from "./plugin-dm.ts";
 import { type AdapterDescriptor, defineAdapterPackage } from "@gettomo/core";
 
 /**
@@ -39,7 +40,7 @@ export {
   type TurnPhase,
 } from "./turn-ux.ts";
 export { openStore } from "./state.ts";
-export { summarize } from "./commands.ts";
+export { summarize, turnProgress } from "./commands.ts";
 export * from "./discover.ts";
 export { generatePairingCode, matchesPairingCode, isPairingCodeDmText } from "./pairing-code.ts";
 export * from "./slack-manifest.ts";

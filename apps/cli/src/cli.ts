@@ -1,3 +1,4 @@
+import { pluginCommand } from "./plugins.ts";
 import { descriptor as channels } from "@gettomo/channels";
 import { type AdapterDescriptor, FriendsError } from "@gettomo/core";
 import { descriptor as runtimes } from "@gettomo/runtimes";
@@ -29,7 +30,16 @@ import {
   toJson,
   usageError,
 } from "./cli-context.ts";
-import { channelCommand, daemonCommand, directoryCommand, panelCommand } from "./commands-ops.ts";
+import {
+  bridgeCommand,
+  channelCommand,
+  activityCommand,
+  directoryCommand,
+  panelCommand,
+  rpcCommand,
+} from "./commands-ops.ts";
+import { runMcp } from "./mcp.ts";
+import { runRpc } from "./rpc.ts";
 import { rosterCommands } from "./commands-roster.ts";
 import { workCommands } from "./commands-work.ts";
 
@@ -47,12 +57,16 @@ const setupFlags: FlagSpec = {
 };
 
 const commandTable: Record<string, Command> = {
+  plugin: pluginCommand,
   slack: channelCommand("slack"),
   telegram: channelCommand("telegram"),
   discord: channelCommand("discord"),
   panel: panelCommand,
-  daemon: daemonCommand("daemon"),
-  watch: daemonCommand("watch"),
+  rpc: rpcCommand,
+  mcp: { ...rpcCommand, help: "mcp" },
+  bridge: bridgeCommand("bridge"),
+  daemon: bridgeCommand("daemon"),
+  activity: activityCommand,
   sessions: directoryCommand(false),
   inbox: directoryCommand(true),
   ...rosterCommands,
@@ -165,12 +179,32 @@ const runCommand = async (
       defaultStderrTheme,
     );
   }
+  const serve = first === "mcp" ? runMcp : first === "rpc" ? runRpc : undefined;
   let parsed: Parsed;
   let colorFlag: ColorFlag | undefined;
   try {
     parsed = parseArgs(rest, command?.flags ?? setupFlags);
     colorFlag = parseColorFlag(parsed.values.get("color"));
   } catch (error) {
+    if (
+      serve &&
+      (error instanceof UsageError ||
+        error instanceof ColorFlagError ||
+        error instanceof FriendsError)
+    ) {
+      const startupError =
+        error instanceof FriendsError
+          ? error
+          : new FriendsError({ code: "usage", message: error.message });
+      await serve({
+        hostId: undefined,
+        io,
+        startupError,
+        exec: () => Effect.fail(startupError),
+        reset: async () => {},
+      });
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
     if (error instanceof UsageError || error instanceof ColorFlagError) {
       const hasJson = hasJsonBeforeDoubleDash(rest);
       const errTheme = resolveTheme({
@@ -180,8 +214,9 @@ const runCommand = async (
         json: hasJson,
       });
       const message =
-        first === "panel"
-          ? sanitizePanelError(new FriendsError({ code: "usage", message: error.message })).message
+        first === "panel" || first === "activity"
+          ? sanitizePanelError(new FriendsError({ code: "usage", message: error.message }), first)
+              .message
           : error.message;
       return usageError(message, hasJson, errTheme);
     }
@@ -218,6 +253,12 @@ const runCommand = async (
     const onboarding = first === "setup" || channelSetup;
     if (onboarding)
       exactly(parsed, channelSetup ? 1 : 0, channelSetup ? network + " setup" : "setup");
+    if (serve) {
+      exactly(parsed, 0, first);
+      if (parsed.values.get("host-id") === "") {
+        throw new UsageError("option --host-id needs a value");
+      }
+    }
     const interactive = onboarding && !nonInteractiveSetup(parsed, io);
     const prompts = interactive
       ? (io.prompts ??
@@ -228,9 +269,18 @@ const runCommand = async (
           colorFlag,
         ))
       : undefined;
-    context = makeContext(parsed, io, undefined, first === "setup");
+    context = makeContext(parsed, io, undefined, first === "setup", first === "activity");
     const exec = <A>(program: Effect.Effect<A, FriendsError, Services>) =>
       Effect.provide(program, context!.layer);
+    if (serve) {
+      await serve({
+        hostId: parsed.values.get("host-id"),
+        io,
+        exec,
+        reset: context.reset,
+      });
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
     if (first === "setup" || (network && channelSetup)) {
       const execute = executor(exec);
       const output: Output =
@@ -268,11 +318,20 @@ const runCommand = async (
       }
     });
     // One process, one connection, and no overlapping directory reads.
-    if (parsed.booleans.has("watch") && io.publish && (first === "sessions" || first === "inbox")) {
+    if (
+      parsed.booleans.has("watch") &&
+      io.publish &&
+      (first === "sessions" || first === "inbox" || first === "activity")
+    ) {
       let previous = "";
       for (;;) {
         const sample = await Effect.runPromise(Effect.result(program));
-        if (sample._tag === "Failure") return failure(sample.failure, json, stderrTheme);
+        if (sample._tag === "Failure")
+          return failure(
+            first === "activity" ? sanitizePanelError(sample.failure, first) : sample.failure,
+            json,
+            stderrTheme,
+          );
         const line = json ? JSON.stringify(sample.success.data) + "\n" : sample.success.text;
         if (line !== previous) io.publish(line);
         previous = line;
@@ -281,7 +340,10 @@ const runCommand = async (
     }
     const result = await Effect.runPromise(Effect.result(program));
     if (result._tag === "Failure") {
-      const error = first === "panel" ? sanitizePanelError(result.failure) : result.failure;
+      const error =
+        first === "panel" || first === "activity"
+          ? sanitizePanelError(result.failure, first)
+          : result.failure;
       return error.code === "usage"
         ? usageError(error.message, json, stderrTheme)
         : failure(error, json, stderrTheme);
@@ -293,6 +355,20 @@ const runCommand = async (
       stderr: output.stderr ?? "",
     };
   } catch (error) {
+    if (serve && (error instanceof UsageError || error instanceof FriendsError)) {
+      const startupError =
+        error instanceof FriendsError
+          ? error
+          : new FriendsError({ code: "usage", message: error.message });
+      await serve({
+        hostId: undefined,
+        io,
+        startupError,
+        exec: () => Effect.fail(startupError),
+        reset: async () => {},
+      });
+      return { exitCode: 0, stdout: "", stderr: "" };
+    }
     if (error instanceof SetupCancelledError)
       return failure(
         new FriendsError({ code: "failed", message: "Setup cancelled." }),
@@ -301,13 +377,19 @@ const runCommand = async (
       );
     if (error instanceof UsageError || (error instanceof FriendsError && error.code === "usage")) {
       const message =
-        first === "panel"
-          ? sanitizePanelError(new FriendsError({ code: "usage", message: error.message })).message
+        first === "panel" || first === "activity"
+          ? sanitizePanelError(new FriendsError({ code: "usage", message: error.message }), first)
+              .message
           : error.message;
       return usageError(message, json, stderrTheme);
     }
-    if (error instanceof FriendsError)
-      return failure(first === "panel" ? sanitizePanelError(error) : error, json, stderrTheme);
+    if (error instanceof FriendsError) {
+      const safe =
+        first === "panel" || first === "rpc" || first === "activity"
+          ? sanitizePanelError(error, first)
+          : error;
+      return failure(safe, json, stderrTheme);
+    }
     throw error;
   } finally {
     await context?.close();

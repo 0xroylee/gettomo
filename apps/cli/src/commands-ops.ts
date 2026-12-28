@@ -1,11 +1,23 @@
+import { pluginHost } from "./plugin-host.ts";
 import { configureChannel, startBot, startSlack } from "@gettomo/channels";
-import { AgentRuntime, discoverSessions, Friends } from "@gettomo/core";
+import { AgentRuntime, discoverSessions, Friends, readActivity } from "@gettomo/core";
 import { coordinator } from "@gettomo/daemon";
 import { Effect } from "effect";
 import { UsageError } from "./args.ts";
-import { formatCoordinator, formatDirectory, formatSessions } from "./format.ts";
+import { formatActivity, formatBridgeStatus, formatDirectory, formatSessions } from "./format.ts";
 import { type PanelAction, panel } from "./panel.ts";
 import { type Command, exactly, executor, positiveId } from "./cli-context.ts";
+
+export const activityCommand: Command = {
+  flags: { booleans: ["watch"] },
+  help: "activity",
+  run: (parsed, _io, exec, _reset, themes) => {
+    exactly(parsed, 0, "activity");
+    return exec(readActivity).pipe(
+      Effect.map((data) => ({ data, text: formatActivity(data, themes.stdout) })),
+    );
+  },
+};
 
 export const directoryCommand = (inbox: boolean): Command => ({
   flags: { booleans: ["live", "all", "watch"], values: ["search"] },
@@ -42,32 +54,23 @@ export const directoryCommand = (inbox: boolean): Command => ({
   },
 });
 
-export const daemonCommand = (first: "watch" | "daemon"): Command => ({
-  flags:
-    first === "watch"
-      ? { booleans: ["all"] }
-      : { values: ["every", "after", "interval", "stall-after"] },
+export const bridgeCommand = (first: "bridge" | "daemon"): Command => ({
+  flags: { values: ["interval"] },
   help: first,
-  run: (parsed, io, exec, reset, themes) => {
-    if (first === "watch" && parsed.booleans.has("all") && parsed.positionals.length)
-      throw new UsageError("Use a group name or --all.");
-    const args =
-      first === "watch"
-        ? ["watch", ...(parsed.booleans.has("all") ? ["--all"] : parsed.positionals)]
-        : parsed.positionals;
-    if (first === "daemon" && args[0] === "watch")
-      throw new UsageError("Use gettomo watch @group.");
+  run: (parsed, io, exec, reset) => {
     const execute = executor(exec);
     return coordinator(
       {
-        args,
-        startChannels: (home, next, blockers) => {
+        args: parsed.positionals,
+        startChannels: (home, blockers, cachedBlockers) => {
+          const plugins = pluginHost(home, io, parsed);
           const stops = [
-            startSlack(home, execute, next, blockers),
-            startBot("telegram", home, execute, blockers),
-            startBot("discord", home, execute, blockers),
+            startSlack(home, execute, blockers, cachedBlockers, plugins),
+            startBot("telegram", home, execute, blockers, cachedBlockers, plugins),
+            startBot("discord", home, execute, blockers, cachedBlockers, plugins),
           ];
           return async () => {
+            plugins.stop();
             await Promise.all(stops.map((stop) => stop()));
           };
         },
@@ -76,19 +79,16 @@ export const daemonCommand = (first: "watch" | "daemon"): Command => ({
         runtime: parsed.values.get("runtime"),
         url: parsed.values.get("paseo-url"),
         interval: parsed.values.get("interval"),
-        stallAfter: parsed.values.get("stall-after"),
-        after: parsed.values.get("after"),
-        every: parsed.values.get("every"),
         reset,
       },
       execute,
-    ).pipe(Effect.map((data) => ({ data, text: formatCoordinator(data, themes.stdout) })));
+    ).pipe(Effect.map((data) => ({ data, text: formatBridgeStatus(data) })));
   },
 });
 export const channelCommand = (network: "slack" | "telegram" | "discord"): Command => ({
   flags: {
     values: network === "discord" ? ["owner", "dm", "friend", "activity"] : ["owner", "dm"],
-    booleans: ["share-results", "yes", "non-interactive", "replace"],
+    booleans: ["share-results", "yes", "non-interactive", "replace", "space"],
     lists: ["bind"],
   },
   help: network,
@@ -100,6 +100,7 @@ export const channelCommand = (network: "slack" | "telegram" | "discord"): Comma
         owner: parsed.values.get("owner"),
         dm: parsed.values.get("dm"),
         share: parsed.booleans.has("share-results"),
+        space: parsed.booleans.has("space"),
         friend: parsed.values.get("friend"),
         activity: parsed.values.get("activity"),
         env: io.env,
@@ -124,17 +125,16 @@ export const channelCommand = (network: "slack" | "telegram" | "discord"): Comma
                     data.owner +
                     (data.active
                       ? " • worker active"
-                      : " • worker inactive (see gettomo daemon status)"),
+                      : " • worker inactive (see gettomo bridge status)"),
                   "DM default: " +
                     (data.dm ?? "use name: prompt") +
-                    " • notifications: " +
-                    (data.notify ?? "off") +
                     " • private approvals: " +
                     (data.approvals ? "on" : "off") +
                     " • suggestions: " +
                     (data.suggestions ? "on" : "off") +
                     " • daily briefing: " +
-                    (data.briefing ?? "off"),
+                    (data.briefing ?? "off") +
+                    (data.briefingScope ? " (Space)" : ""),
                 ]),
             ...(data.bindings ?? []).map(
               (b) =>
@@ -152,7 +152,7 @@ export const channelCommand = (network: "slack" | "telegram" | "discord"): Comma
               : []),
             ...(data.friends ?? []).map(
               (f) =>
-                "Friend " +
+                "Teammate " +
                 (f.friend ?? "(unreadable)") +
                 " • bot " +
                 (f.bot ?? "(unreadable)") +
@@ -193,6 +193,12 @@ export const channelCommand = (network: "slack" | "telegram" | "discord"): Comma
       })),
     ),
 });
+export const rpcCommand: Command = {
+  flags: { values: ["host-id"] },
+  help: "rpc",
+  run: () => Effect.succeed({ data: null, text: "" }),
+};
+
 export const panelUsage = () => new UsageError("Use gettomo panel [--host-id <id>] --json");
 
 export const panelCommand: Command = {

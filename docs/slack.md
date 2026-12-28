@@ -1,6 +1,6 @@
 # Slack
 
-Pair one Slack app for one workspace and one owner to turn Slack into your headquarters. The Slack app acts as a chat bridge: the local GetTomo coordinator connects over [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/), dispatches requests to teammates and team leaders on your runtime, and posts summaries back to headquarters. It needs outbound internet access and a running runtime host. No public callback URL is required. See the [glossary](../GLOSSARY.md).
+Pair one Slack app for one workspace and one owner to turn Slack into your headquarters. The Slack app acts as a chat bridge: the local GetTomo daemon connects over [Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/), dispatches requests to teammates and team leaders on your runtime, and posts summaries back to headquarters. It needs outbound internet access and a running runtime host. No public callback URL is required. See the [glossary](../GLOSSARY.md).
 
 ## Guided pairing
 
@@ -36,13 +36,12 @@ For scripts, export `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN`, then run `gettomo s
 )
 ```
 
-Invite the app to each channel you want to use. From the project directory, start the GetTomo daemon if needed. Restart an older GetTomo build with `gettomo daemon stop` followed by `gettomo daemon start`. The current build detects changes to the pairing automatically.
+Invite the app to each channel you want to use. From the project directory, start the local chat bridge with `gettomo bridge start`. The `gettomo daemon` command also works as an alias. Restart an older GetTomo build with `gettomo bridge stop` followed by `gettomo bridge start`. The current build detects pairing changes automatically.
 
 ```sh
-gettomo daemon start
+gettomo bridge start
 gettomo slack bind '#engineering' @engineering
 gettomo slack bind '#design' max
-gettomo slack notify '#agent-notifications'
 gettomo slack status
 ```
 
@@ -68,7 +67,7 @@ Each ordinary top-level prompt starts fresh. Replies follow the original teammat
 
 DM `suggest investigate login redirect` for a session or teammate recommendation. Use `suggest @engineering investigate login redirect` to restrict the search to a team's teammates. Suggestions use the [local ranking rules](sessions.md#find-the-right-friend) in the directory where the daemon started. Start a new DM with the suggested `resume #12 <prompt>` or `max: <prompt>` to send work.
 
-DM `briefing` for open turns and outcomes from the past 24 hours. This covers the entire GetTomo home, including tasks outside the current watch filter. It lists at most six entries per section with IDs, status, and teammate names. Prompts, replies, paths, and session IDs stay out of these summaries.
+DM `briefing` for open turns and outcomes from the past 24 hours across the entire GetTomo home. It lists at most six entries per section with IDs, status, and teammate names. Prompts, replies, paths, and session IDs stay out of these summaries.
 
 Both automatic options start off. Enable them independently on your computer.
 
@@ -82,7 +81,15 @@ Suggestions mode previews unaddressed top-level DMs instead of sending them to t
 
 The daily DM goes only to the paired owner in headquarters. It uses 24-hour time on the daemon host. The first check at or after the selected time sends today's briefing, even if you enable it late. The daemon skips missed days and records an attempt before sending, so a connection failure can lose a briefing. Restarting or changing the time does not repeat today's attempt. Run `gettomo slack briefing off` to disable it.
 
+From the checkout you want to follow, use `--space` to schedule a briefing scoped to that Space.
+
+```sh
+gettomo slack briefing 09:00 --space
+```
+
 ## Continue existing work
+
+Send [`/tomo inbox`](sessions.md#what-needs-you) in a new owner DM to see blockers and replies to collect by project. **View details** shares request and reply excerpts with Slack. Use **Collect reply** to save a ready response or **Recent results** to review completed work.
 
 Send a new message in the app DM as the paired owner. Use the GetTomo task number, including the `#`.
 
@@ -117,15 +124,21 @@ GetTomo checks a followed run about every 2 seconds. It retries the final reply 
 
 Replies show states, teammates, and task numbers only, never prompts, notes, or results. Team work stays read-only, so no message can grant edits or publish anything. These commands act only as new top-level DMs; in a thread they do nothing. They are available in Slack only. Telegram and Discord treat the same text as a prompt.
 
-## Stalls and permissions
+## Permissions
 
-A watched task with no reported progress for the [stall interval](coordinator.md) gets a notice in its original Slack thread. Use `gettomo slack notify '#ops'` for status alerts about other watched work, including tasks started locally.
+Answer permissions in Paseo by default. To receive buttons for eligible tool requests, check **Interactivity & Shortcuts → Interactivity** in your [Slack app settings](https://docs.slack.dev/interactivity/handling-user-interaction/), then run `gettomo slack approvals on`. Use `gettomo slack status` to verify. This applies to active GetTomo turns on the connected Paseo host, including those started outside Slack. A linked session alone does not authorize a decision.
 
-Answer permissions in Paseo by default. To receive buttons for eligible tool requests, check **Interactivity & Shortcuts → Interactivity** in your [Slack app settings](https://docs.slack.dev/interactivity/handling-user-interaction/), then run `gettomo slack approvals on`. Use `gettomo slack status` to verify. This applies to all watched GetTomo turns, including those started outside Slack. A linked session alone does not authorize a decision.
+Only the paired owner's DM receives **Approve once**, **Deny**, and **Details**. Open **Details** to review what a one-time decision allows. Closing the window leaves the request pending.
 
-Only the paired owner's DM receives **Approve once** and **Deny**. The card names the teammate, task, and tool. It omits arguments. Review the exact operation in Paseo before approving. A tool can run commands with your local privileges. Questions, plans, custom provider choices, and multiple simultaneous requests stay in Paseo.
+If several tools need permission on one task, Slack shows one at a time with a pending count. **Approve once** or **Deny** answers only the displayed request. The card then advances in place. A reordered list cannot redirect your click to another tool. Questions, plans, and custom provider choices stay in Paseo and are excluded from the count.
 
-The first valid click wins. Buttons expire after ten minutes. Run `gettomo slack approvals off` to revoke outstanding buttons. This cannot undo a decision already sent. Check Paseo for the result, especially if Slack still shows old buttons after a restart. Delivery is never retried after an uncertain send.
+Cards name the teammate, task, and tool. For recognized GitHub CLI queries, they also describe the requested PR information, such as CI results and mergeability. GetTomo hides arguments, paths, and agent descriptions. A script can show a topic hint alongside a warning. Review the full command in Paseo before approving. Topic hints cannot establish what else a script does, and tools run with your local privileges.
+
+The first valid decision wins. After ten minutes, choose **Request again** on the expired card. GetTomo verifies the owner DM, active task, and original tool request, including its arguments. If they still match, the same message shows fresh buttons for ten minutes. You still need to choose **Approve once** or **Deny**. Previous buttons stay invalid. If the request changed or ended, check Paseo.
+
+Run `gettomo slack approvals off` to revoke outstanding buttons, including **Request again**. This cannot undo a decision already sent. Check Paseo for the result, especially if Slack still shows old buttons after a restart. Delivery is never retried after an uncertain send.
+
+If Slack reports an expired message is missing, GetTomo retires that card. A temporary failure updating an expired card gets one more attempt on the next scan. Old buttons stay invalid. Handle any outstanding request without a working card in Paseo. A revoked or undelivered card does not prevent a different request on the same task from appearing.
 
 ## Visibility and access
 
@@ -133,14 +146,13 @@ The manifest requests channel and private-group read access for resolving names 
 
 The `chat:write.customize` bot scope lets Slack show each teammate's name and avatar on their replies and status updates, and `reactions:write` lets GetTomo mark channel requests with status reactions. Update the manifest and reinstall an existing Slack app in the workspace to grant new scopes. GetTomo automatically degrades without failing when either scope is missing. Use `gettomo set <name> avatar <https-url|:emoji:|winkfold[:<style>]|off>` to customize a teammate's avatar, or `gettomo setup --avatar-style winkfold:<style>` to switch the team default. Use `off` to return to the team style, built-in image, or preset emoji.
 
-DMs include results. Channels bound from the CLI get teammate names, task IDs, and status by default. To publish replies to everyone in a trusted channel use `gettomo slack bind '#design' max --share-results`. Results can include code, private memory, and secrets. Each update uses up to three posts in a DM or one post in a channel. Each post holds up to 3,500 characters before escaping. If the reply is longer, use the listed `gettomo task <id>` commands to read it locally. The optional notification channel gets status metadata for Slack turns and watched sessions, including work started locally. A session marked idle may still need collection.
+DMs include results. Channels bound from the CLI get teammate names, task IDs, and status by default. To publish replies to everyone in a trusted channel use `gettomo slack bind '#design' max --share-results`. Results can include code, private memory, and secrets. Each update uses up to three posts in a DM or one post in a channel. Each post holds up to 3,500 characters before escaping. If the reply is longer, use the listed `gettomo task <id>` commands to read it locally.
 
 On completion in a status-only channel, GetTomo shows the command to read the result locally with `gettomo task <id>` and suggests `/tomo bind share` if you want future replies posted in the channel. For a team with a final synthesis, the command points to the synthesis task.
 
 ## Recovery and removal
 
 ```sh
-gettomo slack notify off
 gettomo slack unbind '#design'
 gettomo slack disconnect
 ```
@@ -164,3 +176,49 @@ In a trusted channel, send `@GetTomo bind` or `/tomo bind` to connect it to your
 Send `@GetTomo channels` in a channel or `channels` in your GetTomo DM to see available channels and bindings privately. Use `bind #engineering [target] [status|share]` or `unbind #engineering`. A channel mention or ID also works.
 
 Chat `bind` and `unbind` run once on receipt, so send the command again if the daemon stops before confirming.
+
+## Use GetTomo from an existing Slack app
+
+Use `gettomo slack setup`, `gettomo bridge start`, and `gettomo slack status` for the built-in bridge. To connect a Slack app you already operate to the SDK, call the [example handler](../examples/slack.ts) from that app's existing listener. Each Slack app keeps its own event consumer.
+
+Copy the handler to `slack.ts` and change its SDK import to `@gettomo/sdk`. Supply the checkout path, Paseo host ID and model from your app's trusted settings. If Alex is already configured, use `const alex = await tomo.agents.retrieve("alex")` instead of creating the agent.
+
+```ts
+import GetTomo, { runtime } from "@gettomo/sdk";
+import { createSlackHandler } from "./slack.ts";
+
+const tomo = new GetTomo({ cwd: projectDir, runtime: runtime.paseo, hostId });
+const alex = await tomo.agents.create({
+  name: "alex",
+  model: reviewModel,
+  role: "Investigate the owner's question and cite the relevant code.",
+});
+const handleMessage = createSlackHandler(verifiedOwnerDm, alex, postOnce);
+// Pass each normalized, queued Slack message to handleMessage.
+```
+
+Have your listener verify Slack delivery using its existing Socket Mode connection or request signature checks. At startup, use the bot token's `auth.test` workspace and bot user IDs, the human owner's verified member ID, and the one-to-one DM channel returned by `conversations.open` for that owner. Supply these values as `verifiedOwnerDm`.
+
+When normalizing events, set `isPrivateDm` only for a private one-to-one DM and `isHumanMessage` only for an ordinary human message. Drop shared events, bot events, and message subtypes such as edits in your listener. The example checks the workspace, sender, and exact DM channel before sending a prompt.
+
+Persist accepted messages in the listener's existing queue and process turns in order within a Slack thread. The example uses workspace, channel, and root timestamp as the thread ID, plus the message timestamp for a distinct request ID per turn. Retry the same message against the same checkout, host, and agent after an interrupted SDK call. The request ID recovers the existing operation, and a follow-up uses the original root timestamp with a new message timestamp. If a turn is still running, retry that queued turn before dispatching the next message in the thread.
+
+Implement `postOnce(key, reply)` with your app's durable delivery records and `chat.postMessage`. Use the supplied delivery key to skip an already sent reply. Record an attempt before sending and reconcile uncertain sends before retrying so a crash after Slack receives a post does not duplicate it. The example shares a bounded plain-text result only in the verified owner DM. Keep the returned operation ID for local inspection, and resolve permission requests in the connected runtime.
+
+## GitHub review in Slack
+
+With the optional [GitHub Review plugin](../plugins/github-review/README.md) enabled, send `/tomo prs 0xroylee/gettomo` in the paired owner DM. Choose **Allow this review** to read public PR metadata, CI, reviews and visible branch rules. **Refresh status** checks the same PR revisions for the remainder of the ten-minute window. **End review** discards that scope.
+
+The plugin cannot authorize a shell request or change an existing agent task. Use it for initial triage before deciding which changes need a code review or local tests.
+
+## Team Manager in Slack
+
+[Team Manager](../plugins/team-manager/README.md) adds a private morning card to the primary bot. Send `/tomo today` in its DM to try it now. The card works independently of the Home tab.
+
+The [bundled manifest](slack-manifest.yaml) enables the Home tab. For an existing app, open [Your Apps](https://api.slack.com/apps), choose the same app, and make these changes.
+
+1. Under **App Home**, enable **Home Tab**. Leave the Messages tab enabled.
+2. Under **Event Subscriptions**, subscribe to the [`app_home_opened` bot event](https://docs.slack.dev/reference/events/app_home_opened/) and save. Keep Socket Mode and Interactivity enabled. If Slack requests reinstallation, complete that step.
+3. In Slack, open **Apps → GetTomo → Home** as the paired owner. Opening Home reads the saved plan. Before the first report, choose **Prepare today’s plan** to request a scan.
+
+Slack stores the last [published Home view](https://docs.slack.dev/reference/methods/views.publish/). It may still show an old snapshot after disconnection or disablement. Its controls require a running bridge and the original active pairing. Reopen Home after restarting the bridge.

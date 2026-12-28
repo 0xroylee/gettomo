@@ -78,3 +78,20 @@ test("execution refuses Telegram sharing and damaged bindings before opening a m
     ),
   ).toBe("Repair this channel's unreadable binding locally.");
 });
+
+test("Activity is reserved only behind /tomo across networks and mentions", () => {
+  for (const network of ["slack", "discord", "telegram"] as const) {
+    const options = { dm: false, addressed: false, network, bot: "123", username: "my_bot" };
+    expect(parseChatControl("/tomo activity", options)).toEqual({ action: "activity" });
+    expect(parseChatControl("<@123> /tomo activity extra", options)).toEqual({
+      action: "usage",
+      text: "Use /tomo activity.",
+    });
+    expect(parseChatControl("/activity", options)).toBeNull();
+    expect(parseChatControl("activity", { ...options, dm: true })).toBeNull();
+    expect(parseChatControl("/tomo@my_bot activity", options)).toEqual(
+      network === "telegram" ? { action: "activity" } : null,
+    );
+    expect(parseChatControl("/tomo@other activity", options)).toBeNull();
+  }
+});

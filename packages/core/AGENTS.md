@@ -12,6 +12,7 @@
 | `@team` assignment DAG validation, concurrency slots, retry, cancel, synthesis | `src/plans.ts`, `src/recorded-plan.ts` |
 | Queued `@team` runs for the coordinator daemon | `src/runs.ts` |
 | Live session discovery, topic ranking, `--reuse`, `route`, `suggest` | `src/directory.ts` |
+| Activity Center status and session watches | `src/activity.ts` |
 | Wire prompt builders, `friends-assignments` parser, role presets, target parsing | `src/prompts.ts`, `src/presets.ts`, `src/target.ts` |
 | Roster CRUD, thread and task views, daily briefing, project notes, tool approvals | `src/roster.ts`, `src/threads.ts`, `src/views.ts`, `src/briefing.ts`, `src/notes.ts`, `src/permissions.ts` |
 | Unit and isolation checks | `test/core.test.ts`, `bun run test:isolation` |

@@ -1,14 +1,15 @@
 import { Effect } from "effect";
 import {
+  AgentRuntime,
   FriendRegistry,
   FriendsError,
+  HostEnv,
   readTarget,
   nameProblem,
-  type AgentRuntime,
   type Ledger,
-  type HostEnv,
   type RunQueue,
 } from "@gettomo/core";
+import { sdkSpacePrefix } from "@gettomo/platform";
 import { inspectTelegramUpdates, listDiscordChannels, listSlackChannels } from "./discover.ts";
 import { identify } from "./bot-api.ts";
 import { openStore, readableBinding, type Network, validTime, validActivity } from "./state.ts";
@@ -35,6 +36,7 @@ interface Options {
   owner: string | undefined;
   dm: string | undefined;
   share: boolean;
+  space?: boolean | undefined;
   friend: string | undefined;
   activity: string | undefined;
   env: Readonly<Record<string, string | undefined>>;
@@ -71,7 +73,7 @@ const commonCommands = {
   status: { argc: 1, options: [] },
   unbind: { argc: 2, options: [] },
   suggestions: { argc: 2, options: [] },
-  briefing: { argc: 2, options: [] },
+  briefing: { argc: 2, options: ["--space"] },
 } as const;
 
 export const CHANNEL_COMMANDS = {
@@ -80,7 +82,6 @@ export const CHANNEL_COMMANDS = {
     connect: { argc: 1, options: ["--owner", "--dm"] },
     disconnect: { argc: 1, options: [] },
     bind: { argc: 3, options: ["--share-results"] },
-    notify: { argc: 2, options: [] },
     approvals: { argc: 2, options: [] },
   },
   telegram: {
@@ -97,6 +98,23 @@ export const CHANNEL_COMMANDS = {
   },
 } as const;
 
+export const currentBriefingSpace = Effect.gen(function* () {
+  const { cwd } = yield* HostEnv;
+  const selected = yield* AgentRuntime;
+  const host = yield* selected.host();
+  if (!host)
+    return yield* new FriendsError({
+      code: "unavailable",
+      message: "Cannot identify the Space runtime host.",
+    });
+  const prefix = yield* Effect.try({
+    try: () => sdkSpacePrefix(cwd, selected.name, host),
+    catch: () =>
+      new FriendsError({ code: "blocked", message: "Cannot resolve the Space checkout." }),
+  });
+  return { prefix, host };
+});
+
 async function configure(options: Options, execute: Execute) {
   const { owner, dm, share, env, args, friend, activity } = options;
   const { network } = options;
@@ -110,6 +128,7 @@ async function configure(options: Options, execute: Execute) {
     (owner !== undefined && !command.options.includes("--owner")) ||
     (dm !== undefined && !command.options.includes("--dm")) ||
     (share && !command.options.includes("--share-results")) ||
+    (options.space && !command.options.includes("--space")) ||
     (friend !== undefined &&
       (!command.options.includes("--friend") ||
         !!nameProblem("friend", friend) ||
@@ -247,12 +266,14 @@ async function configure(options: Options, execute: Execute) {
     }
     if (!p || !channel) return invalid("Connect " + network + " first.");
     if (action === "briefing") {
-      if (channel !== "off" && !validTime(channel))
-        return invalid("Use gettomo slack briefing HH:MM or off.");
-      db.run("UPDATE pairing SET briefing=? WHERE id=?", [
-        channel === "off" ? null : channel,
-        p.id,
-      ]);
+      if (!validTime(channel) && (channel !== "off" || options.space))
+        return invalid("Use gettomo " + network + " briefing HH:MM [--space] or off.");
+      const scope = options.space ? await execute(currentBriefingSpace) : null;
+      if (!store.setBriefing(p, channel === "off" ? null : channel, scope?.prefix))
+        throw new FriendsError({
+          code: "conflict",
+          message: "Briefing schedule changed. Try again.",
+        });
       return status();
     }
     if (action === "suggestions") {
@@ -268,17 +289,13 @@ async function configure(options: Options, execute: Execute) {
         db.run("UPDATE pairing SET approvals=? WHERE id=?", [Number(channel === "on"), p.id]);
         if (channel === "off")
           db.run(
-            "UPDATE cards SET state='revoked' WHERE pairing=? AND state IN ('issuing','pending','allow','deny','acting')",
+            "UPDATE cards SET state='revoked' WHERE pairing=? AND state IN ('issuing','pending','allow','deny','acting','expired','refresh')",
             [p.id],
           );
       }).immediate();
       return status();
     }
     if (target && !reductionOnly) await checkTarget(execute, target);
-    if (action === "notify" && channel === "off") {
-      db.run("UPDATE pairing SET notify=NULL WHERE id=?", [p.id]);
-      return status();
-    }
     const id =
       network !== "slack"
         ? (network === "telegram" ? /^-[1-9]\d{0,18}$/ : /^[1-9]\d{0,19}$/).test(channel)
@@ -309,9 +326,7 @@ async function configure(options: Options, execute: Execute) {
       if (action === "bind" && !reductionOnly && store.damagedPairing()) throw damaged(network);
       const pairing = reductionOnly ? store.routingPairing() : current();
       if (pairing?.id !== p.id) invalid("Pairing changed. Try again.");
-      if (action === "notify")
-        db.run("UPDATE pairing SET notify=?,since=?,cursor=0", [id, Date.now()]);
-      else if (action === "unbind") db.run("DELETE FROM bindings WHERE channel=?", [id]);
+      if (action === "unbind") db.run("DELETE FROM bindings WHERE channel=?", [id]);
       else if (reductionOnly) {
         if (
           !existing ||

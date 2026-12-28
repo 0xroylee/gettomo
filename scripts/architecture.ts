@@ -13,11 +13,13 @@ import { parseSync } from "oxc-parser";
 
 export const SCOPE = "@gettomo/";
 
-export type Layer = "core" | "platform" | "adapter" | "app";
+export type Layer = "core" | "platform" | "adapter" | "app" | "sdk";
 
 export type ViolationRule =
   | "workspace-manifest"
   | "core-dependency"
+  | "sdk-dependency"
+  | "sdk-runtime"
   | "forbidden-dependency"
   | "cycle"
   | "undeclared-dependency"
@@ -50,6 +52,8 @@ interface Manifest {
   readonly devDependencies?: Record<string, string>;
   readonly peerDependencies?: Record<string, string>;
   readonly optionalDependencies?: Record<string, string>;
+  readonly bundleDependencies?: unknown;
+  readonly bundledDependencies?: unknown;
 }
 
 /** External packages core may depend on. Anything else would tie core to a platform. */
@@ -59,6 +63,7 @@ export const CORE_EXTERNAL_ALLOWLIST: ReadonlySet<string> = new Set(["effect"]);
 const ALLOWED_LAYERS: Record<Layer, ReadonlySet<Layer>> = {
   core: new Set(),
   platform: new Set(),
+  sdk: new Set(),
   adapter: new Set(["core", "platform"]),
   app: new Set(["core", "platform", "adapter"]),
 };
@@ -73,6 +78,7 @@ const layerOf = (root: string, dir: string, name: string): Layer => {
   const rel = relative(root, dir).split(sep);
   if (rel[0] === "apps") return "app";
   if (name === `${SCOPE}core`) return "core";
+  if (rel[0] === "packages" && name === `${SCOPE}sdk`) return "sdk";
   return name === `${SCOPE}platform` ? "platform" : "adapter";
 };
 
@@ -99,12 +105,32 @@ export const discoverWorkspaces = (root: string): Workspace[] => {
   return workspaces;
 };
 
+const bundledEntries = (field: unknown): string[] => {
+  if (Array.isArray(field)) {
+    return field.filter((item): item is string => typeof item === "string" && item.length > 0);
+  }
+  if (field === true) return ["<bundleDependencies:true>"];
+  if (typeof field === "object" && field !== null) return Object.keys(field);
+  return [];
+};
+
 const declaredDependencies = (manifest: Manifest): Set<string> =>
   new Set([
     ...Object.keys(manifest.dependencies ?? {}),
     ...Object.keys(manifest.devDependencies ?? {}),
     ...Object.keys(manifest.peerDependencies ?? {}),
     ...Object.keys(manifest.optionalDependencies ?? {}),
+    ...bundledEntries(manifest.bundleDependencies),
+    ...bundledEntries(manifest.bundledDependencies),
+  ]);
+
+const runtimeDependencies = (manifest: Manifest): Set<string> =>
+  new Set([
+    ...Object.keys(manifest.dependencies ?? {}),
+    ...Object.keys(manifest.peerDependencies ?? {}),
+    ...Object.keys(manifest.optionalDependencies ?? {}),
+    ...bundledEntries(manifest.bundleDependencies),
+    ...bundledEntries(manifest.bundledDependencies),
   ]);
 
 /** Subpaths a manifest exports. A string or a conditions object exports only ".". */
@@ -143,6 +169,8 @@ export interface ModuleScan {
   readonly nonLiteralLoads: number;
   /** `/// <reference lib="..." />` directives, which add ambient globals. */
   readonly libReferences: string[];
+  /** References to the `Bun` runtime global, which is unavailable in Node.js. */
+  readonly bunGlobals: number;
   /** Parser diagnostics. A file that does not parse cannot be checked. */
   readonly errors: string[];
 }
@@ -171,6 +199,7 @@ const TRIPLE_SLASH = /^\/\s*<reference\b/;
 const ATTRIBUTE = /([\w-]+)\s*=\s*["']([^"']*)["']/g;
 /** Identifiers that load modules by value. Outside a literal call they defeat the checker. */
 const LOADER_NAMES = new Set(["require", "createRequire"]);
+const GLOBAL_HOLDERS = new Set(["globalThis", "global", "window", "self"]);
 const KEY_PARENTS = new Set([
   "Property",
   "MethodDefinition",
@@ -212,6 +241,7 @@ export const scanModule = (filename: string, source: string): ModuleScan => {
   const result = parseSync(filename, source);
   const specifiers = new Set<string>();
   let nonLiteralLoads = 0;
+  let bunGlobals = 0;
 
   for (const entry of result.module.staticImports) specifiers.add(entry.moduleRequest.value);
   for (const entry of result.module.staticExports) {
@@ -264,15 +294,40 @@ export const scanModule = (filename: string, source: string): ModuleScan => {
         }
         break;
       }
+      case "MemberExpression": {
+        if (value["computed"] === true && literalString(value["property"]) === "Bun") {
+          const obj = value["object"];
+          if (isNode(obj) && obj.type === "Identifier" && GLOBAL_HOLDERS.has(String(obj["name"]))) {
+            bunGlobals += 1;
+          }
+        }
+        break;
+      }
       case "Identifier": {
         const isKey =
           key === "key" &&
           parent !== undefined &&
           KEY_PARENTS.has(parent.type) &&
           !parent["computed"];
+        const memberObj =
+          key === "property" && parent?.type === "MemberExpression" && !parent["computed"]
+            ? parent["object"]
+            : undefined;
+        const isGlobalMember =
+          isNode(memberObj) &&
+          memberObj.type === "Identifier" &&
+          GLOBAL_HOLDERS.has(String(memberObj["name"]));
+        const isNonGlobalMemberProp =
+          key === "property" &&
+          parent?.type === "MemberExpression" &&
+          !parent["computed"] &&
+          !isGlobalMember;
         const idName = String(value["name"]);
         if (LOADER_NAMES.has(idName) && !handled.has(value) && !isKey) {
           nonLiteralLoads += 1;
+        }
+        if (idName === "Bun" && !isKey && !isNonGlobalMemberProp) {
+          bunGlobals += 1;
         }
         break;
       }
@@ -299,6 +354,7 @@ export const scanModule = (filename: string, source: string): ModuleScan => {
     specifiers: [...specifiers].toSorted(),
     nonLiteralLoads,
     libReferences: [...libReferences].toSorted(),
+    bunGlobals,
     errors: result.errors.map((error) => error.message),
   };
 };
@@ -320,7 +376,11 @@ const isPlatformSpecifier = (specifier: string): boolean =>
 
 const isTestFile = (workspace: Workspace, file: string): boolean => {
   const rel = relative(workspace.dir, file).split(sep);
-  return rel[0] === "test" || rel[0] === "tests" || /\.test\.[cm]?[jt]sx?$/.test(file);
+  return (
+    rel[0] === "test" ||
+    rel[0] === "tests" ||
+    (workspace.layer !== "sdk" && /\.test\.[cm]?[jt]sx?$/.test(file))
+  );
 };
 
 const findCycles = (workspaces: Workspace[]): string[][] => {
@@ -376,7 +436,13 @@ export const checkArchitecture = (rootDir: string): Violation[] => {
     if (!name.startsWith(SCOPE)) {
       report("workspace-manifest", `workspace name must start with ${SCOPE}`);
     }
-    if (manifest.private !== true) report("workspace-manifest", "workspace must be private");
+    if (workspace.layer === "sdk") {
+      if (manifest.private !== false) {
+        report("workspace-manifest", "sdk workspace must set private: false");
+      }
+    } else if (manifest.private !== true) {
+      report("workspace-manifest", "workspace must be private");
+    }
     const subpaths = exportedSubpaths(manifest);
     if (subpaths.join(",") !== ".") {
       report(
@@ -386,6 +452,7 @@ export const checkArchitecture = (rootDir: string): Violation[] => {
     }
 
     const declared = declaredDependencies(manifest);
+    const runtimeDeps = runtimeDependencies(manifest);
     for (const dep of [...declared].toSorted()) {
       const target = byName.get(dep);
       if (target) {
@@ -404,6 +471,8 @@ export const checkArchitecture = (rootDir: string): Violation[] => {
           "core-dependency",
           `core may depend only on ${[...CORE_EXTERNAL_ALLOWLIST].join(", ")}; found ${dep}`,
         );
+      } else if (workspace.layer === "sdk" && runtimeDeps.has(dep)) {
+        report("sdk-dependency", `sdk must declare zero runtime dependencies; found ${dep}`);
       }
     }
 
@@ -431,6 +500,19 @@ export const checkArchitecture = (rootDir: string): Violation[] => {
           }
         }
       }
+      if (workspace.layer === "sdk" && !testFile) {
+        for (const lib of scan.libReferences) {
+          if (/^(dom|bun)(?:\.|$)/u.test(lib))
+            report(
+              "sdk-runtime",
+              `sdk must stay platform-type-free; found lib reference ${lib}`,
+              file,
+            );
+        }
+      }
+      if (workspace.layer === "sdk" && !testFile && scan.bunGlobals > 0) {
+        report("platform-import", "sdk must run in Node 20+ and Bun; found Bun global", file);
+      }
       for (const specifier of scan.specifiers) {
         if (specifier.startsWith(".") || specifier.startsWith("/")) {
           const target = resolve(dirname(file), specifier);
@@ -449,6 +531,12 @@ export const checkArchitecture = (rootDir: string): Violation[] => {
           const testRunner = testFile && (specifier === "bun:test" || specifier === "bun");
           if (workspace.layer === "core" && !testRunner) {
             report("platform-import", `core must stay runtime-neutral; found ${specifier}`, file);
+          } else if (workspace.layer === "sdk" && !testFile && !specifier.startsWith("node:")) {
+            report(
+              "platform-import",
+              `sdk must use explicit node:* built-in specifiers and run in Node 20+ and Bun; found ${specifier}`,
+              file,
+            );
           }
           continue;
         }

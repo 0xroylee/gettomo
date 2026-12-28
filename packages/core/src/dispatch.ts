@@ -1,8 +1,10 @@
-import { Effect, Option } from "effect";
+import { sessionRuntime } from "./model.ts";
+import { Duration, Effect, Option } from "effect";
 import { FriendsError, failWith } from "./errors.ts";
 import {
   type DeliveryReceipt,
   isGroupTarget,
+  isSdkSpaceScope,
   type ProjectNote,
   type SessionAccess,
   type Task,
@@ -56,6 +58,8 @@ export interface TurnReport extends DispatchResult {
 export interface WaitOptions {
   readonly wait: boolean;
   readonly timeoutMs: number;
+  readonly deadlineMs?: number | undefined;
+  readonly requireSameCwd?: boolean | undefined;
   /** Most group assignments in flight at once, enforced by the ledger. Defaults to 4. */
   readonly limit?: number | undefined;
   /** Request the lead's final report even when its plan did not ask for one (queued runs). */
@@ -115,7 +119,10 @@ interface DispatchInput {
   readonly prompt: string;
   readonly wire: string;
   readonly access: SessionAccess;
+  readonly requireSameCwd?: boolean | undefined;
   readonly guard?: AssignmentGuard;
+  readonly expectedHost?: string | undefined;
+  readonly expectedScopeHead?: number | null | undefined;
   /** A fixed message ID, so a repeated owner request can find the attempt it made. */
   readonly messageId?: string;
   readonly session:
@@ -125,6 +132,7 @@ interface DispatchInput {
         readonly agentId: string;
         readonly host: string;
         readonly expectedMessageId?: string;
+        readonly synthesisReply?: string;
       };
 }
 
@@ -192,6 +200,13 @@ export const sameAccess = (prior: DeliveryReceipt, access: SessionAccess) =>
       );
   });
 
+// A concurrent inspection can move dispatching to uncertain before confirmation.
+// Use the snapshot from settlement and never reopen an already collected turn.
+const markRunning = (ledger: typeof Ledger.Service, task: Task, now: string) =>
+  task.status === "dispatching" || task.status === "uncertain"
+    ? ledger.updateTask(task.id, { status: "running", error: null }, now, task)
+    : Effect.succeed(task);
+
 export const dispatch = (
   input: DispatchInput,
 ): Effect.Effect<DispatchResult, FriendsError, HostEnv | Ledger | AgentRuntime> =>
@@ -219,12 +234,16 @@ export const dispatch = (
     const runtimeHost =
       input.session.mode === "existing"
         ? yield* requireHost(input.session.host, `session ${input.session.agentId}`)
-        : yield* runtime.host();
+        : input.expectedHost === undefined
+          ? yield* runtime.host()
+          : yield* requireHost(input.expectedHost, "Original space");
+    if (input.expectedHost !== undefined && runtimeHost !== input.expectedHost)
+      return yield* failWith("conflict", "Runtime host mismatch.");
     let lastMessageId: string | undefined;
     if (
       input.session.mode === "existing" &&
       runtime.validateSession &&
-      (!prior || prior.status === "failed")
+      (!prior || (prior.status === "failed" && input.expectedScopeHead === undefined))
     ) {
       // A retry keeps its old task number, so task order cannot tell us
       // which message ran last. Let the runtime reconcile all delivered IDs.
@@ -265,6 +284,7 @@ export const dispatch = (
         sessionMode: input.session.mode,
       },
       guard: input.guard,
+      expectedScopeHead: input.expectedScopeHead,
     });
     if (claim._tag === "Cancelled") return yield* Effect.fail(cancelledError());
     if (claim._tag === "AtCapacity")
@@ -278,6 +298,7 @@ export const dispatch = (
         claim.field === "request"
           ? `request ID "${input.requestId}" was already used for task #${claim.task.id} with a different request; nothing was sent`
           : `request ID "${input.requestId}" belongs to task #${claim.task.id} on host ${claim.task.host}, but the connected host is ${runtimeHost}; nothing was sent`,
+        claim.field === "request" ? "request_mismatch" : undefined,
       );
     }
     if (claim._tag === "SessionBusy")
@@ -298,6 +319,7 @@ export const dispatch = (
           })
         : runtime.send({
             lastMessageId,
+            ...(input.requireSameCwd ? { cwd: host.cwd } : {}),
             agentId: task.agentId,
             prompt: input.wire,
             messageId: receipt.messageId,
@@ -309,6 +331,9 @@ export const dispatch = (
                     messageId: input.session.expectedMessageId,
                     cwd: host.cwd,
                     model: input.friend.model,
+                    ...(input.kind === "synthesis" && input.session.synthesisReply
+                      ? { synthesisReply: input.session.synthesisReply }
+                      : {}),
                   },
           });
 
@@ -322,9 +347,10 @@ export const dispatch = (
       });
 
     const delivered: Effect.Effect<DispatchResult, FriendsError> = Effect.gen(function* () {
-      yield* settle("delivered", null);
+      const confirmed = yield* settle("delivered", null);
       if (input.session.mode === "new") {
         yield* ledger.linkSession({
+          runtime: sessionRuntime(runtime.name),
           agentId: task.agentId,
           host: task.host,
           friend: input.friend.name,
@@ -334,39 +360,32 @@ export const dispatch = (
           createdAt: host.now(),
         });
       }
-      const running = yield* ledger.updateTask(
-        task.id,
-        { status: "running", error: null },
-        host.now(),
-        task,
-      );
+      const running = yield* markRunning(ledger, confirmed.task, host.now());
       return { task: running, delivery: "sent", error: null } satisfies DispatchResult;
     });
 
     const failed = (error: FriendsError): Effect.Effect<DispatchResult, FriendsError> =>
       Effect.gen(function* () {
-        yield* settle("failed", error.message);
-        const updated = yield* ledger.updateTask(
-          task.id,
-          { status: "failed", error: error.message },
-          host.now(),
-        );
-        return { task: updated, delivery: "failed", error } satisfies DispatchResult;
+        const outcome = yield* settle("failed", error.message);
+        if (outcome.receipt.status !== "failed")
+          return existingOutcome(outcome.task, outcome.receipt);
+        return { task: outcome.task, delivery: "failed", error } satisfies DispatchResult;
       });
 
     const uncertain = (error: FriendsError): Effect.Effect<DispatchResult, FriendsError> =>
       Effect.gen(function* () {
-        yield* settle("uncertain", error.message);
-        const updated = yield* ledger.updateTask(
-          task.id,
-          { status: "uncertain", error: error.message },
-          host.now(),
-        );
+        const outcome = yield* settle("uncertain", error.message);
+        if (outcome.receipt.status !== "uncertain")
+          return existingOutcome(outcome.task, outcome.receipt);
         const reported = new FriendsError({
           code: "uncertain",
           message: `delivery of task #${task.id} is unconfirmed (${error.message}); it will not be sent again automatically. ${resumeHint(task.id)}`,
         });
-        return { task: updated, delivery: "uncertain", error: reported } satisfies DispatchResult;
+        return {
+          task: outcome.task,
+          delivery: "uncertain",
+          error: reported,
+        } satisfies DispatchResult;
       });
 
     /** The session exists, so the request must never be resent, but its first prompt failed. */
@@ -384,11 +403,9 @@ export const dispatch = (
     return yield* Effect.matchEffect(send, {
       onSuccess: () => delivered,
       onFailure: (error): Effect.Effect<DispatchResult, FriendsError> => {
-        if (error.code === "unavailable") return failed(error);
+        if (error.code === "unavailable" || error.code === "conflict") return failed(error);
         if (input.session.mode === "existing") {
-          return error.code === "rejected" || error.code === "conflict"
-            ? failed(error)
-            : uncertain(error);
+          return error.code === "rejected" ? failed(error) : uncertain(error);
         }
         // A new session has a known ID, so ask the runtime whether it exists.
         return Effect.matchEffect(runtime.inspect(task.agentId), {
@@ -406,7 +423,12 @@ export const dispatch = (
     });
   });
 
-export const awaitTask = (task: Task, timeoutMs: number) =>
+export const awaitTask = (
+  task: Task,
+  timeoutMs: number,
+  deadlineMs?: number,
+  replyOnly?: { messageId: string; authorized: () => boolean },
+) =>
   Effect.gen(function* () {
     const runtime = yield* AgentRuntime;
     const ledger = yield* Ledger;
@@ -420,6 +442,8 @@ export const awaitTask = (task: Task, timeoutMs: number) =>
     )
       return yield* failWith("blocked", `Task #${task.id} has no matching delivered receipt.`);
     let messageId: string | null = receipt.messageId;
+    if (replyOnly && (receipt.agentId !== task.agentId || messageId !== replyOnly.messageId))
+      return yield* failWith("conflict", "The selected turn changed.");
     if (task.kind === "attached" || receipt.agentId !== task.agentId) {
       const link = yield* ledger.session(task.agentId);
       if (
@@ -436,8 +460,19 @@ export const awaitTask = (task: Task, timeoutMs: number) =>
         return yield* failWith("blocked", "The receipt does not identify this session.");
       messageId = null;
     }
-    yield* requireHost(task.host, `task #${task.id}`);
-    const outcome = yield* runtime.awaitTurn(task.agentId, timeoutMs, messageId).pipe(
+    if (deadlineMs === undefined) {
+      yield* requireHost(task.host, `task #${task.id}`);
+    } else {
+      const budgetBeforeHost = deadlineMs - Date.now();
+      if (budgetBeforeHost <= 0) return task;
+      const hostCheck = yield* requireHost(task.host, `task #${task.id}`).pipe(
+        Effect.timeoutOption(Duration.millis(budgetBeforeHost)),
+      );
+      if (Option.isNone(hostCheck)) return task;
+    }
+    const remainingMs = deadlineMs === undefined ? timeoutMs : deadlineMs - Date.now();
+    if (remainingMs <= 0) return task;
+    const outcome = yield* runtime.awaitTurn(task.agentId, remainingMs, messageId).pipe(
       Effect.mapError(
         (error) =>
           new FriendsError({
@@ -446,6 +481,10 @@ export const awaitTask = (task: Task, timeoutMs: number) =>
           }),
       ),
     );
+    // Inbox collection may only record a completed reply. A stale runtime snapshot,
+    // permission pause or timeout must leave the pending task untouched.
+    if (replyOnly && (outcome.status !== "completed" || !replyOnly.authorized()))
+      return yield* failWith("conflict", "The selected reply is no longer ready.");
     switch (outcome.status) {
       case "completed":
         return yield* ledger.updateTask(
@@ -498,8 +537,9 @@ export const collectDispatch = (dispatched: DispatchResult, options: WaitOptions
     // A duplicate can observe a committed delivery receipt before the task
     // or its session link was saved. Recover that acknowledgement without sending.
     if (dispatched.delivery === "already-sent" && task.status === "dispatching")
-      task = yield* reconcile(task);
-    if (options.wait && awaitable(task)) task = yield* awaitTask(task, options.timeoutMs);
+      task = yield* reconcile(task, { requireSameCwd: options.requireSameCwd });
+    if (options.wait && awaitable(task))
+      task = yield* awaitTask(task, options.timeoutMs, options.deadlineMs);
     return task;
   });
 
@@ -513,15 +553,116 @@ export const withWorkspace = (report: TurnReport) =>
     return state?.workspace ? { ...report, workspace: state.workspace } : report;
   });
 
+export interface SpaceCollect {
+  readonly scope: string;
+  readonly rootTaskId: number;
+  readonly host: string;
+  readonly wait: boolean;
+  readonly deadlineMs: number;
+}
+
+const SPACE_RECOVERY_PROBE_MS = 2_000;
+
+const probeSpaceFollowup = (task: Task, receipt: DeliveryReceipt, collect: SpaceCollect) =>
+  Effect.gen(function* () {
+    const ledger = yield* Ledger;
+    const runtime = yield* AgentRuntime;
+    const host = yield* HostEnv;
+    const session = yield* ledger.session(task.agentId);
+    if (
+      receipt.taskId !== task.id ||
+      receipt.agentId !== task.agentId ||
+      !receipt.messageId ||
+      session?.taskId !== collect.rootTaskId ||
+      session.host !== task.host ||
+      session.friend !== task.friend ||
+      session.runtime !== sessionRuntime(runtime.name)
+    )
+      return yield* failWith("blocked", "Follow-up delivery does not match its Space session.");
+
+    const deadline = Math.min(collect.deadlineMs, Date.now() + SPACE_RECOVERY_PROBE_MS);
+    const budget = deadline - Date.now();
+    if (budget <= 0) return null;
+    const visible = Effect.gen(function* () {
+      yield* requireHost(task.host, `task #${task.id}`);
+      const live = yield* runtime.inspect(task.agentId);
+      if (live === null) return false;
+      if (live.agentId !== task.agentId || live.cwd !== host.cwd)
+        return yield* failWith("conflict", "Session no longer visible in this workspace.");
+      if (live.access === "edit" || live.workspace !== undefined)
+        return yield* failWith(
+          "conflict",
+          "Session access mismatch; RPC supports read-only sessions only.",
+        );
+      return true;
+    });
+    const probe = yield* Effect.gen(function* () {
+      if (!(yield* visible)) return null;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return null;
+      const outcome = yield* runtime
+        .awaitTurn(task.agentId, collect.wait ? remaining : 0, receipt.messageId)
+        .pipe(
+          Effect.catch((error) =>
+            error.code === "uncertain" || error.code === "unavailable" || error.code === "not-found"
+              ? Effect.succeed(null)
+              : Effect.fail(error),
+          ),
+        );
+      return outcome?.status === "completed" && (yield* visible) ? outcome : null;
+    }).pipe(Effect.timeoutOption(Duration.millis(budget)));
+    if (Option.isNone(probe) || probe.value === null) return null;
+
+    // Space claims never reclaim their receipt, and settlement protects a confirmed
+    // delivery from a late uncertainty write by the original sender.
+    const confirmed = yield* ledger.settleReceipt({
+      scope: task.requestScope,
+      requestId: task.requestId,
+      status: "delivered",
+      detail: null,
+      now: host.now(),
+    });
+    const completion = { status: "completed", result: probe.value.text, error: null } as const;
+    let current = confirmed.task;
+    if (current.status === "dispatching" || current.status === "uncertain")
+      current = yield* ledger.updateTask(task.id, completion, host.now(), current);
+    // The original sender may have recorded running while the probe was completing.
+    if (awaitable(current))
+      current = yield* ledger.updateTask(task.id, completion, host.now(), current);
+    return current;
+  });
+
 /** Use the receipt for follow-ups or inspect the pre-assigned new session. Never resend. */
-export const reconcile = (task: Task) =>
+export const reconcile = (
+  task: Task,
+  options?: {
+    readonly requireSameCwd?: boolean | undefined;
+    readonly spaceCollect?: SpaceCollect | undefined;
+  },
+) =>
   Effect.gen(function* () {
     const ledger = yield* Ledger;
     const runtime = yield* AgentRuntime;
     const registry = yield* FriendRegistry;
     const host = yield* HostEnv;
     if (task.sessionMode === "existing") {
-      const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
+      let receipt = yield* ledger.receipt(task.requestScope, task.requestId);
+      const collect = options?.spaceCollect;
+      if (
+        collect &&
+        task.kind === "followup" &&
+        task.requestScope === collect.scope &&
+        isSdkSpaceScope(collect.scope) &&
+        task.host === collect.host &&
+        (receipt?.status === "sending" || receipt?.status === "uncertain")
+      ) {
+        const recovered = yield* probeSpaceFollowup(task, receipt, collect);
+        if (recovered !== null) return recovered;
+        // The sender can settle while the probe runs, including when it times out.
+        receipt = yield* ledger.receipt(task.requestScope, task.requestId);
+        task = yield* ledger.getTask(task.id);
+        if (task.status !== "dispatching" && task.status !== "uncertain") return task;
+      }
       if (
         (task.kind === "followup" || task.kind === "synthesis") &&
         receipt?.status === "delivered"
@@ -538,12 +679,7 @@ export const reconcile = (task: Task) =>
             "Follow-up delivery does not match the original task and session.",
           );
         yield* requireHost(task.host, `task #${task.id}`);
-        return yield* ledger.updateTask(
-          task.id,
-          { status: "running", error: null },
-          host.now(),
-          task,
-        );
+        return yield* markRunning(ledger, task, host.now());
       }
       return yield* failWith(
         "uncertain",
@@ -560,19 +696,20 @@ export const reconcile = (task: Task) =>
         detail: "no session found when resuming",
         now: host.now(),
       });
-      yield* ledger.updateTask(task.id, { status: "uncertain" }, host.now(), task);
       return yield* failWith(
         "uncertain",
         `no session ${task.agentId} exists for task #${task.id}; the request may not have arrived and will not be resent. Ask again with a new request, or attach a session with 'gettomo link ${task.id} --agent <id>'.`,
       );
     }
+    if (options?.requireSameCwd && state.cwd !== undefined && state.cwd !== host.cwd)
+      return yield* failWith("conflict", "Session no longer visible in this workspace.");
     const model =
       state.model ??
       (yield* registry.readFriend(task.friend).pipe(
         Effect.map((f) => f.model),
         Effect.orElseSucceed(() => "unknown"),
       ));
-    yield* ledger.settleReceipt({
+    const confirmed = yield* ledger.settleReceipt({
       scope: task.requestScope,
       requestId: task.requestId,
       status: "delivered",
@@ -580,6 +717,7 @@ export const reconcile = (task: Task) =>
       now: host.now(),
     });
     yield* ledger.linkSession({
+      runtime: sessionRuntime(runtime.name),
       agentId: task.agentId,
       host: task.host,
       friend: task.friend,
@@ -588,5 +726,5 @@ export const reconcile = (task: Task) =>
       origin: "created",
       createdAt: host.now(),
     });
-    return yield* ledger.updateTask(task.id, { status: "running", error: null }, host.now(), task);
+    return yield* markRunning(ledger, confirmed.task, host.now());
   });
