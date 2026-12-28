@@ -63,6 +63,8 @@ const fresh = (): State => ({
   backlog: [],
 });
 const notice = (work: Work) => key(work) + ":" + (work.request ?? "blocked");
+const notices = (work: Work) =>
+  work.requestIds?.length ? work.requestIds.map((id) => key(work) + ":" + id) : [notice(work)];
 const intent = {
   start: "start",
   defer: "defer",
@@ -106,7 +108,7 @@ type Deliver = (
   buttons?: string[],
   presentation?: Presentation,
 ) => Promise<void | Receipt>;
-export function manager(s: Setup, deliver: Deliver) {
+export function manager(s: Setup, deliver: Deliver, coverage?: (work: Work) => Promise<string[]>) {
   const baseline = openBaseline(s.dataDir);
   const file = join(s.dataDir, "state.json");
   const state: State = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : fresh();
@@ -268,7 +270,7 @@ export function manager(s: Setup, deliver: Deliver) {
         if (n === service.slack) delete state.pendingSlack;
         state.alerts[n] = plan.items
           .filter((i) => i.category === category.blocker)
-          .map((i) => notice(i.work));
+          .flatMap((i) => notices(i.work));
         save();
         const result = await morning(n, plan);
         if (n === service.slack && result === "sent") baseline?.delivery(plan.day);
@@ -304,29 +306,64 @@ export function manager(s: Setup, deliver: Deliver) {
     );
     for (const n of online) {
       const prior = state.alerts[n] ?? [];
-      const freshBlocks = blocked.filter((w) => !prior.includes(notice(w)));
-      const ids = blocked.map(notice);
-      if (inventory.missing.length)
-        for (const old of prior)
-          if (!ids.includes(old) && !inventory.items.some((w) => old.startsWith(key(w) + ":")))
-            ids.push(old);
-      const interactive = n === service.slack && s.layouts;
-      if (digest(prior) !== digest(ids)) {
-        state.alerts[n] = ids;
-        if (interactive) {
-          const retained = (state.pendingSlack ?? []).filter((i) => ids.includes(i.id));
-          const added = freshBlocks.map((w) => ({
-            id: notice(w),
-            title: clean(w.title) || "Pending request",
-            source: w.source,
-          }));
-          state.pendingSlack = [
-            ...added,
-            ...retained.filter((i) => !added.some((a) => a.id === i.id)),
-          ];
+      const outstanding = await Promise.all(
+        blocked.map(async (work) => {
+          const covered =
+            n === service.slack && work.requestIds?.length && coverage
+              ? await coverage(work).catch(() => [])
+              : [];
+          const live = notices(work);
+          const ids = live.filter((_, index) => !covered.includes(work.requestIds?.[index] ?? ""));
+          return { work, ids, live };
+        }),
+      );
+      const freshBlocks = outstanding
+        .filter(
+          ({ work, ids }) => !prior.includes(notice(work)) && ids.some((id) => !prior.includes(id)),
+        )
+        .map(({ work }) => work);
+      // Card coverage affects visibility, not whether a fallback was already
+      // delivered. Forget that delivery only when the request resolves.
+      const visible = outstanding.flatMap((item) => item.ids);
+      const ids = outstanding.flatMap(({ live, ids: uncovered }) =>
+        live.filter((id) => prior.includes(id) || uncovered.includes(id)),
+      );
+      for (const old of prior) {
+        if (ids.includes(old)) continue;
+        const work = inventory.items.find((w) => old.startsWith(key(w) + ":"));
+        if (work?.phase === phase.unknown || (!work && inventory.missing.length)) {
+          ids.push(old);
+          visible.push(old);
         }
-        save();
       }
+      const interactive = n === service.slack && s.layouts;
+      let changed = digest(prior) !== digest(ids);
+      state.alerts[n] = ids;
+      if (interactive) {
+        // A previously reminded request can return to the pager without
+        // becoming a new notification after temporary card coverage.
+        const pending = new Map<string, PendingDecision>();
+        const add = (work: Work) => {
+          const id = key(work);
+          if (!pending.has(id))
+            pending.set(id, {
+              id,
+              title: clean(work.title) || "Pending request",
+              source: work.source,
+            });
+        };
+        for (const work of freshBlocks) add(work);
+        for (const item of state.pendingSlack ?? []) {
+          const group = item.id.split(":")[0]!;
+          if (!pending.has(group) && visible.some((id) => id.startsWith(group + ":")))
+            pending.set(group, item);
+        }
+        for (const { work, ids: uncovered } of outstanding) if (uncovered.length) add(work);
+        const next = [...pending.values()];
+        changed ||= digest(state.pendingSlack ?? []) !== digest(next);
+        state.pendingSlack = next;
+      }
+      if (changed) save();
       if (interactive && freshBlocks.length) {
         if ((await showDecision()) === "offline") {
           state.alerts[n] = prior;

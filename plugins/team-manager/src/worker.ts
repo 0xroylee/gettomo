@@ -1,6 +1,6 @@
 import type { Presentation } from "./briefing.ts";
 import { manager } from "./manager.ts";
-import { service, type Network, type Setup, type Receipt } from "./work.ts";
+import { service, type Network, type Setup, type Receipt, type Work } from "./work.ts";
 
 const api = 1;
 const kind = {
@@ -13,11 +13,13 @@ const kind = {
   ready: "ready",
   receipt: "receipt",
   post: "post",
+  coverage: "coverage",
 } as const;
 type EventData =
   | ({ kind: "init" } & Setup)
   | { kind: "ping" }
   | { kind: "receipt"; id: string; outcome: Receipt }
+  | { kind: "coverage"; id: string; requests: string[] }
   | { kind: "online"; channels: Network[] }
   | { kind: "home"; network: Network; action?: string; context?: string }
   | {
@@ -36,6 +38,33 @@ let tail = Promise.resolve();
 // Give feedback off the queue, and reuse the scheduled delivery if it succeeds.
 const waiting = new Map<Network, ReturnType<typeof setTimeout>>();
 const receipts = new Map<string, (value: Receipt) => void>();
+const checks = new Map<string, (items: string[]) => void>();
+async function coverage(work: Work): Promise<string[]> {
+  if (!work.task || !work.requestIds?.length || work.requestIds.length > 128) return [];
+  return new Promise((resolve) => {
+    const id = crypto.randomUUID();
+    const finish = (items: string[]) => {
+      clearTimeout(timer);
+      checks.delete(id);
+      resolve(items);
+    };
+    const timer = setTimeout(() => finish([]), 5000);
+    checks.set(id, finish);
+    self.postMessage(
+      {
+        api,
+        kind: kind.coverage,
+        id,
+        network: service.slack,
+        host: work.host,
+        agent: work.id,
+        task: work.task,
+        requests: work.requestIds,
+      },
+      [],
+    );
+  });
+}
 function post(
   network: Network,
   text: string,
@@ -105,8 +134,11 @@ self.addEventListener("message", (event: MessageEvent<EventData & { api: number 
     case kind.receipt:
       receipts.get(m.id)?.(m.outcome);
       break;
+    case kind.coverage:
+      checks.get(m.id)?.(m.requests);
+      break;
     case kind.init:
-      instance = manager(m, post);
+      instance = manager(m, post, coverage);
       self.postMessage({ api, kind: kind.ready }, []);
       setInterval(scan, 60000);
       break;

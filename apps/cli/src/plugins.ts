@@ -9,7 +9,10 @@ import { Effect } from "effect";
 import { dataHome, type Command } from "./cli-context.ts";
 import { networks, type Network } from "./onboarding/channel-setup.ts";
 
-const official = { "team-manager": "0.1.0" } as const;
+const official = {
+  "team-manager": { version: "0.1.0", command: "today", channels: networks },
+  "github-review": { version: "0.1.0", command: "prs", channels: ["slack"] },
+} as const;
 type Name = keyof typeof official;
 export const pluginNames = Object.keys(official) as Name[];
 const action = {
@@ -40,7 +43,8 @@ export function installed(home: string, name: Name): Installation | undefined {
   const entry: Installation = JSON.parse(readFileSync(file, "utf8"));
   if (
     entry?.name !== name ||
-    entry.version !== official[name] ||
+    entry.version !== official[name].version ||
+    entry.command !== official[name].command ||
     !entry.bindings ||
     typeof entry.enabled !== "boolean" ||
     typeof entry.generation !== "string" ||
@@ -76,7 +80,7 @@ function install(dir: string, name: Name, local: string | undefined) {
   const temp = mkdtempSync(join(dir, "install-"));
   try {
     const pkg = "@gettomo/plugin-" + name;
-    const version = official[name];
+    const { version, command } = official[name];
     if (!local)
       execFileSync(
         "npm",
@@ -100,6 +104,7 @@ function install(dir: string, name: Name, local: string | undefined) {
       manifest.name !== pkg ||
       manifest.version !== version ||
       plugin?.api !== protocol ||
+      plugin.command !== command ||
       !validCommand(plugin.command)
     )
       invalid("Incompatible plugin package, version or interface.");
@@ -224,6 +229,9 @@ export const pluginCommand: Command = {
                   );
                 workerPath(dir, entry);
                 entry.bindings = bind(home, channels?.split(",") ?? Object.keys(entry.bindings));
+                const supported: readonly string[] = official[name].channels;
+                if (Object.keys(entry.bindings).some((n) => !supported.includes(n)))
+                  invalid(name + " supports " + supported.join(", ") + ".");
               }
             }
             writePrivateFileAtomic(file, JSON.stringify(entry));

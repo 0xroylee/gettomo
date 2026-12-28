@@ -26,6 +26,8 @@ const kind = {
   ping: "ping",
   pong: "pong",
   online: "online",
+  coverage: "coverage",
+  checkBinding: "checkBinding",
 } as const;
 type Network = PluginDestination["network"];
 type Button = { label: string; token: string; value?: string; primary?: boolean };
@@ -148,7 +150,16 @@ function start(
       });
   }
   async function handle(m: Record<string, unknown>) {
-    if (!valid() || !m || m["api"] !== protocol) return;
+    if (!m || m["api"] !== protocol) return;
+    // A scan can outlive its installation. Check the active generation and
+    // destination before each new read, independently of the periodic sync.
+    if (ready && m["kind"] === kind.checkBinding && typeof m["id"] === "string") {
+      const to = ports.get(m["network"] as Network);
+      const current = valid() && to && bound(to);
+      send({ kind: kind.receipt, id: m["id"], outcome: current ? "sent" : "offline" });
+      return;
+    }
+    if (!valid()) return;
     if (m["kind"] === kind.pong) {
       missed = 0;
       return;
@@ -160,7 +171,29 @@ function start(
       queue.length = 0;
       return;
     }
-    if (!ready || m["kind"] !== kind.post) return;
+    if (!ready) return;
+    if (m["kind"] === kind.coverage) {
+      const { id, host, agent, task, requests, network } = m;
+      if (
+        typeof id !== "string" ||
+        typeof host !== "string" ||
+        typeof agent !== "string" ||
+        typeof task !== "number" ||
+        !Number.isSafeInteger(task) ||
+        !Array.isArray(requests) ||
+        requests.length > 128 ||
+        !requests.every((r) => typeof r === "string")
+      )
+        return;
+      const port = ports.get(network as Network);
+      const covered =
+        port && bound(port) && port.coverage
+          ? await port.coverage(host, agent, task, requests).catch(() => [])
+          : [];
+      if (valid()) send({ kind: kind.coverage, id, requests: port && bound(port) ? covered : [] });
+      return;
+    }
+    if (m["kind"] !== kind.post) return;
     const { id, network, text, context } = m;
     if (
       typeof text !== "string" ||
@@ -223,6 +256,8 @@ function start(
   worker.addEventListener("close", fail);
   send({
     kind: kind.init,
+    checkBinding: true,
+    activationFile: join(dir, "installed.json"),
     layouts: true,
     runtime: resolveRuntime(parsed, io, config),
     paseoUrl: resolvePaseoUrl(parsed, io, config),

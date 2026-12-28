@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { runtime } from "@gettomo/sdk";
 import { manager } from "../src/manager.ts";
 import { discover } from "../src/discovery.ts";
-import { service, phase, type Setup } from "../src/work.ts";
+import { service, phase, key, type Setup } from "../src/work.ts";
 
 // The worker calls an executable with the public CLI arguments. The fixture never reads a home.
 const dirs: string[] = [];
@@ -152,6 +152,57 @@ test("generic waiting stays quiet and changed requests on the same session both 
     await m.tick(s.channels);
   }
   expect(messages).toHaveLength(2);
+});
+
+test("Slack skips covered requests and keeps one fallback across reorder, partial resolution and restart", async () => {
+  const { s } = setup();
+  s.layouts = true;
+  const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  writeFileSync(
+    join(s.dataDir, "state.json"),
+    JSON.stringify({
+      sent: { slack: day },
+      alerts: {},
+      started: {},
+      reviewed: [],
+      deferred: {},
+      priorities: [],
+      backlog: [],
+    }),
+  );
+  const messages: string[] = [];
+  const post = async (_n: string, text: string) => {
+    messages.push(text);
+  };
+  let covered = ["a", "b", "c"];
+  const tick = async (...requestIds: string[]) => {
+    writeFileSync(
+      join(s.cwd, "sessions.json"),
+      JSON.stringify([
+        {
+          host: "host",
+          agentId: "qa",
+          status: "permission",
+          requestIds,
+          updatedAt: new Date().toISOString(),
+        },
+      ]),
+    );
+    await manager(s, post, async () => covered).tick(s.channels);
+  };
+  await tick("a", "b", "c");
+  await tick("c", "b");
+  expect(messages).toHaveLength(0);
+  await tick("b", "c", "question");
+  await tick("question", "c");
+  expect(messages).toHaveLength(1);
+  covered = [];
+  await tick("c", "question");
+  await tick("question", "c");
+  await tick("c");
+  expect(messages).toHaveLength(2);
+  await tick("new");
+  expect(messages).toHaveLength(3);
 });
 
 test("delegate results stay under their lead and offline outcomes stay visible", async () => {
@@ -335,4 +386,49 @@ test("Slack pages simultaneous live blockers in one message and never re-alerts 
   expect(deliveries[1]!.replace).toBe("900.1");
   await m.tick(s.channels);
   expect(deliveries).toHaveLength(2);
+});
+test("coverage loss does not duplicate an existing reminder", async () => {
+  const { s } = setup();
+  s.layouts = true;
+  const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  writeFileSync(
+    join(s.dataDir, "state.json"),
+    JSON.stringify({
+      sent: { slack: day },
+      alerts: {},
+      started: {},
+      reviewed: [],
+      deferred: {},
+      priorities: [],
+      backlog: [],
+    }),
+  );
+  writeFileSync(
+    join(s.cwd, "sessions.json"),
+    JSON.stringify([
+      {
+        host: "host",
+        agentId: "qa",
+        status: "permission",
+        requestIds: ["a"],
+        updatedAt: new Date().toISOString(),
+      },
+    ]),
+  );
+  const messages: string[] = [];
+  for (const covered of [[], ["a"], []])
+    await manager(
+      s,
+      async (_n, text) => {
+        messages.push(text);
+      },
+      async () => covered,
+    ).tick(s.channels);
+  expect(messages).toHaveLength(1);
+  const work = (await discover(s, Date.now(), false)).items[0]!;
+  const restarted = manager(s, async (_n, text) => {
+    messages.push(text);
+  });
+  await restarted.interact({ replace: "900.1" }, "alert", JSON.stringify({ alert: key(work) }));
+  expect(messages.at(-1)).toContain("Waiting for your decision");
 });

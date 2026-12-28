@@ -31,7 +31,7 @@ import {
   briefingText,
 } from "@gettomo/core";
 import { Effect } from "effect";
-import { acceptAction, approvalLoop } from "./approvals.ts";
+import { acceptAction, approvalLoop, coveredRequests } from "./approvals.ts";
 import { setTimeout as schedule, clearTimeout as cancel } from "node:timers";
 import { createHash } from "node:crypto";
 import { chatAccess, chatPairing } from "./chat-access.ts";
@@ -414,6 +414,8 @@ export function startSlack(
               : undefined;
           },
           async (card, valid) => transport.publishHome?.(p.owner, card, valid),
+          (host, agent, task, requests) =>
+            coveredRequests(s, p, execute, blockers, { host, agent, task }, requests),
         );
         await transport.listen(
           (body) => {
@@ -600,7 +602,8 @@ export function startSlack(
               }).catch(() => undefined);
               return;
             }
-            if (!stopped && client === transport && acceptAction(s, p, body)) onEnqueue();
+            if (!stopped && client === transport && acceptAction(s, p, body, transport))
+              onEnqueue();
           },
           (body, ack) => {
             // The handler ACKs as soon as a prompt has been authorized.

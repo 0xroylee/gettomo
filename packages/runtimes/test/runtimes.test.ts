@@ -34,7 +34,175 @@ test("exports a runtime adapter descriptor through the public entry point", () =
   expect(descriptor.adapters).toEqual(["paseo", "orca", "herdr", "rex", "scripted"]);
 });
 
+const shellRequest = (id: string, command: string) => ({
+  kind: "tool",
+  name: "CodexBash",
+  id,
+  input: { command },
+});
+
 describe("paseo runtime", () => {
+  test("Paseo can resume a closed leader only for synthesis of the verified completed turn", async () => {
+    const lead = {
+      id: "lead",
+      status: "closed",
+      attentionReason: "finished",
+      cwd: "/project",
+      provider: "codex",
+      model: "model",
+      pendingPermissions: [],
+    };
+    const user = {
+      turnId: "plan",
+      seqEnd: 3,
+      item: { type: "user_message", clientMessageId: "original" },
+    };
+    const reply = {
+      turnId: "plan",
+      seqStart: 4,
+      item: { type: "assistant_message", text: "The saved plan" },
+    };
+    const tail = { agentId: lead.id, agent: lead, entries: [user, reply] };
+    let page: object = tail;
+    const sent: unknown[] = [];
+    const client = {
+      connect: async () => {},
+      close: async () => {},
+      agents: {
+        ref: () => ({
+          id: lead.id,
+          refresh: async () => ({ agent: lead }),
+          timeline: { refetch: async () => page },
+          send: async (text: string, options: object) => {
+            sent.push({ text, options });
+          },
+        }),
+      },
+    };
+    const runtime = makePaseoRuntime({
+      url: "ws://127.0.0.1:6767",
+      createClient: (() => client) as never,
+    });
+    const expected = { cwd: lead.cwd, model: "codex/model", messageId: "original" };
+    const send = (check: typeof expected & { synthesisReply?: string }) =>
+      runtime.send({
+        agentId: lead.id,
+        access: "read-only",
+        prompt: "Summarize",
+        messageId: "final",
+        expected: check,
+      });
+    const synthesis = { ...expected, synthesisReply: reply.item.text };
+    try {
+      expect((await flip(send(expected))).code).toBe("conflict");
+      for (const changed of [
+        { gap: true },
+        { hasNewer: true },
+        { staleCursor: true },
+        { agentId: "moved" },
+        { entries: [user] },
+        { entries: [user, { ...reply, turnId: "other" }] },
+        { entries: [user, { ...reply, seqStart: 2 }] },
+        { entries: [user, { ...reply, item: { ...reply.item, text: "different" } }] },
+        { entries: [{ ...user, item: { ...user.item, clientMessageId: "later" } }, reply] },
+        ...[
+          { id: "other" },
+          { cwd: "/elsewhere" },
+          { model: "different" },
+          { status: "error" },
+          { attentionReason: "permission" },
+          { attentionReason: "error" },
+          { activeTurn: {} },
+          { nextTurnPending: true },
+          { archivedAt: "today" },
+          { providerUnavailable: true },
+          { pendingPermissions: [{}] },
+        ].map((change) => ({ agent: { ...lead, ...change } })),
+      ]) {
+        page = { ...tail, ...changed };
+        expect((await flip(send(synthesis))).code).toBe("conflict");
+      }
+      expect(sent).toHaveLength(0);
+      page = tail;
+      await run(send(synthesis));
+      expect(sent).toEqual([
+        { text: "Summarize", options: { messageId: "final", activeTurnBehavior: "queue" } },
+      ]);
+    } finally {
+      await runtime.close();
+    }
+  });
+
+  test("Paseo targets a single verified tool after reorder and rejects changed or duplicate requests", async () => {
+    const turn = { agentId: "agent", messageId: "message", host: "host" };
+    const rules = shellRequest("rules", "gh api repos/private/project/branches/develop/protection");
+    const reviews = shellRequest(
+      "reviews",
+      "gh api graphql -f query='{pullRequests {latestReviews statusCheckRollup}}'",
+    );
+    const checkout = shellRequest(
+      "checkout",
+      'git -c key="value" clone private /tmp/local && git fetch origin refs/pull/42/head',
+    );
+    const question = { ...rules, kind: "question", id: "question" };
+    const agent = { id: turn.agentId, pendingPermissions: [rules, reviews, checkout, question] };
+    const decisions: unknown[] = [];
+    const client = {
+      connect: async () => {},
+      close: async () => {},
+      getConnectionState: () => ({ status: "connected" }),
+      hosts: { list: async () => ({ self: { serverId: turn.host } }) },
+      agents: {
+        ref: () => ({
+          id: agent.id,
+          timeline: {
+            refetch: async () => ({
+              agentId: agent.id,
+              agent,
+              entries: [
+                { turnId: "turn", item: { type: "user_message", messageId: turn.messageId } },
+              ],
+            }),
+          },
+          respondToPermission: async (answer: unknown) => {
+            decisions.push(answer);
+          },
+        }),
+      },
+    };
+    const runtime = makePaseoRuntime({
+      url: "ws://127.0.0.1:6767",
+      createClient: (() => client) as never,
+    });
+    try {
+      const tools = await run(runtime.pendingTools!(turn));
+      expect(tools?.map((t) => t.id)).toEqual(["rules", "reviews", "checkout"]);
+      expect(tools?.map((t) => t.preview?.summary)).toEqual([
+        "Script mentions GitHub branch protection",
+        "Script mentions PR reviews and CI",
+        "Script mentions cloning a repository and fetching PRs",
+      ]);
+      expect(JSON.stringify(tools)).not.toMatch(/private|No merge requested|\/tmp\/local/);
+      const decide = () =>
+        run(
+          runtime.decideTool!(turn, {
+            fingerprint: tools![1]!.fingerprint,
+            behavior: "allow",
+            authorized: () => true,
+          }),
+        );
+      agent.pendingPermissions = [reviews, { ...question, id: reviews.id }];
+      expect(await decide()).toBe(false);
+      agent.pendingPermissions = [shellRequest("reviews", "gh pr merge 42"), rules];
+      expect(await decide()).toBe(false);
+      agent.pendingPermissions = [reviews, checkout, rules];
+      expect(await decide()).toBe(true);
+      expect(decisions).toEqual([{ requestId: "reviews", response: { behavior: "allow" } }]);
+    } finally {
+      await runtime.close();
+    }
+  });
+
   test("reconnect checks the pinned host and classifies read failures", async () => {
     for (const nextHost of ["one", "two"]) {
       let connected = true;

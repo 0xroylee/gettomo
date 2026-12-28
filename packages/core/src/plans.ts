@@ -243,6 +243,7 @@ const finalizeGroup = (turn: Task, reports: readonly AssignmentReport[], options
         host: turn.host,
         agentId: turn.agentId,
         expectedMessageId: receipt.messageId,
+        ...(turn.result ? { synthesisReply: turn.result } : {}),
       },
     });
     if (final.error) return final;

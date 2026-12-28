@@ -289,7 +289,7 @@ async function configure(options: Options, execute: Execute) {
         db.run("UPDATE pairing SET approvals=? WHERE id=?", [Number(channel === "on"), p.id]);
         if (channel === "off")
           db.run(
-            "UPDATE cards SET state='revoked' WHERE pairing=? AND state IN ('issuing','pending','allow','deny','acting')",
+            "UPDATE cards SET state='revoked' WHERE pairing=? AND state IN ('issuing','pending','allow','deny','acting','expired','refresh')",
             [p.id],
           );
       }).immediate();

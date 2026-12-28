@@ -139,6 +139,8 @@ export function decisionCard(items: PendingDecision[], id?: string) {
   const actions: Action[] = [];
   if (index > 0) actions.push(button("Previous", { alert: items[index - 1]!.id }));
   if (items[index + 1]) actions.push(button("Next", { alert: items[index + 1]!.id }));
+  // Even a single or cleared page can regain items after native coverage changes.
+  actions.push(button("Refresh list", {}));
   return {
     text: title + "\n" + text,
     layout: {

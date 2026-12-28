@@ -49,6 +49,7 @@ const slackSandbox = () => {
   let infoRequests = 0;
   const edits: Record<string, string>[] = [];
   const homes: { user: string; blocks: any[] }[] = [];
+  const modals: { trigger: string; view: string }[] = [];
   const initialPosts: Record<string, string>[] = [];
   const slashAcks = new Map<string, Record<string, string>>();
   const ephemeral: Record<string, string>[] = [];
@@ -70,6 +71,7 @@ const slackSandbox = () => {
   // Post faults: refuse the next N posts with ok:false, or hold the response of matching posts.
   let refusePosts = 0;
   let remainingFailedUpdates = 0;
+  let missingUpdate = false;
   let rejectNextMarkdown = false;
   let rateLimitTerminalUpdate = false;
   let uncertainPosts = 0;
@@ -200,6 +202,11 @@ const slackSandbox = () => {
           });
           return Response.json({ ok: true });
         }
+        case "views.open": {
+          const form = new URLSearchParams(await req.text());
+          modals.push({ trigger: form.get("trigger_id")!, view: form.get("view")! });
+          return Response.json({ ok: true });
+        }
         case "views.publish": {
           const form = new URLSearchParams(await req.text());
           const view = JSON.parse(form.get("view")!);
@@ -248,7 +255,10 @@ const slackSandbox = () => {
             }
             if (remainingFailedUpdates > 0) {
               remainingFailedUpdates--;
-              return Response.json({ ok: false, error: "message_not_found" });
+              return Response.json({
+                ok: false,
+                error: missingUpdate ? "message_not_found" : "internal_error",
+              });
             }
             const previous = posts.find((_, i) => item.ts === "900." + (i + 1));
             if (previous) previous["text"] = item.text;
@@ -385,14 +395,14 @@ const slackSandbox = () => {
   }
   function click(
     card: Record<string, string>,
-    choice: "allow" | "deny",
+    choice: "allow" | "deny" | "details" | "refresh",
     extra: Record<string, unknown> = {},
   ) {
     const blocks = JSON.parse(card["blocks"]!);
-    const button = blocks.find((b: any) => b.type === "actions").elements[
-      choice === "allow" ? 0 : 1
-    ];
-    const ts = "900." + (posts.indexOf(card) + 1);
+    const button = blocks
+      .find((b: any) => b.type === "actions")
+      .elements.find((element: { action_id: string }) => element.action_id === "friends_" + choice);
+    const ts = card["ts"] ?? "900." + (posts.indexOf(card) + 1);
     send!(
       JSON.stringify({
         envelope_id: String(++count),
@@ -404,8 +414,9 @@ const slackSandbox = () => {
           user: { id: "U1" },
           channel: { id: "D11" },
           container: { type: "message", channel_id: "D11", message_ts: ts },
-          message: { ts, user: "UBOT" },
-          actions: [{ type: "button", action_id: button.action_id, value: button.value }],
+          message: { ts, user: "UBOT", text: card["text"] },
+          trigger_id: "trigger." + count,
+          actions: [{ type: "button", action_id: button?.action_id, value: button?.value }],
           ...extra,
         },
       }),
@@ -494,8 +505,9 @@ const slackSandbox = () => {
     refuse: (times: number) => {
       refusePosts = times;
     },
-    failUpdates: (times: number) => {
+    failUpdates: (times: number, missing = true) => {
       remainingFailedUpdates = times;
+      missingUpdate = missing;
     },
     hold: (match: string) => {
       const reached = Promise.withResolvers<void>();
@@ -514,6 +526,7 @@ const slackSandbox = () => {
     acked: () => acks.length === count,
     edits,
     homes,
+    modals,
     initialPosts,
     postTimes,
     acks,
@@ -1596,6 +1609,125 @@ describe("Slack CLI", () => {
     },
   );
 
+  for (const changed of [false, true])
+    slackTest(
+      "Slack resumes a closed leader after a worker pause only for the original reply · changed=" +
+        changed,
+      async ({ start, stop, emit, s, until, posts, edits, slackMessage }) => {
+        const plan = assignmentPlan([{ member: "max", instructions: "inspect" }]);
+        const replies = [
+          { match: "## Group @engineering", text: plan },
+          { match: "## Assignment from alex", text: "PRIVATE-WORKER-RESULT" },
+          { match: "## Final report", text: "Verified final report." },
+        ];
+        s.setScenario({ replies, faults: { awaitWorker: "permission" } });
+        await start();
+        emit({ channel: "D11", text: "@engineering: review" });
+        await until(() => slackMessage("100.001")?.state === "attention");
+        await stop();
+        const lead = s.json(["task", "1"]).task;
+        expect(s.state().messages).toHaveLength(2);
+        s.setScenario({
+          replies,
+          sessions: [
+            {
+              id: lead.agentId,
+              status: "closed",
+              lastMessage: changed ? "A different plan" : plan,
+            },
+          ],
+        });
+        await start();
+        await until(() => ["done", "blocked"].includes(slackMessage("100.001")?.state ?? ""));
+        expect(slackMessage("100.001")?.state).toBe(changed ? "blocked" : "done");
+        await until(() =>
+          posts.some((p) => p["text"]?.includes(changed ? "(blocked)" : "Verified final report.")),
+        );
+        const finals = posts.filter((p) => p["text"]?.includes("Verified final report."));
+        expect(finals).toHaveLength(changed ? 0 : 1);
+        if (!changed) expect(finals[0]?.["thread_ts"]).toBe("100.001");
+        expect(JSON.stringify([posts, edits])).not.toContain("PRIVATE-WORKER-RESULT");
+        expect(s.state().messages).toHaveLength(changed ? 2 : 3);
+        expect(s.json(["task", "2"]).receipt.attempts).toBe(1);
+        expect(s.json(["task", "3"]).task.kind).toBe("synthesis");
+      },
+    );
+
+  slackTest(
+    "Slack explains a PR review approval without exposing arguments or trusting the agent description",
+    async ({ s, start, command, cards, until, answers, click, acked, modals }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      const request = {
+        id: "list",
+        kind: "tool",
+        name: "CodexBash",
+        description: "secret instructions",
+        input: {
+          cwd: "/private/checkout",
+          command:
+            "/bin/zsh -lc 'rtk proxy gh pr list -R private/project --state open --limit 1000 --json number,title,mergeable,reviewDecision,statusCheckRollup'",
+        },
+      };
+      s.setScenario({ sessions: [{ id: task.agentId, permission: true, request }] });
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+      const card = cards()[0]!;
+      for (const content of [card["text"], card["blocks"]]) {
+        expect(content).toContain("List open GitHub PRs");
+        expect(content).toContain("CI");
+        expect(content).toContain("mergeability");
+        expect(content).toContain("No merge requested");
+        expect(content).toContain("Task #" + task.id);
+      }
+      expect(JSON.stringify(card)).not.toMatch(/private|secret|statusCheckRollup/);
+      expect(card["blocks"]).toContain("Details");
+      click(card, "details", { user: { id: "U2" } });
+      click(card, "details", { trigger_id: "owner.trigger" });
+      await until(() => acked() && modals.length > 0);
+      expect(modals).toHaveLength(1);
+      expect(modals[0]?.trigger).toBe("owner.trigger");
+      expect(modals[0]?.view).toContain("List open GitHub PRs");
+      expect(modals[0]?.view).toContain("local privileges");
+      expect(modals[0]?.view).not.toMatch(/private|secret|statusCheckRollup/);
+      expect(answers()).toEqual([]);
+      click(card, "allow");
+      await until(() => answers().length === 1);
+      expect(answers()).toEqual([{ request: "list", decision: "allow" }]);
+      click(card, "details");
+      await until(acked);
+      expect(modals).toHaveLength(1);
+    },
+  );
+
+  slackTest(
+    "PR approval previews distinguish a diff from a compound command with the same prefix",
+    async ({ s, start, command, cards, until }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      const diff = "gh pr diff 42 --repo private/project";
+      const request = (id: string, line: string) =>
+        s.setScenario({
+          sessions: [
+            {
+              id: task.agentId,
+              permission: true,
+              request: { id, kind: "tool", name: "Bash", input: { command: line } },
+            },
+          ],
+        });
+      request("diff", diff);
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+      expect(cards()[0]?.["blocks"]).toContain("Read a GitHub PR diff");
+      request("compound", diff + " && gh pr merge 42");
+      await until(() => cards().length === 2);
+      expect(cards()[1]?.["blocks"]).toContain("Check the exact operation in Paseo");
+      expect(JSON.stringify(cards()[1])).not.toMatch(/No merge requested|Read query|gh pr merge/);
+      expect(JSON.stringify(cards())).not.toContain("private/project");
+    },
+  );
+
   slackTest(
     "only the owner can decide a pending tool once from the exact private Slack card",
     async ({ s, start, stop, command, cards, answers, until, click, acked, edits }) => {
@@ -1723,6 +1855,320 @@ describe("Slack CLI", () => {
       expect(cards()).toHaveLength(2);
       await command("slack", "approvals", "off");
       click(cards().at(-1)!, "allow");
+      await until(acked);
+      expect(answers()).toEqual([]);
+    },
+  );
+
+  slackTest(
+    "parallel Slack permissions stay on one card and follow the selected request across reorder and restart",
+    async ({ s, start, stop, command, cards, click, acked, edits, until, answers }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      const cwd = "/private/checkout";
+      const tool = (id: string, line: string) => ({
+        kind: "tool",
+        name: "CodexBash",
+        id,
+        input: { command: line, cwd },
+      });
+      const first = tool("a", "gh pr list");
+      const second = tool("b", "gh pr diff 42");
+      const third = tool("c", "gh pr checks 42");
+      const pending = (...requests: (typeof first)[]) =>
+        s.setScenario({ sessions: [{ id: task.agentId, permission: true, requests }] });
+      pending(first, second, third);
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length > 0);
+      const original = cards()[0]!;
+      expect(original["blocks"]).toContain("3 pending");
+      expect(original["blocks"]).toContain("List open GitHub PRs");
+      expect(original["blocks"]).not.toContain("PR diff");
+      await stop();
+      pending(second, third, first);
+      await start();
+      await until(() => s.json(["bridge", "status"]).lastScan != null);
+      click(original, "allow");
+      click(original, "deny");
+      await until(() => acked() && edits.some((e) => e["blocks"]?.includes("PR diff")));
+      expect(answers()).toEqual([{ request: "a", decision: "allow" }]);
+      const next = edits.at(-1)!;
+      expect(next["blocks"]).toContain("2 pending");
+      click(original, "allow");
+      click(next, "deny");
+      await until(() => acked() && edits.some((e) => e["blocks"]?.includes("CI results")));
+      const last = edits.at(-1)!;
+      expect(last["ts"]).toBe(next["ts"]);
+      expect(last["blocks"]).toContain("1 pending");
+      click(last, "allow");
+      await until(() => acked() && edits.at(-1)?.["blocks"] === "[]");
+      expect(answers()).toEqual([
+        { request: "a", decision: "allow" },
+        { request: "b", decision: "deny" },
+        { request: "c", decision: "allow" },
+      ]);
+      expect(cards()).toHaveLength(1);
+      expect(JSON.stringify([original, edits])).not.toContain("/private/checkout");
+    },
+  );
+
+  slackTest(
+    "a failed Slack edit between permissions offers a refresh without repeating the decision",
+    async ({ s, start, command, cards, click, edits, until, answers, failUpdates }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      const requests = ["one", "two"].map((id) => ({ kind: "tool", name: "Read", id }));
+      s.setScenario({ sessions: [{ id: task.agentId, permission: true, requests }] });
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+      failUpdates(1, false);
+      click(cards()[0]!, "allow");
+      await until(() => edits.at(-1)?.["blocks"]?.includes("Request again") === true);
+      click(edits.at(-1)!, "refresh");
+      await until(() => edits.at(-1)?.["blocks"]?.includes("1 pending") === true);
+      expect(answers()).toEqual([{ request: "one", decision: "allow" }]);
+      click(edits.at(-1)!, "deny");
+      await until(() => answers().length === 2);
+      expect(answers()).toEqual([
+        { request: "one", decision: "allow" },
+        { request: "two", decision: "deny" },
+      ]);
+      expect(cards()).toHaveLength(1);
+    },
+  );
+
+  slackTest(
+    "only the owner can refresh an expired Slack approval in place without deciding or reviving old clicks",
+    async ({ s, start, command, cards, click, acked, edits, until, answers }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      const request = {
+        kind: "tool",
+        name: "Bash",
+        id: "review",
+        input: { command: "gh pr list" },
+      };
+      s.setScenario({ sessions: [{ id: task.agentId, permission: true, request }] });
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+      const original = cards()[0]!;
+      using db = new Database(join(s.home, "slack.db"));
+      db.exec("PRAGMA busy_timeout=3000");
+      db.run("UPDATE cards SET expires=1");
+      await until(() => edits.some((e) => e["text"]?.includes("Expired")));
+      const expired = edits.at(-1)!;
+      expect(expired["blocks"]).toContain("Request again");
+      expect(expired["blocks"]).not.toContain("Approve once");
+      click(expired, "refresh", { user: { id: "U2" } });
+      click(expired, "refresh", { api_app_id: "A2" });
+      await until(acked);
+      expect(edits).toHaveLength(1);
+      click(expired, "refresh");
+      click(expired, "refresh");
+      await until(() => acked() && edits.length === 2);
+      const renewed = edits[1]!;
+      expect(renewed["ts"]).toBe(expired["ts"]);
+      expect(renewed["blocks"]).toContain("List open GitHub PRs");
+      expect(renewed["blocks"]).toContain("Approve once");
+      expect(renewed["blocks"]).toContain("10 minutes");
+      expect(cards()).toHaveLength(1);
+      expect(answers()).toEqual([]);
+      click(original, "deny");
+      click(renewed, "allow");
+      await until(() => acked() && answers().length === 1);
+      expect(answers()).toEqual([{ request: "review", decision: "allow" }]);
+    },
+  );
+
+  slackTest(
+    "Slack refresh can retry a failed card edit but refuses a changed operation with the same ID",
+    async ({ s, start, command, cards, click, acked, edits, until, answers, failUpdates }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      const pending = (line: string) =>
+        s.setScenario({
+          sessions: [
+            {
+              id: task.agentId,
+              permission: true,
+              request: { kind: "tool", name: "Bash", id: "review", input: { command: line } },
+            },
+          ],
+        });
+      pending("gh pr list");
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+      using db = new Database(join(s.home, "slack.db"));
+      db.exec("PRAGMA busy_timeout=3000");
+      db.run("UPDATE cards SET expires=1");
+      await until(() => edits.some((e) => e["text"]?.includes("Expired")));
+      const expired = edits.at(-1)!;
+      failUpdates(1, false);
+      click(expired, "refresh");
+      await until(() => acked() && edits.length === 2);
+      pending("gh pr merge 42");
+      click(expired, "refresh");
+      await until(() => acked() && edits.length === 3);
+      expect(edits[2]?.["text"]).toContain("expired or changed");
+      expect(edits[2]?.["blocks"]).toBe("[]");
+      expect(cards()).toHaveLength(1);
+      expect(answers()).toEqual([]);
+    },
+  );
+
+  slackTest(
+    "a revoked permission stays unusable without blocking a new Slack request",
+    async ({ s, start, command, until, cards, answers, click, acked }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      const requests = ["first", "new"].map((id) => ({ kind: "tool", name: "Read", id }));
+      const seed = (n: number) =>
+        s.setScenario({
+          sessions: [{ id: task.agentId, permission: true, requests: requests.slice(0, n) }],
+        });
+      seed(1);
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+      await command("slack", "approvals", "off");
+      seed(2);
+      await command("slack", "approvals", "on");
+      await until(() => cards().length === 2);
+      expect(cards()[1]?.["blocks"]).toContain("1 pending");
+      click(cards()[0]!, "allow");
+      click(cards()[1]!, "deny");
+      await until(() => acked() && answers().length > 0);
+      expect(answers()).toEqual([{ request: "new", decision: "deny" }]);
+    },
+  );
+
+  slackTest(
+    "a missing expiry message leaves Slack connected for later cards and queued DMs",
+    async ({
+      s,
+      start,
+      command,
+      until,
+      cards,
+      edits,
+      disconnected,
+      failUpdates,
+      emit,
+      posts,
+      answers,
+      click,
+      acked,
+    }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      const first = {
+        id: task.agentId,
+        permission: true,
+        request: { id: "one", kind: "tool", name: "Read" },
+      };
+      s.setScenario({ sessions: [first] });
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+      using db = new Database(join(s.home, "slack.db"));
+      db.exec("PRAGMA busy_timeout=3000");
+      failUpdates(1);
+      db.run("UPDATE cards SET expires=1");
+      await until(() => edits.some((e) => e["text"]?.includes("Expired")));
+      const { task: second } = s.json(["ask", "max", "other", "--no-wait"]);
+      expect(disconnected()).toBeFalse();
+      click(cards()[0]!, "allow");
+      s.setScenario({
+        sessions: [
+          first,
+          { ...first, id: second.agentId, request: { ...first.request, id: "two" } },
+        ],
+      });
+      emit({ channel: "D11", ts: "450.001", text: "alex: check progress" });
+      await until(
+        () =>
+          acked() &&
+          cards().some((c) => c["text"]?.includes("Task #" + second.id)) &&
+          posts.some((p) => p["text"]?.includes("check progress")),
+      );
+      expect(edits.filter((e) => e["text"]?.includes("Expired"))).toHaveLength(1);
+      expect(answers()).toEqual([]);
+    },
+  );
+
+  for (const replace of [false, true])
+    slackTest(
+      "a card deleted after expiry cannot strand the next Slack request " +
+        (replace ? "at the same count" : "at a larger count"),
+      async ({ s, start, command, cards, edits, until, failUpdates, click, acked, answers }) => {
+        const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+        const seed = (...ids: string[]) =>
+          s.setScenario({
+            sessions: [
+              {
+                id: task.agentId,
+                permission: true,
+                requests: ids.map((id) => ({ id, kind: "tool", name: "Read" })),
+              },
+            ],
+          });
+        seed("A");
+        await command("slack", "approvals", "on");
+        await start();
+        await until(() => cards().length === 1);
+        using db = new Database(join(s.home, "slack.db"));
+        db.exec("PRAGMA busy_timeout=3000");
+        db.run("UPDATE cards SET expires=1");
+        await until(() => edits[0]?.["blocks"]?.includes("Request again") === true);
+        if (replace) {
+          seed("A", "B");
+          await until(() => edits.some((e) => e["text"]?.includes("2 pending")));
+        }
+        failUpdates(1);
+        const next = replace ? "C" : "B";
+        seed("A", next);
+        await until(() => cards().length === 2);
+        click(edits[0]!, "refresh");
+        click(cards()[1]!, "deny");
+        await until(() => acked() && answers().length > 0);
+        expect(answers()).toEqual([{ request: next, decision: "deny" }]);
+      },
+    );
+
+  slackTest(
+    "a transient expiry edit retries without restoring permission or losing Slack connectivity",
+    async ({
+      s,
+      start,
+      command,
+      cards,
+      until,
+      edits,
+      answers,
+      click,
+      acked,
+      failUpdates,
+      disconnected,
+    }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      s.setScenario({
+        sessions: [
+          {
+            id: task.agentId,
+            permission: true,
+            request: { id: "retry", kind: "tool", name: "Read" },
+          },
+        ],
+      });
+      await command("slack", "approvals", "on");
+      await start();
+      await until(() => cards().length === 1);
+      using db = new Database(join(s.home, "slack.db"));
+      db.exec("PRAGMA busy_timeout=3000");
+      failUpdates(1, false);
+      db.run("UPDATE cards SET expires=1");
+      await until(() => edits.length === 2);
+      expect(disconnected()).toBeFalse();
+      expect(edits[1]?.["blocks"]).toContain("Request again");
+      click(cards()[0]!, "allow");
       await until(acked);
       expect(answers()).toEqual([]);
     },
@@ -3662,6 +4108,63 @@ slackTest(
 );
 
 slackTest(
+  "plugin coverage only reports actionable owner DM permissions for the matching task",
+  async ({ s, start, command, slash, posts, until, edits, emit, acked }) => {
+    const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+    const requests = ["one", "two", "question"].map((id) => ({
+      id,
+      name: "Read",
+      kind: id === "question" ? "question" : "tool",
+    }));
+    s.setScenario({ sessions: [{ id: task.agentId, permission: true, requests }] });
+    s.json(["plugin", "install", "team-manager", "--from", demoPlugin(s.dir)]);
+    s.json(["plugin", "enable", "team-manager", "--channels", "slack"]);
+    await command("slack", "approvals", "on");
+    await start();
+    await until(() => posts.some((p) => p["blocks"]?.includes("2 pending")));
+    const check = async (id: number, expected: string[]) => {
+      const count = posts.length;
+      slash(
+        "/tomo",
+        "today coverage " +
+          JSON.stringify({
+            host: task.host,
+            agent: task.agentId,
+            task: id,
+            requests: ["one", "two", "question", "other"],
+          }),
+        { channel_id: "D11" },
+      );
+      await until(() => posts.length > count);
+      expect(posts.at(-1)?.["text"]).toBe("Covered " + JSON.stringify(expected));
+    };
+    await check(task.id, ["one", "two"]);
+    await check(task.id + 1, []);
+    s.setScenario({
+      sessions: [
+        {
+          id: task.agentId,
+          permission: true,
+          requests: [{ id: "other", kind: "tool", name: "Write" }, ...requests],
+        },
+      ],
+    });
+    await until(() => edits.some((e) => e["blocks"]?.includes("3 pending")));
+    expect(edits.at(-1)?.["blocks"]).toContain("requests Read.");
+    await check(task.id, ["one", "two", "other"]);
+    const removed = { channel: "D11", subtype: "message_deleted", deleted_ts: "900.1" };
+    emit(removed, { team_id: "T2" });
+    await until(acked);
+    await check(task.id, ["one", "two", "other"]);
+    emit(removed);
+    await until(acked);
+    await check(task.id, []);
+    await command("slack", "approvals", "off");
+    await check(task.id, []);
+  },
+);
+
+slackTest(
   "plugin shares verified DMs, scopes replies and leaves inbox working after worker failure",
   async ({ s, start, slash, posts, emit, until }) => {
     const dir = demoPlugin(s.dir);
@@ -3690,6 +4193,185 @@ const briefingButton = (rows: any[], label: string) => {
   expect(result?.value).toMatch(/^fp:[a-f0-9]+$/);
   return result;
 };
+
+if (process.env["GETTOMO_TEST_GITHUB_REVIEW"] === "1")
+  slackTest(
+    "GitHub review asks the host before reading again after disable",
+    async ({ s, start, slash, posts, until, click }) => {
+      const dir = join(s.dir, "review");
+      mkdirSync(dir);
+      const dist = join(import.meta.dir, "../../plugins/github-review/dist");
+      const requests = join(s.dir, "reads.log"),
+        release = join(s.dir, "release");
+      writeFileSync(join(dir, "package.json"), readFileSync(join(dist, "package.json")));
+      writeFileSync(
+        join(dir, "worker.js"),
+        `
+ import { appendFileSync as recordRead, existsSync as released } from "node:fs";
+ globalThis.fetch=async(url,opts)=>{
+   recordRead(${JSON.stringify(requests)},url+"\\n");
+   if(!url.includes("/pulls?"))return Response.json({}, {status:404});
+   while(!released(${JSON.stringify(release)}))await Bun.sleep(5);
+   return Response.json([{number:42,state:"open",head:{sha:"a".repeat(40)},base:{ref:"main",sha:"b".repeat(40),repo:{full_name:"octo/example"}}}]);
+ };
+ ` + readFileSync(join(dist, "worker.js"), "utf8"),
+      );
+      s.json(["plugin", "install", "github-review", "--from", dir]);
+      s.json(["plugin", "enable", "github-review", "--channels", "slack"]);
+      await start();
+      slash("/tomo", "prs octo/example", { channel_id: "D11" });
+      await until(() => posts.some((p) => p["blocks"]?.includes("Allow this review")));
+      const card = posts.find((p) => p["blocks"]?.includes("Allow this review"))!;
+      click(card, "allow", {
+        actions: [briefingButton(JSON.parse(card["blocks"]!), "Allow this review")],
+      });
+      await until(() => existsSync(requests));
+      s.json(["plugin", "disable", "github-review"]);
+      writeFileSync(release, "ok");
+      await Bun.sleep(300);
+      const reads = readFileSync(requests, "utf8").trim().split("\n");
+
+      expect(reads).toHaveLength(1);
+    },
+  );
+
+if (process.env["GETTOMO_TEST_GITHUB_REVIEW"] === "1")
+  slackTest(
+    "GitHub review asks the owner once and only reads the chosen repo on the same Slack card",
+    async ({ s, start, slash, posts, edits, click, until, acked }) => {
+      const dir = join(s.dir, "review");
+      mkdirSync(dir);
+      const dist = join(import.meta.dir, "../../plugins/github-review/dist");
+      const requests = join(s.dir, "requests.log");
+      writeFileSync(join(dir, "package.json"), readFileSync(join(dist, "package.json")));
+      writeFileSync(
+        join(dir, "worker.js"),
+        `
+        import { appendFileSync as recordRead } from "node:fs";
+        globalThis.fetch=async(url,opts)=>{
+          recordRead(${JSON.stringify(requests)},String(opts.method)+" "+url+"\\n");
+          if(!String(url).startsWith("https://api.github.com/repos/octo/example/"))throw Error("wrong repo");
+          return Response.json([]);
+        };
+      ` + readFileSync(join(dist, "worker.js"), "utf8"),
+      );
+      s.json(["plugin", "install", "github-review", "--from", dir]);
+      s.json(["plugin", "enable", "github-review", "--channels", "slack"]);
+      await start();
+      slash("/tomo", "prs octo/example", { channel_id: "D11", user_id: "U2" });
+      slash("/tomo", "prs octo/denied", { channel_id: "D11" });
+      await until(() => posts.some((p) => p["blocks"]?.includes("octo/denied")));
+      const denied = posts.find((p) => p["blocks"]?.includes("octo/denied"))!;
+      click(denied, "allow", { actions: [briefingButton(JSON.parse(denied["blocks"]!), "Deny")] });
+      await until(() => edits.some((e) => e["text"]?.includes("Review closed")));
+      expect(existsSync(requests)).toBe(false);
+      slash("/tomo", "prs octo/example", { channel_id: "D11" });
+      await until(() => posts.some((p) => p["blocks"]?.includes("octo/example")));
+      const card = posts.find((p) => p["blocks"]?.includes("octo/example"))!;
+      const press = (label: string, extra = {}) =>
+        click(card, "allow", {
+          actions: [briefingButton(JSON.parse(card["blocks"]!), label)],
+          ...extra,
+        });
+      expect(card["text"]).toContain("octo/example");
+      expect(existsSync(requests)).toBe(false);
+      press("Allow this review", { user: { id: "U2" } });
+      await until(acked);
+      expect(existsSync(requests)).toBe(false);
+      press("Allow this review");
+      press("Allow this review");
+      await until(() => acked() && edits.some((e) => e["text"]?.includes("No open PRs")));
+      expect(readFileSync(requests, "utf8").trim().split("\n")).toEqual([
+        "GET https://api.github.com/repos/octo/example/pulls?state=open&per_page=100",
+      ]);
+      expect(posts.filter((p) => p["blocks"]?.includes("octo/example"))).toHaveLength(1);
+      expect(edits.at(-1)?.["ts"]).toBe("900." + (posts.indexOf(card) + 1));
+      expect(s.state().messages).toHaveLength(0);
+    },
+  );
+
+if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
+  slackTest(
+    "Team Manager morning reminders stay reachable on the original Slack card when coverage returns",
+    async ({ s, start, command, posts, edits, click, until, answers }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      s.setScenario({
+        sessions: [
+          { id: task.agentId, permission: true, request: { id: "A", kind: "tool", name: "Read" } },
+        ],
+      });
+      // Scripted sessions lack Paseo request IDs. Supply just the inventory
+      // and accelerate the scan, keeping the host, coverage and Slack actions real.
+      const pkg = join(import.meta.dir, "../../plugins/team-manager/dist");
+      const dir = join(s.dir, "manager");
+      mkdirSync(dir);
+      const entry = join(dir, "inventory.js");
+      const inventory = {
+        sessions: [task.agentId, "other"].map((agentId, i) => ({
+          agentId,
+          host: task.host,
+          title: i ? "Billing" : "Signup",
+          requestIds: [i ? "B" : "A"],
+          status: "permission",
+          updatedAt: new Date(Date.now() - i * 1000).toISOString(),
+        })),
+        tasks: [{ task }],
+      };
+      writeFileSync(
+        entry,
+        "console.log(JSON.stringify(" + JSON.stringify(inventory) + "[process.argv[2]] ?? []))",
+      );
+      writeFileSync(
+        join(dir, "worker.js"),
+        'self.addEventListener("message", e => { if(e.data.kind === "init") e.data.entry = ' +
+          JSON.stringify(entry) +
+          "; });\n" +
+          "const interval = self.setInterval; self.setInterval = (fn, ms) => interval(fn, ms === 60000 ? 1000 : ms);\n" +
+          readFileSync(join(pkg, "worker.js"), "utf8"),
+      );
+      writeFileSync(join(dir, "package.json"), readFileSync(join(pkg, "package.json")));
+      s.json(["plugin", "install", "team-manager", "--from", dir]);
+      s.json(["plugin", "enable", "team-manager", "--channels", "slack"]);
+      const file = join(s.home, "plugins", "team-manager", "data", "state.json");
+      writeFileSync(
+        file,
+        JSON.stringify({
+          sent: { slack: "2099-01-01" },
+          alerts: {},
+          started: {},
+          reviewed: [],
+          deferred: {},
+          priorities: [],
+          backlog: [],
+        }),
+      );
+      const pending = () => JSON.parse(readFileSync(file, "utf8")).pendingSlack?.length;
+      await command("slack", "approvals", "off");
+      await start();
+      const reminders = () => posts.filter((p) => p["text"]?.includes("Waiting for your decision"));
+      await until(() => reminders().length === 1);
+      const card = reminders()[0]!;
+      expect(card["text"]).toContain("Signup");
+      const stamp = "900." + (posts.indexOf(card) + 1);
+      const pages = () => edits.filter((e) => e["ts"] === stamp);
+      const navigate = async (label: string) => {
+        const current = pages();
+        const blocks = JSON.parse((current.at(-1) ?? card)["blocks"]!);
+        click(card, "allow", { actions: [briefingButton(blocks, label)] });
+        await until(() => pages().length > current.length);
+        return pages().at(-1)!["text"];
+      };
+      await command("slack", "approvals", "on");
+      await until(() => pending() === 1);
+      expect(await navigate("Next")).toContain("1 of 1");
+      await command("slack", "approvals", "off");
+      await until(() => pending() === 2);
+      expect(await navigate("Refresh list")).toContain("Billing");
+      expect(await navigate("Next")).toContain("Signup");
+      expect(reminders()).toHaveLength(1);
+      expect(answers()).toEqual([]);
+    },
+  );
 
 if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
   slackTest(

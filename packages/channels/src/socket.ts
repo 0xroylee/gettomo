@@ -89,6 +89,21 @@ function missingScope(error: unknown, scope: string): "confirmed" | "ambiguous" 
     : false;
 }
 
+export function missingSlackMessage(error: unknown) {
+  const detail = record(error);
+  return (
+    detail["code"] === "slack_webapi_platform_error" &&
+    record(detail["data"])["error"] === "message_not_found"
+  );
+}
+
+export interface ApprovalCard {
+  title: string;
+  summary: string;
+  impact: string;
+  context: string;
+}
+
 export interface Transport {
   listChannels?(): Promise<readonly { id: string; name: string }[]>;
   identity(): Promise<{ team: string; bot: string }>;
@@ -102,9 +117,18 @@ export interface Transport {
   card(
     owner: string,
     token: string,
-    text: string,
+    card: ApprovalCard,
   ): Promise<{ channel: string; stamp: string; app: string }>;
   resolveCard(channel: string, stamp: string, text: string): Promise<void>;
+  expireCard(
+    channel: string,
+    stamp: string,
+    token: string,
+    task: number,
+    count?: number,
+  ): Promise<void>;
+  renewCard(channel: string, stamp: string, token: string, card: ApprovalCard): Promise<void>;
+  approvalDetails(trigger: string, text: string): Promise<void>;
   direct(owner: string, text: string, authorized?: () => boolean): Promise<void>;
   post(
     channel: string,
@@ -297,16 +321,15 @@ export class SlackSocket extends SlackAdapter implements Transport {
     if (type === "interactive") this.action?.(body);
     await ack();
   }
-  async card(owner: string, token: string, text: string) {
-    const { postMessage: send } = this.webClient.chat;
-    const result = await send({
-      channel: owner,
-      text,
+  private approvalPayload(token: string, card: ApprovalCard) {
+    return {
+      text: [card.title, card.summary, card.impact, card.context].join("\n"),
       mrkdwn: false,
-      unfurl_links: false,
-      unfurl_media: false,
+      parse: "none" as const,
       blocks: [
-        { type: "section", text: label(text) },
+        { type: "header", text: label(card.title) },
+        { type: "section", text: label(card.summary + "\n" + card.impact) },
+        { type: "context", elements: [label(card.context)] },
         {
           type: "actions",
           elements: [
@@ -332,17 +355,84 @@ export class SlackSocket extends SlackAdapter implements Transport {
               text: label("Deny"),
               style: "danger",
             },
+            {
+              type: "button",
+              action_id: "friends_details",
+              value: token,
+              text: label("Details"),
+            },
           ],
         },
       ],
+    };
+  }
+  async card(owner: string, token: string, card: ApprovalCard) {
+    const { postMessage: send } = this.webClient.chat;
+    const result = await send({
+      channel: owner,
+      unfurl_links: false,
+      unfurl_media: false,
+      ...this.approvalPayload(token, card),
     });
     const app = result.message?.app_id ?? result.message?.bot_profile?.app_id;
     if (!result.channel?.startsWith("D") || !result.ts || !app)
       throw new Error("Unverified Slack card");
     return { channel: result.channel, stamp: result.ts, app };
   }
+  async approvalDetails(trigger: string, text: string) {
+    await this.webClient.views.open({
+      trigger_id: trigger,
+      view: {
+        type: "modal",
+        title: label("Approval details"),
+        close: label("Back"),
+        blocks: [
+          { type: "section", text: label(text) },
+          { type: "divider" },
+          {
+            type: "section",
+            text: label(
+              "Approve once lets this tool run with your local privileges. A changed request needs a new decision. Deny refuses this request.",
+            ),
+          },
+          {
+            type: "section",
+            text: label(
+              "Slack hides arguments and paths. Check the full request in Paseo before approving. Closing this window leaves the decision pending.",
+            ),
+          },
+        ],
+      },
+    });
+  }
   async resolveCard(channel: string, stamp: string, text: string) {
     await this.webClient.chat.update({ channel, ts: stamp, text, blocks: [] });
+  }
+  async expireCard(channel: string, stamp: string, token: string, task: number, count?: number) {
+    const pending = count ? `${count} pending · ` : "";
+    const text = `⏳ Task #${task} · ${pending}Expired. Request new buttons to review this operation. No permission is granted.`;
+    await this.webClient.chat.update({
+      channel,
+      ts: stamp,
+      text,
+      blocks: [
+        { type: "section", text: label(text) },
+        {
+          type: "actions",
+          elements: [
+            {
+              type: "button",
+              action_id: "friends_refresh",
+              value: token,
+              text: label("Request again"),
+            },
+          ],
+        },
+      ],
+    });
+  }
+  async renewCard(channel: string, stamp: string, token: string, card: ApprovalCard) {
+    await this.webClient.chat.update({ channel, ts: stamp, ...this.approvalPayload(token, card) });
   }
   async direct(owner: string, text: string, authorized?: () => boolean) {
     if (!/^U[A-Z0-9]+$/.test(owner)) throw new Error("Unverified DM recipient");

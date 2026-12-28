@@ -46,11 +46,11 @@ const permissionTurn = (alert: Blocker) =>
     };
   });
 
-export const pendingTool = (alert: Blocker) =>
+export const pendingTools = (alert: Blocker) =>
   Effect.gen(function* () {
     const turn = yield* permissionTurn(alert);
-    if (!turn?.runtime.pendingTool || !turn.runtime.decideTool) return null;
-    return yield* turn.runtime.pendingTool(turn.ref);
+    if (!turn?.runtime.pendingTools || !turn.runtime.decideTool) return null;
+    return yield* turn.runtime.pendingTools(turn.ref);
   });
 
 export const decideTool = (alert: Blocker, decision: ToolDecision) =>
