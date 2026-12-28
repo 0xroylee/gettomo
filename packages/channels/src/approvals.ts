@@ -348,6 +348,14 @@ async function apply(
       .catch(() => undefined);
 }
 
+// A request can replace another between scans without changing the count.
+// A runtime reordering the same requests should not cause a Slack edit.
+const queueKey = (queue: readonly ToolPermission[]) =>
+  queue
+    .map((item) => item.fingerprint)
+    .toSorted()
+    .join(",");
+
 async function showNext(
   s: Store,
   p: Pairing,
@@ -357,7 +365,7 @@ async function showNext(
   alert: Blocker,
   label: string,
   previous?: Card,
-  counts?: Map<string, number>,
+  queues?: Map<string, string>,
 ) {
   const isStopped = await slackTaskStopCheck(s, p, execute, alert.task);
   if (isStopped()) return false;
@@ -393,13 +401,16 @@ async function showNext(
     const state = history.get(item.id)?.state;
     return state === cardState.pending || state === cardState.expired;
   });
-  if (pinned && counts) {
+  if (pinned && queues) {
     const current = history.get(pinned.id)!;
-    const before = counts.get(current.token);
+    const before = queues.get(current.token);
+    const key = queueKey(queue);
     const expired = current.state === cardState.expired;
     if (
-      before !== queue.length &&
-      (expired ? queue.length > 1 : before !== undefined && current.expires > Date.now())
+      before !== key &&
+      (expired
+        ? queue.length > 1
+        : (before !== undefined || queue.length > 1) && current.expires > Date.now())
     ) {
       try {
         if (expired) {
@@ -428,7 +439,7 @@ async function showNext(
         else return false;
       }
     }
-    counts.set(current.token, queue.length);
+    queues.set(current.token, key);
     return false;
   }
   const tool = queue[0];
@@ -479,7 +490,7 @@ async function showNext(
     s.db.run("UPDATE cards SET state='revoked' WHERE token=? AND state='issuing'", [token]);
     return false;
   }
-  counts?.set(token, queue.length);
+  queues?.set(token, queueKey(queue));
   if (isStopped()) {
     s.db.run(
       "UPDATE cards SET channel=?,stamp=?,app=?,state='revoked' WHERE token=? AND state='issuing'",
@@ -504,7 +515,7 @@ async function showNext(
 export function approvalLoop(watch: Watch) {
   let nextScan = 0;
   let retryExpiry: string | undefined;
-  const counts = new Map<string, number>();
+  const queues = new Map<string, string>();
   return async (s: Store, p: Pairing, client: Transport, execute: Execute) => {
     if (!enabled(s, p)) return;
     const clicked = s.db
@@ -524,7 +535,7 @@ export function approvalLoop(watch: Watch) {
     const label = runtimeLabel(
       (await execute(AgentRuntime.use(Effect.succeed)).catch(() => ({ name: "" }))).name,
     );
-    if (counts.size > 256) counts.clear();
+    if (queues.size > 256) queues.clear();
     const expired = s.db
       .query<Card, [string, number]>(
         "SELECT * FROM cards WHERE pairing=? AND state='pending' AND expires<=? ORDER BY expires,token LIMIT 1",
@@ -551,7 +562,7 @@ export function approvalLoop(watch: Watch) {
     }
     for (const alert of watch() ?? []) {
       if (alert.kind !== "permission") continue;
-      await showNext(s, p, client, execute, watch, alert, label, undefined, counts);
+      await showNext(s, p, client, execute, watch, alert, label, undefined, queues);
     }
   };
 }

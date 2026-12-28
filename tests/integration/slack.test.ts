@@ -2094,37 +2094,44 @@ describe("Slack CLI", () => {
     },
   );
 
-  slackTest(
-    "a card deleted after expiry cannot strand the next Slack request",
-    async ({ s, start, command, cards, edits, until, failUpdates, click, acked, answers }) => {
-      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
-      const seed = (...ids: string[]) =>
-        s.setScenario({
-          sessions: [
-            {
-              id: task.agentId,
-              permission: true,
-              requests: ids.map((id) => ({ id, kind: "tool", name: "Read" })),
-            },
-          ],
-        });
-      seed("A");
-      await command("slack", "approvals", "on");
-      await start();
-      await until(() => cards().length === 1);
-      using db = new Database(join(s.home, "slack.db"));
-      db.exec("PRAGMA busy_timeout=3000");
-      db.run("UPDATE cards SET expires=1");
-      await until(() => edits[0]?.["blocks"]?.includes("Request again") === true);
-      failUpdates(1);
-      seed("A", "B");
-      await until(() => cards().length === 2);
-      click(edits[0]!, "refresh");
-      click(cards()[1]!, "deny");
-      await until(() => acked() && answers().length > 0);
-      expect(answers()).toEqual([{ request: "B", decision: "deny" }]);
-    },
-  );
+  for (const replace of [false, true])
+    slackTest(
+      "a card deleted after expiry cannot strand the next Slack request " +
+        (replace ? "at the same count" : "at a larger count"),
+      async ({ s, start, command, cards, edits, until, failUpdates, click, acked, answers }) => {
+        const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+        const seed = (...ids: string[]) =>
+          s.setScenario({
+            sessions: [
+              {
+                id: task.agentId,
+                permission: true,
+                requests: ids.map((id) => ({ id, kind: "tool", name: "Read" })),
+              },
+            ],
+          });
+        seed("A");
+        await command("slack", "approvals", "on");
+        await start();
+        await until(() => cards().length === 1);
+        using db = new Database(join(s.home, "slack.db"));
+        db.exec("PRAGMA busy_timeout=3000");
+        db.run("UPDATE cards SET expires=1");
+        await until(() => edits[0]?.["blocks"]?.includes("Request again") === true);
+        if (replace) {
+          seed("A", "B");
+          await until(() => edits.some((e) => e["text"]?.includes("2 pending")));
+        }
+        failUpdates(1);
+        const next = replace ? "C" : "B";
+        seed("A", next);
+        await until(() => cards().length === 2);
+        click(edits[0]!, "refresh");
+        click(cards()[1]!, "deny");
+        await until(() => acked() && answers().length > 0);
+        expect(answers()).toEqual([{ request: next, decision: "deny" }]);
+      },
+    );
 
   slackTest(
     "a transient expiry edit retries without restoring permission or losing Slack connectivity",
@@ -4280,6 +4287,89 @@ if (process.env["GETTOMO_TEST_GITHUB_REVIEW"] === "1")
       expect(posts.filter((p) => p["blocks"]?.includes("octo/example"))).toHaveLength(1);
       expect(edits.at(-1)?.["ts"]).toBe("900." + (posts.indexOf(card) + 1));
       expect(s.state().messages).toHaveLength(0);
+    },
+  );
+
+if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
+  slackTest(
+    "Team Manager morning reminders stay reachable on the original Slack card when coverage returns",
+    async ({ s, start, command, posts, edits, click, until, answers }) => {
+      const { task } = s.json(["ask", "max", "review", "--no-wait"]);
+      s.setScenario({
+        sessions: [
+          { id: task.agentId, permission: true, request: { id: "A", kind: "tool", name: "Read" } },
+        ],
+      });
+      // Scripted sessions lack Paseo request IDs. Supply just the inventory
+      // and accelerate the scan, keeping the host, coverage and Slack actions real.
+      const pkg = join(import.meta.dir, "../../plugins/team-manager/dist");
+      const dir = join(s.dir, "manager");
+      mkdirSync(dir);
+      const entry = join(dir, "inventory.js");
+      const inventory = {
+        sessions: [task.agentId, "other"].map((agentId, i) => ({
+          agentId,
+          host: task.host,
+          title: i ? "Billing" : "Signup",
+          requestIds: [i ? "B" : "A"],
+          status: "permission",
+          updatedAt: new Date(Date.now() - i * 1000).toISOString(),
+        })),
+        tasks: [{ task }],
+      };
+      writeFileSync(
+        entry,
+        "console.log(JSON.stringify(" + JSON.stringify(inventory) + "[process.argv[2]] ?? []))",
+      );
+      writeFileSync(
+        join(dir, "worker.js"),
+        'self.addEventListener("message", e => { if(e.data.kind === "init") e.data.entry = ' +
+          JSON.stringify(entry) +
+          "; });\n" +
+          "const interval = self.setInterval; self.setInterval = (fn, ms) => interval(fn, ms === 60000 ? 1000 : ms);\n" +
+          readFileSync(join(pkg, "worker.js"), "utf8"),
+      );
+      writeFileSync(join(dir, "package.json"), readFileSync(join(pkg, "package.json")));
+      s.json(["plugin", "install", "team-manager", "--from", dir]);
+      s.json(["plugin", "enable", "team-manager", "--channels", "slack"]);
+      const file = join(s.home, "plugins", "team-manager", "data", "state.json");
+      writeFileSync(
+        file,
+        JSON.stringify({
+          sent: { slack: "2099-01-01" },
+          alerts: {},
+          started: {},
+          reviewed: [],
+          deferred: {},
+          priorities: [],
+          backlog: [],
+        }),
+      );
+      const pending = () => JSON.parse(readFileSync(file, "utf8")).pendingSlack?.length;
+      await command("slack", "approvals", "off");
+      await start();
+      const reminders = () => posts.filter((p) => p["text"]?.includes("Waiting for your decision"));
+      await until(() => reminders().length === 1);
+      const card = reminders()[0]!;
+      expect(card["text"]).toContain("Signup");
+      const stamp = "900." + (posts.indexOf(card) + 1);
+      const pages = () => edits.filter((e) => e["ts"] === stamp);
+      const navigate = async (label: string) => {
+        const current = pages();
+        const blocks = JSON.parse((current.at(-1) ?? card)["blocks"]!);
+        click(card, "allow", { actions: [briefingButton(blocks, label)] });
+        await until(() => pages().length > current.length);
+        return pages().at(-1)!["text"];
+      };
+      await command("slack", "approvals", "on");
+      await until(() => pending() === 1);
+      expect(await navigate("Next")).toContain("1 of 1");
+      await command("slack", "approvals", "off");
+      await until(() => pending() === 2);
+      expect(await navigate("Refresh list")).toContain("Billing");
+      expect(await navigate("Next")).toContain("Signup");
+      expect(reminders()).toHaveLength(1);
+      expect(answers()).toEqual([]);
     },
   );
 
