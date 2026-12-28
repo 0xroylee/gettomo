@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -789,8 +789,9 @@ describe("gettomo rpc", () => {
 
   test("core keeps per-reply waits unless an explicit deadline is supplied", async () => {
     for (const shared of [false, true]) {
+      const replyMs = 40;
       const sb = makeSandbox({
-        awaitDelayMs: 40,
+        awaitDelayMs: replyMs,
         replies: [
           {
             match: "Make plan",
@@ -809,26 +810,38 @@ describe("gettomo rpc", () => {
         cwd: sb.workspaceA,
       });
       const context = makeContext(parseArgs([], {}), { env: sb.env, cwd: sb.workspaceA });
+      let now = Date.now();
+      const clock = spyOn(Date, "now").mockImplementation(() => now);
       try {
-        const started = Date.now();
+        const runtime = await Effect.runPromise(Effect.provide(AgentRuntime, context.layer));
+        const budgets: number[] = [];
+        const timed = {
+          ...runtime,
+          // Only scripted waits consume the shared budget, regardless of runner load.
+          awaitTurn: (...args: Parameters<typeof runtime.awaitTurn>) => {
+            const timeoutMs = args[1];
+            budgets.push(timeoutMs);
+            now += Math.min(replyMs, timeoutMs);
+            return runtime.awaitTurn(...args);
+          },
+        };
+        const request = Friends.ask({
+          target: "@eng",
+          prompt: "Make plan",
+          requestId: "budget",
+          wait: true,
+          timeoutMs: 100,
+          ...(shared ? { deadlineMs: Date.now() + 100 } : {}),
+        });
         const report = await Effect.runPromise(
-          Effect.provide(
-            Friends.ask({
-              target: "@eng",
-              prompt: "Make plan",
-              requestId: "budget",
-              wait: true,
-              timeoutMs: 100,
-              ...(shared ? { deadlineMs: Date.now() + 100 } : {}),
-            }),
-            context.layer,
-          ),
+          Effect.provide(Effect.provideService(request, AgentRuntime, timed), context.layer),
         );
-        expect(report.task.status).toBe("completed");
-        expect(report.assignments[0]?.child?.task.status).toBe("completed");
-        expect(report.synthesis?.task.status).toBe(shared ? "running" : "completed");
-        if (shared) expect(Date.now() - started).toBeLessThan(200);
+        expect(budgets).toEqual(shared ? [100, 60, 20] : [100, 100, 100]);
+        expect(report.task.status).toBe(status.completed);
+        expect(report.assignments[0]?.child?.task.status).toBe(status.completed);
+        expect(report.synthesis?.task.status).toBe(shared ? status.running : status.completed);
       } finally {
+        clock.mockRestore();
         await context.close();
       }
     }
