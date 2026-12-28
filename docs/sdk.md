@@ -28,7 +28,7 @@ const team = await tomo.teams.create({
 });
 
 const run = await team.run("Review this repository before release.");
-console.log(run.result ?? run.error ?? `Run ${run.id} is ${run.status}`);
+console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(Boolean).join(" · "));
 ```
 
 Each role string also describes the teammate to the leader. To share a shorter description, supply `{ role, description }`. The leader sees that description and receives verified results. Only group teammates who can share those results.

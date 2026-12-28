@@ -129,10 +129,10 @@ import GetTomo from "@gettomo/sdk";
 const tomo = new GetTomo();
 const team = await tomo.teams.retrieve("engineering");
 const run = await team.run("Have max review this project and summarize release risks. Read only.");
-console.log(run.result ?? run.error ?? `Run ${run.id} is ${run.status}`);
+console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(Boolean).join(" · "));
 ```
 
-The script prints the final report or an error. If the review is still in progress, it prints the run ID and status.
+The script prints the final report when ready. Otherwise, it shows the run ID, status and any error. If the run needs permission, resolve the request in your runtime, then call `await tomo.runs.resume(id)` with the displayed run ID.
 
 [Create a team in TypeScript](docs/sdk.md#run-a-review) · [Resume a run](docs/sdk.md#resume-a-team-run) · [Migrate from SDK 0.2](docs/sdk.md#migrate-from-sdk-02)
 
