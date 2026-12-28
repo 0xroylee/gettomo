@@ -9,6 +9,7 @@
 | Work commands: `ask`, `resume`, `route`, `suggest`, `tasks`, `task`, `link`, `attach`, `deliver`, `briefing`, `run` | `src/commands-work.ts` |
 | Roster and notes commands: `init`, `list`, `show`, `create`, `set`, `edit`, `remember`, `memory`, `group`, `notes` | `src/commands-roster.ts` |
 | Ops commands: `models`, `sessions`, `inbox`, `activity`, `bridge`, `daemon`, `slack`, `telegram`, `discord`, `panel`, `rpc` | `src/commands-ops.ts` |
+| Plugin installation, channel bindings and worker lifecycle | `src/plugins.ts`, `src/plugin-host.ts` |
 | Interactive `setup` and channel pairing wizards | `src/onboarding/setup.ts`, `src/onboarding/channel-setup.ts`, `src/onboarding/prompts.ts`, `src/onboarding/team-state.ts` |
 | Redacted headless JSON projection for `gettomo panel --json` | `src/panel.ts` |
 | MCP handshake, tool schemas and calls | `src/mcp.ts`, `tests/integration/mcp.test.ts` |
