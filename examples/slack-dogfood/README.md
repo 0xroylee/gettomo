@@ -43,6 +43,8 @@ The listener records the case before acknowledging the event. It ignores edits, 
 
 Stop with Ctrl-C. Keep the home, checkout, Slack identity, runtime host and model unchanged across restarts. Run one listener per home.
 
+To switch projects, stop the listener and set both `DOGFOOD_PROJECT` and a separate `DOGFOOD_HOME` for the new checkout. Reuse the original pair when returning. Case and run numbers are local to each home. Avoid running two listeners for the same Slack app.
+
 ## Review cases locally
 
 From the example directory, use the same home for every command. The report groups cases by UTC creation date. It reflects the latest known outcomes, including late ratings. Omit the date for today.
@@ -55,13 +57,16 @@ bun --no-env-file main.ts show DOG-001
 
 Use the reported ID for each case. Check the run and task IDs, observed status changes, delivery timestamps and owner feedback. The daily summary counts redeliveries, held or unconfirmed cases, ratings, mean delivery latency and manual interventions. It runs on demand and sends nothing to Slack. Review incorrect and follow-up cases with the owner before changing the team.
 
-- **Held** means the SDK needs attention, a completed run lacks the required evidence, or Slack rejected delivery. Inspect the run and fix any underlying issue first. Use `bun --no-env-file main.ts resume DOG-001` to release a hold. The listener continues the same case and never grants permissions. A completed plan without synthesis stays held.
+- **Running** cases continue when you restart the listener with the original settings. Check progress with `bun --no-env-file main.ts show DOG-001`. Sending the same text as a new DM starts a new case.
+- **Held** means the SDK needs attention, a completed run lacks the required evidence, or Slack rejected delivery. Resolve any permission request in Paseo first. Then use `bun --no-env-file main.ts resume DOG-001` to release the hold. The listener continues the same case and never grants permissions. A completed plan without synthesis stays held.
 - **Unconfirmed** means the app recorded a send attempt without a usable receipt. After checking Slack, run `bun --no-env-file main.ts reconcile DOG-001` with live settings. It checks all available pages for one matching reply from the bot. Missing, duplicate or unreadable results stay unconfirmed. The pilot never automatically resends. A crash before the actual send can therefore leave a case undelivered.
 - **Failed or cancelled** runs remain in the report. Submit a new request only if a new investigation is intended.
 
 The SDK is polled, so brief intermediate states can be missed. Delivery latency uses the local confirmation time for ordinary replies and the original Slack timestamp for recovered ones. Interventions count successful manual releases and reconciliations. Provider spend and answer quality require separate evidence.
 
 ## Data handling
+
+Before shortening a Slack reply, the pilot converts checkout paths to relative references such as `./src/app.ts:42`, abbreviates the user and pilot home directories, and masks common local paths outside the checkout. Public HTTP and HTTPS links and the original run result stay intact. This filter can miss unusual paths or sensitive text. Use a non-sensitive project.
 
 `pilot.db` stores the binding, case metadata, message timestamps, observed task references, package pins and feedback. It keeps the request until the run ID is saved. A pending or held start can retain the request. The pilot log omits answer bodies, tokens and transcripts. GetTomo, the runtime and Slack have separate histories that can include the prompt and result. Keep the home private and outside version control. There is no automatic expiry. After reviewing a pilot, stop the listener and retire the dedicated home according to your retention policy. Removing it also removes local recovery and duplicate protection.
 
