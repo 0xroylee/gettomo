@@ -1,3 +1,4 @@
+import { demoPlugin } from "./plugin-fixture.ts";
 import { Database } from "bun:sqlite";
 import { afterAll, beforeEach, beforeAll, describe, expect, test as bunTest } from "bun:test";
 import {
@@ -47,6 +48,7 @@ const slackSandbox = () => {
   const ackTimes = new Map<string, number>();
   let infoRequests = 0;
   const edits: Record<string, string>[] = [];
+  const homes: { user: string; blocks: any[] }[] = [];
   const initialPosts: Record<string, string>[] = [];
   const slashAcks = new Map<string, Record<string, string>>();
   const ephemeral: Record<string, string>[] = [];
@@ -68,6 +70,7 @@ const slackSandbox = () => {
   // Post faults: refuse the next N posts with ok:false, or hold the response of matching posts.
   let refusePosts = 0;
   let remainingFailedUpdates = 0;
+  let rejectNextMarkdown = false;
   let rateLimitTerminalUpdate = false;
   let uncertainPosts = 0;
   let threadReplies:
@@ -197,6 +200,13 @@ const slackSandbox = () => {
           });
           return Response.json({ ok: true });
         }
+        case "views.publish": {
+          const form = new URLSearchParams(await req.text());
+          const view = JSON.parse(form.get("view")!);
+          if (view.type !== "home") return Response.json({ ok: false, error: "invalid_view" });
+          homes.push({ user: form.get("user_id")!, blocks: view.blocks });
+          return Response.json({ ok: true, view: { ...view, id: "V1" } });
+        }
         case "chat.postEphemeral":
         case "chat.update":
         case "chat.postMessage": {
@@ -204,6 +214,14 @@ const slackSandbox = () => {
           const item = data.startsWith("{")
             ? JSON.parse(data)
             : Object.fromEntries(new URLSearchParams(data));
+          if (
+            rejectNextMarkdown &&
+            item.blocks &&
+            JSON.parse(item.blocks).some((block: any) => block.type === "markdown")
+          ) {
+            rejectNextMarkdown = false;
+            return Response.json({ ok: false, error: "invalid_blocks" });
+          }
           if (method !== "chat.update") {
             writeAttempts.push({ method, payload: { ...item } });
             if (rejectCustomization && item.username) {
@@ -495,6 +513,7 @@ const slackSandbox = () => {
     answers: () => s.state().answers,
     acked: () => acks.length === count,
     edits,
+    homes,
     initialPosts,
     postTimes,
     acks,
@@ -518,6 +537,9 @@ const slackSandbox = () => {
     slashAcks,
     ephemeral,
     writeAttempts,
+    rejectMarkdown: () => {
+      rejectNextMarkdown = true;
+    },
     rejectCustomization: () => {
       rejectCustomization = true;
     },
@@ -3638,3 +3660,538 @@ slackTest(
     expect(edits.at(-1)?.["text"]).toContain("Recently finished (0)");
   },
 );
+
+slackTest(
+  "plugin shares verified DMs, scopes replies and leaves inbox working after worker failure",
+  async ({ s, start, slash, posts, emit, until }) => {
+    const dir = demoPlugin(s.dir);
+    s.json(["plugin", "install", "team-manager", "--from", dir]);
+    s.json(["plugin", "enable", "team-manager", "--channels", "slack"]);
+    await start();
+    slash("/tomo", "today", { channel_id: "D11", user_id: "U2" });
+    slash("/tomo", "today", { channel_id: "D11" });
+    await until(() => posts.some((p) => p["text"] === "Demo "));
+    const root = "900." + (1 + posts.findIndex((p) => p["text"] === "Demo "));
+    emit({ channel: "D11", ts: "821.1", thread_ts: root, text: "hello" });
+    await until(() => posts.some((p) => p["text"] === "Demo hello"));
+    expect(posts.filter((p) => p["text"] === "Demo ")).toHaveLength(1);
+    emit({ channel: "D11", ts: "821.2", thread_ts: root, text: "crash" });
+    await Bun.sleep(150);
+    slash("/tomo", "inbox", { channel_id: "D11" });
+    await until(() => posts.some((p) => p["text"]?.includes("Needs you")));
+    expect(s.state().messages).toHaveLength(0);
+  },
+);
+
+const briefingButton = (rows: any[], label: string) => {
+  const result = rows
+    .flatMap((b) => b.elements ?? [])
+    .find((b) => b.type === "button" && b.text.text === label);
+  expect(result?.value).toMatch(/^fp:[a-f0-9]+$/);
+  return result;
+};
+
+if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
+  slackTest(
+    "Team Manager morning report uses unlinked work and a single owner plan",
+    async ({
+      s,
+      command,
+      posts,
+      telegramCards,
+      rejectMarkdown,
+      homes,
+      edits,
+      start,
+      stop,
+      until,
+      emit,
+      telegramUpdate,
+      click,
+    }) => {
+      const pkg = join(import.meta.dir, "../../plugins/team-manager/dist");
+      const dir = join(s.dir, "manager");
+      mkdirSync(dir);
+      const morning = Date.parse("2026-12-28T01:00:00Z");
+      const clock = join(dir, "now");
+      writeFileSync(clock, String(morning));
+      writeFileSync(
+        join(dir, "worker.js"),
+        'import {readFileSync as readClock} from "node:fs"; Date.now = () => Number(readClock(' +
+          JSON.stringify(clock) +
+          ',"utf8"));\n' +
+          readFileSync(join(pkg, "worker.js"), "utf8"),
+      );
+      writeFileSync(join(dir, "package.json"), readFileSync(join(pkg, "package.json")));
+      const titles = [
+        "Check signup",
+        "Review slow checkout",
+        "Update SDK docs",
+        "Publish build",
+        "Deploy to production",
+      ];
+      const reviews = titles.map((title, index) => ({
+        index,
+        category: index === 3 ? "release" : "ready",
+        action: title,
+        reason: "Unblocks launch",
+        priority: index,
+      }));
+      s.setScenario({
+        sessions: titles.map((title, i) => ({
+          title,
+          id: "direct" + i,
+          status: "closed",
+          attention: true,
+          updatedAt: new Date(morning - i - 1000).toISOString(),
+        })),
+        replies: [
+          {
+            match:
+              '"index":0,"project":"' + s.dir.split("/").at(-1) + '","title":"Update SDK docs"',
+            text: JSON.stringify([{ ...reviews[2], index: 0 }]),
+          },
+          {
+            match: "Team Manager priority review",
+            text: JSON.stringify([
+              { number: 999, why: "Unknown item" },
+              { number: 5, why: "Production scope affects both projects." },
+              { number: 5, why: "Duplicate pick" },
+              { number: 4, why: "Review evidence before publishing." },
+              { number: 1, why: "Unblocks launch" },
+            ]),
+          },
+          { match: "Team Manager assessment", text: JSON.stringify(reviews) },
+          { match: "", text: "Done." },
+        ],
+      });
+      await command("telegram", "connect", "--owner", "777", "--dm", "max");
+      s.json(["plugin", "install", "team-manager", "--from", dir]);
+      s.json(["plugin", "enable", "team-manager", "--channels", "slack,telegram"]);
+      const baseline = join(s.home, "plugins", "team-manager", "data", "baseline.json");
+      writeFileSync(baseline, JSON.stringify({ start: "2026-12-28" }), { mode: 0o600 });
+      await start();
+      const report = () =>
+        posts.findIndex((p) => p["blocks"]?.includes("Production scope affects both projects."));
+      await until(
+        () => report() >= 0 && telegramCards.some((c) => c.text.includes("Check signup")),
+      );
+      expect(s.json(["run", "list"])).toHaveLength(0);
+      const telegram = telegramCards.find((c) => c.text.includes("Check signup"))!;
+      expect(telegram.text).toContain("3. Update SDK docs");
+      expect(telegram.text).toContain("Release readiness unverified");
+      expect(telegram.text).not.toContain("Ready for release review");
+      emit({
+        channel: "D11",
+        ts: "953.1",
+        thread_ts: "900." + (report() + 1),
+        text: "Start 4 and 5",
+      });
+      await until(() =>
+        posts.some((p) => p["text"]?.includes("Skipped 4") && p["text"]?.includes("Skipped 5")),
+      );
+      expect(telegram.text).toContain("Unblocks launch");
+      const card = posts[report()]!;
+      const blocks = JSON.parse(card["blocks"]!);
+      expect(blocks[0].type).toBe("markdown");
+      expect(blocks[0].text).toContain("☀️ Good morning.");
+      expect(blocks[0].text).toContain("- 🟠 **Decision**");
+      expect(blocks[0].text).toContain("- 💡 **Why now**");
+      expect(blocks[0].text).toContain("Deploy to production");
+      expect(card["text"]).not.toContain("**");
+      expect(card["text"]).toContain("Production scope affects both projects.");
+      expect(card["text"]).not.toMatch(/Duplicate pick|Unknown item/);
+      expect(
+        blocks
+          .flatMap((b: any) => b.elements ?? [])
+          .filter((b: any) => b.type === "button" && b.text.text.startsWith("Review #"))
+          .map((b: any) => b.text.text),
+      ).toEqual(["Review #5"]);
+      expect(card["text"]).toContain("Priority 1 of 3");
+      expect(card["text"]).not.toContain("Unblocks launch");
+      expect(card["blocks"]).not.toContain("Check signup");
+      expect(card["text"]).not.toContain("Start all ready work");
+      const originalPosts = posts.length;
+      const navigate = async (label: string) => {
+        const count = edits.length;
+        const current = JSON.parse((edits.at(-1) ?? card)["blocks"]!);
+        click(card, "allow", { actions: [briefingButton(current, label)] });
+        await until(() => edits.length === count + 1);
+        expect(edits.at(-1)!["ts"]).toBe("900." + (report() + 1));
+        expect(posts).toHaveLength(originalPosts);
+      };
+      await navigate("Next");
+      expect(JSON.parse(edits.at(-1)!["blocks"]!)[0].text).toContain("- 💡 **Why now**");
+      expect(edits.at(-1)!["text"]).toContain("Priority 2 of 3");
+      expect(edits.at(-1)!["text"]).toContain("Review evidence before publishing.");
+      expect(edits.at(-1)!["text"]).not.toContain("Check signup");
+      rejectMarkdown();
+      await navigate("Review #4");
+      const fallback = JSON.parse(edits.at(-1)!["blocks"]!);
+      expect(fallback[0]).toMatchObject({
+        type: "section",
+        text: { type: "mrkdwn", verbatim: true },
+      });
+      expect(fallback[0].text.text).toContain("*Publish build*");
+      await navigate("Mark reviewed");
+      expect(edits.at(-1)!["text"]).toContain("Priority 3 of 3");
+      expect(edits.at(-1)!["text"]).toContain("Check signup");
+      expect(s.json(["run", "list"])).toHaveLength(0);
+      await navigate("Overview");
+      await navigate("Ready (3)");
+      await until(() => edits.some((e) => e["text"]?.includes("Update SDK docs")));
+      expect(edits.at(-1)!["ts"]).toBe("900." + (report() + 1));
+      const home = { type: "app_home_opened", tab: "home", channel: "D11" };
+      emit({ ...home, user: "U2" });
+      emit({ ...home, tab: "messages" });
+      emit(home, { team_id: "T2" });
+      emit(home);
+      await until(() => homes.length > 0);
+      expect(homes.map((h) => h.user)).toEqual(["U1"]);
+      expect(JSON.stringify(homes[0]!.blocks)).toContain("🟢 3 ready");
+      expect(
+        homes[0]!.blocks.some(
+          (b) =>
+            b.text?.type === "mrkdwn" &&
+            b.text.verbatim === true &&
+            b.text.text.includes("*Deploy to production*"),
+        ),
+      ).toBe(true);
+      const act = (label: string, user = "U1", view = "V1") =>
+        click(card, "allow", {
+          user: { id: user },
+          channel: undefined,
+          message: undefined,
+          container: { type: "view", view_id: view },
+          view: { id: view, type: "home", app_id: "A1" },
+          actions: [briefingButton(homes.at(-1)!.blocks, label)],
+        });
+      act("Ready (3)", "U2");
+      act("Ready (3)", "U1", "V2");
+      act("Ready (3)");
+      await until(() => homes.length === 2);
+      act("Select #1");
+      await until(() => homes.length === 3);
+      act("Select #2");
+      await until(() => homes.length === 4);
+      expect(s.json(["run", "list"])).toHaveLength(0);
+      act("Start selected (2)");
+      act("Start selected (2)");
+      await until(() => homes.length === 6);
+      expect(JSON.stringify(homes.at(-1))).toContain("run #");
+      expect(s.json(["run", "list"])).toHaveLength(2);
+      await navigate("Open #3");
+      await navigate("Defer to Monday");
+      expect(edits.at(-1)!["text"]).toContain("Deferred 3");
+      emit(home);
+      await until(() => homes.length === 7);
+      expect(JSON.stringify(homes.at(-1))).toContain("0 ready");
+      act("Log today");
+      await until(() => homes.length === 8);
+      act("0");
+      await until(() => homes.length === 9);
+      act("Within 3 min");
+      await until(() => homes.length === 10);
+      expect(JSON.stringify(homes.at(-1))).toContain("0 manual checks");
+      expect(s.json(["run", "list"])).toHaveLength(2);
+      const text = "Start 1 and 2. Defer 3 until next week.";
+      emit({ channel: "D11", ts: "954.1", text, thread_ts: "900." + (report() + 1) });
+      telegramUpdate({
+        message: {
+          message_id: 91,
+          date: Math.floor(Date.now() / 1000),
+          chat: { type: "private", id: 777 },
+          from: { id: 777, is_bot: false },
+          text,
+          reply_to_message: { message_id: telegram.message_id },
+        },
+      });
+      await until(
+        () =>
+          posts.some((p) => p["text"]?.includes("Already claimed 1")) && telegramCards.length > 1,
+      );
+      await stop();
+      const runs = s.json(["run", "list"]);
+      expect(runs).toHaveLength(2);
+      expect(JSON.stringify(runs)).toContain("Check signup");
+      expect(JSON.stringify(runs)).toContain("Review slow checkout");
+      expect(JSON.stringify(runs)).not.toMatch(
+        /Update SDK docs|Publish build|Deploy to production/,
+      );
+      await start();
+      await Bun.sleep(1300);
+      expect(posts.filter((p) => p["text"]?.includes("Good morning"))).toHaveLength(1);
+      emit({ channel: "D11", ts: "954.2", thread_ts: "900." + (report() + 1), text: "Start 3" });
+      await until(() => posts.some((p) => p["text"]?.includes("Skipped 3")));
+      expect(s.json(["run", "list"])).toHaveLength(2);
+      await stop();
+      writeFileSync(clock, String(morning + 7 * 86400000));
+      await start();
+      await until(() => posts.some((p) => p["text"]?.includes("2027-01-04")));
+      const monday = posts.findIndex((p) => p["text"]?.includes("2027-01-04"));
+      expect(posts[monday]!["text"]).toContain("1/7 days logged");
+      const summary = JSON.parse(readFileSync(baseline, "utf8"));
+      expect(summary.days["2026-12-28"]).toMatchObject({
+        checks: 0,
+        within: true,
+        delivered: true,
+        starts: 2,
+      });
+      expect(summary.days["2027-01-04"]).toBeUndefined();
+      emit({
+        channel: "D11",
+        ts: "954.3",
+        thread_ts: "900." + (monday + 1),
+        text: "Start all ready work",
+      });
+      await until(() => posts.some((p) => p["text"]?.includes("run #3")));
+      expect(s.json(["run", "list"])).toHaveLength(3);
+    },
+  );
+
+if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
+  slackTest(
+    "Team Manager morning command during slow analysis acknowledges and collects once",
+    async ({ s, start, slash, acks, posts, until, edits, click }) => {
+      const dir = join(s.dir, "manager-delay");
+      const pkg = join(import.meta.dir, "../../plugins/team-manager/dist");
+      mkdirSync(dir);
+      const morning = Date.parse("2026-12-28T01:00:00Z");
+      writeFileSync(
+        join(dir, "worker.js"),
+        "Date.now=()=>" + morning + ";\n" + readFileSync(join(pkg, "worker.js"), "utf8"),
+      );
+      writeFileSync(join(dir, "package.json"), readFileSync(join(pkg, "package.json")));
+      const scenario = {
+        sessions: [
+          {
+            id: "outside",
+            title: "Sign in",
+            status: "closed",
+            attention: true,
+            updatedAt: new Date(morning - 500).toISOString(),
+          },
+        ],
+        replies: [
+          {
+            match: "Team Manager assessment",
+            text: JSON.stringify([
+              {
+                index: 0,
+                category: "ready",
+                action: "Check login",
+                reason: "Unblocks rollout",
+                priority: 0,
+              },
+            ]),
+          },
+        ],
+      };
+      s.setScenario({ ...scenario, awaitDelayMs: 2200, faults: { await: "timeout" } });
+      s.json(["plugin", "install", "team-manager", "--from", dir]);
+      s.json(["plugin", "enable", "team-manager", "--channels", "slack"]);
+      writeFileSync(
+        join(s.home, "plugins", "team-manager", "data", "fallback.json"),
+        JSON.stringify({ agent: "max", model: "codex/gpt-6.2-sol" }),
+        { mode: 0o600 },
+      );
+      await start();
+      await until(() => s.state().messages.length === 1);
+      const id = slash("/tomo", "today", { channel_id: "D11" });
+      const repeat = slash("/tomo", "today", { channel_id: "D11" });
+      await until(() => acks.includes(id) && acks.includes(repeat));
+      await Bun.sleep(1000);
+      expect(posts.filter((p) => p["text"]?.includes("Preparing"))).toHaveLength(1);
+      s.setScenario(scenario);
+      await until(() => posts.some((p) => p["text"]?.includes("Check login")));
+      await Bun.sleep(200);
+      expect(posts.filter((p) => p["text"]?.includes("Good morning"))).toHaveLength(1);
+      expect(s.state().messages).toHaveLength(1);
+      const card = posts.find((p) => p["text"]?.includes("Check login"))!;
+      const choose = (label: string) => {
+        const blocks = JSON.parse((edits.at(-1) ?? card)["blocks"]!);
+        click(card, "allow", { actions: [briefingButton(blocks, label)] });
+      };
+      choose("Overview");
+      await until(() => edits.length === 1);
+      choose("Ready (1)");
+      await until(() => edits.length === 2);
+      choose("Select #1");
+      await until(() => edits.length === 3);
+      expect(edits.at(-1)!["text"]).toContain("Selected for @engineering");
+      slash("/tomo", "today refresh", { channel_id: "D11" });
+      await until(() => posts.some((p) => p !== card && p["text"]?.includes("Check login")));
+      choose("Start selected (1)");
+      await until(() => edits.length === 4);
+      expect(edits.at(-1)!["text"]).toContain("The plan has changed. No action taken.");
+      expect(s.json(["run", "list"])).toHaveLength(0);
+    },
+  );
+
+if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
+  slackTest(
+    "Team Manager morning backs off across batches and refreshes after an explicit quota response",
+    async ({ s, start, slash, posts, until }) => {
+      const dir = join(s.dir, "manager-quota");
+      const pkg = join(import.meta.dir, "../../plugins/team-manager/dist");
+      mkdirSync(dir);
+      const morning = Date.parse("2026-12-28T01:00:00Z");
+      writeFileSync(
+        join(dir, "worker.js"),
+        "Date.now=()=>" + morning + ";\n" + readFileSync(join(pkg, "worker.js"), "utf8"),
+      );
+      writeFileSync(join(dir, "package.json"), readFileSync(join(pkg, "package.json")));
+      s.setScenario({
+        sessions: Array.from({ length: 15 }, (_, i) => ({
+          id: "quota-" + i,
+          title: "New work " + i,
+          status: "closed",
+          attention: true,
+          updatedAt: new Date(morning - 100 - i).toISOString(),
+        })),
+        replies: [
+          {
+            match: "Team Manager assessment",
+            text: "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 36h24m24s.",
+          },
+        ],
+      });
+      s.json(["plugin", "install", "team-manager", "--from", dir]);
+      s.json(["plugin", "enable", "team-manager", "--channels", "slack"]);
+      await start();
+      const reports = () => posts.filter((p) => p["text"]?.includes("Model quota"));
+      await until(() => reports().length === 1);
+      expect(reports()[0]!["text"]).toContain("15 unassessed");
+      expect(reports()[0]!["text"]).toContain("0 need you");
+      expect(s.state().messages).toHaveLength(1);
+      slash("/tomo", "today refresh", { channel_id: "D11" });
+      await until(() => reports().length === 2);
+      expect(s.state().messages).toHaveLength(1);
+      const config = join(s.home, "plugins", "team-manager", "data", "fallback.json");
+      writeFileSync(config, JSON.stringify({ agent: "max", model: "codex/different-model" }), {
+        mode: 0o600,
+      });
+      slash("/tomo", "today refresh", { channel_id: "D11" });
+      await until(() => reports().length === 3);
+      expect(reports()[2]!["text"]).toContain("Backup unavailable");
+      expect(s.state().messages).toHaveLength(1);
+      writeFileSync(config, JSON.stringify({ agent: "max", model: "codex/gpt-6.2-sol" }));
+      slash("/tomo", "today refresh", { channel_id: "D11" });
+      await until(() => reports().length === 4);
+      expect(reports()[3]!["text"]).toContain("both models");
+      expect(s.state().messages).toHaveLength(2);
+      slash("/tomo", "today refresh", { channel_id: "D11" });
+      await until(() => reports().length === 5);
+      expect(s.state().messages).toHaveLength(2);
+      expect(s.json(["run", "list"])).toHaveLength(0);
+    },
+  );
+
+if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
+  slackTest(
+    "Team Manager morning uses the configured backup for the same review, ranking and discussion, then returns to the leader",
+    async ({ s, start, stop, slash, posts, until, emit }) => {
+      const dir = join(s.dir, "manager-backup");
+      const pkg = join(import.meta.dir, "../../plugins/team-manager/dist");
+      mkdirSync(dir);
+      const morning = Date.parse("2026-12-28T01:00:00Z");
+      const clock = join(dir, "now");
+      writeFileSync(clock, String(morning));
+      writeFileSync(
+        join(dir, "worker.js"),
+        'import {readFileSync as readClock} from "node:fs"; Date.now=()=>Number(readClock(' +
+          JSON.stringify(clock) +
+          ',"utf8"));\n' +
+          readFileSync(join(pkg, "worker.js"), "utf8"),
+      );
+      writeFileSync(join(dir, "package.json"), readFileSync(join(pkg, "package.json")));
+      const sessions = Array.from({ length: 4 }, (_, i) => ({
+        id: "backup-" + i,
+        title: "Review " + i,
+        status: "closed",
+        attention: true,
+        updatedAt: new Date(morning - 100 - i).toISOString(),
+      }));
+      const answers = (label: string) =>
+        JSON.stringify(
+          sessions.map((_, index) => ({
+            index,
+            category: "discussion",
+            action: label + " " + index,
+            reason: "Waiting for input",
+            priority: 1,
+          })),
+        );
+      const quota =
+        "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 1h0m0s.";
+      const ranking = {
+        match: "Team Manager priority review",
+        text: JSON.stringify([3, 2, 1].map((number) => ({ number, why: "Unblocks " + number }))),
+      };
+      s.setScenario({
+        sessions,
+        replies: [
+          { match: "You are alex,", text: quota },
+          { match: "Team Manager assessment", text: answers("Backup suggestion") },
+          ranking,
+          {
+            match: "Team Manager discussion",
+            text: "Compare the adoption risk.\n\n- **First** check `x`\n- Read [notes](https://example.org) <!here> <@U2>\n\n```ts\n  const ok = true;\n```",
+          },
+        ],
+      });
+      s.json(["plugin", "install", "team-manager", "--from", dir]);
+      s.json(["plugin", "enable", "team-manager", "--channels", "slack"]);
+      const config = join(s.home, "plugins", "team-manager", "data", "fallback.json");
+      writeFileSync(config, JSON.stringify({ agent: "max", model: "codex/gpt-6.2-sol" }), {
+        mode: 0o600,
+      });
+      await start();
+      await until(() => posts.some((p) => p["text"]?.includes("Good morning")));
+      const card = posts.find((p) => p["text"]?.includes("Good morning"))!;
+      expect(card["text"]).toContain("Backup suggestion 2");
+      expect(card["text"]).toContain("Unblocks 3");
+      expect(card["text"]).toContain("max · codex/gpt-6.2-sol");
+      const models = () => {
+        const snapshot = s.state();
+        return snapshot.messages.map(
+          (m) => snapshot.agents.find((a) => a.id === m.agent_id)?.model,
+        );
+      };
+      expect(models()).toEqual([
+        "claude/claude-opus-5-5",
+        "codex/gpt-6.2-sol",
+        "codex/gpt-6.2-sol",
+      ]);
+      await stop();
+      await start();
+      emit({
+        channel: "D11",
+        ts: "955.1",
+        thread_ts: "900." + (posts.indexOf(card) + 1),
+        text: "Discuss 3",
+      });
+      await until(() => posts.some((p) => p["text"]?.includes("Compare the adoption risk")));
+      const advice = JSON.parse(
+        posts.find((p) => p["text"]?.includes("Compare the adoption risk"))!["blocks"]!,
+      )[0];
+      expect(advice.type).toBe("markdown");
+      expect(advice.text).toContain(
+        "\n\n- **First** check `x`\n- Read [notes](https://example.org)",
+      );
+      expect(advice.text).toContain("```ts\n  const ok = true;\n```");
+      expect(advice.text).not.toMatch(/<!here>|<@U2>/);
+      expect(models().at(-1)).toBe("codex/gpt-6.2-sol");
+      expect(models()).toHaveLength(4);
+      writeFileSync(clock, String(morning + 3601000));
+      s.setScenario({
+        sessions,
+        replies: [{ match: "Team Manager assessment", text: answers("Leader resumed") }, ranking],
+      });
+      slash("/tomo", "today refresh", { channel_id: "D11" });
+      await until(() => posts.some((p) => p["text"]?.includes("Leader resumed")));
+      expect(models().slice(-2)).toEqual(["claude/claude-opus-5-5", "claude/claude-opus-5-5"]);
+      expect(posts.at(-1)!["text"]).not.toContain("max ·");
+      expect(s.json(["run", "list"])).toHaveLength(0);
+    },
+  );

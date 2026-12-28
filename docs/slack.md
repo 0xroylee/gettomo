@@ -196,3 +196,15 @@ When normalizing events, set `isPrivateDm` only for a private one-to-one DM and 
 Persist accepted messages in the listener's existing queue and process turns in order within a Slack thread. The example uses workspace, channel, and root timestamp as the thread ID, plus the message timestamp for a distinct request ID per turn. Retry the same message against the same checkout, host, and agent after an interrupted SDK call. The request ID recovers the existing operation, and a follow-up uses the original root timestamp with a new message timestamp. If a turn is still running, retry that queued turn before dispatching the next message in the thread.
 
 Implement `postOnce(key, reply)` with your app's durable delivery records and `chat.postMessage`. Use the supplied delivery key to skip an already sent reply. Record an attempt before sending and reconcile uncertain sends before retrying so a crash after Slack receives a post does not duplicate it. The example shares a bounded plain-text result only in the verified owner DM. Keep the returned operation ID for local inspection, and resolve permission requests in the connected runtime.
+
+## Team Manager in Slack
+
+[Team Manager](../plugins/team-manager/README.md) adds a private morning card to the primary bot. Send `/tomo today` in its DM to try it now. The card works independently of the Home tab.
+
+The [bundled manifest](slack-manifest.yaml) enables the Home tab. For an existing app, open [Your Apps](https://api.slack.com/apps), choose the same app, and make these changes.
+
+1. Under **App Home**, enable **Home Tab**. Leave the Messages tab enabled.
+2. Under **Event Subscriptions**, subscribe to the [`app_home_opened` bot event](https://docs.slack.dev/reference/events/app_home_opened/) and save. Keep Socket Mode and Interactivity enabled. If Slack requests reinstallation, complete that step.
+3. In Slack, open **Apps → GetTomo → Home** as the paired owner. Opening Home reads the saved plan. Before the first report, choose **Prepare today’s plan** to request a scan.
+
+Slack stores the last [published Home view](https://docs.slack.dev/reference/methods/views.publish/). It may still show an old snapshot after disconnection or disablement. Its controls require a running bridge and the original active pairing. Reopen Home after restarting the bridge.

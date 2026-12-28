@@ -1,3 +1,4 @@
+export type { PluginBridge, PluginDestination } from "./plugin-dm.ts";
 import { type AdapterDescriptor, defineAdapterPackage } from "@gettomo/core";
 
 /**

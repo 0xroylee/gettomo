@@ -1,3 +1,4 @@
+import { routePlugin } from "./plugin-dm.ts";
 import { activityToken } from "./activity-control.ts";
 import {
   claimControlStamp,
@@ -152,6 +153,14 @@ export function receiveTelegram(
     leadingMention ? input.slice(leadingMention[0].length) : input,
   );
   if (!normalizedControl.ok) return;
+  if (dm && !leadingInCode && !msg["is_topic_message"]) {
+    const parent = reply === undefined ? undefined : numeric(record(reply)["message_id"]);
+    if (
+      (reply === undefined || parent) &&
+      routePlugin(s, p, channel, stamp, normalizedControl.value, parent)
+    )
+      return;
+  }
   const activity = !leadingInCode && parseActivityControl(normalizedControl.value);
   if (activity)
     return chatPairing(s, p) && claimControlStamp(s, p, channel, stamp)
@@ -356,6 +365,7 @@ export function receiveDiscord(
   const channel = (guild ? "C" : "D") + id;
   if (!guild && (s.binding("C" + id) || s.thread(id) || (verifiedDM && id !== verifiedDM))) return;
 
+  if (!guild && routePlugin(s, p, channel, stamp, controlPrompt, reply)) return;
   const activeHumanThread =
     guild && p.friend === undefined
       ? s.db

@@ -1,3 +1,4 @@
+import { demoPlugin } from "./plugin-fixture.ts";
 import { expect, test, beforeAll } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
@@ -494,6 +495,8 @@ for (const network of ["telegram", "discord"] as const) {
       await run(network, "connect", "--owner", "777", "--dm", "max");
       expect(await run(network, "status")).toHaveProperty("notify", null);
       if (activityOnly) {
+        await run("plugin", "install", "team-manager", "--from", demoPlugin(dir));
+        await run("plugin", "enable", "team-manager", "--channels", network);
         const secretSession = {
           id: "secret-unlinked",
           title: "PRIVATE-SESSION-MARKER",
@@ -809,6 +812,42 @@ for (const network of ["telegram", "discord"] as const) {
           expect(edits).toHaveLength(beforeEdits);
         } else await clickActivity(reopened, unfollow);
         await until(async () => (await run("activity")).followedCount === 0);
+        if (tg) emit(8701, "/tomo@FriendsBot today");
+        else native("8701", 1, send, "today");
+        await until(() => posts.some((p) => p["text"] === "Demo "));
+        const demo = posts.find((p) => p["text"] === "Demo ")!;
+        emit(8702, "check reply", Number(demo["id"]));
+        await until(() => posts.some((p) => p["text"] === "Demo check reply"));
+        await run("plugin", "disable", "team-manager");
+        if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1") {
+          await stop();
+          await run("plugin", "uninstall", "team-manager");
+          await run(
+            "plugin",
+            "install",
+            "team-manager",
+            "--from",
+            join(repo, "plugins/team-manager/dist"),
+          );
+          await run("plugin", "enable", "team-manager", "--channels", network);
+          writeFileSync(
+            scenario,
+            JSON.stringify({
+              sessions: [{ id: "decision", title: "Pending review", permission: true }],
+            }),
+          );
+          await start();
+          if (tg) emit(8705, "/tomo today");
+          else native("8705", 1, send, "today");
+          await until(() =>
+            posts.some(
+              (p) =>
+                p["text"].includes("Blocked now") &&
+                p["text"].includes("Pending review") &&
+                p["channel"] === "777",
+            ),
+          );
+        }
         using db = new Database(join(env.GETTOMO_HOME, network + ".db"), { readonly: true });
         expect(db.query("SELECT count(*) AS count FROM messages").get()).toEqual({ count: 0 });
         expect(db.query("SELECT count(*) AS count FROM replies").get()).toEqual({ count: 0 });

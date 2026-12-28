@@ -1,3 +1,4 @@
+import { pluginCommand } from "./plugins.ts";
 import { descriptor as channels } from "@gettomo/channels";
 import { type AdapterDescriptor, FriendsError } from "@gettomo/core";
 import { descriptor as runtimes } from "@gettomo/runtimes";
@@ -56,6 +57,7 @@ const setupFlags: FlagSpec = {
 };
 
 const commandTable: Record<string, Command> = {
+  plugin: pluginCommand,
   slack: channelCommand("slack"),
   telegram: channelCommand("telegram"),
   discord: channelCommand("discord"),

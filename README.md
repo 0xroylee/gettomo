@@ -111,6 +111,8 @@ The SDK calls the local CLI and can reuse your saved teams and teammates.
 
 <a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>The bridge also picks up [queued team runs](docs/groups.md#queue-a-group-run). Run `npx gettomo@latest bridge start` from a different project to switch the active chat project. `npx gettomo@latest daemon` remains an alias.
 
+[Install the optional Team Manager plugin](plugins/team-manager/README.md) to receive a private 09:00 Hong Kong report. Review decisions and start selected tasks from Slack cards, the Slack Home tab or a chat reply. The guide uses a local build.
+
 ## TypeScript SDK
 
 Install the SDK and CLI in the same project to run a release review with your saved team. Keep Bun 1.4.4+ on your `PATH` even if your app runs on Node.js 20+.

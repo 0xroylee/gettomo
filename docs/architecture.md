@@ -156,3 +156,19 @@ Workspaces export TypeScript source (`"exports": {".": "./src/index.ts"}`, or `{
 ## TypeScript
 
 All workspaces extend `tsconfig.base.json`: TypeScript 7 strict mode with `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, `verbatimModuleSyntax`, `erasableSyntaxOnly` and `noPropertyAccessFromIndexSignature`. Type checking is `noEmit`; Bun handles transpiling and bundling.
+
+## Optional plugins
+
+The CLI installs a pinned package under the selected home. It checks the package name, version, command and protocol before copying the self-contained Worker. The CLI bundle contains the host. The [Team Manager package](../plugins/team-manager/README.md) builds independently, outside the workspace graph.
+
+The bridge starts one Bun Worker per enabled plugin. The host checks the installed generation, package digest and paired destination. It passes a restricted environment, never the bot connection. Workers share the OS process and account. Treat plugin code as trusted. A missed heartbeat or a Worker error retires the instance until the owner enables it again.
+
+Protocol 1 uses structured Worker messages. The host sends `init` with the local paths, runtime and destination names. The plugin answers `ready`, receives `online` changes and answers `ping` with `pong`. Verified commands and replies arrive as `message` events. A `post` names one enabled service, text, optional buttons and an opaque context. The bridge sends to that service's paired owner and returns a `receipt`. Only the issuing pairing and message can route a reply or button back to the same plugin generation.
+
+Team Manager owns its schedule, source inventory, decisions and alert suppression. It reads CLI JSON and native runtime interfaces. The public SDK delegates to the saved team with the original checkout and host pinned. Team Manager stores its own records and has no dependency on GetTomo's database schemas.
+
+Hosts advertising `layouts` accept a plain-text title and up to twelve sections on a private card. A section can include text, a note and up to five actions. The host keeps the action values local and issues random tokens. A verified button returns its value in `action` and a message reference in `replace`. The plugin can update that message with another `post`. Legacy buttons and text replies still work.
+
+Slack maps this layout to Block Kit. Set `layout.markdown` to `true` for Markdown section bodies. Set `layout.inline` as well to omit the large header. Keep a readable `text` fallback for notifications and screen readers. Notes, action labels and titles remain plain text. Slack translates [Markdown blocks](https://docs.slack.dev/reference/block-kit/blocks/markdown-block/) for messages. Home uses escaped `mrkdwn` sections. The adapter also uses those sections when a message exceeds Slack’s Markdown budget or Slack explicitly rejects its blocks. It never retries an ambiguous send to change the formatting.
+
+The adapter checks the workspace, bot authorization and owner before forwarding a Home opening as `home`. The worker replies with a `post` marked `home`. Home actions must match the latest view ID and an issued token. Reopening the tab restores the routes after a restart. The plugin owns navigation, analysis and decisions.

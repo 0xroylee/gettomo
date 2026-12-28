@@ -57,3 +57,13 @@ test.each([
     expect(parts.join("")).not.toMatch(/file:\/\/|work\/private/);
   },
 );
+
+test("Slack fallback preserves lists, checklists and quotes without interpreting code", () => {
+  const source =
+    "## Review\n- **One** and ~~two~~\n  - [x] checked\n  - [ ] waiting\n> quoted\n```sh\n- [ ] literal\n```";
+  expect(formatChat(source, "slack")).toBe(
+    "*Review*\n• *One* and ~two~\n  ☑ checked\n  ☐ waiting\n> quoted\n```sh\n- [ ] literal\n```",
+  );
+  expect(formatChat(source, "discord")).toBe(source);
+  expect(formatChat(source, "telegram")).toBe(source);
+});
