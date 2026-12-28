@@ -3809,6 +3809,19 @@ slackTest(
   },
 );
 
+function activityButton(card: Record<string, string>, label: string) {
+  const blocks = JSON.parse(card["blocks"]!) as {
+    elements?: { text: { text: string }; action_id: string; value: string }[];
+  }[];
+  const button = blocks
+    .flatMap((block) => block.elements ?? [])
+    .find(({ text }) => text.text === label);
+  expect(button, label).toBeDefined();
+  expect(button!.value).toMatch(/^fa:[a-f0-9]{24}$/);
+  expect(button!.action_id).toBe(button!.value);
+  return { type: "button", action_id: button!.action_id, value: button!.value };
+}
+
 slackTest(
   "Slack Activity Center follows managed sessions through a bridge restart",
   async ({
@@ -3856,19 +3869,8 @@ slackTest(
       label: string,
       rendered = edits.filter((item) => item["ts"] === stamp).at(-1) ?? post,
     ) => {
-      const blocks = JSON.parse(rendered["blocks"]!);
-      const button = blocks
-        .flatMap(
-          (block: { elements?: { text: { text: string }; value: string }[] }) =>
-            block.elements ?? [],
-        )
-        .find((item: { text: { text: string } }) => item.text.text === label);
-      expect(button, label).toBeDefined();
-      expect(button.value).toMatch(/^fa:[a-f0-9]{24}$/);
       const count = edits.length;
-      click(post, "allow", {
-        actions: [{ type: "button", action_id: button.value, value: button.value }],
-      });
+      click(post, "allow", { actions: [activityButton(rendered, label)] });
       await until(() => edits.length > count);
     };
     await press("Find sessions");
@@ -3932,7 +3934,7 @@ slackTest(
       ),
     );
     const reopened = posts.findLast((item) => item["text"]?.includes("Watchlist"))!;
-    click(reopened, "allow");
+    click(reopened, "allow", { actions: [activityButton(reopened, "Unfollow #" + next.id)] });
     await until(() => s.json(["activity"]).followedCount === 0);
     expect(reopened["thread_ts"]).toBeUndefined();
     expect(slackMessage("981.2")).toBeNull();
@@ -3961,21 +3963,16 @@ slackTest(
     emit({ ts: "982.1", channel: "D11", text: "/tomo activity" });
     await until(() => posts.some((post) => post["text"]?.includes("Watchlist")));
     const card = posts.findLast((post) => post["text"]?.includes("Watchlist"))!;
-    click(card, "deny");
+    click(card, "allow", { actions: [activityButton(card, "Find sessions")] });
     await until(() => edits.some((edit) => edit["text"]?.includes("Find sessions")));
     const before = edits.at(-1)!;
-    const action = JSON.parse(before["blocks"]!).find(
-      (block: { type: string }) => block.type === "actions",
-    ).elements[0];
-    expect(action.text.text).toBe("Follow #" + task.id);
+    const action = activityButton(before, "Follow #" + task.id);
     expect(s.json(["link", String(task.id), "--agent", "replacement-agent"]).task.agentId).toBe(
       "replacement-agent",
     );
 
     const count = edits.length;
-    click(card, "allow", {
-      actions: [{ type: "button", action_id: action.action_id, value: action.value }],
-    });
+    click(card, "allow", { actions: [action] });
     await until(() => edits.length > count || ephemeral.length > 0);
     expect(s.json(["activity"]).followedCount).toBe(0);
     expect(edits.at(-1)).toMatchObject({
@@ -4056,16 +4053,7 @@ slackTest(
     const stamp = "900." + (posts.indexOf(card) + 1);
     const clickLatest = (label: string) => {
       const source = edits.filter((edit) => edit["ts"] === stamp).at(-1) ?? card;
-      const blocks = JSON.parse(source["blocks"]!) as {
-        elements?: { text: { text: string }; action_id: string; value: string }[];
-      }[];
-      const action = blocks
-        .flatMap((block) => block.elements ?? [])
-        .find(({ text }) => text.text === label);
-      expect(action, label).toBeDefined();
-      click(card, "allow", {
-        actions: [{ type: "button", action_id: action!.action_id, value: action!.value }],
-      });
+      click(card, "allow", { actions: [activityButton(source, label)] });
     };
     clickLatest("Find sessions");
     await until(() => edits.some((item) => item["text"]?.includes("Find sessions · Paseo")));

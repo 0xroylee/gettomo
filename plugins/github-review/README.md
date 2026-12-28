@@ -2,7 +2,20 @@
 
 Send `/tomo prs 0xroylee/gettomo` to the existing GetTomo bot in its owner DM. Substitute another public `owner/repository` as needed. The command opens a consent card. No GitHub request is sent until **Allow this review** is pressed. **Deny** closes the card.
 
-## Local installation
+## Install
+
+Use Bun 1.4.4 or later, npm and GetTomo 0.5.1 or later. Plugins run with your local account permissions. Install only code you trust. Pair your Slack bot before enabling the plugin.
+
+```sh
+npm install -g gettomo@latest
+gettomo plugin install github-review
+gettomo plugin enable github-review --channels slack
+gettomo bridge start
+```
+
+If an older bridge is running, stop it before starting the new CLI in the same project.
+
+## Install from a checkout
 
 From the repository root with an existing paired Slack bot and an active GetTomo bridge, build the CLI and the separate plugin.
 

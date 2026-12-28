@@ -2,33 +2,29 @@
 
 Team Manager sends a private report at 09:00 Hong Kong time. Your existing GetTomo bot asks which tasks to start. The plugin leaves existing team runs alone.
 
-## Install the local build
+## Install
 
-Use Bun 1.4.4 or later and npm. From the GetTomo repository root, build the CLI and the separate plugin package.
+Use Bun 1.4.4 or later, npm and GetTomo 0.5.1 or later. Plugins run with your local account permissions. Install only code you trust.
 
 ```sh
-bun install --frozen-lockfile
-bun run --filter @gettomo/cli build
-npm ci --prefix plugins/team-manager --workspaces=false --ignore-scripts
-npm --prefix plugins/team-manager run build
-export GETTOMO_CLI="$PWD/apps/cli/dist/gettomo.js"
-"$GETTOMO_CLI" plugin install team-manager
-"$GETTOMO_CLI" plugin list
+npm install -g gettomo@latest
+gettomo plugin install team-manager
+gettomo plugin list
 ```
 
-The checkout uses its built plugin. To install that build from another compatible CLI, use `gettomo plugin install team-manager --from /absolute/path/to/plugins/team-manager/dist`. The registry installer expects the matching official release. Only install code you trust. Workers have the permissions of your local account.
+Installation leaves Team Manager disabled. To build it from a checkout instead, run `bun install --frozen-lockfile`, `npm ci --prefix plugins/team-manager --workspaces=false --ignore-scripts` and `npm --prefix plugins/team-manager run build` at the repository root. Then use `gettomo plugin install team-manager --from "$PWD/plugins/team-manager/dist"`.
 
 ## Choose your private chats
 
-Use a home with an existing `@engineering` team and at least one [paired bot](../../README.md#chat-headquarters). The account paired with each selected bot can request work across projects. Choose only your own accounts.
+Use a home with an existing `@engineering` team and at least one [paired bot](https://github.com/0xroylee/gettomo/blob/v0.5.1/README.md#chat-headquarters). The account paired with each selected bot can request work across projects. Choose only your own accounts.
 
 Enabling the plugin lets the team leader's configured model process session titles and recent answers from your runtimes, including work started outside GetTomo. The model may use quota. Review the model's tool permissions first. Your runtime controls those permissions. Reports can include private project details. Protect the local plugin data directory.
 
 From the trusted project you use for the bridge, select one or more destinations. Omit services you don't use.
 
 ```sh
-"$GETTOMO_CLI" plugin enable team-manager --channels slack,telegram,discord
-"$GETTOMO_CLI" bridge start
+gettomo plugin enable team-manager --channels slack,telegram,discord
+gettomo bridge start
 ```
 
 If an older CLI already runs the bridge, stop that bridge before starting the new build. Keep your machine awake and the bridge connected. The first scan after 09:00 can send today's report late. The plugin skips missed days and retries a destination that was offline before sending. If the service might have received a message, the plugin suppresses repeats. If delivery fails, request the report in a DM.
@@ -47,7 +43,7 @@ When multiple new blockers arrive together, one Slack alert shows the first requ
 
 The overview highlights up to three priorities, each with a reason and a **Review** button. Active blockers come first, then your pinned priorities. When the remaining candidates outnumber the available slots, the team leader makes one additional comparison across projects. It can rank existing suggestions and explain why waiting matters. It cannot authorize work. If the comparison fails, you still see the highest-ranked decisions from the individual assessments. The full lists stay available.
 
-**Since last plan** counts newly listed items and items whose source revision changed. See [Slack setup](../../docs/slack.md#team-manager-in-slack) to enable Home on an existing app.
+**Since last plan** counts newly listed items and items whose source revision changed. See [Slack setup](https://github.com/0xroylee/gettomo/blob/v0.5.1/docs/slack.md#team-manager-in-slack) to enable Home on an existing app.
 
 ### Optional backup model
 
@@ -107,8 +103,8 @@ A release candidate needs a matching GitHub repository, an open approved pull re
 ## Disable or remove the plugin
 
 ```sh
-"$GETTOMO_CLI" plugin disable team-manager
-"$GETTOMO_CLI" plugin uninstall team-manager
+gettomo plugin disable team-manager
+gettomo plugin uninstall team-manager
 ```
 
 Disabling stops routing and ends the Worker. Previously authorized team runs can continue. Uninstall keeps decision history in `$GETTOMO_HOME/plugins/team-manager/data`. Run enable again with the selected channels after replacing a bot pairing.

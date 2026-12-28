@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-28
+
+### Added
+
+- Install optional plugins with `gettomo plugin install <name>`. Each plugin stays disabled until you choose private chats and enable it.
+- [Team Manager](https://github.com/0xroylee/gettomo/tree/v0.5.1/plugins/team-manager) 0.1.0 sends a daily plan at 09:00 Hong Kong time through your existing Slack, Telegram or Discord bot. Review priorities with `/tomo today` and choose which work to start.
+- [GitHub Review](https://github.com/0xroylee/gettomo/tree/v0.5.1/plugins/github-review) 0.1.0 checks public pull requests after you approve a read-only review in a private Slack chat. Start with `/tomo prs owner/repo`.
+
+### Fixed
+
+- Review pending tool requests one at a time on the same Slack card. Each decision applies to one request. Expired or deleted cards no longer block new requests.
+- Team Manager keeps previously reported blockers accessible without sending duplicate reminders when a Slack approval card changes.
+
+
 ## [0.5.0] - 2026-12-27
 
 ### Added

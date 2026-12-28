@@ -1,6 +1,13 @@
 {
   "name": "@gettomo/plugin-team-manager",
   "version": "0.1.0",
+  "description": "Private daily plans, decision reminders and approved task starts for GetTomo teams.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/0xroylee/gettomo.git",
+    "directory": "plugins/team-manager"
+  },
   "type": "module",
   "files": [
     "worker.js"
@@ -10,7 +17,7 @@
     "command": "today"
   },
   "scripts": {
-    "build": "bun build src/worker.ts --target=bun --outfile dist/worker.js && cp package.json dist/",
+    "build": "bun build src/worker.ts --target=bun --outfile dist/worker.js && cp package.json README.md ../../LICENSE dist/",
     "test": "bun test test",
     "test:e2e": "bun run build && cd ../.. && GETTOMO_TEST_TEAM_MANAGER=1 bun test --timeout 120000 -t 'Team Manager morning|Activity Center owner DM watch' ./tests/integration/slack.test.ts ./tests/integration/bots.test.ts",
     "pack:plugin": "bun run build && cd dist && npm pack --ignore-scripts",
