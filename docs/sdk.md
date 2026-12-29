@@ -53,7 +53,7 @@ Use a full ID from the ready models. An agent's explicit model takes priority ov
 
 ## Set an agent avatar
 
-Use SDK 0.3.1 with CLI 0.5.2 for avatar overrides. To test locally, install both generated archives as described in the [release guide](release.md#build).
+Avatar overrides require SDK 0.3.1 and CLI 0.5.2 or later. To test locally, install both generated archives as described in the [release guide](release.md#build).
 
 ```ts
 import GetTomo, { avatar, type AgentDefinition } from "@gettomo/sdk";
