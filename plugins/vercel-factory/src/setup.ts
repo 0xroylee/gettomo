@@ -6,6 +6,8 @@ import { configFor, validateConfig, digest, type Input, type Runtime } from "./d
 
 export class SetupError extends Error {}
 
+const ownerSource = "task.task.owner from the vb tasks create --json response";
+
 type Request = Pick<Input, "cli" | "home"> & {
   available: Record<Runtime, boolean>;
   revision?: string;
@@ -73,7 +75,7 @@ export async function setup(input: Request) {
                 { label: "Board name (optional)", defaultValue: previous?.board },
               ]
             : []),
-          { label: "Board owner ID (task.owner)", defaultValue: previous?.owner },
+          { label: `Board owner ID (${ownerSource})`, defaultValue: previous?.owner },
           {
             label: "Dedicated Board channel outside automatic Eve watchers",
             defaultValue: previous?.channel,
@@ -147,7 +149,9 @@ export async function setup(input: Request) {
       );
     }
     if (identity.actor !== owner)
-      throw new SetupError("Board identity differs from task.owner. Check your Board account.");
+      throw new SetupError(
+        `Board identity differs from the entered owner. Check your Board account and copy ${ownerSource}.`,
+      );
     // Existing task keys include the exact configuration, including field order.
     if (digest([previous]) !== digest([existing()]))
       throw new SetupError("Settings changed. Restart setup.");
