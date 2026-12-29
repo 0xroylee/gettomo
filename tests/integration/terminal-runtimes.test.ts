@@ -1104,6 +1104,7 @@ test("deliver never re-pushes a deleted branch and re-checks the base before eve
   f.untouched();
 }, 90000);
 
+const boardState = { blocked: "blocked" } as const;
 const turnError = { uncertain: "uncertain" } as const;
 const factoryRuntime = { orca: "orca", paseo: "paseo" } as const;
 
@@ -1518,7 +1519,7 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
       expect(progress + result.error.message).not.toMatch(
         /private failure|Resume with the same|--approve/,
       );
-      expect(board("read", fix.id).message.task.state).toBe("blocked");
+      expect(board("read", fix.id).message.task.state).toBe(boardState.blocked);
       expect(daemon.calls).toHaveLength(1);
       expect(f.prs()).toHaveLength(0);
       f.untouched();
@@ -1572,7 +1573,7 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
       expect(progress).toContain("Blocked");
       expect(progress).not.toMatch(/Building|passed/);
       expect(daemon.calls).toHaveLength(1);
-      expect(board("read", fix.id).message.task.state).toBe("blocked");
+      expect(board("read", fix.id).message.task.state).toBe(boardState.blocked);
       const builder = daemon.calls[0]!;
       expect(builder.modeId).toBe(editMode.review);
       expect(builder.labels["gettomo.edit"]).toBe("true");
