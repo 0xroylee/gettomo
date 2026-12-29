@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-29
+
+### Added
+
+- Save `paseoCodexEditMode` in a private GetTomo home for new local Paseo Codex edit sessions. Choose `auto-review` to let Codex review requests. Omit the key to keep Paseo’s default. Existing sessions, independent reviewers and PR approval keep their current permissions.
+- Use `gettomo plugin --help` to find setup and run examples for standalone Factory on Paseo and Orca.
+
+### Fixed
+
+- Factory 0.1.1 suggests `vb serve` when a local Board is unreachable. A permission pause identifies the original session and gives the commands to resume the Board task. A failed builder now directs you to preserve the worktree before assigning more work.
+- When GetTomo cannot confirm which turn produced a reply, it directs you to inspect the original task and avoid resending the prompt.
+
+### Upgrade
+
+- Upgrade the CLI first. Run `gettomo plugin install vercel-factory` in your existing Factory home to update the worker. Before rolling back to CLI 0.5.2, remove `paseoCodexEditMode` from `config.yaml` if you added it. Older versions reject that key.
+
 ## [0.5.2] - 2026-12-29
 
 ### Added
