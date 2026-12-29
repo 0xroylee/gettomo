@@ -2,9 +2,24 @@
 
 Use GetTomo to fix a bug on Paseo or Orca. A second teammate reviews the tested change. You approve publication from the terminal. The plugin returns the verified GitHub PR to the Board thread and leaves merging to you.
 
-## Install from source
+## Requirements
 
 Use Bun 1.4.4 or later, Node.js 24, Git, and a signed-in GitHub CLI. Start your local runtime and sign in to your coding provider. For Orca, register the project in Orca first. Use a trusted repository and trusted checks. A worktree separates edits, but agent tools and checks run with your local permissions.
+
+## Install with GetTomo
+
+Install GetTomo CLI 0.5.2 and the Board CLI, which provides the `vb` command. Then install Factory 0.1.x in a separate GetTomo home.
+
+```sh
+npm install -g gettomo@0.5.2 @vercel/board@0.89.0
+export GETTOMO_CLI="$(command -v gettomo)"
+export GETTOMO_HOME="$HOME/.gettomo-factory"
+"$GETTOMO_CLI" plugin install vercel-factory
+```
+
+For a local package, unpack the plugin tarball and run `"$GETTOMO_CLI" plugin install vercel-factory --from /path/to/package` with the directory containing `worker.js` and `package.json`. You can then follow [Assign work](#assign-work) using a separate Board installation.
+
+## Install from source
 
 From the GetTomo checkout, run these commands. The plugin package builds separately from the CLI and SDK.
 
@@ -23,10 +38,10 @@ To update a previous source installation, rebuild the CLI and plugin, then repea
 
 ## Assign work
 
-1. In a separate terminal, run the built Board CLI from the GetTomo checkout. Keep the server running.
+1. Start a local Board server. For a source installation, open a second terminal in the GetTomo checkout and use `plugins/vercel-factory/node_modules/.bin/vb` in place of `vb`. Keep the server running.
 
    ```sh
-   plugins/vercel-factory/node_modules/.bin/vb serve --no-inspect --no-open --dir "$HOME/.gettomo-board"
+   vb serve --no-inspect --no-open --dir "$HOME/.gettomo-board"
    ```
 
 2. In the original terminal, change to your target repository. Start at the current tip of the remote base branch. Keep the GetTomo home outside the checkout.
@@ -38,7 +53,7 @@ To update a previous source installation, rebuild the CLI and plugin, then repea
    vb tasks create engineering 'Fix the failing login regression test.' --for gettomo --json
    ```
 
-   Copy the task ID and the value of `task.owner`. Use two different teammates from the roster. The setup example uses Max to build and Alex to review.
+   Copy `task.id` and `task.task.owner` from the JSON output. Use two different teammates from the roster. The setup example uses Max to build and Alex to review.
 
 3. From the root of your checkout on the base branch, run the setup wizard.
 
@@ -57,7 +72,7 @@ To update a previous source installation, rebuild the CLI and plugin, then repea
      "url": "http://127.0.0.1:4100/api/board",
      "owner": "local:user:ada",
      "channel": "engineering",
-     "checkout": "/Users/ada/web",
+     "checkout": "/path/to/web",
      "repo": "acme/web",
      "base": "main",
      "builder": "max",

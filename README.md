@@ -113,7 +113,7 @@ The SDK calls the local CLI and can reuse your saved teams and teammates.
 
 ### Optional plugins
 
-Use the [Vercel Factory plugin](plugins/vercel-factory/README.md) from the terminal to turn an assigned Board task into a tested, independently reviewed PR on local Paseo or Orca. You approve publication locally. The plugin builds from source and needs no chat bot.
+Use the [Vercel Factory plugin](plugins/vercel-factory/README.md) from the terminal to turn an assigned Board task into a tested, independently reviewed PR on local Paseo or Orca. You approve publication locally. The plugin needs no chat bot. Once installed, configure it with `gettomo plugin setup vercel-factory`.
 
 For chat plugins, follow the guide to enable each one for your paired bot. Installation leaves them disabled.
 
@@ -130,7 +130,7 @@ npx gettomo@latest plugin install github-review
 Install the SDK and CLI in the same project to run a release review with your saved team. Keep Bun 1.4.4+ on your `PATH` even if your app runs on Node.js 20+.
 
 ```sh
-bun add @gettomo/sdk@0.3.0 gettomo@0.5.1
+bun add @gettomo/sdk@0.3.1 gettomo@0.5.2
 ```
 
 Save this as `review.mjs` and run `bun review.mjs` or `node review.mjs`.
@@ -153,7 +153,7 @@ The script prints the final report when ready. Otherwise, it shows the run ID, s
 For guided setup, paste this prompt into Claude Code, Codex, Cursor, Windsurf, or Paseo inside your project.
 
 ```text
-Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.1/docs/agent-setup.md and follow it to set up GetTomo for this project. Use npx gettomo@latest for every CLI command and skip the global install.
+Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.2/docs/agent-setup.md and follow it to set up GetTomo for this project. Use npx gettomo@latest for every CLI command and skip the global install.
 ```
 
 ## How it works and data boundaries

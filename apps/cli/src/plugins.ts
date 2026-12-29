@@ -220,15 +220,14 @@ export const pluginCommand: Command = {
                 data,
                 text:
                   data
-                    .map(
-                      (x) =>
-                        x.name +
-                        " " +
-                        x.version +
-                        " " +
-                        (x.enabled ? "enabled" : "disabled") +
-                        "\n",
-                    )
+                    .map(({ name, version, enabled }) => {
+                      const status = standalone(name)
+                        ? "standalone"
+                        : enabled
+                          ? "enabled"
+                          : "disabled";
+                      return `${name} ${version} ${status}\n`;
+                    })
                     .join("") || "No plugins installed.\n",
               };
             }
