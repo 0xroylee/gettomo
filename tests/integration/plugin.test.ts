@@ -35,3 +35,38 @@ test("install pins a compatible package, requires configuration, and keeps data 
   expect(s.json(["plugin", "list"])).toEqual([]);
   expect(s.run(["plugin", "install", "../unknown"]).status).toBe(2);
 });
+
+test("the installed factory runs once without chat pairing and refuses changed code", () => {
+  const s = sandbox();
+  const dir = join(s.dir, "factory");
+  mkdirSync(dir);
+  const factory = "vercel-factory";
+  writeFileSync(
+    join(dir, "package.json"),
+    JSON.stringify({
+      name: "@gettomo/plugin-vercel-factory",
+      version: "0.1.0",
+      gettomoPlugin: { api: 1, command: "factory" },
+    }),
+  );
+  const path = join(s.home, "plugins", factory, "worker.js");
+  writeFileSync(
+    join(dir, "worker.js"),
+    'const input=await Bun.stdin.json();console.log(JSON.stringify({status:"idle",runtime:input.runtime,channel:input.channel}))',
+  );
+  s.json(["plugin", "install", factory, "--from", dir]);
+  const args = [
+    "plugin",
+    "run",
+    factory,
+    "--runtime",
+    "orca",
+    "--channel",
+    "engineering",
+    "--once",
+  ];
+  expect(s.json(args)).toMatchObject({ status: "idle", runtime: "orca", channel: "engineering" });
+  expect(s.run(["plugin", "enable", factory, "--channels", "slack"]).status).not.toBe(0);
+  writeFileSync(path, "console.log(1)");
+  expect(s.run(args).status).not.toBe(0);
+});

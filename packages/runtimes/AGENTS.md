@@ -13,4 +13,4 @@
 ## Invariants
 
 1. **One-use ticket handoff on terminal hosts.** Launch terminal workers with a pending ticket ID only, claim the row inside `<host>.db` under a write lock, and record structured provider completion with the verified provider session ID; never pass prompt text in shell arguments or scrape terminal panes.
-2. **Pinned session access and worktrees.** Paseo refuses `edit` turns; terminal `edit` sessions run inside the dedicated Git worktree recorded and re-verified by `src/worktree.ts`, and follow-ups check both recorded access and head execution order before sending.
+2. **Pinned session access and worktrees.** Remote Paseo refuses `edit` turns. Local Paseo and terminal `edit` sessions run inside the dedicated Git worktree recorded and re-verified by `src/worktree.ts`, and follow-ups check both recorded access and head execution order before sending.

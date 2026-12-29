@@ -85,7 +85,8 @@ function setup(runtime: string) {
   appendFileSync(process.env.TURNS,JSON.stringify({prompt,resume,sid,home:process.env.HOME,profile:process.env.CODEX_HOME,args,cwd:process.cwd(),gitDir:process.env.GIT_DIR??null})+"\\n");
   const write=/WRITE (\\S+)/.exec(prompt);if(write&&(args.includes("workspace-write")||args.includes("acceptEdits")))(await import("node:fs")).writeFileSync("a.txt",write[0]);
   if(prompt.includes("HOLD"))await Bun.sleep(1600);
-  const text=prompt.includes("## Group @engineering")?"Plan\\n"+String.fromCharCode(96).repeat(3)+"friends-assignments\\n"+JSON.stringify({assignments:[{member:"max",instructions:"inspect login"}]})+"\\n"+String.fromCharCode(96).repeat(3):"verified result";
+  const review=/Review candidate ([a-f0-9]{40,64})/.exec(prompt);
+  const text=review?(process.env.REJECT_REVIEW?"NEEDS_CHANGES":"\\n\\n---\\n\\nPASS "+review[1]):prompt.includes("## Group @engineering")?"Plan\\n"+String.fromCharCode(96).repeat(3)+"friends-assignments\\n"+JSON.stringify({assignments:[{member:"max",instructions:"inspect login"}]})+"\\n"+String.fromCharCode(96).repeat(3):"verified result";
   const id=prompt.includes("DRIFT")?crypto.randomUUID():sid;
   if(${JSON.stringify(provider)}==="claude")console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,session_id:id,result:text}));
   else for(const event of [{type:"thread.started",thread_id:id},{type:"turn.started"},{type:"item.completed",item:{type:"agent_message",text}},{type:"turn.completed"}])console.log(JSON.stringify(event));
@@ -497,7 +498,7 @@ test("a missing, replaced or borrowed worktree blocks the session and keeps its 
   p.untouched();
 }, 40000);
 
-test("editing is refused unsent outside a checkout, for groups and on Paseo", () => {
+test("editing is refused unsent outside a checkout, for groups and on remote Paseo", () => {
   const p = project("rex");
   const plain = join(p.dir, "plain");
   mkdirSync(plain);
@@ -506,7 +507,7 @@ test("editing is refused unsent outside a checkout, for groups and on Paseo", ()
   expect(p.run(["ask", "@eng", "WRITE x", "--edit"]).exitCode).toBe(2);
   expect(p.run(["ask", "max", "WRITE x", "--edit", "--reuse"]).exitCode).toBe(2);
   expect(p.run(["route", "max", "WRITE x", "--send", "--edit"]).exitCode).toBe(2);
-  const paseo = ["--runtime", "paseo", "--paseo-url", "ws://127.0.0.1:9/ws"];
+  const paseo = ["--runtime", "paseo", "--paseo-url", "ws://192.0.2.1:9/ws"];
   expect(p.run(["ask", "max", "WRITE x", "--edit", ...paseo]).exitCode).toBe(6);
   const nested = { GETTOMO_HOME: join(p.repo, ".friends") };
   p.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"], nested);
@@ -667,8 +668,8 @@ const writeScript = (path: string, src: string) => {
   writeFileSync(path, "#!" + process.execPath + "\n" + src);
   chmodSync(path, 0o700);
 };
-function forge() {
-  const p = project("rex");
+function forge(runtime = "rex") {
+  const p = project(runtime);
   writeFileSync(join(p.repo, ".gitignore"), "*.log\n");
   writeFileSync(join(p.repo, "MEMORY.md"), "tracked original\n");
   git(p.repo, "add", ".gitignore", "MEMORY.md");
@@ -699,7 +700,7 @@ const db=${JSON.stringify(db)};const prs=existsSync(db)?JSON.parse(readFileSync(
 appendFileSync(db+".log",JSON.stringify(args)+"\\n");
 if(args[0]==="--version"){console.log("gh fixture");process.exit(0)}
 if(flag("--repo")!=="github.com/acme/app")process.exit(9);
-if(args[1]==="list"){if(process.env.GH_MALFORMED){console.log(process.env.GH_MALFORMED);process.exit(0)}
+if(args[1]==="list"){if(process.env.INTERRUPT_AFTER_CREATE && prs.length)process.exit(1);if(process.env.GH_MALFORMED){console.log(process.env.GH_MALFORMED);process.exit(0)}
 console.log(JSON.stringify(prs.filter(p=>p.head===flag("--head")&&(!args.includes("--base")||p.base===flag("--base"))).map(({number,url,state,headRefOid,base})=>({number,url,state,headRefOid,baseRefName:base}))));process.exit(0)}
 if(args[1]==="create"){if(process.env.GH_FAIL_CREATE){console.error("HTTP 502");process.exit(1)}
 const head=flag("--head");const sha=Bun.spawnSync([${JSON.stringify(real)},"--git-dir="+${JSON.stringify(bare)},"rev-parse","--verify","refs/heads/"+head]).stdout.toString().trim();
@@ -823,6 +824,13 @@ test("deliver previews exactly, publishes once after checks and never changes lo
   const text = f.run(["deliver", "preview", "1", ...check]).stdout.toString();
   expect(text).toContain(preview.approval);
 
+  const verified = f.ok(["deliver", "verify", "1", ...check]);
+  expect(verified.preview.approval).toBe(preview.approval);
+  expect(verified.preview.tree).toBe(preview.tree);
+  expect(verified.checks[0].exitCode).toBe(0);
+  expect(git(f.repo, "rev-parse", verified.commit + "^{tree}")).toBe(preview.tree);
+  expect(f.run(["deliver", "verify", "1", "--check", "false"]).exitCode).toBe(1);
+  expect(f.branches()).toHaveLength(1);
   // Refused without checks, approval, or with a changed approval.
   expect(f.run(["deliver", "preview", "1"]).exitCode).toBe(2);
   expect(f.run(["deliver", "publish", "1", ...check]).exitCode).toBe(2);
@@ -1026,3 +1034,141 @@ test("deliver never re-pushes a deleted branch and re-checks the base before eve
   expect(readFileSync(join(first.workspace.path, "a.txt"), "utf8")).toBe("WRITE change");
   f.untouched();
 }, 90000);
+
+if (process.env["GETTOMO_TEST_FACTORY"] === "1")
+  test("Board factory delivers the reviewed change once across restarts", async () => {
+    const f = forge("orca");
+    const vb = join(root, "plugins/vercel-factory/node_modules/.bin/vb");
+    const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+    const port = String(listener.port);
+    listener.stop(true);
+    const extra = { BOARD_URL: "http://127.0.0.1:" + port + "/api/board" };
+    const env = { ...f.env, ...extra };
+    const server = Bun.spawn(
+      [vb, "serve", "--dir", join(f.dir, "board"), "--port", port, "--no-inspect", "--no-open"],
+      { cwd: f.dir, env, stdout: "pipe", stderr: "pipe" },
+    );
+    try {
+      const board = (...args: string[]) => {
+        const r = Bun.spawnSync([vb, ...args, "--json"], { cwd: f.dir, env });
+        expect(r.exitCode, r.stderr.toString() + r.stdout.toString()).toBe(0);
+        return JSON.parse(r.stdout.toString());
+      };
+      for (let i = 0; i < 100; i++) {
+        if (
+          await fetch(extra.BOARD_URL).then(
+            () => true,
+            () => false,
+          )
+        )
+          break;
+        await Bun.sleep(50);
+      }
+      const task = (text: string) =>
+        board("tasks", "create", "engineering", text, "--for", "gettomo").task;
+      const unrelated = board("tasks", "create", "engineering", "Skip this").task;
+      const fix = task("WRITE fixed");
+      f.ok(["create", "qa", "--model", "codex/test-model", "--preset", "engineer"]);
+      f.ok(["plugin", "install", "vercel-factory"]);
+      const dir = join(f.home, "plugins/vercel-factory/data");
+      const config = {
+        url: extra.BOARD_URL,
+        owner: fix.task.owner,
+        channel: "engineering",
+        repo: "acme/app",
+        checkout: f.repo,
+        base: "main",
+        builder: "max",
+        reviewer: "qa",
+        checks: ["grep -q 'WRITE fixed' a.txt"],
+      };
+      writeFileSync(join(dir, "config.json"), JSON.stringify(config), { mode: 0o600 });
+      const command = ["plugin", "run", "vercel-factory"];
+      const once = [...command, "--runtime", "orca", "--channel", "engineering", "--once"];
+      const resume = [...command, "--resume", fix.id];
+      expect(git(f.repo, "show", "HEAD:a.txt")).toBe("committed");
+      const start = f.ok(once, extra);
+      expect(start.status).toBe("awaiting_approval");
+      expect(start.message).toContain("--resume " + fix.id);
+      expect(f.prs()).toHaveLength(0);
+      expect(f.calls()).toHaveLength(2);
+      expect(f.calls()[0].sid).not.toBe(f.calls()[1].sid);
+      const progress = board("read", fix.id).replies[0];
+      expect(progress.labels["gettomo.run"]).toBeTruthy();
+      expect(progress.text).not.toContain(start.approval);
+      expect(f.calls()[1].prompt).toContain("+WRITE fixed");
+      expect(f.ok(["task", "2"]).task.requestId).toStartWith("factory:");
+      expect(board("read", unrelated.id).message.task.state).toBe("ready");
+      expect(board("read", fix.id).message.task.state).toBe("blocked");
+      expect(f.ok(resume, extra).approval).toBe(start.approval);
+      expect(f.run([...resume, "--approve", "bad"], extra).exitCode).not.toBe(0);
+      expect(f.prs()).toHaveLength(0);
+      expect(f.ok(once, extra).status).toBe("idle");
+      // A second process takes the lease after a pause, then releases it without doing work.
+      // The original worker must check its start marker and continue across the skipped epoch.
+      board("tasks", "unblock", fix.id);
+      board("tasks", "claim", fix.id, "--as", "gettomo");
+      board("tasks", "release", fix.id, "--as", "gettomo");
+      const approve = [...resume, "--approve", start.approval];
+      expect(f.run(approve, { ...extra, GIT_AUTHOR_NAME: "Different" }).exitCode).not.toBe(0);
+      expect(f.branches()).toHaveLength(1);
+      expect(f.run(approve, { ...extra, INTERRUPT_AFTER_CREATE: "1" }).exitCode).not.toBe(0);
+      expect(f.prs()).toHaveLength(1);
+      expect(board("read", fix.id).message.task.state).toBe("claimed");
+      // Base advances between PR creation and the retry. Only read back the matching PR.
+      const base = git(f.bare, "rev-parse", "main");
+      const later = git(f.bare, "commit-tree", base + "^{tree}", "-p", base, "-m", "advance");
+      git(f.bare, "update-ref", "refs/heads/main", later);
+      const done = f.ok(approve, extra);
+      git(f.bare, "update-ref", "refs/heads/main", base);
+      expect(done.status).toBe("completed");
+      expect(f.ok(approve, extra).url).toBe(done.url);
+      expect(f.prs()).toHaveLength(1);
+      expect(f.prs()[0].url).toBe(done.url);
+      expect(git(f.bare, "rev-parse", f.prs()[0].headRefOid + "^{tree}")).toBe(start.tree);
+      expect(f.calls()).toHaveLength(2);
+      const thread = board("read", fix.id);
+      expect(thread.message.task.state).toBe("completed");
+      expect(thread.replies.filter((m: any) => m.text.includes(done.url))).toHaveLength(1);
+      // A failed check must stop before independent review, a rejected review before approval.
+      const broken = task("WRITE broken");
+      expect(f.run(once, extra).exitCode).not.toBe(0);
+      expect(board("read", broken.id).message.task.state).toBe("blocked");
+      expect(f.calls()).toHaveLength(3);
+      const reject = task("WRITE fixed again");
+      expect(f.run(once, { ...extra, REJECT_REVIEW: "1" }).exitCode).not.toBe(0);
+      expect(board("read", reject.id).message.task.state).toBe("blocked");
+      expect(f.calls()).toHaveLength(5);
+      const stale = task("WRITE fixed");
+      const reviewed = f.ok(once, extra);
+      writeFileSync(join(f.calls()[5].cwd, "a.txt"), "WRITE fixed but changed");
+      expect(
+        f.run([...command, "--resume", stale.id, "--approve", reviewed.approval], extra).exitCode,
+      ).not.toBe(0);
+      expect(f.prs()).toHaveLength(1);
+      // The owner cancels during the publisher's last check. Neither remote write may start.
+      const cancel = task("WRITE fixed");
+      const cancelCmd =
+        'if [ "$GETTOMO_GUARD_WRITES" = 1 ]; then "$VB_BIN" --url "$TEST_URL" tasks cancel ' +
+        cancel.id +
+        " stopped; fi";
+      writeFileSync(
+        join(dir, "config.json"),
+        JSON.stringify({ ...config, checks: [...config.checks, cancelCmd] }),
+      );
+      const cancellation = { ...extra, VB_BIN: vb, TEST_URL: extra.BOARD_URL };
+      const review = f.ok(once, cancellation);
+      const branches = f.branches();
+      expect(
+        f.run([...command, "--resume", cancel.id, "--approve", review.approval], cancellation)
+          .exitCode,
+      ).not.toBe(0);
+      expect(board("read", cancel.id).message.task.state).toBe("canceled");
+      expect(f.branches()).toEqual(branches);
+      expect(f.prs()).toHaveLength(1);
+      f.untouched();
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 120000);

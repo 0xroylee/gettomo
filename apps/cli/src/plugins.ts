@@ -9,13 +9,16 @@ import { Effect } from "effect";
 import { dataHome, type Command } from "./cli-context.ts";
 import { networks, type Network } from "./onboarding/channel-setup.ts";
 
+const factory = "vercel-factory";
 const official = {
+  [factory]: { version: "0.1.0", command: "factory", channels: [] },
   "team-manager": { version: "0.1.0", command: "today", channels: networks },
   "github-review": { version: "0.1.0", command: "prs", channels: ["slack"] },
 } as const;
 type Name = keyof typeof official;
 export const pluginNames = Object.keys(official) as Name[];
 const action = {
+  run: "run",
   list: "list",
   install: "install",
   enable: "enable",
@@ -148,7 +151,7 @@ function summary({ name, version, enabled, bindings }: Installation) {
 }
 export const pluginCommand: Command = {
   help: "plugin",
-  flags: { values: ["from", "channels"] },
+  flags: { values: ["from", "channels", "channel", "resume", "approve"], booleans: ["once"] },
   run: (parsed, io, exec) =>
     Effect.flatMap(
       parsed.positionals[0] === action.enable ? exec(chatCommands) : Effect.succeed([]),
@@ -161,6 +164,9 @@ export const pluginCommand: Command = {
             const channels = parsed.values.get("channels");
             if (
               rest.length ||
+              (verb !== action.run &&
+                (parsed.booleans.has("once") ||
+                  ["channel", "resume", "approve"].some((k) => parsed.values.has(k)))) ||
               (from !== undefined && verb !== action.install) ||
               (channels !== undefined && verb !== action.enable)
             )
@@ -192,6 +198,37 @@ export const pluginCommand: Command = {
             const dir = pluginDir(home, name);
             const file = join(dir, "installed.json");
             const current = installed(home, name);
+            if (verb === action.run) {
+              if (name !== factory || !current || !io.entry)
+                return invalid("Install the standalone vercel-factory plugin first.");
+              const input = {
+                cli: io.entry,
+                home,
+                runtime: parsed.values.get("runtime"),
+                channel: parsed.values.get("channel"),
+                once: parsed.booleans.has("once"),
+                resume: parsed.values.get("resume"),
+                approve: parsed.values.get("approve"),
+              };
+              const result = Bun.spawnSync([process.execPath, workerPath(dir, current)], {
+                env: { ...io.env, GETTOMO_HOME: home },
+                cwd: io.cwd,
+                stdin: Buffer.from(JSON.stringify(input)),
+                stdout: "pipe",
+                stderr: "pipe",
+              });
+              if (result.exitCode !== 0)
+                throw new FriendsError({
+                  code: "failed",
+                  message:
+                    result.stderr.toString().trim() ||
+                    "Plugin stopped. Inspect the task before retrying.",
+                });
+              const data = JSON.parse(result.stdout.toString());
+              return { data, text: String(data.message ?? data.status) + "\n" };
+            }
+            if (name === factory && (verb === action.enable || verb === action.disable))
+              return invalid("Run this plugin directly with gettomo plugin run vercel-factory.");
             let entry: Installation;
             if (verb === action.install) {
               if (current) invalid("Already installed. Uninstall before replacing the package.");
@@ -241,9 +278,13 @@ export const pluginCommand: Command = {
                 name +
                 " " +
                 entry.version +
-                (entry.enabled
-                  ? " enabled. Keep the chat bridge running.\n"
-                  : " disabled. Enable with gettomo plugin enable " + name + " --channels slack\n"),
+                (name === factory
+                  ? " installed. Use gettomo plugin run vercel-factory.\n"
+                  : entry.enabled
+                    ? " enabled. Keep the chat bridge running.\n"
+                    : " disabled. Enable with gettomo plugin enable " +
+                      name +
+                      " --channels slack\n"),
             };
           },
           catch: (e) =>

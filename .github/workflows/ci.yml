@@ -81,6 +81,11 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
+      - name: Verify Vercel Factory with a local Board
+        run: |
+          npm ci --prefix plugins/vercel-factory --workspaces=false --ignore-scripts --no-audit --no-fund
+          bun run --cwd plugins/vercel-factory typecheck
+          bun run --cwd plugins/vercel-factory test:e2e
       - name: Verify the optional Team Manager package
         run: |
           npm ci --prefix plugins/team-manager --workspaces=false --ignore-scripts --no-audit --no-fund

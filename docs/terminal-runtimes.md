@@ -48,16 +48,16 @@ gettomo ask dev "Fix the login redirect" --edit --runtime rex
 gettomo resume 1 "Also add a test" --edit --runtime rex
 ```
 
-The reply shows where the edits are, the commit they started from, and how to continue. `gettomo sessions --live` lists the same path. Each `--edit` command starts or continues one teammate's session on Orca, Herdr, or Rex. Several editable sessions can run at the same time, each in its own worktree. Paseo, teams, `--reuse`, and routing refuse `--edit` before anything is sent.
+The reply shows where the edits are, the commit they started from, and how to continue. `gettomo sessions --live` lists the same path. Each `--edit` command starts or continues one teammate's session on local Paseo, Orca, Herdr, or Rex. Several editable sessions can run at the same time, each in its own worktree. Remote Paseo, teams, `--reuse`, and routing refuse `--edit` before anything is sent.
 
 - **Opt-in.** Only the `--edit` flag on a local `gettomo ask` grants access. Prompt text, Slack messages from headquarters, daemon follow-ups, and assignments from a team leader always start read-only sessions.
-- **Fixed per session.** Every follow-up must repeat the session's access: include `--edit` for an editable session and leave it out for a read-only one. GetTomo refuses a mismatch before sending. That includes repeating a request ID with different flags. Because headquarters chat and the daemon never add the flag, they cannot continue an editable session. Codex applies `--sandbox` on each resumed run and Claude Code applies its tool list on each run, so GetTomo passes the recorded access on every turn.
+- **Fixed per session.** Every follow-up must repeat the session's access: include `--edit` for an editable session and leave it out for a read-only one. GetTomo refuses a mismatch before sending. That includes repeating a request ID with different flags. Because headquarters chat and the daemon never add the flag, they cannot continue an editable session. On terminal runtimes, Codex applies `--sandbox` on each resumed run and Claude Code applies its tool list on each run, so GetTomo passes the recorded access on every turn.
 - **Permissions.** Codex runs with `--sandbox workspace-write`. Its sandbox can write to the worktree and Codex's temporary directories, but not to Git metadata, and it has no network access. Claude Code gets Read, Glob, Grep, Edit, and Write with `acceptEdits`, which accepts edits inside the worktree and denies the rest. Claude Code has no shell. Neither provider can commit, merge, push, or publish through GetTomo.
 - **Not a sandbox.** A worktree separates changes, not trust. The provider runs as you, with your CLI settings and hooks, and can read anything you can read.
 
 ### Worktrees
 
-Each editable session gets `<home>/worktrees/<session-id>`, a detached worktree created from the commit at `HEAD` when you asked. Repository hooks do not run during creation. GetTomo records the worktree in the runtime database before the first turn. Later turns, including after a CLI restart, use the same worktree. Separate sessions never share one, so two teammates can edit the same file independently. A repeated request ID reuses its original session and worktree.
+Each editable session gets `<home>/worktrees/<session-id>`, a detached worktree created from the commit at `HEAD` when you asked. Repository hooks do not run during creation. GetTomo records the worktree before the first turn. Local Paseo keeps its own permission settings. Approve any file edits in Paseo. Later turns, including after a CLI restart, use the same worktree. Separate sessions never share one, so two teammates can edit the same file independently. A repeated request ID reuses its original session and worktree.
 
 `GETTOMO_HOME` must be outside the repository, and `<home>/worktrees` must be a real directory rather than a symbolic link. GetTomo needs a commit to start from and does not work in a bare repository.
 
@@ -81,8 +81,11 @@ Before each turn, GetTomo and the terminal worker check that the worktree is the
 
 ```sh
 gettomo deliver preview 12 --check "bun run check"
+gettomo deliver verify 12 --check "bun run check"
 gettomo deliver publish 12 --check "bun run check" --approve 3f9a0c1d2b4e5f60
 ```
+
+`verify` runs the proposed checks on the exact candidate in a disposable worktree and prints its commit. It does not push or open a PR.
 
 `preview` writes nothing to your checkout or the worktree. It fetches the base branch's objects without updating remote-tracking branches or `FETCH_HEAD`, then stages the worktree's files into a temporary index and shows:
 

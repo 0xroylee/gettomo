@@ -413,6 +413,7 @@ export const formatModelRef = (ref: ModelRef): string => `${ref.provider}/${ref.
 export const isGroupTarget = (target: string): boolean => target.startsWith("@");
 
 export const ADAPTER_REQUEST_PREFIXES = [
+  "factory:",
   "slack:",
   "telegram:",
   "discord:",

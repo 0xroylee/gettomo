@@ -704,3 +704,118 @@ test("read-only scripted Activity waits at a host gate without writing a ready m
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Paseo edits in a verified worktree across restarts and refuses changed access", async () => {
+  const root = mkdtempSync(join(tmpdir(), "tomo-paseo-edit-"));
+  const cwd = join(root, "project");
+  const home = join(root, "home");
+  const id = crypto.randomUUID();
+  let path = "";
+  let head = "first";
+  const sent: string[] = [];
+  const agent = () => ({
+    id,
+    cwd: path,
+    model: "test",
+    provider: "codex",
+    status: "idle",
+    pendingPermissions: [],
+  });
+  const client = {
+    connect: async () => {},
+    close: async () => {},
+    hosts: { list: async () => ({ self: { serverId: "host" } }) },
+    agents: {
+      create: async (input: { cwd: string }) => {
+        path = input.cwd;
+        writeFileSync(join(path, "file"), "fixed");
+        return agent();
+      },
+      ref: () => ({
+        id,
+        refresh: async () => ({ agent: agent() }),
+        send: async (text: string) => {
+          sent.push(text);
+        },
+        timeline: {
+          refetch: async () => ({
+            agentId: id,
+            agent: agent(),
+            entries: [
+              { turnId: "one", seqEnd: 1, item: { type: "user_message", clientMessageId: head } },
+              { turnId: "one", seqStart: 2, item: { type: "assistant_message", text: "fixed" } },
+            ],
+          }),
+        },
+      }),
+    },
+  };
+  const make = () =>
+    makePaseoRuntime({
+      url: "ws://127.0.0.1:6767",
+      home,
+      env: process.env,
+      createClient: (() => client) as never,
+    });
+  const runtime = make();
+  try {
+    const git = (...args: string[]) =>
+      expect(Bun.spawnSync(["git", "-C", cwd, ...args]).exitCode).toBe(0);
+    Bun.spawnSync(["mkdir", "-p", cwd, home]);
+    git("init");
+    writeFileSync(join(cwd, "file"), "broken");
+    git("add", "file");
+    git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "base");
+    await run(runtime.host());
+    await run(
+      runtime.start({
+        agentId: id,
+        access: "edit",
+        prompt: "fix",
+        labels: {},
+        title: "test",
+        cwd,
+        model: "codex/test",
+        idempotencyKey: "first",
+      }),
+    );
+    expect(readFileSync(join(cwd, "file"), "utf8")).toBe("broken");
+    expect(readFileSync(join(path, "file"), "utf8")).toBe("fixed");
+    await runtime.close();
+    const again = make();
+    try {
+      expect((await run(again.inspect(id)))?.workspace?.path).toBe(path);
+      await run(again.host());
+      expect((await run(again.verifyWorkspace!(id))).path).toBe(path);
+      expect((await run(again.inspect(id)))?.access).toBe("edit");
+      expect(
+        (
+          await flip(
+            again.send({ agentId: id, access: "read-only", prompt: "hello", messageId: "second" }),
+          )
+        ).code,
+      ).toBe("conflict");
+      const send = () =>
+        again.send({
+          agentId: id,
+          access: "edit",
+          prompt: "follow",
+          messageId: "second",
+          deliveredMessageIds: ["first", "higher-id-delivered-earlier"],
+        });
+      head = "untracked";
+      expect((await flip(send())).code).toBe("conflict");
+      expect(sent).toEqual([]);
+      head = "first";
+      await run(send());
+      expect(sent).toEqual(["follow"]);
+      unlinkSync(join(path, ".git"));
+      expect((await flip(again.verifyWorkspace!(id))).code).toBe("blocked");
+    } finally {
+      await again.close();
+    }
+  } finally {
+    await runtime.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

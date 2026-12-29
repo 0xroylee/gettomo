@@ -1,0 +1,25 @@
+{
+  "name": "@gettomo/plugin-vercel-factory",
+  "version": "0.1.0",
+  "description": "Run one approved Vercel Board task on local Paseo or Orca.",
+  "license": "MIT",
+  "type": "module",
+  "files": [
+    "worker.js",
+    "LICENSE-board"
+  ],
+  "gettomoPlugin": {
+    "api": 1,
+    "command": "factory"
+  },
+  "devDependencies": {
+    "@vercel/board": "0.89.0"
+  },
+  "scripts": {
+    "build": "bun build src/worker.ts --target=bun --outfile dist/worker.js && cp package.json README.md ../../LICENSE dist/ && cp node_modules/@vercel/board/LICENSE dist/LICENSE-board",
+    "test": "bun run test:e2e",
+    "typecheck": "tsc --noEmit",
+    "test:e2e": "bun run build && cd ../.. && GETTOMO_TEST_FACTORY=1 bun test --timeout 120000 -t 'Board factory' tests/integration/terminal-runtimes.test.ts",
+    "pack:plugin": "bun run build && cd dist && npm pack --ignore-scripts"
+  }
+}

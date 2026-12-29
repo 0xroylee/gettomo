@@ -233,6 +233,8 @@ export interface SendMessage {
   readonly cwd?: string | undefined;
   /** When present, recheck the ledger's last delivery while claiming the turn. */
   readonly lastMessageId?: string | undefined;
+  /** When the runtime owns execution order, its current turn must belong to this delivered set. */
+  readonly deliveredMessageIds?: readonly string[] | undefined;
   /** When routing automatically, refuse to continue a session whose latest turn changed. */
   readonly expected?:
     | {

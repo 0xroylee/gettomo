@@ -161,6 +161,8 @@ All workspaces extend `tsconfig.base.json`: TypeScript 7 strict mode with `noUnc
 
 The CLI installs a pinned package under the selected home. It checks the package name, version, command and protocol before copying the self-contained Worker. The CLI bundle contains the host. The [Team Manager package](../plugins/team-manager/README.md) builds independently, outside the workspace graph.
 
+The [Vercel Factory plugin](../plugins/vercel-factory/README.md) runs as a local subprocess on explicit CLI invocation. It uses Board task claims and calls the installed CLI for isolated editing, verification, independent review, and owner-approved publication. The publisher asks the worker to renew its claim before each remote write. The SDK and MCP retain read-only access.
+
 The bridge starts one Bun Worker per enabled plugin. The host checks the installed generation, package digest and paired destination. It passes a restricted environment, never the bot connection. Workers share the OS process and account. Treat plugin code as trusted. A missed heartbeat or a Worker error retires the instance until the owner enables it again.
 
 Protocol 1 uses structured Worker messages. The host sends `init` with the local paths, runtime and destination names. The plugin answers `ready`, receives `online` changes and answers `ping` with `pong`. Verified commands and replies arrive as `message` events. A `post` names one enabled service, text, optional buttons and an opaque context. The bridge sends to that service's paired owner and returns a `receipt`. Only the issuing pairing and message can route a reply or button back to the same plugin generation.
