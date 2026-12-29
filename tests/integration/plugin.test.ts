@@ -13,6 +13,24 @@ import { scriptedCli } from "./scripted-cli.ts";
 import { buildCli, sandbox } from "./cli-sandbox.ts";
 
 beforeAll(buildCli);
+
+test("plugin help distinguishes standalone Factory from paired chat plugins", () => {
+  const { status, stdout } = sandbox().run(["plugin", "--help"]);
+  expect(status).toBe(0);
+  expect(stdout).toMatch(/Plugins:\s+vercel-factory\s+Standalone/i);
+  expect(stdout).toContain("No chat account or plugin enable required");
+  expect(stdout).toContain("gettomo plugin setup vercel-factory");
+  for (const runtime of ["paseo", "orca"] as const) {
+    expect(stdout).toContain(
+      `gettomo plugin run vercel-factory --runtime ${runtime} --channel engineering --once`,
+    );
+  }
+  expect(stdout).toMatch(/team-manager\s+\/tomo today/);
+  expect(stdout).toMatch(/github-review\s+\/tomo prs owner\/repo \(Slack only\)/);
+  expect(stdout).toContain("For chat plugins, choose paired owner DMs on first enable");
+  expect(stdout).toContain("Only install trusted code. Plugins run as you.");
+});
+
 test("install pins a compatible package, requires configuration, and keeps data on uninstall", () => {
   const name = "team-manager";
   const s = sandbox();
