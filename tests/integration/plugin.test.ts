@@ -34,6 +34,7 @@ test("install pins a compatible package, requires configuration, and keeps data 
   expect(s.run(install).status).toBe(2);
   manifest(1);
   expect(s.json(install)).toMatchObject({ name, enabled: false, version: "0.1.0" });
+  expect(s.run(["plugin", "list"]).stdout.trim()).toBe("team-manager 0.1.0 disabled");
   expect(s.run(["plugin", "enable", name]).status).toBe(2);
   expect(s.run(["plugin", "enable", name, "--channels", "slack"]).status).not.toBe(0);
   const data = join(s.home, "plugins", name, "data", "saved");
@@ -84,6 +85,10 @@ test("the installed factory runs once without chat pairing and refuses changed c
     'const input=await Bun.stdin.json();console.log(JSON.stringify({status:"idle",runtime:input.runtime,args:input.args}))',
   );
   s.json(["plugin", "install", factory, "--from", dir]);
+  expect(s.run(["plugin", "list"]).stdout.trim()).toBe("vercel-factory 0.1.0 standalone");
+  expect(s.json(["plugin", "list"])).toEqual([
+    { name: factory, version: "0.1.0", enabled: false, channels: [] },
+  ]);
   const args = [
     "plugin",
     "run",

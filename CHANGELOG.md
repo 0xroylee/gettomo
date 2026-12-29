@@ -2,6 +2,19 @@
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-29
+
+### Added
+
+- Run an assigned Vercel Board task on local Paseo or Orca with the optional Factory plugin 0.1.0. Use `gettomo plugin setup vercel-factory` to choose a checkout, checks, builder and independent reviewer. Inspect the tested change and proposed PR text before approving publication.
+- Resume an interrupted Factory task with `gettomo plugin run vercel-factory --resume <task>`. GetTomo checks for an existing PR and returns its link to Board once. Creating a new PR still requires local approval.
+- Set reply avatars through `tomo.agents.create` with SDK 0.3.1 and CLI 0.5.2. Omit the avatar to preserve the current choice or use `avatar.off` to restore the default.
+
+### Fixed
+
+- `gettomo plugin list` shows Factory as `standalone` so you can tell it runs without a chat connection.
+- Discord now registers `/new` in verified owner DMs. Use it alone to reset the next conversation or include a prompt to start immediately. A custom `new` command retains priority.
+
 ## [0.5.1] - 2026-12-28
 
 ### Added
