@@ -75,6 +75,8 @@ export interface DeliveryPreview {
   readonly stat: string;
   /** Current remote state, for information. Publication looks again. */
   readonly remoteBranch: string | null;
+  /** A push was started but never confirmed, and neither ref nor PR is visible. */
+  readonly unconfirmedCommit?: string;
   readonly pullRequests: readonly PullRequest[];
   readonly approval: string;
 }
@@ -442,6 +444,10 @@ export function previewDelivery(request: DeliveryRequest): DeliveryPreview {
       title,
       checks,
     };
+    const remoteBranch = remoteHead(env, source, remote, branch);
+    const prs = pullRequests(env, source, repo, branch);
+    const prior =
+      !remoteBranch && !prs.length ? readEvidence(request.evidence, repo, branch) : null;
     return {
       task: request.task.id,
       friend: request.task.friend,
@@ -460,8 +466,9 @@ export function previewDelivery(request: DeliveryRequest): DeliveryPreview {
       excluded,
       ignored,
       stat,
-      remoteBranch: remoteHead(env, source, remote, branch),
-      pullRequests: pullRequests(env, source, repo, branch),
+      remoteBranch,
+      pullRequests: prs,
+      ...(prior?.state === "pushing" ? { unconfirmedCommit: prior.commit } : {}),
       approval: approvalCode(fields),
     };
   } finally {
@@ -573,11 +580,16 @@ export function publishedDelivery(
 }
 
 /** Run the publisher's checks on its exact candidate without touching remote refs. */
-export function verifyDelivery(request: DeliveryRequest) {
+export function verifyDelivery(request: DeliveryRequest, includeRecord = false) {
   const preview = previewDelivery(request);
   const commit = candidateCommit(request, preview);
   const checks = checkedCommit(request.env, preview.source, commit, preview.checks);
-  return { preview, commit, checks };
+  return {
+    preview,
+    commit,
+    checks,
+    ...(includeRecord ? { deliveryRecord: prBody(preview, checks) } : {}),
+  };
 }
 
 /**
@@ -587,7 +599,11 @@ export function verifyDelivery(request: DeliveryRequest) {
  * one pull request. Repeating it after a lost acknowledgement finds the same branch and pull
  * request and never publishes twice.
  */
-export function publishDelivery(request: DeliveryRequest, approval: string): DeliveryResult {
+export function publishDelivery(
+  request: DeliveryRequest,
+  approval: string,
+  proposal?: { title: string; body: string },
+): DeliveryResult {
   const preview = previewDelivery(request);
   if (approval !== preview.approval)
     throw problem(
@@ -636,6 +652,10 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
     );
   // Checks always run on the exact commit before any remote write, including on a repeat.
   const checks = checkedCommit(env, source, commit, preview.checks);
+  // The guarded caller approves the PR copy separately from the commit title.
+  const record = prBody(preview, checks);
+  if (proposal && (!request.beforeWrite || !proposal.body.endsWith(record)))
+    throw problem("conflict", "The proposed pull request lacks the verified delivery record.");
   // Checks run code with access to this repository's configuration: confirm the destination again.
   if (destination(env, source, remote) !== repo)
     throw problem("rejected", `Remote ${remote} changed during the checks. Nothing was published.`);
@@ -684,7 +704,17 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
   const scratch = mkdtempSync(join(tmpdir(), "gettomo-pr-"));
   try {
     const file = join(scratch, "body.md");
-    writeFileSync(file, prBody(preview, checks));
+    writeFileSync(file, proposal?.body ?? record);
+    // gh creates from a branch name. Push confirmation alone cannot prove
+    // the branch still points at the reviewed commit after the base lookup.
+    if (
+      destination(env, source, remote) !== repo ||
+      remoteHead(env, source, remote, branch) !== commit
+    )
+      throw problem(
+        "conflict",
+        "The published branch changed. Inspect the remote before opening a pull request.",
+      );
     request.beforeWrite?.();
     const created = run(env, source, [
       ghBin(env),
@@ -697,7 +727,7 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
       "--head",
       branch,
       "--title",
-      preview.title,
+      proposal?.title ?? preview.title,
       "--body-file",
       file,
     ]);
@@ -788,7 +818,9 @@ function runChecks(env: Environment, source: string, commit: string, checks: rea
         timeout: 3_600_000,
       });
       const output = (result.stdout.toString() + result.stderr.toString()).slice(-2000);
-      results.push({ command, exitCode: result.exitCode ?? 1, output });
+      if (result.exitCode === null || result.signalCode)
+        throw problem("failed", "Check interrupted. Inspect the local check environment.");
+      results.push({ command, exitCode: result.exitCode, output });
       if (result.exitCode !== 0) break;
     }
     return results;

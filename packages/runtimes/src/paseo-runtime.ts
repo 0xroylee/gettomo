@@ -3,6 +3,8 @@ import { join } from "node:path";
 import { writePrivateFileAtomic, type Environment } from "@gettomo/platform";
 import {
   createWorktree,
+  editLeaseActive,
+  guardEdit,
   verifyWorktree,
   sourceCheckout,
   changedFiles,
@@ -445,6 +447,8 @@ export const makePaseoRuntime = (
       }, readFailure("cannot list Paseo providers")),
     start: (request) =>
       call(async (client) => {
+        const lease = request.access === "edit" && env?.["GETTOMO_EDIT_LEASE"];
+        if (lease && !editLeaseActive(lease)) throw problem("rejected", "Edit lease expired.");
         const handle = await client.agents.create({
           agentId: request.agentId,
           idempotencyKey: request.idempotencyKey,
@@ -557,6 +561,8 @@ export const makePaseoRuntime = (
               message: "The session changed or could not be verified. Nothing sent.",
             });
         }
+        const lease = tree && env?.["GETTOMO_EDIT_LEASE"];
+        if (lease && !editLeaseActive(lease)) throw problem("rejected", "Edit lease expired.");
         // Queue rather than interrupt, so a turn that starts after the check is never cut short.
         await handle.send(request.prompt, {
           messageId: request.messageId,
@@ -585,7 +591,40 @@ export const makePaseoRuntime = (
                   return { status: "failed", error: `session ${agentId} no longer exists` };
                 const rem = deadline - Date.now();
                 if (rem <= 0) return { status: "running" };
-                const result = await handle.waitForFinish(rem);
+                const lease = env?.["GETTOMO_EDIT_LEASE"];
+                const result = await guardEdit(
+                  lease,
+                  handle.waitForFinish(rem),
+                  async (pending) => {
+                    if (
+                      !messageId ||
+                      !editing ||
+                      (await client.hosts.list()).self?.serverId !== hostId
+                    )
+                      throw mismatch();
+                    const tree = treeFor(agentId);
+                    // Fetch the authoritative turn last, after host and disk checks.
+                    const { page, first } = await matchingTail(handle, messageId);
+                    const agent = page.agent;
+                    if (
+                      !agent ||
+                      agent.id !== agentId ||
+                      agent.archivedAt ||
+                      agent.nextTurnPending ||
+                      agent.activeTurn?.turnId !== first.turnId ||
+                      !tree ||
+                      tree.path !== agent.cwd ||
+                      !pending() ||
+                      Date.now() >= deadline
+                    )
+                      throw mismatch();
+                    // The public SDK's reload interrupts the active turn without
+                    // sending another prompt. Never reload a different turn.
+                    await handle.reload();
+                  },
+                );
+                if (!result)
+                  return { status: "failed", error: "Edit lease ended during this turn." };
                 if (result.status === "timeout") return { status: "running" };
                 let text = result.lastMessage ?? "";
                 if (messageId !== null) {
@@ -607,6 +646,8 @@ export const makePaseoRuntime = (
                 }
                 switch (result.status) {
                   case "idle":
+                    if (lease && !editLeaseActive(lease))
+                      return { status: "failed", error: "Edit lease ended during this turn." };
                     return { status: "completed", text };
                   case "error":
                     return {

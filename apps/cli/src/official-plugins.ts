@@ -1,0 +1,7 @@
+import { networks } from "./onboarding/channel-setup.ts";
+
+export const official = {
+  "vercel-factory": { version: "~0.1.0", command: "factory", channels: [] },
+  "team-manager": { version: "0.1.0", command: "today", channels: networks },
+  "github-review": { version: "0.1.0", command: "prs", channels: ["slack"] },
+} as const;

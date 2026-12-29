@@ -1,11 +1,20 @@
 import { beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
+import { scriptedCli } from "./scripted-cli.ts";
 import { buildCli, sandbox } from "./cli-sandbox.ts";
 
 beforeAll(buildCli);
-const name = "team-manager";
 test("install pins a compatible package, requires configuration, and keeps data on uninstall", () => {
+  const name = "team-manager";
   const s = sandbox();
   expect(s.json(["plugin", "list"])).toEqual([]);
   const folder = join(s.dir, "package");
@@ -36,6 +45,26 @@ test("install pins a compatible package, requires configuration, and keeps data 
   expect(s.run(["plugin", "install", "../unknown"]).status).toBe(2);
 });
 
+test("a missing global value cannot expose a private standalone option", () => {
+  const s = sandbox();
+  const secret = "demo-approval";
+  for (const prefix of [[], ["--resume", "123", "--channel"]]) {
+    const result = s.run([
+      "plugin",
+      "run",
+      "vercel-factory",
+      ...prefix,
+      "--runtime",
+      "--approve=" + secret,
+      "--json",
+    ]);
+    expect(result.status).toBe(2);
+    expect(result.stdout + result.stderr).not.toContain(secret);
+    expect(JSON.parse(result.stdout).error.message).toContain("--runtime needs a value");
+    expect(result.stderr).toContain("--runtime needs a value");
+  }
+});
+
 test("the installed factory runs once without chat pairing and refuses changed code", () => {
   const s = sandbox();
   const dir = join(s.dir, "factory");
@@ -46,13 +75,13 @@ test("the installed factory runs once without chat pairing and refuses changed c
     JSON.stringify({
       name: "@gettomo/plugin-vercel-factory",
       version: "0.1.0",
-      gettomoPlugin: { api: 1, command: "factory" },
+      gettomoPlugin: { api: 1, command: "factory", standalone: { min: 1, max: 1 } },
     }),
   );
-  const path = join(s.home, "plugins", factory, "worker.js");
+  const root = join(s.home, "plugins", factory);
   writeFileSync(
     join(dir, "worker.js"),
-    'const input=await Bun.stdin.json();console.log(JSON.stringify({status:"idle",runtime:input.runtime,channel:input.channel}))',
+    'const input=await Bun.stdin.json();console.log(JSON.stringify({status:"idle",runtime:input.runtime,args:input.args}))',
   );
   s.json(["plugin", "install", factory, "--from", dir]);
   const args = [
@@ -65,8 +94,102 @@ test("the installed factory runs once without chat pairing and refuses changed c
     "engineering",
     "--once",
   ];
-  expect(s.json(args)).toMatchObject({ status: "idle", runtime: "orca", channel: "engineering" });
+  expect(s.json(args)).toMatchObject({
+    status: "idle",
+    runtime: "orca",
+    args: ["--channel", "engineering", "--once"],
+  });
   expect(s.run(["plugin", "enable", factory, "--channels", "slack"]).status).not.toBe(0);
-  writeFileSync(path, "console.log(1)");
+  const file = join(root, "installed.json");
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  // Earlier previews used named fields on stdin and a fixed worker path.
+  const legacy = join(root, "worker.js");
+  renameSync(join(root, record.digest + ".js"), legacy);
+  delete record.standaloneApi;
+  writeFileSync(file, JSON.stringify(record));
+  expect(s.run(args).stderr).toContain("plugin install " + factory);
+  s.json(["plugin", "install", factory, "--from", dir]);
+  expect(existsSync(legacy)).toBe(false);
+  expect(s.run(args).status).toBe(0);
+  writeFileSync(join(root, record.digest + ".js"), "console.log(1)");
   expect(s.run(args).status).not.toBe(0);
 });
+
+test("a second standalone worker owns new flags and updates without replacing saved data", async () => {
+  // Supply a different official catalog at build time.
+  const outdir = sandbox().dir;
+  const bin = join(outdir, "gettomo.js");
+  const name = "reporter";
+  const result = await Bun.build({
+    entrypoints: [join(import.meta.dir, "../../apps/cli/src/main.ts")],
+    target: "bun",
+    outdir,
+    naming: "gettomo.js",
+    plugins: [
+      {
+        name: "reporter",
+        setup(build) {
+          build.onLoad({ filter: /official-plugins\.ts$/ }, () => ({
+            loader: "ts",
+            contents:
+              'export const official = { reporter: { version: "~0.1.0", command: "reports", channels: [] } };',
+          }));
+        },
+      },
+    ],
+  });
+  expect(result.success).toBe(true);
+  chmodSync(bin, 0o755);
+  const s = scriptedCli(bin, {});
+  const folder = join(s.dir, "package");
+  mkdirSync(folder);
+  const install = ["plugin", "install", name, "--from", folder];
+  const run = ["plugin", "run", name, "--period=weekly"];
+  const root = join(s.home, "plugins", name);
+  const saved = join(root, "data", "saved");
+  const pkg = "@gettomo/plugin-reporter";
+  const stage = (version: string, source = pkg, min = 1, command = "reports") => {
+    writeFileSync(
+      join(folder, "package.json"),
+      JSON.stringify({
+        name: source,
+        version,
+        gettomoPlugin: { api: 1, command, standalone: { min, max: 2 } },
+      }),
+    );
+    writeFileSync(
+      join(folder, "worker.js"),
+      `
+      const { args } = await Bun.stdin.json();
+      if (args.shift() !== "--period=weekly") process.exit(1);
+      console.log(JSON.stringify({ message: "${version}", args }));
+    `,
+    );
+  };
+  stage("0.1.0");
+  expect(s.json(install)).toMatchObject({ version: "0.1.0" });
+  writeFileSync(saved, "keep");
+  expect(s.run(run).stdout).toBe("0.1.0\n");
+  expect(s.run([...run, "--help"]).stdout).toContain("plugin run");
+  expect(s.run(["plugin", "enable", name]).status).toBe(2);
+  stage("0.1.1");
+  expect(s.json(install)).toMatchObject({ version: "0.1.1" });
+  expect(JSON.parse(s.run([...run, "--json", "--", "--help"]).stdout).args).toEqual([
+    "--",
+    "--help",
+  ]);
+  for (const bad of [
+    () => stage("0.1.2", "@gettomo/plugin-team-manager"),
+    () => stage("0.2.0"),
+    () => stage("0.1.2", pkg, 2),
+    () => stage("0.1.2", pkg, 1, "other"),
+  ]) {
+    bad();
+    expect(s.run(install).status).toBe(2);
+    expect(s.json(run)).toEqual({ message: "0.1.1", args: [] });
+  }
+  expect(readdirSync(root).filter((x) => x.endsWith(".js"))).toHaveLength(1);
+  expect(s.run(["plugin", "uninstall", name]).status).toBe(0);
+  expect(readdirSync(root)).toEqual(["data"]);
+  expect(readFileSync(saved, "utf8")).toBe("keep");
+}, 30000);

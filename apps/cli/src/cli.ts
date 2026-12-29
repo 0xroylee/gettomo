@@ -234,10 +234,11 @@ const runCommand = async (
   }
   let context: Context | undefined;
   try {
-    if (first === "ask" && parsed.booleans.has("stdin")) {
+    if ((first === "ask" || first === "resume") && parsed.booleans.has("stdin")) {
       if (!io.stdin || parsed.positionals.length !== 1)
         return usageError(
-          "Use ask <teammate> --stdin without a prompt argument.",
+          (first === "ask" ? "Use ask <teammate>" : "Use resume <id>") +
+            " --stdin without a prompt argument.",
           json,
           stderrTheme,
         );

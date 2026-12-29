@@ -86,12 +86,32 @@ const formatDelivery = (p: DeliveryPreview) => {
 export const workCommands: Record<string, Command> = {
   deliver: {
     flags: {
-      values: ["approve", "base", "remote", "branch", "title", "commit", "tree", "repo"],
+      values: ["approve", "base", "remote", "branch", "title", "commit", "tree", "repo", "pr"],
       lists: ["check"],
     },
     help: "deliver",
     run: (parsed, io, exec) => {
       const [sub, first, ...rest] = parsed.positionals;
+      const prOption = parsed.values.get("pr");
+      let proposal: { title: string; body: string } | undefined;
+      if (prOption !== undefined && !(sub === "verify" && prOption === "record")) {
+        if (sub !== "publish" || io.env["GETTOMO_GUARD_WRITES"] !== "1")
+          throw new UsageError("--pr requires verify --pr record or guarded publication.");
+        try {
+          const { title, body } = JSON.parse(prOption);
+          if (
+            typeof title !== "string" ||
+            !title.trim() ||
+            /[\r\n]/.test(title) ||
+            typeof body !== "string" ||
+            !body.trim()
+          )
+            throw Error();
+          proposal = { title, body };
+        } catch {
+          throw new UsageError("Invalid pull request proposal.");
+        }
+      }
       if (sub === "status") {
         const required = (key: string) => {
           const value = parsed.values.get(key);
@@ -165,14 +185,14 @@ export const workCommands: Record<string, Command> = {
                 return { data: preview, text: formatDelivery(preview) };
               }
               if (sub === "verify") {
-                const verified = verifyDelivery(request);
+                const verified = verifyDelivery(request, prOption === "record");
                 return {
                   data: verified,
                   text:
                     "Checks passed on " + verified.commit + "\n" + formatDelivery(verified.preview),
                 };
               }
-              const result = publishDelivery(request, approval!);
+              const result = publishDelivery(request, approval!, proposal);
               return {
                 data: result,
                 text:
@@ -421,7 +441,7 @@ export const workCommands: Record<string, Command> = {
     },
   },
   resume: {
-    flags: { values: ["request-id", "timeout", "limit"], booleans: ["no-wait", "edit"] },
+    flags: { values: ["request-id", "timeout", "limit"], booleans: ["no-wait", "edit", "stdin"] },
     help: "resume",
     run: (parsed, io, exec, _reset, themes) => {
       const [id, ...words] = parsed.positionals;

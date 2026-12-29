@@ -24,6 +24,23 @@ import {
 
 import { openTerminalStore } from "../src/terminal-store.ts";
 
+import { guardEdit } from "../src/worktree.ts";
+
+test("an edit finishing between lease polls cannot return a late success", async () => {
+  const root = mkdtempSync(join(tmpdir(), "tomo-lease-"));
+  const lease = join(root, "lease");
+  try {
+    writeFileSync(lease, new Date(Date.now() + 30000).toISOString());
+    const turn = Promise.withResolvers<string>();
+    const guarded = guardEdit(lease, turn.promise, async () => {});
+    unlinkSync(lease);
+    turn.resolve("progress");
+    expect(await guarded).toBeUndefined();
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 const delay300 = () => new Promise((resolve) => setTimeout(resolve, 300));
 const run = <A>(effect: Effect.Effect<A, FriendsError>) => Effect.runPromise(effect);
 const flip = <A>(effect: Effect.Effect<A, FriendsError>) => Effect.runPromise(Effect.flip(effect));
@@ -712,19 +729,31 @@ test("Paseo edits in a verified worktree across restarts and refuses changed acc
   const id = crypto.randomUUID();
   let path = "";
   let head = "first";
+  let running = false;
+  let reloads = 0;
+  const interrupted = Promise.withResolvers<void>();
+  let switchTurn = false;
+  let deadOwner = false;
+  const lease = join(root, "lease");
   const sent: string[] = [];
   const agent = () => ({
     id,
     cwd: path,
     model: "test",
     provider: "codex",
-    status: "idle",
+    activeTurn: running ? { turnId: "one" } : undefined,
+    status: running ? "running" : "idle",
     pendingPermissions: [],
   });
   const client = {
     connect: async () => {},
     close: async () => {},
-    hosts: { list: async () => ({ self: { serverId: "host" } }) },
+    hosts: {
+      list: async () => {
+        if (switchTurn) head = "other";
+        return { self: { serverId: "host" } };
+      },
+    },
     agents: {
       create: async (input: { cwd: string }) => {
         path = input.cwd;
@@ -734,6 +763,19 @@ test("Paseo edits in a verified worktree across restarts and refuses changed acc
       ref: () => ({
         id,
         refresh: async () => ({ agent: agent() }),
+        waitForFinish: async () => {
+          if (!deadOwner) unlinkSync(lease);
+          // Reload can wake the waiter with a partial assistant message
+          // before the interrupt itself has been acknowledged.
+          await interrupted.promise;
+          return { status: "idle" };
+        },
+        reload: async () => {
+          reloads++;
+          running = false;
+          interrupted.resolve();
+          await Bun.sleep(80);
+        },
         send: async (text: string) => {
           sent.push(text);
         },
@@ -754,7 +796,7 @@ test("Paseo edits in a verified worktree across restarts and refuses changed acc
     makePaseoRuntime({
       url: "ws://127.0.0.1:6767",
       home,
-      env: process.env,
+      env: { ...process.env, GETTOMO_EDIT_LEASE: lease },
       createClient: (() => client) as never,
     });
   const runtime = make();
@@ -766,6 +808,7 @@ test("Paseo edits in a verified worktree across restarts and refuses changed acc
     writeFileSync(join(cwd, "file"), "broken");
     git("add", "file");
     git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "base");
+    writeFileSync(lease, new Date(Date.now() + 30000).toISOString());
     await run(runtime.host());
     await run(
       runtime.start({
@@ -807,8 +850,30 @@ test("Paseo edits in a verified worktree across restarts and refuses changed acc
       expect((await flip(send())).code).toBe("conflict");
       expect(sent).toEqual([]);
       head = "first";
+      unlinkSync(lease);
+      expect((await flip(send())).code).toBe("rejected");
+      expect(sent).toEqual([]);
+      writeFileSync(lease, new Date(Date.now() + 30000).toISOString());
       await run(send());
       expect(sent).toEqual(["follow"]);
+      running = true;
+      const owner = Bun.spawn(["sleep", "60"]);
+      owner.kill("SIGKILL");
+      await owner.exited;
+      for (const turnCase of ["other", "switched", "dead-other", "same"]) {
+        head = "first";
+        switchTurn = turnCase === "switched";
+        deadOwner = turnCase === "dead-other" || turnCase === "same";
+        writeFileSync(
+          lease,
+          new Date(Date.now() + 30000).toISOString() + (deadOwner ? "\n" + owner.pid : ""),
+        );
+        const message = turnCase.endsWith("other") ? "other" : "first";
+        const wait = again.awaitTurn(id, 2000, message);
+        if (turnCase === "same") expect((await run(wait)).status).toBe("failed");
+        else expect((await flip(wait)).code).toBe("uncertain");
+        expect(reloads).toBe(turnCase === "same" ? 1 : 0);
+      }
       unlinkSync(join(path, ".git"));
       expect((await flip(again.verifyWorkspace!(id))).code).toBe("blocked");
     } finally {

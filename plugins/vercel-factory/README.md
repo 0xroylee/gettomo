@@ -19,6 +19,8 @@ export GETTOMO_HOME="$HOME/.gettomo-factory"
 "$GETTOMO_CLI" plugin install vercel-factory
 ```
 
+To update a previous source installation, rebuild the CLI and plugin, then repeat `plugin install vercel-factory` with the same home. This keeps your configuration and task bindings. The CLI accepts stable 0.1.x packages declaring support for standalone API 1. If you installed an earlier preview, reinstall before running a task.
+
 ## Assign work
 
 1. In a separate terminal, run the built Board CLI from the GetTomo checkout. Keep the server running.
@@ -38,7 +40,17 @@ export GETTOMO_HOME="$HOME/.gettomo-factory"
 
    Copy the task ID and the value of `task.owner`. Use two different teammates from the roster. The setup example uses Max to build and Alex to review.
 
-3. Save the configuration below as `$GETTOMO_HOME/plugins/vercel-factory/data/config.json`. Replace the owner, repository, absolute checkout path, base, and check command. Use one GetTomo home per Board and project. Run only checks that work in a fresh worktree.
+3. From the root of your checkout on the base branch, run the setup wizard.
+
+   ```sh
+   "$GETTOMO_CLI" plugin setup vercel-factory
+   ```
+
+   Confirm the GitHub origin and base, Board owner ID, dedicated channel outside automatic Eve watchers, two different teammates and a trusted check command. Keep credentials out of the command. For hosted Board, unset `BOARD_URL` first and enter your team and optional Board name. The wizard reports local Paseo connectivity and Orca installation. Register the checkout in Orca yourself before using it.
+
+   The wizard verifies your Board identity and saves privately with mode `0600` only after confirmation. It never claims work, runs your checks or publishes. Cancel with Ctrl+C or decline the final prompt. On rerun, leave the check blank to keep all saved checks. Saved tasks depend on the original settings, so use another GetTomo home to change settings once tasks are bound.
+
+   **Manual alternative.** Save the configuration below as `$GETTOMO_HOME/plugins/vercel-factory/data/config.json`. Replace the owner, repository, absolute checkout path, base, and check command. Use one GetTomo home per Board and project. Run only checks that work in a fresh worktree.
 
    ```json
    {
@@ -67,9 +79,23 @@ export GETTOMO_HOME="$HOME/.gettomo-factory"
 
    For this source build, replace `gettomo` in the printed commands with `"$GETTOMO_CLI"`.
 
-   The worker records its start in the task thread. GetTomo creates an isolated worktree and runs the checks on the proposed commit. A separate session receives the full diff as data. Diffs over 192 KiB stop the review. After a pass, the worker blocks the task on Board and prints the changed files, commit, and approval command locally.
+   Follow progress on stderr, including when using `--json`. The Board task ID identifies the assignment for `plugin run vercel-factory --resume`. The local task ID appears once the builder reports it and identifies the edit for `gettomo task`. The final result, including any local approval command, goes to stdout. Keep it private.
 
-5. Inspect the commit with the printed `git show` command. To publish, run the printed command with your own task ID and code.
+   The worker records its start in the task thread. GetTomo creates an isolated worktree and runs the checks on the proposed commit. A separate session receives the full diff as data. Diffs over 192 KiB stop the review. Setup failures and ambiguous results stop for local inspection. Resolve the prerequisite, unblock the task, and resume it. A plain grep miss, a check exiting 1 with assertion evidence, or a distinct reviewer requesting changes for this tree allows one repair in the original session. The worker repeats checks and independent review before requesting approval. A second failure blocks the task. After a pass, the worker blocks the task on Board and prints the changed files, commit, and approval command locally.
+
+5. Inspect the commit with the printed `git show` command and read the proposed GitHub title and body. The default uses the changed files, independent review and delivery record. It omits Board text, check commands and logs. To describe the user-visible fix, edit any of these public fields while the reviewed task is on hold.
+
+   ```sh
+   "$GETTOMO_CLI" plugin run vercel-factory --resume 812 \
+     --pr-title "Keep the selected filter on refresh" \
+     --summary "Restore the selected filter when the list reloads." \
+     --observed "Refreshing the list cleared the filter." \
+     --limits "Verified on desktop only."
+   ```
+
+   Use only text safe to publish. Keep each field on one line, with at most 100 characters for the title and 500 for each other field. Omit unavailable evidence. Each edit updates the local proposal and approval code while preserving the reviewed commit. A plain resume shows the saved proposal. Once publication starts, edit an existing PR directly on GitHub. Recovery leaves human edits intact.
+
+6. To publish, run the printed command with your own task ID and the latest code.
 
    ```sh
    "$GETTOMO_CLI" plugin run vercel-factory --resume 812 --approve <code>
@@ -83,9 +109,10 @@ Use the original checkout, host, GetTomo home, and Board account. Keep the task 
 
 - For a lost preview, run `gettomo plugin run vercel-factory --resume 812` with the Board task ID.
 - For a permission pause, resolve it in the runtime and inspect `gettomo tasks`. Collect the local reply with `gettomo resume <local-task>`. For a blocked task that needs input, run `vb tasks unblock 812` before resuming the plugin.
-- If publication stops after a push or PR creation, repeat the original approval command. The publisher checks the existing branch and PR before any new write.
+- If a final check fails before any write, the task returns to a hold. Inspect the local error and retry the approval command after resolving the problem. The worker rereads the trusted configuration before each remote write. If the branch changes after push, inspect its remote head against the reviewed commit before retrying. A settings change requires a new approved task.
+- If publication stops after a push or PR creation, run `gettomo plugin run vercel-factory --resume 812` first. This can recover a matching PR without permitting a new write, even if the base has advanced. If GitHub is unavailable, retry the same plain resume after service returns. A pushed branch without a PR still needs local approval to open one. The publisher checks the existing branch and PR before any new write. If the first push was never confirmed and both the branch and PR are absent, the worker checks and reviews the same work on a fresh branch. Inspect the new preview and approve its new code. A confirmed branch that was later deleted stays deleted.
 - If the task, checkout, base, or reviewed change has changed, inspect the branch and request a fresh review with a new task. Keep the original evidence. Do not delete a binding to force a retry.
-- If a claim lapses, check the original runtime before retrying. An agent that already started can outlive a CLI process. The plugin checks ownership again before publishing.
+- If a claim lapses, check the original runtime before retrying. The worker renews Board ownership every ten seconds. On a lost claim or worker exit, Orca stops the guarded provider and Paseo interrupts the matching active turn while the CLI is connected. Already completed edits remain in the worktree. While connected, the edit guard checks the lease and worker PID every 150 ms and discards late results. Host response time adds to this interval. If the stop is unconfirmed, the daemon disconnects, the turn changes, or the CLI itself is killed, inspect `gettomo tasks` and the original host for unfinished work before resuming the same Board task. The publisher checks ownership again before writing.
 
 ## Verify a build
 
