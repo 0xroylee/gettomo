@@ -33,30 +33,34 @@ export const winkfoldVariants = [
 ] as const;
 export type WinkfoldVariant = (typeof winkfoldVariants)[number];
 
-export const avatarStyles = [
-  "builtin",
-  "winkfold",
-  "winkfold:doodles",
-  "winkfold:blocks",
-  "winkfold:profiles",
-  "winkfold:bloom",
-  "winkfold:stamps",
-  "winkfold:pixels",
-  "winkfold:blots",
-  "winkfold:bauhaus",
-] as const;
+export const avatarChoice = {
+  off: "off",
+  winkfold: {
+    mixed: "winkfold",
+    doodles: "winkfold:doodles",
+    blocks: "winkfold:blocks",
+    profiles: "winkfold:profiles",
+    bloom: "winkfold:bloom",
+    stamps: "winkfold:stamps",
+    pixels: "winkfold:pixels",
+    blots: "winkfold:blots",
+    bauhaus: "winkfold:bauhaus",
+  },
+} as const;
+
+export const avatarStyles = ["builtin", ...Object.values(avatarChoice.winkfold)] as const;
 export type AvatarStyle = (typeof avatarStyles)[number];
 
 export const isAvatarStyle = (value: string): value is AvatarStyle =>
   (avatarStyles as ReadonlyArray<string>).includes(value);
 
 export const normalizeAvatarStyle = (value: string): AvatarStyle | null => {
-  if (value === "winkfold:all") return "winkfold";
+  if (value === "winkfold:all") return avatarChoice.winkfold.mixed;
   return isAvatarStyle(value) ? value : null;
 };
 
 export const parseWinkfoldVariant = (value: string): WinkfoldVariant | null => {
-  if (value === "winkfold" || value === "winkfold:all") return "all";
+  if (value === avatarChoice.winkfold.mixed || value === "winkfold:all") return "all";
   if (!value.startsWith("winkfold:")) return null;
   const pack = value.slice("winkfold:".length);
   return (winkfoldVariants as ReadonlyArray<string>).includes(pack)

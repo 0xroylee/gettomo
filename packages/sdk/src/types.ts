@@ -1,8 +1,16 @@
-import type { runStatus, preset, runtime, status } from "./choices.js";
+import type { avatar, runStatus, preset, runtime, status } from "./choices.js";
 import type { TomoErrorCode } from "./errors.js";
 
 export type TomoRuntimeName = (typeof runtime)[keyof typeof runtime];
 export type TomoPreset = (typeof preset)[keyof typeof preset];
+
+type WinkfoldStyle = (typeof avatar.winkfold)[keyof typeof avatar.winkfold];
+export type AgentAvatar =
+  | `https://${string}`
+  | `:${string}:`
+  | WinkfoldStyle
+  | `${Extract<WinkfoldStyle, `winkfold:${string}`>}/${string}`
+  | typeof avatar.off;
 
 export type TomoTaskKind = "direct" | "group" | "delegated" | "synthesis" | "followup" | "attached";
 

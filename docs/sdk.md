@@ -51,6 +51,26 @@ const reviewer = await configured.agents.create({
 
 Use a full ID from the ready models. An agent's explicit model takes priority over the client model. With neither override, GetTomo keeps a saved agent's binding or picks the only ready default for a new agent. Zero or multiple defaults require a choice.
 
+## Set an agent avatar
+
+This example requires matching SDK and CLI builds from this checkout. The published SDK 0.3.0 and CLI 0.5.0 in the review example predate avatar support. To test locally, run `bun run package:cli` and `bun run package:sdk` at the repository root. Install both generated archives in your project as described in the [release guide](release.md#build).
+
+```ts
+import GetTomo, { avatar, type AgentDefinition } from "@gettomo/sdk";
+
+const tomo = new GetTomo();
+const reviewer = {
+  name: "reviewer",
+  role: "Identify missing integration tests.",
+  avatar: avatar.winkfold.doodles,
+} satisfies AgentDefinition & { name: string };
+
+await tomo.agents.create(reviewer);
+await tomo.agents.create({ ...reviewer, avatar: avatar.off });
+```
+
+If your app posts its own replies, it controls how avatars appear. You can also use an HTTPS image URL, a Slack shortcode such as `:rocket:`, or a specific Winkfold character such as `` `${avatar.winkfold.doodles}/winking` ``. Winkfold choices are saved as image URLs. Repeating a matching agent definition with `avatar` omitted preserves the saved override. `avatar.off` clears it and restores the configured avatar fallback.
+
 ## Ask a teammate
 
 ```ts

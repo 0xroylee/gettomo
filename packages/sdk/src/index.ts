@@ -1,6 +1,6 @@
 export * from "./gettomo.js";
 export { default } from "./gettomo.js";
-export { runStatus, preset, runtime, status } from "./choices.js";
+export { avatar, runStatus, preset, runtime, status } from "./choices.js";
 export {
   isTomoErrorCode,
   TOMO_ERROR_CODES,
@@ -16,6 +16,7 @@ export {
   stripAssignmentFences,
 } from "./helpers.js";
 export type {
+  AgentAvatar,
   RunTask,
   RunStatus,
   CatalogFriend,

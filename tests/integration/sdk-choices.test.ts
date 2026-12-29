@@ -2,6 +2,7 @@ import { expect, expectTypeOf, test } from "bun:test";
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import {
+  avatarChoice,
   type Briefing,
   type FriendPreset,
   isPresetId,
@@ -12,6 +13,7 @@ import {
   type TaskStatus,
 } from "../../packages/core/src/index.ts";
 import {
+  avatar,
   type GetTomoOptions,
   default as GetTomo,
   preset,
@@ -29,6 +31,7 @@ test("SDK choices match the core runtime, roster and task contracts", () => {
   for (const value of runtimes) expect(sessionRuntime(value)).toBe(value);
   expect(Object.values(preset).filter(isPresetId)).toEqual([...presetIds]);
   expect(isPresetId(preset.custom)).toBe(false);
+  expect(avatar).toEqual(avatarChoice);
   expect(status).toEqual(coreStatus);
   expectTypeOf<TomoTaskStatus>().toEqualTypeOf<TaskStatus>();
   expectTypeOf<TomoPreset>().toEqualTypeOf<FriendPreset>();

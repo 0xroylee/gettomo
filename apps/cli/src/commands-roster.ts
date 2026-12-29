@@ -1,26 +1,12 @@
-import {
-  isWinkfoldSpec,
-  resolveEffectiveAvatar,
-  resolveWinkfoldAvatarUrl,
-} from "@gettomo/channels";
-import { AVATAR_REQUIREMENT, FriendRegistry, Friends, FriendsError, Notes } from "@gettomo/core";
+import { editProfileFile } from "@gettomo/storage";
+import { resolveEffectiveAvatar } from "@gettomo/channels";
+import { FriendRegistry, Friends, FriendsError, Notes } from "@gettomo/core";
 import { Effect } from "effect";
 import { UsageError } from "./args.ts";
+import { resolveAvatarValue } from "./avatar.ts";
 import { formatFriends, formatGroups, formatModels } from "./format.ts";
 import { NAME } from "./help.ts";
 import { type Command, exactly, positiveId, readRoleFile } from "./cli-context.ts";
-
-const resolveAvatarValue = (friend: string, value: string) =>
-  Effect.gen(function* () {
-    if (!isWinkfoldSpec(value)) return value;
-    const entries = yield* Friends.listFriends;
-    const roster = entries.flatMap((entry) => (entry._tag === "Readable" ? [entry.friend] : []));
-    const resolved = resolveWinkfoldAvatarUrl(friend, value, roster);
-    if (resolved === null) {
-      return yield* Effect.fail(new FriendsError({ code: "invalid", message: AVATAR_REQUIREMENT }));
-    }
-    return resolved;
-  });
 
 const where = (project: { label: string }) => `Project ${project.label}`;
 
@@ -198,7 +184,10 @@ export const rosterCommands: Record<string, Command> = {
           }
           const open = io.openEditor;
           return Effect.tryPromise({
-            try: () => open(editor, path),
+            try: () =>
+              which === "config"
+                ? editProfileFile(paths.dir, () => open(editor, path))
+                : open(editor, path),
             catch: (error) =>
               new FriendsError({
                 code: "failed",

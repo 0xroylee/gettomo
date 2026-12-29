@@ -12,7 +12,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import {
   AVATAR_FILE_REQUIREMENT,
   type CommandConfig,
@@ -32,7 +32,14 @@ import {
   parseTarget,
   parseModelRef,
 } from "@gettomo/core";
-import { PRIVATE_DIR_MODE, PRIVATE_FILE_MODE, writePrivateFileAtomic } from "@gettomo/platform";
+import {
+  createPrivateDatabaseFile,
+  isSqliteBusy,
+  openExistingDatabase,
+  PRIVATE_DIR_MODE,
+  PRIVATE_FILE_MODE,
+  writePrivateFileAtomic,
+} from "@gettomo/platform";
 import { Effect } from "effect";
 
 import { readHomeConfig } from "./home-config.ts";
@@ -273,6 +280,48 @@ const profilePaths = (dir: string): FriendPaths => {
   };
 };
 
+// The lock database stores no profile data. SQLite releases locks on process exit.
+function profileLock(dir: string) {
+  // A stale writer must never recreate a deleted profile directory.
+  const file = join(dirname(dir), "." + basename(dir) + ".profile-writes.db");
+  createPrivateDatabaseFile(file);
+  return openExistingDatabase(file);
+}
+
+// A shared lock allows ordinary CLI writes (IMMEDIATE), but excludes SDK
+// avatar reconciliation (EXCLUSIVE) while a foreground editor is active.
+export async function editProfileFile(dir: string, edit: () => Promise<number>) {
+  const lock = profileLock(dir);
+  try {
+    lock.run("PRAGMA busy_timeout=5000");
+    lock.run("BEGIN");
+    lock.query("PRAGMA schema_version").get();
+    return await edit();
+  } finally {
+    lock.close();
+  }
+}
+
+function withProfileLock(dir: string, reconcile: boolean, write: () => void) {
+  const lock = profileLock(dir);
+  try {
+    lock.run(reconcile ? "PRAGMA busy_timeout=100" : "PRAGMA busy_timeout=5000");
+    lock.run(reconcile ? "BEGIN EXCLUSIVE" : "BEGIN IMMEDIATE");
+    // Only friend.yaml changes. Closing rolls back the empty transaction
+    // without upgrading an ordinary CLI write to an exclusive lock at commit.
+    write();
+  } catch (error) {
+    if (reconcile && isSqliteBusy(error))
+      throw new FriendsError({
+        code: "conflict",
+        message: "The teammate is being edited. Retry after editing.",
+      });
+    throw error;
+  } finally {
+    lock.close();
+  }
+}
+
 /** Friends and groups as editable files under one home directory. */
 export const makeFileRegistry = (home: string): RegistryShape => {
   const friendsDir = join(home, "friends");
@@ -433,10 +482,41 @@ export const makeFileRegistry = (home: string): RegistryShape => {
               })
             : storageError(`create friend "${profile.name}"`, error),
       }),
-    writeConfig: (config) =>
+    writeConfig: (config, expected) =>
       Effect.try({
-        try: () => writePrivateFileAtomic(paths(config.name).config, friendYaml(config)),
-        catch: (error) => storageError(`update friend "${config.name}"`, error),
+        try: () =>
+          withProfileLock(paths(config.name).dir, expected?.role !== undefined, () => {
+            if (expected?.role !== undefined) {
+              const file = lstatSync(paths(config.name).config, { throwIfNoEntry: false });
+              if (
+                file &&
+                (!file.isFile() ||
+                  (process.platform !== "win32" && (file.mode & 0o7777) !== PRIVATE_FILE_MODE))
+              )
+                throw new Damaged("friend.yaml must be a private regular file (0600)");
+            }
+            const current = loadFriend(config.name);
+            if (current === "missing")
+              throw new FriendsError({ code: "conflict", message: "The teammate was removed." });
+            const latest = friendYaml(current);
+            const next = friendYaml(config);
+            if (
+              expected &&
+              ((expected.role !== undefined && current.role !== expected.role) ||
+                (latest !== next && latest !== friendYaml(expected)))
+            )
+              throw new FriendsError({
+                code: "conflict",
+                message: "The teammate changed. Read the current profile and retry.",
+              });
+            if (latest !== next) writePrivateFileAtomic(paths(config.name).config, next);
+          }),
+        catch: (error) =>
+          error instanceof FriendsError
+            ? error
+            : error instanceof Damaged
+              ? blocked("friend", config.name, error.message, "Repair the profile first.")
+              : storageError(`update friend "${config.name}"`, error),
       }),
     writeRole: (name, role) =>
       Effect.try({

@@ -1,8 +1,23 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import GetTomo, { runStatus, status } from "../../packages/sdk/src/index.ts";
+import type { FriendConfig } from "../../packages/core/src/index.ts";
+import GetTomo, {
+  type AgentAvatar,
+  avatar,
+  runStatus,
+  runtime,
+  status,
+} from "../../packages/sdk/src/index.ts";
 import { assignmentPlan, bin, buildCli, sandbox } from "./cli-sandbox.ts";
 import { buildArchives, installArchives } from "./release-fixture.ts";
 import { goal, model, provider, scenario, team } from "./team-scenario.ts";
@@ -58,6 +73,271 @@ test("an ambiguous or missing default needs a model, an existing agent keeps its
   const reply = await max.ask("Hello");
   expect(reply.result).toBe("Done: Hello");
   expect((await tomo.agents.retrieve("max")).name).toBe("max");
+});
+
+const editorFile = { role: "role", config: "config" } as const;
+type EditorFile = (typeof editorFile)[keyof typeof editorFile];
+
+test("a background editor receives the live config path", async () => {
+  const { tomo, sb } = fixture();
+  await tomo.agents.create({ name: "max", role: "Check test coverage." });
+  const result = sb.run(["edit", "max", "--file", editorFile.config], {
+    VISUAL: `sh -c 'echo "$1" > target' sh`,
+  });
+  expect(result.status).toBe(0);
+  expect(readFileSync(join(sb.dir, "target"), "utf8").trim()).toBe(
+    join(sb.home, "friends", "max", "friend.yaml"),
+  );
+});
+
+async function whileEditing(
+  sb: ReturnType<typeof sandbox>,
+  file: EditorFile,
+  onSave: string,
+  write: () => Promise<void> | void,
+) {
+  const marker = join(sb.dir, "editing");
+  const edit = Bun.spawn([bin, "edit", "max", "--file", file], {
+    cwd: sb.dir,
+    env: sb.env({
+      EDITOR: `sh -c 'touch editing; for i in $(seq 100); do [ -f done ] && break; sleep 0.1; done; ${onSave}' sh`,
+    }),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  try {
+    for (let i = 0; i < 100 && !(await Bun.file(marker).exists()); i++) await Bun.sleep(20);
+    expect(await Bun.file(marker).exists()).toBe(true);
+    await write();
+  } finally {
+    await Bun.write(join(sb.dir, "done"), "");
+    await edit.exited;
+  }
+  return edit;
+}
+
+for (const file of Object.values(editorFile)) {
+  test("an open " + file + " editor allows CLI writes without losing changes", async () => {
+    const { tomo, sb } = fixture();
+    await tomo.agents.create({ name: "max", role: "Check test coverage." });
+    const onSave = file === editorFile.role ? 'echo UpdatedRole > "$1"' : "true";
+    const edit = await whileEditing(sb, file, onSave, () => {
+      expect(sb.run(["set", "max", "description", "Updated"]).status).toBe(0);
+      if (file === editorFile.config) {
+        const update = [
+          "panel",
+          "--json",
+          "--update-friend",
+          "max",
+          "--model",
+          model,
+          "--",
+          "Updated",
+          "UpdatedRole",
+        ];
+        expect(sb.run(update).status).toBe(0);
+      }
+    });
+    expect(edit.exitCode).toBe(0);
+    expect((await tomo.agents.retrieve("max")).description).toBe("Updated");
+    expect(readFileSync(join(sb.home, "friends", "max", "ROLE.md"), "utf8")).toBe("UpdatedRole\n");
+  }, 15000);
+}
+
+test("a concurrent CLI editor cannot silently replace an SDK avatar update", async () => {
+  const { tomo, sb } = fixture();
+  const def = { name: "max", role: "Check test coverage." };
+  await tomo.agents.create(def);
+  const onSave = 'sed "s/^description:.*/description: Updated/" "$1" > edited && cat edited > "$1"';
+  const edit = await whileEditing(sb, editorFile.config, onSave, async () => {
+    await expect(tomo.agents.create({ ...def, avatar: ":rocket:" })).rejects.toMatchObject({
+      code: "conflict",
+    });
+  });
+  expect(edit.exitCode).toBe(0);
+  expect((await tomo.agents.retrieve("max")).description).toBe("Updated");
+  const updated = await tomo.agents.create({ ...def, description: "Updated", avatar: ":rocket:" });
+  expect(updated.avatar).toBe(":rocket:");
+}, 15000);
+
+test("SDK avatar updates leave symlinked configs untouched", async () => {
+  const { tomo, sb } = fixture();
+  const def = { name: "max", role: "Check test coverage." };
+  await tomo.agents.create(def);
+  const config = join(sb.home, "friends", "max", "friend.yaml");
+  const original = readFileSync(config);
+  const target = join(sb.dir, "saved.yaml");
+  writeFileSync(target, original, { mode: 0o600 });
+  rmSync(config);
+  symlinkSync(target, config);
+  await expect(tomo.agents.create({ ...def, avatar: ":rocket:" })).rejects.toMatchObject({
+    code: "blocked",
+  });
+  expect(lstatSync(config).isSymbolicLink()).toBe(true);
+  expect(readFileSync(target)).toEqual(original);
+});
+
+test.skipIf(process.platform === "win32")(
+  "SDK avatar updates leave non-private configs untouched",
+  async () => {
+    const { tomo, sb } = fixture();
+    const def = { name: "max", role: "Check test coverage." };
+    await tomo.agents.create(def);
+    const config = join(sb.home, "friends", "max", "friend.yaml");
+    const original = readFileSync(config);
+    chmodSync(config, 0o644);
+    await expect(tomo.agents.create({ ...def, avatar: ":rocket:" })).rejects.toMatchObject({
+      code: "blocked",
+    });
+    expect(lstatSync(config).mode & 0o777).toBe(0o644);
+    expect(readFileSync(config)).toEqual(original);
+  },
+);
+
+test("SDK agent creation persists avatar overrides in the CLI roster", async () => {
+  const { sb, tomo, options } = fixture();
+  const definition = { name: "max", role: "Review API changes.", description: "API specialist" };
+  const image: AgentAvatar = "https://cdn.example.com/max.png";
+  const emoji: AgentAvatar = ":rocket:";
+  const input = { ...definition, avatar: image };
+  const show = () =>
+    sb.json<{ friend: FriendConfig; role: string; memoryEntries: number }>([
+      "show",
+      definition.name,
+    ]);
+  const config = join(sb.home, "friends", definition.name, "friend.yaml");
+
+  expect((await tomo.agents.create(input)).avatar).toBe(image);
+  expect(show().friend.avatar).toBe(image);
+
+  const reopened = new GetTomo(options);
+  expect((await reopened.agents.retrieve(definition.name)).avatar).toBe(image);
+  expect((await reopened.agents.create(definition)).avatar).toBe(image);
+  expect(sb.run(["remember", definition.name, "Keep this note"]).status).toBe(0);
+  const saved = show();
+  const withEmoji = { ...definition, avatar: emoji };
+  const retries = await Promise.all([
+    reopened.agents.create(withEmoji),
+    tomo.agents.create(withEmoji),
+  ]);
+  expect(retries.map((agent) => agent.avatar)).toEqual([emoji, emoji]);
+  expect((await reopened.agents.create({ ...definition, avatar: undefined })).avatar).toBe(emoji);
+
+  const beforeInvalid = readFileSync(config, "utf8");
+  for (const invalid of [Symbol("bad"), () => ":rocket:"]) {
+    await expect(
+      tomo.agents.create({
+        name: "nova",
+        role: definition.role,
+        avatar: invalid as unknown as AgentAvatar,
+      }),
+    ).rejects.toMatchObject({ code: "invalid" });
+  }
+  for (const invalid of [
+    null,
+    "http://cdn.example.com/max.png",
+    "https://secret@cdn.example.com/max.png",
+    ":bad emoji:",
+    "winkfold:missing",
+    `${avatar.winkfold.doodles}/not-real`,
+  ]) {
+    await expect(
+      reopened.agents.create({ ...definition, avatar: invalid as AgentAvatar }),
+    ).rejects.toMatchObject({
+      code: "invalid",
+      rpcCode: -32602,
+    });
+    expect(readFileSync(config, "utf8")).toBe(beforeInvalid);
+  }
+  await expect(
+    tomo.agents.create({ name: "nova", role: definition.role, avatar: "https://invalid" }),
+  ).rejects.toMatchObject({ code: "invalid" });
+  expect((await tomo.agents.list()).map((agent) => agent.name)).toEqual([definition.name]);
+  await expect(tomo.agents.create({ ...input, role: "Different role" })).rejects.toMatchObject({
+    code: "conflict",
+  });
+  expect(readFileSync(config, "utf8")).toBe(beforeInvalid);
+
+  const reset = { ...definition, avatar: avatar.off };
+  expect((await reopened.agents.create(reset)).avatar).toBeUndefined();
+  const { avatar: _avatar, ...friend } = saved.friend;
+  expect(show()).toMatchObject({ friend, role: saved.role, memoryEntries: saved.memoryEntries });
+  expect(show().friend).not.toHaveProperty("avatar");
+  expect(readFileSync(config, "utf8")).not.toMatch(/^avatar:/m);
+  expect((await new GetTomo(options).agents.create(reset)).avatar).toBeUndefined();
+  expect(sb.run(["memory", definition.name]).stdout).toContain("Keep this note");
+});
+
+test("SDK and CLI style assignments resolve collisions between pinned characters", async () => {
+  const { tomo, sb } = fixture();
+  const pinned = { role: "Review API changes.", avatar: "winkfold:doodles/winking" as const };
+  const max = await tomo.agents.create({ ...pinned, name: "max" });
+  await tomo.agents.create({ ...pinned, name: "nova" });
+  const style = { ...pinned, name: "max", avatar: avatar.winkfold.doodles };
+  const selected = await tomo.agents.create(style);
+  expect(selected.avatar).toContain("avatar=doodles/");
+  expect(selected.avatar).not.toEqual(max.avatar);
+  expect((await tomo.agents.create(style)).avatar).toBe(selected.avatar);
+  await tomo.agents.create({ ...pinned, name: "max" });
+  expect(sb.run(["set", "max", "avatar", avatar.winkfold.doodles]).status).toBe(0);
+  const current = await tomo.agents.retrieve("max");
+  expect(current.avatar).toContain("avatar=doodles/");
+  expect(current.avatar).not.toEqual(max.avatar);
+});
+
+test("SDK style retries preserve the chosen character after another agent resets", async () => {
+  const { tomo } = fixture();
+  const style = { name: "max", role: "Review API changes.", avatar: avatar.winkfold.bloom };
+  const other = { ...style, name: "nova", avatar: "winkfold:bloom/peeking" as const };
+  await tomo.agents.create(other);
+  const selected = (await tomo.agents.create(style)).avatar;
+  expect(selected).not.toContain("bloom/peeking");
+  await tomo.agents.create({ ...other, avatar: avatar.off });
+  expect((await tomo.agents.create(style)).avatar).toBe(selected);
+  await tomo.agents.create({
+    ...style,
+    avatar: "https://winkfold.akoder.xyz/api/avatar?avatar=bloom/peeking&format=svg&size=16",
+  });
+  expect((await tomo.agents.create(style)).avatar).toBe(
+    "https://winkfold.akoder.xyz/api/avatar?avatar=bloom/peeking&format=png&size=128",
+  );
+  const mixed = await tomo.agents.create({ ...style, avatar: avatar.winkfold.mixed });
+  expect(mixed.avatar).toMatch(/avatar=(?:doodles|blocks|profiles)\//);
+});
+
+test("SDK Winkfold overrides use roster assignments and reset to the home style", async () => {
+  const { sb, tomo, options } = fixture();
+  const definition = { name: "max", role: "Review API changes." };
+  const style = { ...definition, avatar: avatar.winkfold.bloom };
+  const first = (await tomo.agents.create(style)).avatar;
+  const second = (await tomo.agents.create({ ...style, name: "nova" })).avatar;
+  const bloomUrl =
+    /^https:\/\/winkfold\.akoder\.xyz\/api\/avatar\?avatar=bloom\/[a-z0-9-]+&format=png&size=128$/;
+  expect(first).toMatch(bloomUrl);
+  expect(second).toMatch(bloomUrl);
+  expect(second).not.toBe(first);
+  expect((await tomo.agents.create(style)).avatar).toBe(first);
+
+  const pinned = await tomo.agents.create({
+    ...definition,
+    avatar: `${avatar.winkfold.doodles}/winking`,
+  });
+  expect(pinned.avatar).toBe(
+    "https://winkfold.akoder.xyz/api/avatar?avatar=doodles/winking&format=png&size=128",
+  );
+  writeFileSync(
+    join(sb.home, "config.yaml"),
+    `runtime: ${runtime.rex}\navatarStyle: ${avatar.winkfold.bloom}\n`,
+    { mode: 0o600 },
+  );
+  const reopened = new GetTomo(options);
+  expect((await reopened.agents.retrieve(definition.name)).avatar).toBe(pinned.avatar);
+  expect((await reopened.agents.create({ ...definition, avatar: avatar.off })).avatar).toMatch(
+    bloomUrl,
+  );
+  expect(sb.json<{ friend: FriendConfig }>(["show", definition.name]).friend).not.toHaveProperty(
+    "avatar",
+  );
 });
 
 test("provisioning preflights all agents, supports concurrent retries and refuses conflicts", async () => {

@@ -7,10 +7,12 @@ import {
   openExistingDatabase,
   sdkSpacePrefix,
 } from "@gettomo/platform";
-import { sanitizeThreadContext } from "@gettomo/channels";
+import { isWinkfoldSpec, sanitizeThreadContext } from "@gettomo/channels";
 import {
   AgentRuntime,
   AT_CAPACITY,
+  avatarChoice,
+  AVATAR_REQUIREMENT,
   type AssignmentReport,
   CANCELLED,
   type DispatchResult,
@@ -27,6 +29,7 @@ import {
   HostEnv,
   isGroupTarget,
   isPresetId,
+  isValidAvatar,
   nameProblem,
   runtimeLabel,
   spaceBriefing,
@@ -40,6 +43,7 @@ import {
 } from "@gettomo/core";
 import { Duration, Effect, Option } from "effect";
 import packageJson from "../package.json" with { type: "json" };
+import { resolveAvatar } from "./avatar.ts";
 import type { CliIo, Services } from "./cli-context.ts";
 import {
   checkOwningRunWorkspace,
@@ -591,7 +595,8 @@ const SDK_RPC = {
   briefing: "spaceBriefing",
 } as const;
 const SDK_METHODS: ReadonlySet<string> = new Set(Object.values(SDK_RPC));
-const ENSURE_BOT_KEYS = new Set(["name", "model", "preset", "role", "description"]);
+const AGENT_DEFINITION_KEYS = new Set(["name", "model", "preset", "role", "description"]);
+const ENSURE_BOT_KEYS = new Set([...AGENT_DEFINITION_KEYS, "avatar"]);
 const SPACE_ASK_KEYS = new Set([
   "threadId",
   "groupId",
@@ -997,8 +1002,11 @@ const teamRun = (
   });
 };
 
-const parseDefinition = (params: Record<string, unknown>): Friends.CreateFriendInput => {
-  assertAllowedKeys(params, ENSURE_BOT_KEYS);
+const parseDefinition = (
+  params: Record<string, unknown>,
+  keys = AGENT_DEFINITION_KEYS,
+): Friends.CreateFriendInput => {
+  assertAllowedKeys(params, keys);
   const name = parseBotName(params["name"]);
   const model = parseSpaceId(params["model"], "model");
   const preset = params["preset"];
@@ -1044,10 +1052,24 @@ export const dispatchRpcMethod = (
         host: runtimeHost,
       }));
     case SDK_RPC.ensureBot: {
-      const definition = parseDefinition(params);
+      const definition = parseDefinition(params, ENSURE_BOT_KEYS);
+      const rawAvatar = params["avatar"];
+      if (
+        rawAvatar !== undefined &&
+        (typeof rawAvatar !== "string" ||
+          (rawAvatar !== avatarChoice.off &&
+            !isValidAvatar(rawAvatar) &&
+            !isWinkfoldSpec(rawAvatar)))
+      )
+        throw new RpcParamError("invalid", AVATAR_REQUIREMENT);
       return Effect.gen(function* () {
         yield* pinSpace(hostPin, Date.now() + DEFAULT_TIMEOUT_MS);
-        yield* Friends.createFriend(definition, { ensure: true });
+        const override =
+          rawAvatar === undefined ? undefined : yield* resolveAvatar(definition.name, rawAvatar);
+        yield* Friends.createFriend(
+          { ...definition, avatar: override?.value },
+          { ensure: true, ...(override?.keepAvatar && { keepAvatar: override.keepAvatar }) },
+        );
         return { name: definition.name };
       });
     }

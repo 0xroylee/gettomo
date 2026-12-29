@@ -1,6 +1,11 @@
 import { type AdapterDescriptor, defineAdapterPackage } from "@gettomo/core";
 
-export { makeFileRegistry, PRIVATE_DIR_MODE, PRIVATE_FILE_MODE } from "./file-registry.ts";
+export {
+  editProfileFile,
+  makeFileRegistry,
+  PRIVATE_DIR_MODE,
+  PRIVATE_FILE_MODE,
+} from "./file-registry.ts";
 export { makeSqliteLedger, SCHEMA_VERSION } from "./sqlite-ledger.ts";
 export { makeRunQueue } from "./run-queue.ts";
 export { makeProjectNotes, parseRemote, inspectProjectNotes } from "./project-notes.ts";
