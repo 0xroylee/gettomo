@@ -184,7 +184,8 @@ export type SessionMode = "new" | "existing";
  * Chosen once, by the local user, when a session starts. Every later turn must request
  * the same access. Only a local CLI flag can ask for `edit`, never a prompt or chat message.
  */
-export type SessionAccess = "read-only" | "edit";
+export const sessionAccess = { readOnly: "read-only", edit: "edit" } as const;
+export type SessionAccess = (typeof sessionAccess)[keyof typeof sessionAccess];
 
 /** Where an editable session changes files: a dedicated Git worktree created from `base`. */
 export interface Workspace {
@@ -440,7 +441,13 @@ export const taskOrigin = (requestId: string): string =>
 
 export const isAdapterRequestId = (requestId: string): boolean => taskOrigin(requestId) !== "local";
 
-export const runtimeNames = ["paseo", "orca", "herdr", "rex"] as const;
+export const runtimeName = { paseo: "paseo", orca: "orca", herdr: "herdr", rex: "rex" } as const;
+export const runtimeNames = [
+  runtimeName.paseo,
+  runtimeName.orca,
+  runtimeName.herdr,
+  runtimeName.rex,
+] as const;
 export type RuntimeName = (typeof runtimeNames)[number];
 export const isRuntimeName = (value: string): value is RuntimeName =>
   (runtimeNames as ReadonlyArray<string>).includes(value);
@@ -448,7 +455,15 @@ export const isRuntimeName = (value: string): value is RuntimeName =>
 export const sessionRuntime = (name: string) =>
   name === "scripted" || isRuntimeName(name) ? name : null;
 
+export const paseoCodexEditMode = {
+  auto: "auto",
+  review: "auto-review",
+  full: "full-access",
+} as const;
+export type PaseoCodexEditMode = (typeof paseoCodexEditMode)[keyof typeof paseoCodexEditMode];
+
 export interface HomeConfig {
+  readonly paseoCodexEditMode?: PaseoCodexEditMode | undefined;
   readonly runtime: RuntimeName;
   readonly paseoUrl?: string | undefined;
   readonly herdrSession?: string | undefined;

@@ -6,6 +6,8 @@ Use GetTomo to fix a bug on Paseo or Orca. A second teammate reviews the tested 
 
 Use Bun 1.4.4 or later, Node.js 24, Git, and a signed-in GitHub CLI. Start your local runtime and sign in to your coding provider. For Orca, register the project in Orca first. Use a trusted repository and trusted checks. A worktree separates edits, but agent tools and checks run with your local permissions.
 
+For new local Paseo Codex builders, you can [save an edit permission mode](../../docs/configuration.md#local-paseo-edit-permissions) in your private GetTomo home. The default leaves permissions to Paseo. Review and PR approval are separate.
+
 ## Install with GetTomo
 
 Install GetTomo CLI 0.5.2 and the Board CLI, which provides the `vb` command. Then install Factory 0.1.x in a separate GetTomo home.
@@ -123,7 +125,8 @@ To update a previous source installation, rebuild the CLI and plugin, then repea
 Use the original checkout, host, GetTomo home, and Board account. Keep the task ID separate from the local teammate task numbers.
 
 - For a lost preview, run `gettomo plugin run vercel-factory --resume 812` with the Board task ID.
-- For a permission pause, resolve it in the runtime and inspect `gettomo tasks`. Collect the local reply with `gettomo resume <local-task>`. For a blocked task that needs input, run `vb tasks unblock 812` before resuming the plugin.
+- For a permission pause, inspect the original builder in the runtime and answer its pending request there. Sending another prompt can replace the turn that GetTomo needs to collect. Run `vb tasks unblock 812` and then `gettomo plugin run vercel-factory --resume 812` with your Board ID. The worker collects the same local task.
+- If GetTomo cannot identify the original turn, inspect `gettomo task <local-task>` and the session before continuing. Preserve the worktree. A different turn’s reply cannot establish completion of the original edit. If the builder has failed, confirm it has stopped and assign a new task for the remaining work.
 - If a final check fails before any write, the task returns to a hold. Inspect the local error and retry the approval command after resolving the problem. The worker rereads the trusted configuration before each remote write. If the branch changes after push, inspect its remote head against the reviewed commit before retrying. A settings change requires a new approved task.
 - If publication stops after a push or PR creation, run `gettomo plugin run vercel-factory --resume 812` first. This can recover a matching PR without permitting a new write, even if the base has advanced. If GitHub is unavailable, retry the same plain resume after service returns. A pushed branch without a PR still needs local approval to open one. The publisher checks the existing branch and PR before any new write. If the first push was never confirmed and both the branch and PR are absent, the worker checks and reviews the same work on a fresh branch. Inspect the new preview and approve its new code. A confirmed branch that was later deleted stays deleted.
 - If the task, checkout, base, or reviewed change has changed, inspect the branch and request a fresh review with a new task. Keep the original evidence. Do not delete a binding to force a retry.

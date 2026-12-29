@@ -1,6 +1,6 @@
 import { sessionRuntime } from "./model.ts";
 import { Duration, Effect, Option } from "effect";
-import { FriendsError, failWith } from "./errors.ts";
+import { FriendsError, failWith, type ErrorCode } from "./errors.ts";
 import {
   type DeliveryReceipt,
   isGroupTarget,
@@ -20,6 +20,8 @@ import {
   ProjectNotes,
 } from "./ports.ts";
 import { type Assignment, MAX_LIMIT } from "./prompts.ts";
+
+const unverifiedTurn: ErrorCode = "uncertain";
 
 export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 export const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -485,7 +487,10 @@ export const awaitTask = (
         (error) =>
           new FriendsError({
             code: error.code,
-            message: `${error.message}. Task #${task.id} was delivered; run 'gettomo resume ${task.id}' later.`,
+            message:
+              error.code === unverifiedTurn
+                ? `${error.message} Inspect 'gettomo task ${task.id}' before continuing. Do not resend the prompt.`
+                : `${error.message}. Task #${task.id} was delivered; run 'gettomo resume ${task.id}' later.`,
           }),
       ),
     );

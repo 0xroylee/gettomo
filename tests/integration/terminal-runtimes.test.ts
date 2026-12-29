@@ -22,6 +22,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { call, initialize, initialized, mcp } from "./mcp-sandbox.ts";
 import { changedFiles } from "../../packages/runtimes/src/worktree.ts";
+import { preset } from "../../packages/sdk/src/index.ts";
+import { paseoCodexEditMode as editMode } from "../../packages/core/src/index.ts";
 import { paseoDaemon } from "./paseo-daemon.ts";
 
 const root = join(import.meta.dir, "../..");
@@ -1102,7 +1104,97 @@ test("deliver never re-pushes a deleted branch and re-checks the base before eve
   f.untouched();
 }, 90000);
 
+const boardState = { blocked: "blocked" } as const;
+const turnError = { uncertain: "uncertain" } as const;
 const factoryRuntime = { orca: "orca", paseo: "paseo" } as const;
+
+function paseoRunner(
+  f: ReturnType<typeof project>,
+  daemon: ReturnType<typeof paseoDaemon>,
+  extra: Record<string, string> = {},
+) {
+  return async (args: string[], expected = 0, overrides: Record<string, string> = {}) => {
+    const proc = Bun.spawn([cli, ...args, "--json"], {
+      cwd: f.repo,
+      env: { ...f.env, ...extra, GETTOMO_PASEO_URL: daemon.GETTOMO_PASEO_URL, ...overrides },
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 45000,
+    });
+    const [code, out, err] = await Promise.all([
+      proc.exited,
+      proc.stdout.text(),
+      proc.stderr.text(),
+    ]);
+    expect(code, err + out).toBe(expected);
+    return { result: JSON.parse(out), progress: err };
+  };
+}
+
+function localPaseoFixture() {
+  const f = project(factoryRuntime.orca);
+  const daemon = paseoDaemon(f.home);
+  const run = paseoRunner(f, daemon, { GETTOMO_RUNTIME: factoryRuntime.paseo });
+  async function close() {
+    await daemon.server.stop(true);
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+  return { f, daemon, run, close };
+}
+
+test("Paseo Codex edit mode is opt-in and only reaches new local editable sessions", async () => {
+  const { f, daemon, run, close } = localPaseoFixture();
+  const config = join(f.home, "config.yaml");
+  const ask = async (name: string, edit: boolean) => {
+    await run(["ask", name, "inspect", "--no-wait", ...(edit ? ["--edit"] : [])]);
+    return daemon.calls.at(-1)!;
+  };
+  try {
+    f.ok(["create", "other", "--model", "claude/sonnet", "--preset", preset.engineer]);
+    expect((await ask("max", true)).modeId).toBeUndefined();
+    for (const mode of Object.values(editMode)) {
+      writeFileSync(config, `runtime: ${factoryRuntime.paseo}\npaseoCodexEditMode: ${mode}\n`, {
+        mode: 0o600,
+      });
+      const session = await ask("max", true);
+      expect(session.cwd).not.toBe(f.repo);
+      expect(session.modeId).toBe(mode);
+    }
+    await run(["setup", "--yes"]);
+    expect(Bun.YAML.parse(readFileSync(config, "utf8"))).toMatchObject({
+      paseoCodexEditMode: editMode.full,
+    });
+    expect((await ask("max", false)).modeId).toBeUndefined();
+    expect((await ask("other", true)).modeId).toBeUndefined();
+    expect(daemon.calls).toHaveLength(6);
+    f.untouched();
+  } finally {
+    await close();
+  }
+}, 30000);
+
+test("Paseo resume rejects a different turn and recovers only the original reply", async () => {
+  const { f, daemon, run, close } = localPaseoFixture();
+  try {
+    await run(["ask", "max", "inspect", "--edit", "--no-wait"]);
+    const original = daemon.calls[0]!;
+    const messageId = original.clientMessageId;
+    daemon.allow();
+    original.clientMessageId = "unrelated-later-turn";
+    const resume = ["resume", "1"];
+    const { error } = (await run(resume, 5)).result;
+    expect(error.code).toBe(turnError.uncertain);
+    expect(error.message).toContain("gettomo task 1");
+    expect(error.message).not.toMatch(/run 'gettomo resume 1' later|unrelated-later-turn/);
+    original.clientMessageId = messageId;
+    expect((await run(resume)).result.task.result).toBe("fixed");
+    expect(daemon.calls).toHaveLength(1);
+    f.untouched();
+  } finally {
+    await close();
+  }
+}, 30000);
+
 async function boardFixture(
   host: (typeof factoryRuntime)[keyof typeof factoryRuntime] = factoryRuntime.orca,
 ) {
@@ -1409,28 +1501,45 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
       await server.exited;
     }
   }, 30000);
+  test("Board factory preserves a failed Paseo turn without suggesting endless resume", async () => {
+    const { f, server, extra, task, board, once, command } = await boardFixture(
+      factoryRuntime.paseo,
+    );
+    const daemon = paseoDaemon(f.home);
+    const run = paseoRunner(f, daemon, extra);
+    try {
+      const fix = task("WRITE fixed PERMISSION");
+      await run(once, 1);
+      daemon.calls[0]!.failed = true;
+      board("tasks", "unblock", fix.id);
+      const { result, progress } = await run([...command, "--resume", fix.id], 1);
+      expect(result.error.message).toContain("gettomo task 1");
+      expect(result.error.message).toContain("worktree");
+      expect(result.error.message).toContain("new task");
+      expect(progress + result.error.message).not.toMatch(
+        /private failure|Resume with the same|--approve/,
+      );
+      expect(board("read", fix.id).message.task.state).toBe(boardState.blocked);
+      expect(daemon.calls).toHaveLength(1);
+      expect(f.prs()).toHaveLength(0);
+      f.untouched();
+    } finally {
+      await daemon.server.stop(true);
+      server.kill();
+      await server.exited;
+    }
+  }, 45000);
   test("Board factory setup on Paseo resumes permission and recovers one reviewed PR", async () => {
     const fixture = await boardFixture(factoryRuntime.paseo);
     const { f, server, extra, task, board, once, command, config, dir } = fixture;
     const daemon = paseoDaemon(f.home);
+    const invoke = paseoRunner(f, daemon, extra);
     let progress = "";
     const run = async (args: string[], expectedExit = 0, env: Record<string, string> = {}) => {
-      const proc = Bun.spawn([cli, ...args, "--json"], {
-        cwd: f.repo,
-        env: { ...f.env, ...extra, GETTOMO_PASEO_URL: daemon.GETTOMO_PASEO_URL, ...env },
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: 45000,
-      });
-      const [code, out, err] = await Promise.all([
-        proc.exited,
-        proc.stdout.text(),
-        proc.stderr.text(),
-      ]);
-      expect(code, err + out).toBe(expectedExit);
-      progress = err;
+      const response = await invoke(args, expectedExit, env);
+      progress = response.progress;
       expect(progress).not.toMatch(/WRITE fixed|PERMISSION|diff --git|--approve/);
-      return JSON.parse(out);
+      return response.result;
     };
     try {
       unlinkSync(join(dir, "config.json"));
@@ -1441,9 +1550,22 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
         { GETTOMO_PASEO_URL: daemon.GETTOMO_PASEO_URL },
       );
       expect(daemon.calls).toHaveLength(0);
+      const defaults = join(f.home, "config.yaml");
+      writeFileSync(
+        defaults,
+        `runtime: ${factoryRuntime.paseo}\npaseoCodexEditMode: ${editMode.review}\n`,
+        {
+          mode: 0o600,
+        },
+      );
       const fix = task("WRITE fixed PERMISSION");
       const resume = [...command, "--resume", fix.id];
-      expect((await run(once, 1)).error.message).toContain("needs-attention");
+      const paused = (await run(once, 1)).error.message;
+      expect(paused).toContain("needs-attention");
+      expect(paused).toContain("paseo inspect " + daemon.calls[0]!.id);
+      expect(paused).toContain("vb tasks unblock " + fix.id);
+      expect(paused).toContain("gettomo plugin run vercel-factory --resume " + fix.id);
+      expect(paused).not.toContain("--approve");
       expect(progress).toContain("Board task #" + fix.id + " · local task #1");
       expect(progress).toContain("permission");
       expect(progress).not.toContain("passed");
@@ -1451,8 +1573,9 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
       expect(progress).toContain("Blocked");
       expect(progress).not.toMatch(/Building|passed/);
       expect(daemon.calls).toHaveLength(1);
-      expect(board("read", fix.id).message.task.state).toBe("blocked");
+      expect(board("read", fix.id).message.task.state).toBe(boardState.blocked);
       const builder = daemon.calls[0]!;
+      expect(builder.modeId).toBe(editMode.review);
       expect(builder.labels["gettomo.edit"]).toBe("true");
       expect(builder.cwd).not.toBe(f.repo);
       expect(git(builder.cwd, "rev-parse", "HEAD")).toBe(git(f.repo, "rev-parse", "HEAD"));
@@ -1460,6 +1583,10 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
         Bun.spawnSync(["grep", "-q", "WRITE fixed", "a.txt"], { cwd: builder.cwd }).exitCode,
       ).toBe(1);
       expect(readFileSync(join(builder.cwd, "a.txt"), "utf8")).toBe("committed\n");
+      writeFileSync(
+        defaults,
+        `runtime: ${factoryRuntime.paseo}\npaseoCodexEditMode: ${editMode.full}\n`,
+      );
       daemon.allow();
       board("tasks", "unblock", fix.id);
       const preview = await run(resume);
@@ -1473,6 +1600,7 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
       expect(progress).not.toMatch(/Building|Running checks|Reviewing/);
       expect(progress).not.toContain(preview.approval);
       expect(daemon.calls).toHaveLength(2);
+      expect(daemon.calls[1]!.modeId).toBeUndefined();
       expect(daemon.calls[1]!.labels["gettomo.edit"]).toBeUndefined();
       expect(daemon.calls[1]!.id).not.toBe(builder.id);
       expect(daemon.calls[1]!.prompt).toContain("Review candidate " + preview.tree);
