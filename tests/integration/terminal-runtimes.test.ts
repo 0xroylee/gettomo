@@ -1287,7 +1287,7 @@ async function configureFactory(
     expect(err).toContain(env["GETTOMO_PASEO_URL"] ? "Paseo: reachable" : "start a local daemon");
     expect(result.status).toBe(answers.at(-1) === "yes" ? "saved" : "cancelled");
   }
-  return { result, output: err + out };
+  return { result, stderr: err, output: err + out };
 }
 if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
   test("Board factory setup explains how to start an unavailable local Board without saving", async () => {
@@ -1352,7 +1352,12 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
       const marker = join(f.dir, "unexpected-check");
       config.checks[0] = 'touch "' + marker + '" && ' + config.checks[0];
       const answers = [config.owner, config.channel, "max", "qa", config.checks[0]!, "yes"];
-      await configureFactory(fixture, ["wrong-owner", ...answers.slice(1)], 2);
+      const mismatch = await configureFactory(fixture, ["wrong-owner", ...answers.slice(1)], 2);
+      const ownerSource = "task.task.owner from the vb tasks create --json response";
+      expect(mismatch.stderr).toContain(`Board owner ID (${ownerSource})`);
+      expect(mismatch.result.error.message).toContain(ownerSource);
+      expect(mismatch.output).not.toContain("wrong-owner");
+      expect(mismatch.output).not.toContain(config.checks[0]!);
       expect(existsSync(file)).toBe(false);
       await configureFactory(fixture, answers, 0);
       expect(existsSync(marker)).toBe(false);
