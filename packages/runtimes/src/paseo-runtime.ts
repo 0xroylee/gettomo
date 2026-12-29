@@ -26,6 +26,7 @@ import {
   PASEO_URL_REQUIREMENT,
   type LiveSession,
   type ProviderInfo,
+  type PaseoCodexEditMode,
   type TurnOutcome,
   type TurnRef,
 } from "@gettomo/core";
@@ -51,6 +52,7 @@ export interface PaseoRuntimeOptions {
   readonly home?: string;
   readonly env?: Environment;
   readonly readonly?: boolean;
+  readonly codexEditMode?: PaseoCodexEditMode | undefined;
   readonly connectTimeoutMs?: number;
   readonly providersTimeoutMs?: number;
   readonly createClient?: typeof createPaseoClient;
@@ -449,12 +451,16 @@ export const makePaseoRuntime = (
       call(async (client) => {
         const lease = request.access === "edit" && env?.["GETTOMO_EDIT_LEASE"];
         if (lease && !editLeaseActive(lease)) throw problem("rejected", "Edit lease expired.");
+        const modeId =
+          request.access === "edit" && request.model.startsWith("codex/")
+            ? options.codexEditMode
+            : undefined;
         const handle = await client.agents.create({
           agentId: request.agentId,
           idempotencyKey: request.idempotencyKey,
           clientMessageId: request.idempotencyKey,
           cwd: request.access === "edit" ? prepare(request.agentId, request.cwd) : request.cwd,
-          config: { provider: request.model },
+          config: { provider: request.model, ...(modeId ? { modeId } : {}) },
           title: request.title,
           prompt: request.prompt,
           labels: {

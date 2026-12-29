@@ -431,7 +431,20 @@ export function delivery(
     while (build.task.status === "running") {
       build = await cli<Report>(["resume", String(record.build)]);
     }
-    if (build.task.status === "needs-attention") progress(input, record, step.permission);
+    if (build.task.status === "needs-attention") {
+      progress(input, record, step.permission);
+      if (
+        record.runtime === runtime.paseo &&
+        /^[a-f0-9-]{36}$/i.test(build.task.agentId) &&
+        Number.isSafeInteger(build.task.id) &&
+        /^\d+$/.test(record.id)
+      )
+        throw Error(
+          `Builder task ${build.task.id} (needs-attention). Inspect with paseo inspect ${build.task.agentId}. ` +
+            "Resolve the permission in that session without sending a new prompt. " +
+            `Run vb tasks unblock ${record.id}, then gettomo plugin run vercel-factory --resume ${record.id}.`,
+        );
+    }
     if (
       build.task.status !== "completed" ||
       !build.workspace ||

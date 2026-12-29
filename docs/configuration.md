@@ -2,11 +2,26 @@
 
 ## Saved runtime defaults
 
-`gettomo setup` writes `$GETTOMO_HOME/config.yaml` with the selected runtime and its optional `paseoUrl`, `herdrSession`, or `avatarStyle`. CLI flags take precedence over `GETTOMO_*` variables, followed by legacy `FRIENDS_*` variables, the YAML values, and built-in defaults. Paseo URLs must use WebSockets and omit credentials, query strings, and fragments. A damaged config blocks commands with exit status 4. Repair the file before rerunning setup.
+`gettomo setup` writes `$GETTOMO_HOME/config.yaml` with the selected runtime and its optional `paseoUrl`, `paseoCodexEditMode`, `herdrSession`, or `avatarStyle`. CLI flags take precedence over `GETTOMO_*` variables, followed by legacy `FRIENDS_*` variables, the YAML values, and built-in defaults. Paseo URLs must use WebSockets and omit credentials, query strings, and fragments. A damaged config blocks commands with exit status 4. Repair the file before rerunning setup.
 
 New installations use `~/.gettomo`. GetTomo reuses an existing `~/.agent-friends` directory, including Slack pairing and session links. To override the location, use `--home`, `GETTOMO_HOME` or `FRIENDS_HOME`, in that order. See [upgrade and rollback](release.md#upgrade-and-roll-back).
 
 The default runtime is Paseo at `ws://127.0.0.1:6767/ws`. Use `--paseo-url` or `GETTOMO_PASEO_URL` to select a different daemon. Use `--runtime` or `GETTOMO_RUNTIME` to [choose another runtime host](terminal-runtimes.md#choose-a-host). The corresponding `GETTOMO_*` settings take precedence over legacy `FRIENDS_*` variables.
+
+### Local Paseo edit permissions
+
+To save the Codex mode across CLI upgrades, edit the private `config.yaml` in your GetTomo home. Keep existing settings. For example, a dedicated Factory home can use the following settings.
+
+```yaml
+runtime: paseo
+paseoCodexEditMode: auto-review
+```
+
+The file must belong to you and have owner-only permissions (`chmod 600`). Omit the key to use Paseo’s default. Set `auto` for default permissions or `auto-review` to let Codex review approval requests. Some actions may still need you.
+
+**Full Access** (`full-access`) gives the agent broad access to your machine, including files outside its worktree. Use it only in a separate, trusted home for trusted tasks. Every new local Paseo Codex `ask --edit` in that home, including Factory builders, inherits the setting. A worktree isolates Git changes only.
+
+Rerunning setup for Paseo preserves the setting. Switching the saved runtime removes it. Changes apply to new sessions only. Reviewers without `--edit`, other providers, and other runtimes keep their usual permissions. Factory still requires local authorization to publish a PR.
 
 ## How it works
 

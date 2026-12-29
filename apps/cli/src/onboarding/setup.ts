@@ -192,6 +192,7 @@ export async function setupHome(
   }
   const config: HomeConfig = {
     runtime,
+    paseoCodexEditMode: runtime === "paseo" ? saved?.paseoCodexEditMode : undefined,
     paseoUrl: runtime === "paseo" && paseoUrl !== DEFAULT_PASEO_URL ? paseoUrl : undefined,
     herdrSession,
     avatarStyle,

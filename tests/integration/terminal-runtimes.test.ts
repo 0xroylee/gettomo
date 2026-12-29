@@ -22,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { call, initialize, initialized, mcp } from "./mcp-sandbox.ts";
 import { changedFiles } from "../../packages/runtimes/src/worktree.ts";
+import { paseoCodexEditMode as editMode } from "../../packages/core/src/index.ts";
 import { paseoDaemon } from "./paseo-daemon.ts";
 
 const root = join(import.meta.dir, "../..");
@@ -1103,6 +1104,82 @@ test("deliver never re-pushes a deleted branch and re-checks the base before eve
 }, 90000);
 
 const factoryRuntime = { orca: "orca", paseo: "paseo" } as const;
+
+function localPaseoFixture() {
+  const f = project(factoryRuntime.orca);
+  const daemon = paseoDaemon(f.home);
+  async function run(args: string[], expected = 0) {
+    const proc = Bun.spawn([cli, ...args, "--runtime", factoryRuntime.paseo, "--json"], {
+      cwd: f.repo,
+      env: { ...f.env, GETTOMO_PASEO_URL: daemon.GETTOMO_PASEO_URL },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [code, out, err] = await Promise.all([
+      proc.exited,
+      proc.stdout.text(),
+      proc.stderr.text(),
+    ]);
+    expect(code, err).toBe(expected);
+    return JSON.parse(out);
+  }
+  async function close() {
+    await daemon.server.stop(true);
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+  return { f, daemon, run, close };
+}
+
+test("Paseo Codex edit mode is opt-in and only reaches new local editable sessions", async () => {
+  const { f, daemon, run, close } = localPaseoFixture();
+  const config = join(f.home, "config.yaml");
+  const ask = async (name: string, edit: boolean) => {
+    await run(["ask", name, "inspect", "--no-wait", ...(edit ? ["--edit"] : [])]);
+    return daemon.calls.at(-1)!;
+  };
+  try {
+    f.ok(["create", "other", "--model", "claude/sonnet", "--preset", "engineer"]);
+    expect((await ask("max", true)).modeId).toBeUndefined();
+    for (const mode of Object.values(editMode)) {
+      writeFileSync(config, `runtime: paseo\npaseoCodexEditMode: ${mode}\n`, { mode: 0o600 });
+      const session = await ask("max", true);
+      expect(session.cwd).not.toBe(f.repo);
+      expect(session.modeId).toBe(mode);
+    }
+    await run(["setup", "--yes"]);
+    expect(Bun.YAML.parse(readFileSync(config, "utf8"))).toMatchObject({
+      paseoCodexEditMode: editMode.full,
+    });
+    expect((await ask("max", false)).modeId).toBeUndefined();
+    expect((await ask("other", true)).modeId).toBeUndefined();
+    expect(daemon.calls).toHaveLength(6);
+    f.untouched();
+  } finally {
+    await close();
+  }
+}, 30000);
+
+test("Paseo resume rejects a different turn and recovers only the original reply", async () => {
+  const { f, daemon, run, close } = localPaseoFixture();
+  try {
+    await run(["ask", "max", "inspect", "--edit", "--no-wait"]);
+    const original = daemon.calls[0]!;
+    const messageId = original.clientMessageId;
+    daemon.allow();
+    original.clientMessageId = "unrelated-later-turn";
+    const { error } = await run(["resume", "1"], 5);
+    expect(error.code).toBe("uncertain");
+    expect(error.message).toContain("gettomo task 1");
+    expect(error.message).not.toMatch(/run 'gettomo resume 1' later|unrelated-later-turn/);
+    original.clientMessageId = messageId;
+    expect((await run(["resume", "1"])).task.result).toBe("fixed");
+    expect(daemon.calls).toHaveLength(1);
+    f.untouched();
+  } finally {
+    await close();
+  }
+}, 30000);
+
 async function boardFixture(
   host: (typeof factoryRuntime)[keyof typeof factoryRuntime] = factoryRuntime.orca,
 ) {
@@ -1441,9 +1518,18 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
         { GETTOMO_PASEO_URL: daemon.GETTOMO_PASEO_URL },
       );
       expect(daemon.calls).toHaveLength(0);
+      const defaults = join(f.home, "config.yaml");
+      writeFileSync(defaults, `runtime: paseo\npaseoCodexEditMode: ${editMode.review}\n`, {
+        mode: 0o600,
+      });
       const fix = task("WRITE fixed PERMISSION");
       const resume = [...command, "--resume", fix.id];
-      expect((await run(once, 1)).error.message).toContain("needs-attention");
+      const paused = (await run(once, 1)).error.message;
+      expect(paused).toContain("needs-attention");
+      expect(paused).toContain("paseo inspect " + daemon.calls[0]!.id);
+      expect(paused).toContain("vb tasks unblock " + fix.id);
+      expect(paused).toContain("gettomo plugin run vercel-factory --resume " + fix.id);
+      expect(paused).not.toContain("--approve");
       expect(progress).toContain("Board task #" + fix.id + " · local task #1");
       expect(progress).toContain("permission");
       expect(progress).not.toContain("passed");
@@ -1453,6 +1539,7 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
       expect(daemon.calls).toHaveLength(1);
       expect(board("read", fix.id).message.task.state).toBe("blocked");
       const builder = daemon.calls[0]!;
+      expect(builder.modeId).toBe(editMode.review);
       expect(builder.labels["gettomo.edit"]).toBe("true");
       expect(builder.cwd).not.toBe(f.repo);
       expect(git(builder.cwd, "rev-parse", "HEAD")).toBe(git(f.repo, "rev-parse", "HEAD"));
@@ -1460,6 +1547,7 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
         Bun.spawnSync(["grep", "-q", "WRITE fixed", "a.txt"], { cwd: builder.cwd }).exitCode,
       ).toBe(1);
       expect(readFileSync(join(builder.cwd, "a.txt"), "utf8")).toBe("committed\n");
+      writeFileSync(defaults, `runtime: paseo\npaseoCodexEditMode: ${editMode.full}\n`);
       daemon.allow();
       board("tasks", "unblock", fix.id);
       const preview = await run(resume);
@@ -1473,6 +1561,7 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
       expect(progress).not.toMatch(/Building|Running checks|Reviewing/);
       expect(progress).not.toContain(preview.approval);
       expect(daemon.calls).toHaveLength(2);
+      expect(daemon.calls[1]!.modeId).toBeUndefined();
       expect(daemon.calls[1]!.labels["gettomo.edit"]).toBeUndefined();
       expect(daemon.calls[1]!.id).not.toBe(builder.id);
       expect(daemon.calls[1]!.prompt).toContain("Review candidate " + preview.tree);

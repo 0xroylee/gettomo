@@ -6,6 +6,7 @@ import {
   isPaseoEndpoint,
   isRuntimeName,
   isValidHerdrSession,
+  paseoCodexEditMode,
   type HomeConfig,
 } from "@gettomo/core";
 import { PRIVATE_DIR_MODE, writePrivateFileAtomic } from "@gettomo/platform";
@@ -23,12 +24,22 @@ function validate(data: unknown): HomeConfig {
     data === null ||
     Array.isArray(data) ||
     Object.keys(data).some(
-      (key) => !["runtime", "paseoUrl", "herdrSession", "avatarStyle"].includes(key),
+      (key) =>
+        !["runtime", "paseoUrl", "herdrSession", "avatarStyle", "paseoCodexEditMode"].includes(key),
     )
   ) {
     throw new Error("Expected home defaults");
   }
-  const { runtime, paseoUrl, herdrSession, avatarStyle } = data as Record<string, unknown>;
+  const {
+    runtime,
+    paseoUrl,
+    herdrSession,
+    avatarStyle,
+    paseoCodexEditMode: mode,
+  } = data as Record<string, unknown>;
+  const editMode = Object.values(paseoCodexEditMode).find((value) => value === mode);
+  if (mode !== undefined && (runtime !== "paseo" || !editMode))
+    throw new Error("Invalid Paseo Codex edit mode");
   if (typeof runtime !== "string" || !isRuntimeName(runtime)) throw new Error("Invalid runtime");
   if (
     paseoUrl !== undefined &&
@@ -53,6 +64,7 @@ function validate(data: unknown): HomeConfig {
   }
   return {
     runtime,
+    ...(editMode !== undefined ? { paseoCodexEditMode: editMode } : {}),
     ...(paseoUrl !== undefined ? { paseoUrl } : {}),
     ...(herdrSession !== undefined ? { herdrSession } : {}),
     ...(avatarStyle !== undefined ? { avatarStyle } : {}),
@@ -67,7 +79,10 @@ export function readHomeConfigSync(home: string): HomeConfig | null {
     if (!stat.isFile()) throw new Error("Expected a regular file");
     const source = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path));
     rejectDuplicateKeys(source);
-    return validate(Bun.YAML.parse(source));
+    const config = validate(Bun.YAML.parse(source));
+    if (config.paseoCodexEditMode && (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0))
+      throw new Error("Expected private edit settings");
+    return config;
   } catch {
     throw new FriendsError({ code: "blocked", message: "Unreadable home config: " + path });
   }
@@ -87,6 +102,9 @@ export const writeHomeConfig = (
       const path = homeConfigPath(home);
       const data = {
         runtime,
+        ...(runtime === "paseo" && config.paseoCodexEditMode !== undefined
+          ? { paseoCodexEditMode: config.paseoCodexEditMode }
+          : {}),
         ...(runtime === "paseo" && paseoUrl !== undefined ? { paseoUrl } : {}),
         ...(runtime === "herdr" && herdrSession !== undefined ? { herdrSession } : {}),
         ...(avatarStyle !== undefined && avatarStyle !== "builtin" ? { avatarStyle } : {}),

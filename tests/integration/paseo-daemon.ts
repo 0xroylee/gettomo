@@ -8,6 +8,7 @@ export function paseoDaemon(home: string) {
     cwd: string;
     prompt: string;
     clientMessageId: string;
+    modeId?: string;
     labels: Record<string, string>;
     reply?: string;
     waiting?: boolean;
@@ -69,6 +70,7 @@ export function paseoDaemon(home: string) {
             prompt,
             labels: m.labels ?? {},
             clientMessageId: m.clientMessageId,
+            modeId: m.config.modeId,
             ...(tree ? { reply: "PASS " + tree } : {}),
           });
         }

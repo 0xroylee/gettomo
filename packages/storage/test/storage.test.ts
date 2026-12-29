@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AgentRuntime,
+  paseoCodexEditMode,
   findActivityCandidates,
   HostEnv,
   readActivity,
@@ -510,6 +511,7 @@ test("home defaults round-trip with private mode and only the active runtime's s
         runtime: "paseo",
         paseoUrl: "wss://localhost:8080/ws",
         herdrSession: "ignored",
+        paseoCodexEditMode: paseoCodexEditMode.review,
       }),
     );
     expect(path).toBe(homeConfigPath(home));
@@ -518,7 +520,11 @@ test("home defaults round-trip with private mode and only the active runtime's s
     expect(await run(readHomeConfig(home))).toEqual({
       runtime: "paseo",
       paseoUrl: "wss://localhost:8080/ws",
+      paseoCodexEditMode: paseoCodexEditMode.review,
     });
+    chmodSync(path, 0o644);
+    expect(await code(readHomeConfig(home))).toBe("blocked");
+    chmodSync(path, 0o600);
     await run(
       writeHomeConfig(home, {
         runtime: "herdr",
@@ -568,6 +574,11 @@ test.each([
   "runtime: herdr\nherdrSession: '-leading-dash'",
   "runtime: herdr\nherdrSession: 123",
   "runtime: herdr\nherdrSession: " + "a".repeat(65),
+  "runtime: paseo\npaseoCodexEditMode: typo",
+  "runtime: paseo\npaseoCodexEditMode: true",
+  "runtime: paseo\npaseoCodexEditMode: null",
+  "runtime: paseo\npaseoCodexEditMode: auto\npaseoCodexEditMode: full-access",
+  "runtime: orca\npaseoCodexEditMode: full-access",
   "runtime: rex\navatarStyle: invalid",
   "runtime: rex\navatarStyle: winkfold:all",
   "runtime: rex\navatarStyle: 42",

@@ -485,7 +485,10 @@ export const awaitTask = (
         (error) =>
           new FriendsError({
             code: error.code,
-            message: `${error.message}. Task #${task.id} was delivered; run 'gettomo resume ${task.id}' later.`,
+            message:
+              error.code === "uncertain"
+                ? `${error.message} Inspect 'gettomo task ${task.id}' before continuing. Do not resend the prompt.`
+                : `${error.message}. Task #${task.id} was delivered; run 'gettomo resume ${task.id}' later.`,
           }),
       ),
     );

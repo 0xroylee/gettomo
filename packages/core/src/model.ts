@@ -448,7 +448,15 @@ export const isRuntimeName = (value: string): value is RuntimeName =>
 export const sessionRuntime = (name: string) =>
   name === "scripted" || isRuntimeName(name) ? name : null;
 
+export const paseoCodexEditMode = {
+  auto: "auto",
+  review: "auto-review",
+  full: "full-access",
+} as const;
+export type PaseoCodexEditMode = (typeof paseoCodexEditMode)[keyof typeof paseoCodexEditMode];
+
 export interface HomeConfig {
+  readonly paseoCodexEditMode?: PaseoCodexEditMode | undefined;
   readonly runtime: RuntimeName;
   readonly paseoUrl?: string | undefined;
   readonly herdrSession?: string | undefined;
