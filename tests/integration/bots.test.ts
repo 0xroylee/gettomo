@@ -28,8 +28,9 @@ const plan = (label: string) =>
     ],
   }) +
   "\n```";
+const botScenario = { activity: "activity", full: "full", nativeNew: "native-new" } as const;
 for (const network of ["telegram", "discord"] as const) {
-  const exercise = (activityOnly: boolean) => async () => {
+  const exercise = (kind: (typeof botScenario)[keyof typeof botScenario]) => async () => {
     const coverage = trackScenario(cliScenarios[network]);
     const tg = network === "telegram";
     const dir = mkdtempSync(join(tmpdir(), "friends-bot-"));
@@ -69,6 +70,12 @@ for (const network of ["telegram", "discord"] as const) {
     let activityEditError: { status: number; description: string; applied?: boolean } | undefined;
     const commands: Data[][] = [];
     const interactions = new Map<string, Data>();
+    let receiptEdits = 0;
+    const freshMessages = new Set<string>();
+    const freshIds = new Set(["7102", "7104", "7107", "7108", "7121", "7122", "7125"]);
+    const originalLookups: string[] = [];
+    const resumeFirst = Promise.withResolvers<void>();
+
     const interactionCallbacks: string[] = [];
     const interactionResults: Data[] = [];
     const completeDM = (post: Data, id: number) =>
@@ -219,9 +226,38 @@ for (const network of ["telegram", "discord"] as const) {
           const id = url.pathname.split("/").at(-3)!;
           interactionCallbacks.push(id);
           interactions.set(id, body);
+          if (
+            kind === botScenario.nativeNew &&
+            freshIds.has(id) &&
+            url.searchParams.get("with_response") === "true" &&
+            body["type"] === 4
+          ) {
+            if (id === "7102") await resumeFirst.promise;
+            const message = { id: "8" + id, channel_id: "777" };
+            freshMessages.add(message.id);
+            // Discord posted the reply, but the worker received a truncated response.
+            if (id === "7125") return new Response(null, { status: 204 });
+            if (id === "7121" || id === "7122" || id === "7104") return new Response("{");
+            return json({
+              interaction: { id, response_message_id: message.id },
+              resource: { type: 4, message },
+            });
+          }
           return new Response(null, { status: 204 });
         }
+        if (method === "@original" && req.method === "GET") {
+          const id = url.pathname.split("/").at(-3)!.replace("token-", "");
+          originalLookups.push(id);
+          if (id === "7125") return new Response(null, { status: 503 });
+          if (!freshMessages.has("8" + id)) return new Response(null, { status: 404 });
+          return json({ id: "8" + id, channel_id: id === "7122" ? "333" : "777" });
+        }
         if (method === "@original" && req.method === "PATCH") {
+          const interaction = url.pathname.split("/").at(-3)?.replace("token-", "");
+          if (kind === botScenario.nativeNew && interaction && freshIds.has(interaction)) {
+            receiptEdits++;
+            return Response.json({ message: "Rate limited" }, { status: 429 });
+          }
           interactionResults.push(body);
           return json({ id: "1" });
         }
@@ -267,6 +303,11 @@ for (const network of ["telegram", "discord"] as const) {
           return json(tg ? { message_id: id } : { id: String(id) });
         }
         if (method === "sendMessage" || method === "messages") {
+          if (
+            kind === botScenario.nativeNew &&
+            freshIds.has(body["message_reference"]?.["message_id"])
+          )
+            return new Response(null, { status: 400 });
           const id = 500 + posts.length;
           const text = body["text"] ?? body["content"];
           posts.push({
@@ -274,6 +315,7 @@ for (const network of ["telegram", "discord"] as const) {
             bot,
             channel: String(body["chat_id"] ?? url.pathname.split("/").at(-2)),
             text,
+            reference: body["message_reference"]?.["message_id"],
             mentions: body["allowed_mentions"],
             components: body["components"],
             reply_markup: body["reply_markup"],
@@ -494,7 +536,219 @@ for (const network of ["telegram", "discord"] as const) {
       }
       await run(network, "connect", "--owner", "777", "--dm", "max");
       expect(await run(network, "status")).toHaveProperty("notify", null);
-      if (activityOnly) {
+      if (kind === botScenario.nativeNew) {
+        const nativeNew = (id: string, args = "", context: Data = {}) =>
+          send!(
+            JSON.stringify({
+              op: 0,
+              s: seq++,
+              t: "INTERACTION_CREATE",
+              d: {
+                type: 2,
+                id,
+                token: "token-" + id,
+                context: 1,
+                channel_id: "777",
+                user: { id: "777" },
+                data: { name: "new", options: args ? [{ name: "args", value: args }] : [] },
+                ...context,
+              },
+            }),
+          );
+        let taskId = task.id as number;
+        const dmTask = async (prompt: string) => {
+          const id = ++taskId;
+          await until(() => posts.some((post) => completeDM(post, id)));
+          const { task: turn } = await run("task", String(id));
+          expect(turn.prompt).toBe(prompt);
+          return turn;
+        };
+        await start();
+        await until(() => commands.length === 1);
+        expect(commands[0]?.find((command) => command["name"] === "new")).toMatchObject({
+          contexts: [1],
+          options: [{ type: 3, name: "args", required: false }],
+        });
+
+        emit(7101, "first DM");
+        const first = await dmTask("first DM");
+        for (const [id, context] of [
+          ["7111", { user: { id: "999" } }],
+          ["7112", { user: { id: "777", bot: true } }],
+          ["7113", { context: 0, guild_id: "555", channel_id: "333" }],
+          ["7114", { context: 2 }],
+          ["7115", { channel_id: "333" }],
+        ] as const) {
+          nativeNew(id, "refused prompt", context);
+          await until(() => interactions.has(id));
+          expect(interactions.get(id)).toMatchObject({
+            type: 4,
+            data: { flags: 68, content: expect.stringMatching(/paired owner|direct message/) },
+          });
+        }
+        nativeNew("7102");
+        await until(() => interactions.has("7102"));
+        // The second command must acknowledge while the first still owns the ingress queue.
+        nativeNew("7108");
+        try {
+          await until(() => interactions.has("7108"));
+          expect(interactions.get("7102")).toMatchObject({
+            type: 4,
+            data: { content: "New conversation requested." },
+          });
+          expect(interactions.get("7108")).toMatchObject({ type: 4 });
+          // A newly configured command has its own reply path, independent of that queue.
+          const file = join(env.GETTOMO_HOME, "commands.yaml");
+          writeFileSync(
+            file,
+            "new: {description: Custom new, target: max, prompt: '$ARGUMENTS'}\n",
+            { mode: 0o600 },
+          );
+          nativeNew("7109");
+          await until(() => interactions.has("7109"));
+          expect(interactions.get("7109")).toMatchObject({ type: 4 });
+          unlinkSync(file);
+        } finally {
+          resumeFirst.resolve();
+        }
+        await until(() => freshMessages.has("87108"));
+        expect(await run("tasks")).toHaveLength(2);
+        emit(7103, "DM after reset");
+        const afterReset = await dmTask("DM after reset");
+        expect(afterReset["agentId"]).not.toBe(first["agentId"]);
+
+        nativeNew("7121");
+        await until(() => freshMessages.has("87121"));
+        nativeNew("7121");
+        emit(7123, "immediate DM after lost response");
+        const recoveredReset = await dmTask("immediate DM after lost response");
+        expect(recoveredReset["agentId"]).not.toBe(afterReset["agentId"]);
+        expect(interactionCallbacks.filter((id) => id === "7121")).toHaveLength(1);
+
+        nativeNew("7122", "wrong channel");
+        emit(7124, "same conversation after mismatched reply");
+        expect((await dmTask("same conversation after mismatched reply"))["agentId"]).toBe(
+          recoveredReset["agentId"],
+        );
+
+        nativeNew("7104", "native prompt");
+        nativeNew("7104", "native prompt");
+        const withPrompt = await dmTask("native prompt");
+        expect(withPrompt["agentId"]).not.toBe(recoveredReset["agentId"]);
+        expect(originalLookups).toEqual(["7121", "7122", "7104"]);
+        expect(receiptEdits).toBe(0);
+        expect(freshMessages.has("87104")).toBe(true);
+        expect(posts.find((post) => completeDM(post, taskId))?.["reference"]).toBe("87104");
+        nativeNew("7125", "unconfirmed reset");
+        await until(() => receiptEdits === 1);
+        expect(originalLookups.at(-1)).toBe("7125");
+        emit(7105, "follow-up to native prompt");
+        expect((await dmTask("follow-up to native prompt"))["agentId"]).toBe(withPrompt["agentId"]);
+        nativeNew("7107", "", {
+          data: { name: "tomo", options: [{ name: "args", value: "new umbrella prompt" }] },
+        });
+        expect((await dmTask("umbrella prompt"))["agentId"]).not.toBe(withPrompt["agentId"]);
+
+        await stop();
+        writeFileSync(
+          join(env.GETTOMO_HOME, "commands.yaml"),
+          "new: {description: Custom new, target: max, prompt: 'Custom $ARGUMENTS'}\n",
+          { mode: 0o600 },
+        );
+        await start();
+        await until(() => commands.length === 2);
+        expect(commands[1]?.filter((command) => command["name"] === "new")).toEqual([
+          expect.objectContaining({ description: "Custom new", contexts: [0, 1] }),
+        ]);
+        nativeNew("7106", "custom prompt");
+        await until(() => interactionResults.length === 1);
+        expect(await run("tasks")).toContainEqual(
+          expect.objectContaining({
+            task: expect.objectContaining({ prompt: "Custom custom prompt" }),
+          }),
+        );
+        await stop();
+        const custom = Array.from(
+          { length: 94 },
+          (_, index) => "task" + index + ": {description: Test command, target: max, prompt: Test}",
+        );
+        writeFileSync(join(env.GETTOMO_HOME, "commands.yaml"), custom.join("\n"), { mode: 0o600 });
+        await start();
+        await until(() => commands.length === 3);
+        expect(commands[2]).toHaveLength(100);
+        expect(commands[2]?.map((c) => c["name"])).toContain("task93");
+        expect(commands[2]?.map((c) => c["name"])).toContain("new");
+        expect(
+          commands[2]?.filter((c) => c["name"].startsWith("task") && c["name"] !== "tasks"),
+        ).toHaveLength(94);
+        expect(commands[2]?.map((c) => c["name"])).toContain("tomo");
+
+        await stop();
+        // Owner's overflow rule: reserve /new and keep the last custom command runnable
+        // through /tomo <name> when all 99 shortcuts were custom.
+        const disabled = ["whats-going-on", "daily-review", "team", "tasks", "help"].map(
+          (name) => name + ": {enabled: false}",
+        );
+        const extra = Array.from(
+          { length: 5 },
+          (_, i) =>
+            "task" + (94 + i) + ": {description: Extra, target: max, prompt: 'Extra $ARGUMENTS'}",
+        );
+        writeFileSync(
+          join(env.GETTOMO_HOME, "commands.yaml"),
+          [...disabled, ...custom, ...extra].join("\n"),
+          {
+            mode: 0o600,
+          },
+        );
+        await start();
+        await until(() => commands.length === 4);
+        const names = commands[3]?.map((c) => c["name"]);
+        expect(names).toHaveLength(100);
+        expect(names).toContain("tomo");
+        expect(names).toContain("new");
+        expect(names).toContain("task97");
+        expect(names).not.toContain("task98");
+        nativeNew("7120", "", {
+          data: { name: "tomo", options: [{ name: "args", value: "task98 still works" }] },
+        });
+        await until(() => interactionResults.length === 2);
+        expect(await run("tasks")).toContainEqual(
+          expect.objectContaining({
+            task: expect.objectContaining({ prompt: "Extra still works" }),
+          }),
+        );
+
+        await stop();
+        // A custom command that shares a control name follows the same last-slot rule.
+        const bind = "bind: {description: Custom bind, target: max, prompt: 'Custom $ARGUMENTS'}";
+        writeFileSync(
+          join(env.GETTOMO_HOME, "commands.yaml"),
+          [...disabled, ...custom, ...extra.slice(0, -1), bind].join("\n"),
+          { mode: 0o600 },
+        );
+        await start();
+        await until(() => commands.length === 5);
+        const shortcuts = commands[4]?.map((c) => c["name"]);
+        expect(shortcuts).not.toContain("bind");
+        expect(shortcuts).toEqual(names);
+        nativeNew("7126", "", {
+          data: { name: "tomo", options: [{ name: "args", value: "bind" }] },
+        });
+        await until(() => interactions.has("7126"));
+        expect(interactions.get("7126")?.["data"]["content"]).toContain("Use /tomo bind");
+        nativeNew("7127", "", {
+          data: { name: "tomo", options: [{ name: "args", value: "/bind explicit" }] },
+        });
+        await until(() => interactionResults.length === 3);
+        expect(await run("tasks")).toContainEqual(
+          expect.objectContaining({
+            task: expect.objectContaining({ prompt: "Custom explicit" }),
+          }),
+        );
+        return;
+      }
+      if (kind === botScenario.activity) {
         await run("plugin", "install", "team-manager", "--from", demoPlugin(dir));
         await run("plugin", "enable", "team-manager", "--channels", network);
         const secretSession = {
@@ -3098,10 +3352,20 @@ for (const network of ["telegram", "discord"] as const) {
     }
     expect(coverage.problems("full")).toEqual([]);
   };
-  test(network + " Activity Center owner DM watch lifecycle", exercise(true), 180000);
+  if (network === "discord")
+    test(
+      "discord native /new starts a fresh owner DM conversation",
+      exercise(botScenario.nativeNew),
+      30000,
+    );
+  test(
+    network + " Activity Center owner DM watch lifecycle",
+    exercise(botScenario.activity),
+    180000,
+  );
   test(
     network + " owner DMs, reply recovery, duplicate delivery and group privacy",
-    exercise(false),
+    exercise(botScenario.full),
     180000,
   );
 }

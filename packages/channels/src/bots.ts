@@ -65,6 +65,7 @@ import {
 } from "./bot-api.ts";
 import { parseStopCustomId, STOP_ACTION_ID } from "./turn-ux.ts";
 import { poll, receiveDiscord, type ContextWriter, type ControlHandler } from "./bot-ingress.ts";
+import { enqueue } from "./bridge-ingress.ts";
 import {
   activityOutput,
   discordActivityPayload,
@@ -147,6 +148,11 @@ export function startBot(
 }
 
 const umbrella = { name: "tomo", description: "Run a GetTomo command", kind: "prompt" };
+const freshConversation = {
+  name: "new",
+  description: "Start a fresh conversation",
+  kind: "prompt",
+} as const;
 
 const interactionMessage = (text: string, flags: number) => ({
   content: splitChat(formatChat(text, "discord"), 2000, 1)[0] ?? "",
@@ -165,6 +171,7 @@ async function discordInteraction(
   app: string,
   dmChannel: () => Promise<string>,
   enqueueControl: ControlQueue,
+  enqueueIngress: ControlQueue,
   activity: ActivityControl,
   kick?: () => void,
 ) {
@@ -177,12 +184,8 @@ async function discordInteraction(
   const reply = async (text: string, share = false) => {
     await callback(4, interactionMessage(text, share ? 4 : 68));
   };
-  const edit = (text: string) =>
-    call(
-      "webhooks/" + app + "/" + token + "/messages/@original",
-      interactionMessage(text, 4),
-      "PATCH",
-    );
+  const original = "webhooks/" + app + "/" + token + "/messages/@original";
+  const edit = (text: string) => call(original, interactionMessage(text, 4), "PATCH");
   const member = record(d["member"]);
   const user = record(member["user"] ?? d["user"]);
   if (d["type"] === 3) {
@@ -240,12 +243,7 @@ async function discordInteraction(
           return;
         }
         if (acknowledged === "immediate") await callback(7, discordActivityPayload(result.card));
-        else
-          await call(
-            "webhooks/" + app + "/" + token + "/messages/@original",
-            discordActivityPayload(result.card),
-            "PATCH",
-          );
+        else await call(original, discordActivityPayload(result.card), "PATCH");
         result.commit(stamp);
       });
       // Serialize through the outbound edit, while still acknowledging clicks
@@ -444,8 +442,64 @@ async function discordInteraction(
     return !!current && (!share || current.share);
   };
   if (!invocation) return reply("Unknown command. Try /tomo help.");
-  const resolved = await resolveCommand(execute, invocation);
-  if (!connected() || !chatPairing(s, p)) return;
+  const lookup = resolveCommand(execute, invocation);
+  // Reserve the ordering slot now, but acknowledge independently of earlier ingress.
+  // Discord interaction IDs cannot be used as DM reply targets.
+  const fresh = async () => {
+    const result = await lookup;
+    if (!("missing" in result)) return result;
+    const verified = await within(
+      verifyDiscordOwnerDm(s, p, chat, dmChannel, guild, d["context"], metadata["type"]),
+      1500,
+    );
+    if (verified === "non-match")
+      return { text: "Run this command in your direct message with GetTomo." };
+    if (verified !== "match") return { text: "Could not verify your direct message. Try again." };
+    if (!authorized() || !claimControlStamp(s, p, destination, "native:" + id)) return null;
+    const response = await call(
+      "interactions/" + id + "/" + token + "/callback?with_response=true",
+      {
+        type: 4,
+        data: interactionMessage("New conversation requested.", 4),
+      },
+    ).catch(() => null);
+    // Discord may have posted the reply even if its callback response was lost.
+    // Recover its real DM message ID without sending the callback twice.
+    const resource = record(record(response)["resource"]);
+    let message = record(resource["message"]);
+    if ((!snowflake(message["id"]) || !message["channel_id"]) && authorized())
+      message = record(await call(original).catch(() => null));
+    const stamp = snowflake(message["id"]);
+    if (!stamp && authorized())
+      await edit("Could not confirm a new conversation. Please try /new again.");
+    return stamp && message["channel_id"] === chat ? { stamp } : null;
+  };
+  const ack = invocation.name === freshConversation.name ? fresh().catch(() => null) : undefined;
+  const queued = ack
+    ? enqueueIngress(async () => {
+        const result = await ack;
+        if (!result || !("stamp" in result)) return result;
+        if (!authorized()) return null;
+        const { stamp } = result;
+        if (
+          enqueue(s, p, destination, stamp, stamp, command, false, {
+            guild: "",
+            thread: false,
+            verifiedDM: chat,
+          })
+        )
+          kick?.();
+        else if (authorized())
+          await edit("Could not queue a new conversation. Check this DM before retrying.");
+        return null;
+      })
+    : undefined;
+  const resolved = await (ack ?? lookup);
+  if (resolved && "stamp" in resolved) {
+    await queued;
+    return;
+  }
+  if (!resolved || !connected() || !chatPairing(s, p)) return;
   if ("text" in resolved) return reply(resolved.text);
   if (resolved.command.kind === "builtin") {
     const content = await instantCommand(execute, resolved.command, "discord", true, blockers);
@@ -557,6 +611,13 @@ function botWorker(
   ) => {
     const configs = await execute(chatCommands);
     const commands = [umbrella, ...configs.filter((c) => c.enabled)].slice(0, 100);
+    if (network === "discord" && !configs.some((c) => c.name === freshConversation.name)) {
+      if (commands.length < 100) commands.push(freshConversation);
+      else {
+        const shortcut = commands.findLastIndex((c) => c.kind === "builtin");
+        commands[shortcut >= 0 ? shortcut : commands.length - 1] = freshConversation;
+      }
+    }
     const app = initialApp ?? (await syncApplication(call));
     const userInstall = !!record(app["integration_types_config"])["1"];
     const payload =
@@ -569,7 +630,7 @@ function botWorker(
             name: c.name,
             description: c.description,
             integration_types: userInstall ? [0, 1] : [0],
-            contexts: userInstall ? [0, 1, 2] : [0, 1],
+            contexts: c === freshConversation ? [1] : userInstall ? [0, 1, 2] : [0, 1],
             ...(c.kind === "prompt"
               ? {
                   options: [
@@ -850,6 +911,7 @@ function botWorker(
                 application,
                 dm.resolve,
                 enqueueControl,
+                enqueueIngress,
                 activity,
                 kick,
               ).catch(() => undefined);

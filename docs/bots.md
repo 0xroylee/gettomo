@@ -151,6 +151,10 @@ Send [`/tomo inbox`](sessions.md#what-needs-you) as a new owner DM to the primar
 
 Use `/whats-going-on`, `/daily-review`, `/team`, `/tasks`, or `/help` for instant views in headquarters. Telegram's menu uses underscores, for example `/daily_review` or `/daily_review@YourBot`. Discord registers native commands on the primary bot. Discord native channel responses are private to the owner unless the binding shares results. Telegram group chats only show status and task metadata.
 
+In your one-to-one Discord headquarters DM, select `/new` to reset the conversation for your next message. Enter a prompt in the optional `args` field to start a fresh session immediately. If `commands.yaml` defines `new`, that configuration takes precedence in the Discord slash menu.
+
+When the Discord menu is full, `/new` replaces a built-in shortcut first. If all 99 shortcuts beside `/tomo` are custom commands, it replaces the last custom shortcut. Run the displaced command with `/tomo <name>`, for example `/tomo task98`. If the name matches a control or plugin command, include the leading slash in the `args` field. For example, `/tomo /bind` runs the custom command and `/tomo bind` manages channel bindings.
+
 Start a new DM with `engineering: <request>`, `@engineering: <request>`, or `max: <request>` to pick a team or teammate. With no configured DM target, GetTomo prefers `@engineering`, then a sole team or teammate, and asks you to pick if the target is ambiguous. Reply to the bot's updated DM to continue.
 
 Create `$GETTOMO_HOME/commands.yaml` to change menu descriptions, disable entries, or add read-only commands. On POSIX, keep this file private with mode `0600`. Changes apply when you invoke a command. The native menus refresh when the bot connects.
