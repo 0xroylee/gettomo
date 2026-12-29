@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { lstatSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { board } from "@vercel/board";
+import { board, BoardError } from "@vercel/board";
 import { configFor, validateConfig, digest, type Input, type Runtime } from "./delivery.ts";
 
 export class SetupError extends Error {}
@@ -127,7 +127,25 @@ export async function setup(input: Request) {
       reviewer,
       checks: check ? [check] : previous!.checks,
     });
-    const identity = await board(team ? { team, ...(name ? { name } : {}) } : {}).me();
+    let identity;
+    try {
+      identity = await board(team ? { team, ...(name ? { name } : {}) } : {}).me();
+    } catch (error) {
+      if (
+        url &&
+        /^(?:localhost|127(?:\.\d+){3}|\[::1\])$/.test(new URL(url).hostname) &&
+        error instanceof BoardError &&
+        error.code === "unreachable"
+      )
+        throw new SetupError(
+          "Could not reach the local Board. Start it with vb serve, verify BOARD_URL and retry setup.",
+        );
+      throw new SetupError(
+        hosted
+          ? "Could not verify Board identity. Check Board access, team and Board name, then retry setup."
+          : "Could not verify Board identity. Check Board access and BOARD_URL, then retry setup.",
+      );
+    }
     if (identity.actor !== owner)
       throw new SetupError("Board identity differs from task.owner. Check your Board account.");
     // Existing task keys include the exact configuration, including field order.
