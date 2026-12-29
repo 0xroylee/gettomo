@@ -7,6 +7,7 @@ import {
   isRuntimeName,
   isValidHerdrSession,
   paseoCodexEditMode,
+  runtimeName,
   type HomeConfig,
 } from "@gettomo/core";
 import { PRIVATE_DIR_MODE, writePrivateFileAtomic } from "@gettomo/platform";
@@ -38,12 +39,12 @@ function validate(data: unknown): HomeConfig {
     paseoCodexEditMode: mode,
   } = data as Record<string, unknown>;
   const editMode = Object.values(paseoCodexEditMode).find((value) => value === mode);
-  if (mode !== undefined && (runtime !== "paseo" || !editMode))
+  if (mode !== undefined && (runtime !== runtimeName.paseo || !editMode))
     throw new Error("Invalid Paseo Codex edit mode");
   if (typeof runtime !== "string" || !isRuntimeName(runtime)) throw new Error("Invalid runtime");
   if (
     paseoUrl !== undefined &&
-    (runtime !== "paseo" ||
+    (runtime !== runtimeName.paseo ||
       typeof paseoUrl !== "string" ||
       !isPaseoEndpoint(new URL(paseoUrl)) ||
       /[?#]/.test(paseoUrl))
@@ -80,7 +81,10 @@ export function readHomeConfigSync(home: string): HomeConfig | null {
     const source = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path));
     rejectDuplicateKeys(source);
     const config = validate(Bun.YAML.parse(source));
-    if (config.paseoCodexEditMode && (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0))
+    if (
+      config.paseoCodexEditMode &&
+      (stat.uid !== process.getuid?.() || (stat.mode & 0o7777) !== 0o600)
+    )
       throw new Error("Expected private edit settings");
     return config;
   } catch {
@@ -102,10 +106,10 @@ export const writeHomeConfig = (
       const path = homeConfigPath(home);
       const data = {
         runtime,
-        ...(runtime === "paseo" && config.paseoCodexEditMode !== undefined
+        ...(runtime === runtimeName.paseo && config.paseoCodexEditMode !== undefined
           ? { paseoCodexEditMode: config.paseoCodexEditMode }
           : {}),
-        ...(runtime === "paseo" && paseoUrl !== undefined ? { paseoUrl } : {}),
+        ...(runtime === runtimeName.paseo && paseoUrl !== undefined ? { paseoUrl } : {}),
         ...(runtime === "herdr" && herdrSession !== undefined ? { herdrSession } : {}),
         ...(avatarStyle !== undefined && avatarStyle !== "builtin" ? { avatarStyle } : {}),
       };

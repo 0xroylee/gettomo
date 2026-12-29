@@ -13,6 +13,7 @@ export function paseoDaemon(home: string) {
     reply?: string;
     waiting?: boolean;
     stopped?: boolean;
+    failed?: boolean;
   }[] = [];
   // Hold the second write until the test has interrupted the active session.
   const gate = Promise.withResolvers<void>();
@@ -82,7 +83,7 @@ export function paseoDaemon(home: string) {
         }
         const turnId = "turn-" + agentId;
         const provider = "codex";
-        const active = !call.reply && !call.stopped;
+        const active = !call.reply && !call.stopped && !call.failed;
         const permission = active && call.prompt.includes("PERMISSION");
         const agent = {
           id: agentId,
@@ -126,10 +127,10 @@ export function paseoDaemon(home: string) {
               return;
             }
             return send("wait_for_finish_response", {
-              status: permission ? "permission" : "idle",
+              status: call.failed ? "error" : permission ? "permission" : "idle",
               final: agent,
               lastMessage: call.reply ?? null,
-              error: null,
+              error: call.failed ? "private failure" : null,
             });
           case "fetch_agent_timeline_request": {
             const items = [

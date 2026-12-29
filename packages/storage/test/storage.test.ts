@@ -18,6 +18,7 @@ import { join } from "node:path";
 import {
   AgentRuntime,
   paseoCodexEditMode,
+  runtimeName,
   findActivityCandidates,
   HostEnv,
   readActivity,
@@ -522,8 +523,16 @@ test("home defaults round-trip with private mode and only the active runtime's s
       paseoUrl: "wss://localhost:8080/ws",
       paseoCodexEditMode: paseoCodexEditMode.review,
     });
-    chmodSync(path, 0o644);
-    expect(await code(readHomeConfig(home))).toBe("blocked");
+    const original = readFileSync(path);
+    const configError = { blocked: "blocked" } as const;
+    for (const badMode of [0o400, 0o644, 0o700]) {
+      chmodSync(path, badMode);
+      expect(await code(readHomeConfig(home))).toBe(configError.blocked);
+      expect(await code(writeHomeConfig(home, { runtime: runtimeName.rex }))).toBe(
+        configError.blocked,
+      );
+      expect(readFileSync(path)).toEqual(original);
+    }
     chmodSync(path, 0o600);
     await run(
       writeHomeConfig(home, {

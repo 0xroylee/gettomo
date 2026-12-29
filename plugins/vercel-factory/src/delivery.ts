@@ -117,6 +117,12 @@ function checkFailure(command: string, output: string) {
   return assertion ? disposition.repair : disposition.ambiguous;
 }
 
+const taskStatus = {
+  running: "running",
+  failed: "failed",
+  needsAttention: "needs-attention",
+  completed: "completed",
+} as const;
 interface Report {
   task: {
     id: number;
@@ -332,6 +338,19 @@ export function delivery(
         throw new CheckHold("Check interrupted. " + action);
       }
     }
+    if (editing && status === 1 && out) {
+      let failed: Partial<Report> | null;
+      try {
+        failed = JSON.parse(out);
+      } catch {
+        throw Error("Unreadable builder result. Inspect gettomo tasks before resuming.");
+      }
+      if (failed?.task?.status === taskStatus.failed && Number.isSafeInteger(failed.task.id))
+        throw Error(
+          `Builder failed. Inspect gettomo task ${failed.task.id} and preserve the worktree. ` +
+            "After confirming the builder stopped, assign a new task for remaining work.",
+        );
+    }
     if (status !== 0)
       throw Error(err.trim() || "Local task interrupted. Resume with the same Board task ID.");
     return JSON.parse(out) as T;
@@ -428,10 +447,10 @@ export function delivery(
     save();
     // A CLI waiting deadline is not a failed build. Keep the same claim
     // and collect the same turn without dispatching a second prompt.
-    while (build.task.status === "running") {
+    while (build.task.status === taskStatus.running) {
       build = await cli<Report>(["resume", String(record.build)]);
     }
-    if (build.task.status === "needs-attention") {
+    if (build.task.status === taskStatus.needsAttention) {
       progress(input, record, step.permission);
       if (
         record.runtime === runtime.paseo &&
@@ -446,7 +465,7 @@ export function delivery(
         );
     }
     if (
-      build.task.status !== "completed" ||
+      build.task.status !== taskStatus.completed ||
       !build.workspace ||
       !build.task.agentId ||
       !build.task.host ||
@@ -550,7 +569,7 @@ export function delivery(
       prompt,
     );
     if (
-      review.task.status !== "completed" ||
+      review.task.status !== taskStatus.completed ||
       !review.task.agentId ||
       review.task.agentId === build.task.agentId ||
       review.task.host !== build.task.host ||

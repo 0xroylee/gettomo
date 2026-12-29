@@ -17,7 +17,7 @@ runtime: paseo
 paseoCodexEditMode: auto-review
 ```
 
-The file must belong to you and have owner-only permissions (`chmod 600`). Omit the key to use Paseo’s default. Set `auto` for default permissions or `auto-review` to let Codex review approval requests. Some actions may still need you.
+The file must belong to you and have mode `0600` (`chmod 600`). Omit the key to use Paseo’s default. Set `auto` for default permissions or `auto-review` to let Codex review approval requests. Some actions may still need you.
 
 **Full Access** (`full-access`) gives the agent broad access to your machine, including files outside its worktree. Use it only in a separate, trusted home for trusted tasks. Every new local Paseo Codex `ask --edit` in that home, including Factory builders, inherits the setting. A worktree isolates Git changes only.
 

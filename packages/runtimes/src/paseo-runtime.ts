@@ -27,6 +27,7 @@ import {
   type LiveSession,
   type ProviderInfo,
   type PaseoCodexEditMode,
+  sessionAccess,
   type TurnOutcome,
   type TurnRef,
 } from "@gettomo/core";
@@ -449,23 +450,22 @@ export const makePaseoRuntime = (
       }, readFailure("cannot list Paseo providers")),
     start: (request) =>
       call(async (client) => {
-        const lease = request.access === "edit" && env?.["GETTOMO_EDIT_LEASE"];
+        const edit = request.access === sessionAccess.edit;
+        const lease = edit && env?.["GETTOMO_EDIT_LEASE"];
         if (lease && !editLeaseActive(lease)) throw problem("rejected", "Edit lease expired.");
         const modeId =
-          request.access === "edit" && request.model.startsWith("codex/")
-            ? options.codexEditMode
-            : undefined;
+          edit && request.model.startsWith("codex/") ? options.codexEditMode : undefined;
         const handle = await client.agents.create({
           agentId: request.agentId,
           idempotencyKey: request.idempotencyKey,
           clientMessageId: request.idempotencyKey,
-          cwd: request.access === "edit" ? prepare(request.agentId, request.cwd) : request.cwd,
+          cwd: edit ? prepare(request.agentId, request.cwd) : request.cwd,
           config: { provider: request.model, ...(modeId ? { modeId } : {}) },
           title: request.title,
           prompt: request.prompt,
           labels: {
             ...request.labels,
-            ...(request.access === "edit" ? { [editLabel]: "true" } : {}),
+            ...(edit ? { [editLabel]: "true" } : {}),
           },
         });
         if (handle.id !== request.agentId) {
@@ -494,7 +494,7 @@ export const makePaseoRuntime = (
         const { agent } = found;
         if (home && uuid.test(agent.id)) await identify(client);
         const tree = treeFor(agent.id, agent.cwd, agent.labels?.[editLabel] === "true");
-        if (Boolean(tree) !== (request.access === "edit") || (tree && !editing))
+        if (Boolean(tree) !== (request.access === sessionAccess.edit) || (tree && !editing))
           throw problem("conflict", "Session access changed. Repeat the original --edit setting.");
         if (request.cwd !== undefined && (tree?.source ?? agent.cwd) !== request.cwd)
           throw new FriendsError({

@@ -15,6 +15,7 @@ import {
   nameProblem,
   presets,
   runtimeLabel,
+  runtimeName,
   runtimeNames,
   type AvatarStyle,
   type HomeConfig,
@@ -192,7 +193,7 @@ export async function setupHome(
   }
   const config: HomeConfig = {
     runtime,
-    paseoCodexEditMode: runtime === "paseo" ? saved?.paseoCodexEditMode : undefined,
+    paseoCodexEditMode: runtime === runtimeName.paseo ? saved?.paseoCodexEditMode : undefined,
     paseoUrl: runtime === "paseo" && paseoUrl !== DEFAULT_PASEO_URL ? paseoUrl : undefined,
     herdrSession,
     avatarStyle,
