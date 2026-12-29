@@ -6,18 +6,20 @@ Use GetTomo to fix a bug on Paseo or Orca. A second teammate reviews the tested 
 
 Use Bun 1.4.4 or later, Node.js 24, Git, and a signed-in GitHub CLI. Start your local runtime and sign in to your coding provider. For Orca, register the project in Orca first. Use a trusted repository and trusted checks. A worktree separates edits, but agent tools and checks run with your local permissions.
 
-For new local Paseo Codex builders, you can [save an edit permission mode](../../docs/configuration.md#local-paseo-edit-permissions) in your private GetTomo home. The default leaves permissions to Paseo. Review and PR approval are separate.
+For new local Paseo Codex builders, you can [save an edit permission mode](https://github.com/0xroylee/gettomo/blob/v0.5.3/docs/configuration.md#local-paseo-edit-permissions) in your private GetTomo home. The default leaves permissions to Paseo. Review and PR approval are separate.
 
 ## Install with GetTomo
 
-Install GetTomo CLI 0.5.2 and the Board CLI, which provides the `vb` command. Then install Factory 0.1.x in a separate GetTomo home.
+Install GetTomo CLI 0.5.3 and the Board CLI, which provides the `vb` command. Then install Factory 0.1.1 in a separate GetTomo home.
 
 ```sh
-npm install -g gettomo@0.5.2 @vercel/board@0.89.0
+npm install -g gettomo@0.5.3 @vercel/board@0.89.0
 export GETTOMO_CLI="$(command -v gettomo)"
 export GETTOMO_HOME="$HOME/.gettomo-factory"
 "$GETTOMO_CLI" plugin install vercel-factory
 ```
+
+To upgrade Factory, rerun `gettomo plugin install vercel-factory` with the same `GETTOMO_HOME`. This keeps your settings and task bindings. Check for `vercel-factory 0.1.1 standalone` with `gettomo plugin list`.
 
 For a local package, unpack the plugin tarball and run `"$GETTOMO_CLI" plugin install vercel-factory --from /path/to/package` with the directory containing `worker.js` and `package.json`. You can then follow [Assign work](#assign-work) using a separate Board installation.
 
