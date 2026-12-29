@@ -4,6 +4,7 @@ import { StringDecoder } from "node:string_decoder";
 import { preset, rpcMethod, runtime } from "./choices.js";
 import { isTomoErrorCode, TomoError, type TomoErrorCode } from "./errors.js";
 import type {
+  AgentAvatar,
   AskParams,
   RunData,
   CatalogGroup,
@@ -244,7 +245,9 @@ interface RpcClient extends TomoClient {
     agents: readonly EnsureBotParams[];
   }): Promise<CatalogGroup>;
   sdkInfo(): Promise<RpcResults[typeof rpcMethod.sdkInfo]>;
-  ensureBot(params: EnsureBotParams): Promise<RpcResults[typeof rpcMethod.ensureBot]>;
+  ensureBot(
+    params: EnsureBotParams & { readonly avatar?: AgentAvatar | undefined },
+  ): Promise<RpcResults[typeof rpcMethod.ensureBot]>;
   spaceAsk(params: SpaceAskParams): Promise<TomoTurnReport>;
   spaceResume(params: SpaceResumeParams): Promise<TomoTurnReport>;
   spaceThread(params: { readonly taskId: number }): Promise<TomoThreadView>;
@@ -809,7 +812,14 @@ export function spawnRpcClient(connection: ReturnType<typeof prepareRpcConnectio
     async ensureBot(params) {
       const closed = checkOpen();
       if (closed !== null) throw closed;
-      const invalid = checkKeys(params, ["name", "model", "preset", "role", "description"]);
+      const invalid = checkKeys(params, [
+        "name",
+        "model",
+        "preset",
+        "role",
+        "description",
+        "avatar",
+      ]);
       if (invalid) throw invalid;
       if (
         params.preset !== undefined &&
@@ -821,6 +831,8 @@ export function spawnRpcClient(connection: ReturnType<typeof prepareRpcConnectio
       if ((params.preset === undefined) === (params.role === undefined)) {
         throw new TomoError("usage", "Provide exactly one of preset or role.");
       }
+      if (params.avatar !== undefined && typeof params.avatar !== "string")
+        throw new TomoError("invalid", "Avatar must be a string or omitted.", -32602);
       return enqueue(rpcMethod.ensureBot, params, true, READ_RPC_TIMEOUT_MS);
     },
 

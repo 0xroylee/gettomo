@@ -307,6 +307,40 @@ describe("file registry", () => {
     expect(await code(registry.readFriend("nobody"))).toBe("not-found");
   });
 
+  test("a stale avatar write leaves a removed teammate available for recreation", async () => {
+    const registry = makeFileRegistry(temp());
+    const paths = await run(registry.createFriend(profile));
+    const prior = await run(registry.readFriend("max"));
+    rmSync(paths.dir, { recursive: true });
+    expect(await code(registry.writeConfig({ ...prior, avatar: ":rocket:" }, prior))).toBe(
+      "conflict",
+    );
+    expect(existsSync(paths.dir)).toBe(false);
+    await run(registry.createFriend(profile));
+  });
+
+  test("a stale avatar write is refused when the role changed", async () => {
+    const registry = makeFileRegistry(temp());
+    await run(registry.createFriend(profile));
+    const prior = await run(registry.readFriend("max"));
+    await run(registry.writeRole("max", "New role\n"));
+    expect(await code(registry.writeConfig({ ...prior, avatar: ":rocket:" }, prior))).toBe(
+      "conflict",
+    );
+    expect((await run(registry.readFriend("max"))).avatar).toBeUndefined();
+  });
+
+  test("a stale avatar write cannot undo a concurrent profile change", async () => {
+    const registry = makeFileRegistry(temp());
+    await run(registry.createFriend(profile));
+    const prior = await run(registry.readFriend("max"));
+    await run(registry.writeConfig({ ...prior, description: "new description" }));
+    expect(await code(registry.writeConfig({ ...prior, avatar: ":rocket:" }, prior))).toBe(
+      "conflict",
+    );
+    expect((await run(registry.readFriend("max"))).description).toBe("new description");
+  });
+
   test("avatar round-trips as an optional friend setting", async () => {
     const registry = makeFileRegistry(temp());
     await run(registry.createFriend(profile));

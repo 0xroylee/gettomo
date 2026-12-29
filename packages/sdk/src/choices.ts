@@ -12,6 +12,21 @@ export const preset = {
   custom: "custom",
 } as const;
 
+export const avatar = {
+  off: "off",
+  winkfold: {
+    mixed: "winkfold",
+    doodles: "winkfold:doodles",
+    blocks: "winkfold:blocks",
+    profiles: "winkfold:profiles",
+    bloom: "winkfold:bloom",
+    stamps: "winkfold:stamps",
+    pixels: "winkfold:pixels",
+    blots: "winkfold:blots",
+    bauhaus: "winkfold:bauhaus",
+  },
+} as const;
+
 export const status = {
   dispatching: "dispatching",
   running: "running",
