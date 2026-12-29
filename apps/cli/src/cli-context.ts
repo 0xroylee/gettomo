@@ -146,7 +146,7 @@ export const makeContext = (
   } else if (runtimeKind === "paseo") {
     const url = selected?.paseoUrl ?? resolvePaseoUrl(parsed, io, homeConfig);
     if (!isValidPaseoUrl(url)) throw new UsageError(PASEO_URL_REQUIREMENT);
-    runtime = makePaseoRuntime({ url });
+    runtime = makePaseoRuntime({ url, home, env: runtimeEnv, readonly });
   } else {
     throw new UsageError(
       `unknown GETTOMO_RUNTIME "${runtimeKind}" (use paseo, orca, herdr, rex or scripted)`,

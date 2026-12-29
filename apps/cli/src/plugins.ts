@@ -8,14 +8,14 @@ import { PRIVATE_DIR_MODE, writePrivateFileAtomic } from "@gettomo/platform";
 import { Effect } from "effect";
 import { dataHome, type Command } from "./cli-context.ts";
 import { networks, type Network } from "./onboarding/channel-setup.ts";
+import { setupPlugin } from "./onboarding/plugin-setup.ts";
+import { official } from "./official-plugins.ts";
 
-const official = {
-  "team-manager": { version: "0.1.0", command: "today", channels: networks },
-  "github-review": { version: "0.1.0", command: "prs", channels: ["slack"] },
-} as const;
 type Name = keyof typeof official;
 export const pluginNames = Object.keys(official) as Name[];
 const action = {
+  run: "run",
+  setup: "setup",
   list: "list",
   install: "install",
   enable: "enable",
@@ -23,7 +23,19 @@ const action = {
   uninstall: "uninstall",
 } as const;
 export const protocol = 1;
+const standaloneApi = 1;
+const standalone = (name: Name) => official[name].channels.length === 0;
+const compatible = (name: Name, version: unknown) =>
+  typeof version === "string" &&
+  (standalone(name)
+    ? /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) &&
+      Bun.semver.satisfies(version, official[name].version)
+    : version === official[name].version);
+
 export type Installation = {
+  standaloneApi?: number;
+  setup?: boolean;
+  progress?: boolean;
   name: Name;
   version: string;
   command: string;
@@ -43,7 +55,9 @@ export function installed(home: string, name: Name): Installation | undefined {
   const entry: Installation = JSON.parse(readFileSync(file, "utf8"));
   if (
     entry?.name !== name ||
-    entry.version !== official[name].version ||
+    !compatible(name, entry.version) ||
+    (entry.standaloneApi !== undefined &&
+      (!standalone(name) || entry.standaloneApi !== standaloneApi)) ||
     entry.command !== official[name].command ||
     !entry.bindings ||
     typeof entry.enabled !== "boolean" ||
@@ -69,13 +83,21 @@ const validCommand = (command: unknown) =>
     "whats-going-on",
     "daily-review",
   ].includes(command);
+const workerFile = (dir: string, entry: Installation) =>
+  join(dir, entry.standaloneApi ? entry.digest + ".js" : "worker.js");
+
 export function workerPath(dir: string, entry: Installation) {
-  const path = join(dir, "worker.js");
+  const path = workerFile(dir, entry);
   if (!lstatSync(path).isFile() || hash(readFileSync(path, "utf8")) !== entry.digest)
     invalid("Plugin file changed. Reinstall the plugin.");
   return path;
 }
-function install(dir: string, name: Name, local: string | undefined) {
+function install(
+  dir: string,
+  name: Name,
+  local: string | undefined,
+  current: Installation | undefined,
+) {
   mkdirSync(join(dir, "data"), { recursive: true, mode: PRIVATE_DIR_MODE });
   const temp = mkdtempSync(join(dir, "install-"));
   try {
@@ -100,9 +122,18 @@ function install(dir: string, name: Name, local: string | undefined) {
     const source = local ?? join(temp, "node_modules", pkg);
     const manifest = JSON.parse(readFileSync(join(source, "package.json"), "utf8"));
     const plugin = manifest.gettomoPlugin;
+    const range = plugin?.standalone;
     if (
       manifest.name !== pkg ||
-      manifest.version !== version ||
+      !compatible(name, manifest.version) ||
+      (standalone(name) &&
+        !(
+          Number.isSafeInteger(range?.min) &&
+          Number.isSafeInteger(range.max) &&
+          range.min >= 1 &&
+          range.min <= standaloneApi &&
+          standaloneApi <= range.max
+        )) ||
       plugin?.api !== protocol ||
       plugin.command !== command ||
       !validCommand(plugin.command)
@@ -110,16 +141,31 @@ function install(dir: string, name: Name, local: string | undefined) {
       invalid("Incompatible plugin package, version or interface.");
     const code = readFileSync(join(source, "worker.js"), "utf8");
     if (!code.trim()) invalid("Empty plugin entry point.");
-    writePrivateFileAtomic(join(dir, "worker.js"), code);
-    return {
+    const entry: Installation = {
       name,
-      version,
+      version: manifest.version,
+      ...(standalone(name) ? { standaloneApi } : {}),
+      ...(range?.setup === true ? { setup: true } : {}),
+      ...(range?.progress === true ? { progress: true } : {}),
       command: String(plugin.command),
       bindings: {},
       enabled: false,
       generation: randomUUID(),
       digest: hash(code),
     };
+    // The atomic record replacement is the commit point. The prior worker stays
+    // runnable until then, even if the new package cannot be saved.
+    const path = workerFile(dir, entry);
+    const prior = current && workerFile(dir, current);
+    writePrivateFileAtomic(path, code);
+    try {
+      writePrivateFileAtomic(join(dir, "installed.json"), JSON.stringify(entry));
+    } catch (error) {
+      if (path !== prior) rmSync(path, { force: true });
+      throw error;
+    }
+    if (prior && prior !== path) rmSync(prior, { force: true });
+    return entry;
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
@@ -148,19 +194,19 @@ function summary({ name, version, enabled, bindings }: Installation) {
 }
 export const pluginCommand: Command = {
   help: "plugin",
-  flags: { values: ["from", "channels"] },
+  flags: { values: ["from", "channels"], forwardAfter: action.run },
   run: (parsed, io, exec) =>
     Effect.flatMap(
       parsed.positionals[0] === action.enable ? exec(chatCommands) : Effect.succeed([]),
       (commands) =>
-        Effect.try({
-          try: () => {
+        Effect.tryPromise({
+          try: async () => {
             const home = dataHome(parsed, io);
             const [verb, raw, ...rest] = parsed.positionals;
             const from = parsed.values.get("from");
             const channels = parsed.values.get("channels");
             if (
-              rest.length ||
+              (rest.length && verb !== action.run) ||
               (from !== undefined && verb !== action.install) ||
               (channels !== undefined && verb !== action.enable)
             )
@@ -192,9 +238,55 @@ export const pluginCommand: Command = {
             const dir = pluginDir(home, name);
             const file = join(dir, "installed.json");
             const current = installed(home, name);
+            if (verb === action.run || verb === action.setup) {
+              if (!standalone(name))
+                return invalid("Only standalone plugins support run or setup.");
+              if (!current?.standaloneApi || !io.entry)
+                return invalid(
+                  "Install a compatible worker with gettomo plugin install " + name + ".",
+                );
+              const invoke = (request: object) => {
+                const progress = verb === action.run && current.progress === true;
+                const input = {
+                  cli: io.entry,
+                  home,
+                  ...request,
+                  ...(progress ? { progress: true } : {}),
+                };
+                const result = Bun.spawnSync([process.execPath, workerPath(dir, current)], {
+                  env: { ...io.env, GETTOMO_HOME: home },
+                  cwd: io.cwd,
+                  // Stream optional progress directly to stderr. Keep final diagnostics separate.
+                  stdio: [
+                    Buffer.from(JSON.stringify(input)),
+                    "pipe",
+                    "pipe",
+                    ...(progress ? [2] : []),
+                  ],
+                });
+                if (result.exitCode !== 0)
+                  throw new FriendsError({
+                    code: result.exitCode === 2 ? "invalid" : "failed",
+                    message:
+                      result.stderr.toString().trim() ||
+                      "Plugin stopped. Inspect the task before retrying.",
+                  });
+                return JSON.parse(result.stdout.toString());
+              };
+              if (verb === action.setup) {
+                if (!current.setup)
+                  return invalid("This plugin has no setup. Install an updated version.");
+                return setupPlugin(parsed, io, home, invoke);
+              }
+              const data = invoke({ runtime: parsed.values.get("runtime"), args: rest });
+              return { data, text: String(data.message ?? data.status) + "\n" };
+            }
+            if (standalone(name) && (verb === action.enable || verb === action.disable))
+              return invalid("Run this plugin directly with gettomo plugin run " + name + ".");
             let entry: Installation;
             if (verb === action.install) {
-              if (current) invalid("Already installed. Uninstall before replacing the package.");
+              if (current && !standalone(name))
+                invalid("Already installed. Uninstall before replacing the package.");
               // The source checkout can use its own built package before publication.
               const checkout = io.entry?.match(
                 /^(.*)\/apps\/cli\/(?:src\/main\.ts|dist\/gettomo\.js)$/,
@@ -206,12 +298,12 @@ export const pluginCommand: Command = {
                   : local && existsSync(join(local, "worker.js"))
                     ? local
                     : undefined;
-              entry = install(dir, name, source);
+              entry = install(dir, name, source, current);
             } else {
               if (!current) return invalid("Plugin is not installed.");
               if (verb === action.uninstall) {
                 rmSync(file);
-                rmSync(join(dir, "worker.js"), { force: true });
+                rmSync(workerFile(dir, current), { force: true });
                 return {
                   data: { name, removed: true },
                   text: "Removed " + name + ". Saved data retained.\n",
@@ -233,17 +325,21 @@ export const pluginCommand: Command = {
                 if (Object.keys(entry.bindings).some((n) => !supported.includes(n)))
                   invalid(name + " supports " + supported.join(", ") + ".");
               }
+              writePrivateFileAtomic(file, JSON.stringify(entry));
             }
-            writePrivateFileAtomic(file, JSON.stringify(entry));
             return {
               data: summary(entry),
               text:
                 name +
                 " " +
                 entry.version +
-                (entry.enabled
-                  ? " enabled. Keep the chat bridge running.\n"
-                  : " disabled. Enable with gettomo plugin enable " + name + " --channels slack\n"),
+                (standalone(name)
+                  ? " installed. Use gettomo plugin run " + name + ".\n"
+                  : entry.enabled
+                    ? " enabled. Keep the chat bridge running.\n"
+                    : " disabled. Enable with gettomo plugin enable " +
+                      name +
+                      " --channels slack\n"),
             };
           },
           catch: (e) =>

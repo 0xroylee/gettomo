@@ -113,7 +113,9 @@ The SDK calls the local CLI and can reuse your saved teams and teammates.
 
 ### Optional plugins
 
-Choose a plugin and follow its guide to enable it for your paired bot. Installation leaves it disabled.
+Use the [Vercel Factory plugin](plugins/vercel-factory/README.md) from the terminal to turn an assigned Board task into a tested, independently reviewed PR on local Paseo or Orca. You approve publication locally. The plugin builds from source and needs no chat bot.
+
+For chat plugins, follow the guide to enable each one for your paired bot. Installation leaves them disabled.
 
 - [Team Manager](plugins/team-manager/README.md) sends a private daily plan at 09:00 Hong Kong time. Use `/tomo today` to review priorities and start selected work.
 - [GitHub Review](plugins/github-review/README.md) checks public PRs in Slack after you give consent. Send `/tomo prs owner/repo` in the owner DM.

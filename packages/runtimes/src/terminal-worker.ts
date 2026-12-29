@@ -3,14 +3,14 @@ import { isTerminalHost } from "./terminal-host.ts";
 import { isAbsolute } from "node:path";
 import { checksum, openTerminalStore, uuid, handoffMs, type Turn } from "./terminal-store.ts";
 import { withoutGitLocation } from "@gettomo/platform";
-import { verifyWorktree } from "./worktree.ts";
+import { editLeaseActive, guardEdit, verifyWorktree } from "./worktree.ts";
 
 export const profileScope = (settings: string) =>
   new Bun.CryptoHasher("sha256")
     .update(JSON.stringify([hostname(), settings]))
     .digest("hex")
     .slice(0, 24);
-export const fingerprint = (turn: Turn, bin: string, workdir: string | null) =>
+export const fingerprint = (turn: Turn, bin: string, workdir: string | null, lease?: string) =>
   new Bun.CryptoHasher("sha256")
     .update(
       JSON.stringify([
@@ -25,6 +25,7 @@ export const fingerprint = (turn: Turn, bin: string, workdir: string | null) =>
         bin,
         turn.access,
         workdir,
+        ...(lease ? [lease] : []),
       ]),
     )
     .digest("hex");
@@ -63,7 +64,13 @@ function parseCodex(stdout: string) {
 // Each turn passes its recorded access. Codex applies --sandbox on every
 // resumed run and Claude Code applies --tools and the permission mode on every
 // run, so an earlier editable turn never widens a later one.
-async function execute(turn: Turn, bin: string, env: NodeJS.ProcessEnv, workdir: string | null) {
+async function execute(
+  turn: Turn,
+  bin: string,
+  env: NodeJS.ProcessEnv,
+  workdir: string | null,
+  lease?: string,
+) {
   const [provider, model] = turn.model.split("/");
   if (!model || (provider !== "codex" && provider !== "claude")) throw new Error();
   const edit = turn.access === "edit";
@@ -99,14 +106,40 @@ async function execute(turn: Turn, bin: string, env: NodeJS.ProcessEnv, workdir:
         ];
   // Only the provider receives the prompt, via stdin. Neither raw errors nor
   // terminal output are a source of task results.
+  if (lease && !editLeaseActive(lease)) throw new Error("Edit lease expired.");
+  delete env["GETTOMO_EDIT_LEASE"];
+  const ownGroup = Boolean(lease) && process.platform !== "win32";
   const child = Bun.spawn([bin, ...args], {
+    detached: ownGroup,
     env: edit ? withoutGitLocation(env) : env,
     cwd: workdir ?? turn.cwd,
     stdin: new Blob([turn.prompt]),
     stdout: "pipe",
     stderr: "ignore",
   });
-  const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  // A guarded provider owns its process group. Its tools must not continue
+  // changing the worktree after either cancellation or normal completion.
+  let stopped = false;
+  const stopGroup = () => {
+    if (!ownGroup || stopped) return;
+    stopped = true;
+    try {
+      process.kill(-child.pid, "SIGKILL");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+    }
+  };
+  const result = await guardEdit(
+    lease,
+    Promise.all([new Response(child.stdout).text(), child.exited.finally(stopGroup)]),
+    async () => {
+      if (ownGroup) stopGroup();
+      else child.kill("SIGKILL");
+      await child.exited;
+    },
+  );
+  if (!result) throw new Error("Edit lease ended.");
+  const [out, code] = result;
   if (code !== 0) throw new Error();
   const answer = provider === "codex" ? parseCodex(out) : parseClaude(out);
   if (
@@ -129,9 +162,9 @@ function parseClaude(out: string): { session: string; text: string } {
 }
 
 export async function runTerminalWorker(args: string[]) {
-  const [kind, path, settings, ticket, bin, digest] = args;
+  const [kind, path, settings, ticket, bin, digest, lease] = args;
   if (
-    args.length !== 6 ||
+    (args.length !== 6 && (args.length !== 7 || kind !== "orca" || !lease || !isAbsolute(lease))) ||
     !settings ||
     !kind ||
     !isTerminalHost(kind) ||
@@ -172,7 +205,7 @@ export async function runTerminalWorker(args: string[]) {
           row.state !== "queued" ||
           store.latest(row.agent)?.ticket !== ticket ||
           (row.access === "edit") !== (tree !== null) ||
-          fingerprint(row, bin, row.access === "edit" ? tree!.path : null) !== digest ||
+          fingerprint(row, bin, row.access === "edit" ? tree!.path : null, lease) !== digest ||
           Date.now() - row.created > handoffMs
         )
           return null;
@@ -200,11 +233,15 @@ export async function runTerminalWorker(args: string[]) {
     const workdir = tree?.path ?? null;
     console.log("GetTomo · " + turn.title + " · " + turn.model);
     if (tree) console.log("Edits stay in " + tree.path);
-    let answer = await execute(turn, bin, env, workdir).catch(() => null);
+    let answer = await execute(turn, bin, env, workdir, lease).catch(() => null);
     store.verify();
     db.transaction(() => {
       const current = store.ticket(ticket);
-      if (!current || current.state !== "running" || fingerprint(current, bin, workdir) !== digest)
+      if (
+        !current ||
+        current.state !== "running" ||
+        fingerprint(current, bin, workdir, lease) !== digest
+      )
         throw new Error();
       if (
         answer &&

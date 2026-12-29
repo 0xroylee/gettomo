@@ -6,7 +6,9 @@ export {
   exclusionReason,
   githubRepo,
   previewDelivery,
+  verifyDelivery,
   publishDelivery,
+  publishedDelivery,
 } from "./delivery.ts";
 export { isTerminalHost, probeTerminalHost, type TerminalHostProbe } from "./terminal-host.ts";
 export { makeTerminalRuntime } from "./terminal-runtime.ts";

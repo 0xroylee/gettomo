@@ -1,6 +1,8 @@
 /** A small argument parser: each command declares its value flags and boolean flags. */
 
 export interface FlagSpec {
+  /** Pass the tail of <verb> <name> through as positionals, except global flags. */
+  readonly forwardAfter?: string;
   readonly values?: ReadonlyArray<string>;
   readonly booleans?: ReadonlyArray<string>;
   /** Value flags that may be given more than once; read them from `lists`. */
@@ -17,7 +19,7 @@ export interface Parsed {
 export class UsageError extends Error {}
 
 /** Flags accepted by every command. */
-export const globalFlags: Required<Omit<FlagSpec, "lists">> = {
+export const globalFlags: Required<Pick<FlagSpec, "values" | "booleans">> = {
   values: ["home", "paseo-url", "runtime", "color"],
   booleans: ["json", "help"],
 };
@@ -33,6 +35,21 @@ export const parseArgs = (argv: ReadonlyArray<string>, spec: FlagSpec): Parsed =
   let flagsDone = false;
   for (let i = 0; i < argv.length; i++) {
     const token = argv[i] as string;
+    const forward = positionals.length >= 2 && positionals[0] === spec.forwardAfter;
+    if (forward && !flagsDone) {
+      if (token === "--") flagsDone = true;
+      const key = token.split("=", 1)[0]!.slice(2);
+      if (
+        token !== "-h" &&
+        !(
+          token.startsWith("--") &&
+          (globalFlags.values.includes(key) || globalFlags.booleans.includes(key))
+        )
+      ) {
+        positionals.push(token);
+        continue;
+      }
+    }
     if (
       flagsDone ||
       !token.startsWith("-") ||
@@ -63,7 +80,15 @@ export const parseArgs = (argv: ReadonlyArray<string>, spec: FlagSpec): Parsed =
       lists.set(name, [...(lists.get(name) ?? []), value]);
     } else if (valueFlags.has(name)) {
       const value = eq === -1 ? argv[++i] : token.slice(eq + 1);
-      if (value === undefined) throw new UsageError(`option --${name} needs a value`);
+      // Never feed a private worker option to a global validator as its value.
+      if (
+        value === undefined ||
+        (spec.forwardAfter &&
+          globalFlags.values.includes(name) &&
+          eq === -1 &&
+          value.startsWith("-"))
+      )
+        throw new UsageError(`option --${name} needs a value`);
       if (values.has(name)) throw new UsageError(`option --${name} was given twice`);
       values.set(name, value);
     } else if (booleanFlags.has(name)) {

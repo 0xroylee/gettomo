@@ -53,7 +53,7 @@ export const resolvePaseoUrl = (parsed: Parsed, io: CliIo, config: HomeConfig | 
   config?.paseoUrl ??
   DEFAULT_PASEO_URL;
 
-async function reachable(url: string) {
+export async function reachable(url: string) {
   const runtime = makePaseoRuntime({ url, connectTimeoutMs: 650, providersTimeoutMs: 650 });
   try {
     await Effect.runPromise(runtime.providers().pipe(Effect.timeout("1500 millis")));

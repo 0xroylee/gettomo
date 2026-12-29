@@ -240,9 +240,10 @@ export const dispatch = (
     if (input.expectedHost !== undefined && runtimeHost !== input.expectedHost)
       return yield* failWith("conflict", "Runtime host mismatch.");
     let lastMessageId: string | undefined;
+    let deliveredMessageIds: string[] | undefined;
     if (
       input.session.mode === "existing" &&
-      runtime.validateSession &&
+      (runtime.validateSession || input.access === "edit") &&
       (!prior || (prior.status === "failed" && input.expectedScopeHead === undefined))
     ) {
       // A retry keeps its old task number, so task order cannot tell us
@@ -266,7 +267,13 @@ export const dispatch = (
       }
       if (!messages.length)
         return yield* failWith("blocked", "No verified delivery for this session.");
-      lastMessageId = yield* runtime.validateSession(input.session.agentId, messages, input.access);
+      if (runtime.validateSession)
+        lastMessageId = yield* runtime.validateSession(
+          input.session.agentId,
+          messages,
+          input.access,
+        );
+      else deliveredMessageIds = messages;
     }
     const claim = yield* ledger.claim({
       scope: input.scope,
@@ -319,6 +326,7 @@ export const dispatch = (
           })
         : runtime.send({
             lastMessageId,
+            deliveredMessageIds,
             ...(input.requireSameCwd ? { cwd: host.cwd } : {}),
             agentId: task.agentId,
             prompt: input.wire,

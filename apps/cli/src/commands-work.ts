@@ -1,3 +1,4 @@
+import { readSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import {
   briefingText,
@@ -9,7 +10,13 @@ import {
   Runs,
   suggestWork,
 } from "@gettomo/core";
-import { type DeliveryPreview, previewDelivery, publishDelivery } from "@gettomo/runtimes";
+import {
+  type DeliveryPreview,
+  previewDelivery,
+  verifyDelivery,
+  publishDelivery,
+  publishedDelivery,
+} from "@gettomo/runtimes";
 import { Effect } from "effect";
 import { UsageError } from "./args.ts";
 import { formatRoute, formatRun, formatRuns, formatTaskDetail, formatTasks } from "./format.ts";
@@ -25,6 +32,17 @@ import {
   waitOptions,
   withSpinner,
 } from "./cli-context.ts";
+
+// A standalone worker can fence a synchronous publisher. EOF or a lost worker stops the write.
+function confirmWrite() {
+  writeSync(2, "gettomo:verify-write\n");
+  const ack = Buffer.alloc(1);
+  if (readSync(0, ack, 0, 1, null) !== 1 || ack.toString() !== "y")
+    throw new FriendsError({
+      code: "blocked",
+      message: "Publication ownership could not be verified.",
+    });
+}
 
 const formatDelivery = (p: DeliveryPreview) => {
   const lines = [
@@ -67,19 +85,83 @@ const formatDelivery = (p: DeliveryPreview) => {
 
 export const workCommands: Record<string, Command> = {
   deliver: {
-    flags: { values: ["approve", "base", "remote", "branch", "title"], lists: ["check"] },
+    flags: {
+      values: ["approve", "base", "remote", "branch", "title", "commit", "tree", "repo", "pr"],
+      lists: ["check"],
+    },
     help: "deliver",
     run: (parsed, io, exec) => {
       const [sub, first, ...rest] = parsed.positionals;
-      if ((sub !== "preview" && sub !== "publish") || rest.length)
-        throw new UsageError(`usage: ${NAME} deliver preview|publish <task> --check "<command>"`);
+      const prOption = parsed.values.get("pr");
+      let proposal: { title: string; body: string } | undefined;
+      if (prOption !== undefined && !(sub === "verify" && prOption === "record")) {
+        if (sub !== "publish" || io.env["GETTOMO_GUARD_WRITES"] !== "1")
+          throw new UsageError("--pr requires verify --pr record or guarded publication.");
+        try {
+          const { title, body } = JSON.parse(prOption);
+          if (
+            typeof title !== "string" ||
+            !title.trim() ||
+            /[\r\n]/.test(title) ||
+            typeof body !== "string" ||
+            !body.trim()
+          )
+            throw Error();
+          proposal = { title, body };
+        } catch {
+          throw new UsageError("Invalid pull request proposal.");
+        }
+      }
+      if (sub === "status") {
+        const required = (key: string) => {
+          const value = parsed.values.get(key);
+          if (!value) throw new UsageError("Missing --" + key);
+          return value;
+        };
+        if (
+          first ||
+          rest.length ||
+          parsed.values.has("approve") ||
+          parsed.values.has("remote") ||
+          parsed.values.has("title") ||
+          parsed.lists.has("check")
+        )
+          throw new UsageError("Check deliver status options.");
+        const expected = {
+          repo: required("repo"),
+          branch: required("branch"),
+          base: required("base"),
+          commit: required("commit"),
+          tree: required("tree"),
+        };
+        return Effect.try({
+          try: () => {
+            const pr = publishedDelivery(io.env, io.cwd, expected);
+            return { data: { pr }, text: (pr?.url ?? "No matching pull request.") + "\n" };
+          },
+          catch: (e) =>
+            e instanceof FriendsError
+              ? e
+              : new FriendsError({ code: "failed", message: "Cannot verify pull request." }),
+        });
+      }
+      if (
+        parsed.values.has("repo") ||
+        parsed.values.has("tree") ||
+        (parsed.values.has("commit") && sub !== "publish")
+      )
+        throw new UsageError("Check deliver options.");
+      if ((sub !== "preview" && sub !== "verify" && sub !== "publish") || rest.length)
+        throw new UsageError(
+          `usage: ${NAME} deliver preview|verify|publish <task> --check "<command>"`,
+        );
       const id = positiveId(first, "<task>");
       const approval = parsed.values.get("approve");
       if (sub === "publish" && !approval)
         throw new UsageError(
           `deliver publish needs --approve <code> from '${NAME} deliver preview ${id}'`,
         );
-      if (sub === "preview" && approval !== undefined)
+      if (sub !== "publish" && approval !== undefined)
         throw new UsageError("--approve only applies to deliver publish");
       return exec(Friends.deliverable(id)).pipe(
         Effect.flatMap(({ task, workspace }) =>
@@ -95,12 +177,22 @@ export const workCommands: Record<string, Command> = {
                 title: parsed.values.get("title"),
                 env: io.env,
                 evidence: join(dataHome(parsed, io), "deliveries"),
+                expectedCommit: parsed.values.get("commit"),
+                beforeWrite: io.env["GETTOMO_GUARD_WRITES"] === "1" ? confirmWrite : undefined,
               };
               if (sub === "preview") {
                 const preview = previewDelivery(request);
                 return { data: preview, text: formatDelivery(preview) };
               }
-              const result = publishDelivery(request, approval!);
+              if (sub === "verify") {
+                const verified = verifyDelivery(request, prOption === "record");
+                return {
+                  data: verified,
+                  text:
+                    "Checks passed on " + verified.commit + "\n" + formatDelivery(verified.preview),
+                };
+              }
+              const result = publishDelivery(request, approval!, proposal);
               return {
                 data: result,
                 text:
@@ -228,7 +320,7 @@ export const workCommands: Record<string, Command> = {
   ask: {
     flags: {
       values: ["request-id", "timeout", "limit"],
-      booleans: ["no-wait", "reuse", "edit"],
+      booleans: ["no-wait", "reuse", "edit", "stdin"],
     },
     help: "ask",
     run: (parsed, io, exec, _reset, themes) => {
@@ -349,7 +441,7 @@ export const workCommands: Record<string, Command> = {
     },
   },
   resume: {
-    flags: { values: ["request-id", "timeout", "limit"], booleans: ["no-wait", "edit"] },
+    flags: { values: ["request-id", "timeout", "limit"], booleans: ["no-wait", "edit", "stdin"] },
     help: "resume",
     run: (parsed, io, exec, _reset, themes) => {
       const [id, ...words] = parsed.positionals;

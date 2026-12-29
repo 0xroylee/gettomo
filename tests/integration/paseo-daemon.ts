@@ -1,0 +1,184 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+// Only the wire operations used by the built CLI. Sessions outlive each CLI process.
+export function paseoDaemon(home: string) {
+  const calls: {
+    id: string;
+    cwd: string;
+    prompt: string;
+    clientMessageId: string;
+    labels: Record<string, string>;
+    reply?: string;
+    waiting?: boolean;
+    stopped?: boolean;
+  }[] = [];
+  // Hold the second write until the test has interrupted the active session.
+  const gate = Promise.withResolvers<void>();
+  let delayed: Promise<void> | undefined;
+  const serverId = "paseo-fixture";
+  const timestamp = new Date().toISOString();
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, listener) {
+      return listener.upgrade(req) ? undefined : new Response(null, { status: 400 });
+    },
+    websocket: {
+      message(ws, data) {
+        const frame = JSON.parse(data.toString());
+        if (frame.type === "ping") {
+          ws.send(JSON.stringify({ type: "pong" }));
+          return;
+        }
+        const m = frame.message ?? frame;
+
+        const { requestId, agentId } = m;
+        function send(type: string, body: object) {
+          ws.send(
+            JSON.stringify({ type: "session", message: { type, payload: { requestId, ...body } } }),
+          );
+        }
+        if (m.type === "hello")
+          return send("status", {
+            status: "server_info",
+            serverId,
+            features: { connectedHosts: true, creationLifecycle: true, wholeTurnTimeline: true },
+          });
+        if (m.type === "get_providers_snapshot_request")
+          return send("get_providers_snapshot_response", {
+            entries: [],
+            cwd: home,
+            generatedAt: timestamp,
+          });
+        if (m.type === "hosts.list.request")
+          return send("hosts.list.response", {
+            directory: { self: { serverId, label: "fixture" }, hosts: [] },
+          });
+        if (m.type === "agent.create.request") {
+          const prompt = m.initialPrompt;
+          if (
+            m.labels?.["gettomo.edit"] === "true" &&
+            !m.config.cwd.startsWith(join(home, "worktrees") + "/")
+          )
+            throw Error("Builder outside test home");
+          const tree = /Review candidate ([a-f0-9]{40,64})/.exec(prompt)?.[1];
+          calls.push({
+            id: agentId,
+            cwd: m.config.cwd,
+            prompt,
+            labels: m.labels ?? {},
+            clientMessageId: m.clientMessageId,
+            ...(tree ? { reply: "PASS " + tree } : {}),
+          });
+        }
+        const call = calls.find((c) => c.id === agentId);
+        if (!call) throw Error("Unexpected Paseo request " + JSON.stringify(m));
+        if (m.type === "refresh_agent_request") {
+          call.stopped = true;
+          return send("status", { status: "agent_refreshed", agentId });
+        }
+        const turnId = "turn-" + agentId;
+        const provider = "codex";
+        const active = !call.reply && !call.stopped;
+        const permission = active && call.prompt.includes("PERMISSION");
+        const agent = {
+          id: agentId,
+          cwd: call.cwd,
+          labels: call.labels,
+          provider,
+          model: "test-model",
+          title: null,
+          createdAt: timestamp,
+          updatedAt: timestamp,
+          lastUserMessageAt: timestamp,
+          status: active ? "running" : "idle",
+          activeTurn: active ? { turnId, startedAt: timestamp } : null,
+          capabilities: {
+            supportsStreaming: false,
+            supportsSessionPersistence: true,
+            supportsDynamicModes: false,
+            supportsMcpServers: false,
+            supportsReasoningStream: false,
+            supportsToolInvocations: true,
+          },
+          availableModes: [],
+          currentModeId: null,
+          persistence: null,
+          pendingPermissions: permission
+            ? [{ id: "permission", name: "edit", provider, kind: "tool" }]
+            : [],
+        };
+        switch (m.type) {
+          case "agent.create.request":
+            return send("agent.create.response", { agent, error: null });
+          case "fetch_agent_request":
+            return send("fetch_agent_response", { agent, error: null });
+          case "wait_for_finish_request":
+            if (active && !permission && call.labels["gettomo.edit"] === "true") {
+              writeFileSync(join(call.cwd, "a.txt"), "WRITE early");
+              delayed = gate.promise.then(() => {
+                if (!call.stopped) writeFileSync(join(call.cwd, "late.txt"), "still writing");
+              });
+              call.waiting = true;
+              return;
+            }
+            return send("wait_for_finish_response", {
+              status: permission ? "permission" : "idle",
+              final: agent,
+              lastMessage: call.reply ?? null,
+              error: null,
+            });
+          case "fetch_agent_timeline_request": {
+            const items = [
+              { type: "user_message", clientMessageId: call.clientMessageId, text: call.prompt },
+              ...(call.reply ? [{ type: "assistant_message", text: call.reply }] : []),
+            ];
+            return send("fetch_agent_timeline_response", {
+              agentId,
+              agent,
+              error: null,
+              direction: "tail",
+              projection: "projected",
+              epoch: "1",
+              reset: false,
+              staleCursor: false,
+              gap: false,
+              window: { minSeq: 1, maxSeq: items.length, nextSeq: items.length + 1 },
+              startCursor: null,
+              endCursor: null,
+              hasOlder: false,
+              hasNewer: false,
+              entries: items.map((item, i) => ({
+                provider,
+                item,
+                turnId,
+                timestamp,
+                seqStart: i + 1,
+                seqEnd: i + 1,
+                sourceSeqRanges: [],
+                collapsed: [],
+              })),
+            });
+          }
+          default:
+            throw Error("Unexpected Paseo request " + m.type);
+        }
+      },
+    },
+  });
+  return {
+    server,
+    calls,
+    GETTOMO_PASEO_URL: "ws://127.0.0.1:" + server.port + "/ws",
+    releaseLateWrite() {
+      gate.resolve();
+      return delayed;
+    },
+    allow() {
+      const builder = calls[0]!;
+      writeFileSync(join(builder.cwd, "a.txt"), "WRITE fixed\n");
+      builder.reply = "fixed";
+    },
+  };
+}

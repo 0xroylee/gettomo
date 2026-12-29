@@ -33,6 +33,7 @@ import {
 import { fingerprint, profileScope } from "./terminal-worker.ts";
 import {
   changedFiles,
+  editLeaseActive,
   createWorktree,
   sourceCheckout,
   verifyWorktree,
@@ -138,6 +139,9 @@ export function makeTerminalRuntime({
   async function dispatch(s: TerminalStore, input: StartSession | SendMessage) {
     const { db, host } = s;
     const first = "idempotencyKey" in input;
+    const lease =
+      input.access === "edit" && kind === "orca" ? env["GETTOMO_EDIT_LEASE"] : undefined;
+    if (lease && !editLeaseActive(lease)) throw problem("rejected", "Edit lease expired.");
     if (first) s.clearUnclaimedStart(input.agentId, input.idempotencyKey);
     let tree: WorktreeRecord | null;
     try {
@@ -231,7 +235,8 @@ export function makeTerminalRuntime({
       settings,
       turn.ticket,
       bin,
-      fingerprint(turn, bin, tree?.path ?? null),
+      fingerprint(turn, bin, tree?.path ?? null, lease),
+      ...(lease ? [lease] : []),
     ];
     const result = await launch(
       kind,

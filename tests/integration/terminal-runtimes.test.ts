@@ -1,7 +1,9 @@
+import { sandbox } from "./cli-sandbox.ts";
 import { beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import {
+  statSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -20,6 +22,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { call, initialize, initialized, mcp } from "./mcp-sandbox.ts";
 import { changedFiles } from "../../packages/runtimes/src/worktree.ts";
+import { paseoDaemon } from "./paseo-daemon.ts";
 
 const root = join(import.meta.dir, "../..");
 const cli = join(root, "apps/cli/dist/gettomo.js");
@@ -84,8 +87,21 @@ function setup(runtime: string) {
   const sid=process.env.FIXED_ID??resume??(args.includes("--session-id")?flag("--session-id"):crypto.randomUUID());
   appendFileSync(process.env.TURNS,JSON.stringify({prompt,resume,sid,home:process.env.HOME,profile:process.env.CODEX_HOME,args,cwd:process.cwd(),gitDir:process.env.GIT_DIR??null})+"\\n");
   const write=/WRITE (\\S+)/.exec(prompt);if(write&&(args.includes("workspace-write")||args.includes("acceptEdits")))(await import("node:fs")).writeFileSync("a.txt",write[0]);
+  if(resume && process.env.FIX_ON_REPAIR && args.includes("workspace-write"))
+    (await import("node:fs")).writeFileSync("a.txt","WRITE fixed by repair");
+  if(prompt.includes("SPAWN_WRITER")){
+    Bun.spawn(["sh","-c","touch started; sleep 1; touch child-write"],{stdout:"ignore",stderr:"ignore"}).unref();
+    while(!await Bun.file("started").exists()) await Bun.sleep(10);
+  }
+  if(prompt.includes("CANCEL_BUILDER")){
+    const r=Bun.spawnSync([process.env.VB_BIN,"--url",process.env.TEST_URL,"tasks","cancel",process.env.TEST_TASK,"canceled"]);
+    if(r.exitCode!==0)process.exit(4);
+    await Bun.sleep(13500);
+  }
   if(prompt.includes("HOLD"))await Bun.sleep(1600);
-  const text=prompt.includes("## Group @engineering")?"Plan\\n"+String.fromCharCode(96).repeat(3)+"friends-assignments\\n"+JSON.stringify({assignments:[{member:"max",instructions:"inspect login"}]})+"\\n"+String.fromCharCode(96).repeat(3):"verified result";
+  if(prompt.includes("LATE_EDIT"))(await import("node:fs")).writeFileSync("late.txt","still running");
+  const review=/Review candidate ([a-f0-9]{40,64})/.exec(prompt);
+  const text=review?(process.env.BAD_VERDICT??(process.env.REJECT_REVIEW&&!prompt.includes("+WRITE fixed by repair")?"NEEDS_CHANGES "+review[1]+" fix the regression":"\\n\\n---\\n\\nPASS "+review[1])):prompt.includes("## Group @engineering")?"Plan\\n"+String.fromCharCode(96).repeat(3)+"friends-assignments\\n"+JSON.stringify({assignments:[{member:"max",instructions:"inspect login"}]})+"\\n"+String.fromCharCode(96).repeat(3):"verified result";
   const id=prompt.includes("DRIFT")?crypto.randomUUID():sid;
   if(${JSON.stringify(provider)}==="claude")console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,session_id:id,result:text}));
   else for(const event of [{type:"thread.started",thread_id:id},{type:"turn.started"},{type:"item.completed",item:{type:"agent_message",text}},{type:"turn.completed"}])console.log(JSON.stringify(event));
@@ -386,6 +402,47 @@ function project(runtime: string, model = "codex/test-model") {
   return { ...s, raw: s.run, repo, ok, run, untouched, head: git(repo, "rev-parse", "HEAD") };
 }
 
+test("Orca finishes guarded edits without leaving background writers", async () => {
+  const p = project("orca");
+  const lease = join(p.dir, "lease");
+  writeFileSync(lease, new Date(Date.now() + 30000).toISOString());
+  const result = p.ok(["ask", "max", "WRITE early SPAWN_WRITER", "--edit"], {
+    GETTOMO_EDIT_LEASE: lease,
+  });
+  unlinkSync(lease);
+  expect(result.task.status).toBe("completed");
+  expect(existsSync(join(result.workspace.path, "started"))).toBe(true);
+  await Bun.sleep(1150);
+  expect(existsSync(join(result.workspace.path, "child-write"))).toBe(false);
+  p.untouched();
+}, 15000);
+
+test("Orca stops a guarded edit when the lease is withdrawn", async () => {
+  const p = project("orca");
+  const lease = join(p.dir, "lease");
+  writeFileSync(lease, new Date(Date.now() + 30000).toISOString());
+  const child = Bun.spawn(
+    [cli, "ask", "max", "WRITE early HOLD LATE_EDIT SPAWN_WRITER", "--edit", "--json"],
+    {
+      cwd: p.repo,
+      env: { ...p.env, GETTOMO_EDIT_LEASE: lease },
+      stdout: "ignore",
+      stderr: "ignore",
+    },
+  );
+  for (let i = 0; i < 200 && !existsSync(join(p.dir, "turns")); i++) await Bun.sleep(25);
+  const tree = p.calls()[0].cwd;
+  for (let i = 0; i < 100 && !existsSync(join(tree, "started")); i++) await Bun.sleep(10);
+  expect(existsSync(join(tree, "started"))).toBe(true);
+  unlinkSync(lease);
+  expect(await child.exited).not.toBe(0);
+  await Bun.sleep(1100);
+  expect(existsSync(join(tree, "child-write"))).toBe(false);
+  expect(existsSync(join(tree, "late.txt"))).toBe(false);
+  expect(p.ok(["task", "1"]).task.status).toBe("failed");
+  p.untouched();
+}, 15000);
+
 for (const runtime of ["orca", "herdr", "rex"])
   for (const model of ["codex/test-model", "claude/sonnet"])
     test(`${runtime} ${model} edits only in its own worktree and keeps its access`, () => {
@@ -497,7 +554,7 @@ test("a missing, replaced or borrowed worktree blocks the session and keeps its 
   p.untouched();
 }, 40000);
 
-test("editing is refused unsent outside a checkout, for groups and on Paseo", () => {
+test("editing is refused unsent outside a checkout, for groups and on remote Paseo", () => {
   const p = project("rex");
   const plain = join(p.dir, "plain");
   mkdirSync(plain);
@@ -506,7 +563,7 @@ test("editing is refused unsent outside a checkout, for groups and on Paseo", ()
   expect(p.run(["ask", "@eng", "WRITE x", "--edit"]).exitCode).toBe(2);
   expect(p.run(["ask", "max", "WRITE x", "--edit", "--reuse"]).exitCode).toBe(2);
   expect(p.run(["route", "max", "WRITE x", "--send", "--edit"]).exitCode).toBe(2);
-  const paseo = ["--runtime", "paseo", "--paseo-url", "ws://127.0.0.1:9/ws"];
+  const paseo = ["--runtime", "paseo", "--paseo-url", "ws://192.0.2.1:9/ws"];
   expect(p.run(["ask", "max", "WRITE x", "--edit", ...paseo]).exitCode).toBe(6);
   const nested = { GETTOMO_HOME: join(p.repo, ".friends") };
   p.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"], nested);
@@ -667,8 +724,8 @@ const writeScript = (path: string, src: string) => {
   writeFileSync(path, "#!" + process.execPath + "\n" + src);
   chmodSync(path, 0o700);
 };
-function forge() {
-  const p = project("rex");
+function forge(runtime = "rex") {
+  const p = project(runtime);
   writeFileSync(join(p.repo, ".gitignore"), "*.log\n");
   writeFileSync(join(p.repo, "MEMORY.md"), "tracked original\n");
   git(p.repo, "add", ".gitignore", "MEMORY.md");
@@ -684,10 +741,21 @@ function forge() {
   writeScript(
     join(shim, "git"),
     `const args=process.argv.slice(2);let i=0;while(i<args.length&&args[i].startsWith("-"))i+=args[i]==="-c"||args[i]==="-C"?2:1;
+if(args[i]==="push")(await import("node:fs")).appendFileSync(${JSON.stringify(join(p.dir, "pushes"))},"1");
+if(process.env.FAIL_BEFORE_PUSH && args[i]==="push")process.exit(1);
 const lost=process.env.TEST_LOST_PUSH;
 if(lost && args[i]==="ls-remote" && (await Bun.file(lost).exists()))process.exit(1);
 const map=["ls-remote","fetch","push"].includes(args[i])?["-c","url."+${JSON.stringify(bare)}+".insteadOf=https://github.com/acme/app.git"]:[];
 const r=Bun.spawnSync([${JSON.stringify(real)},...map,...args],{stdio:["inherit","inherit","inherit"]});if(lost && args[i]==="push" && r.exitCode===0){await Bun.write(lost,"accepted");process.exit(1)}
+// Simulate another writer immediately after push confirmation has read its result.
+const ref=process.env.DRIFT_AFTER_PUSH;
+if(ref && args[i]==="ls-remote" && args.at(-1)===ref && r.exitCode===0){
+  const base=[${JSON.stringify(real)},"--git-dir="+${JSON.stringify(bare)}];
+  if(Bun.spawnSync([...base,"show-ref","--verify","--quiet",ref]).exitCode===0)
+    Bun.spawnSync([...base,"update-ref",ref,"refs/heads/main"]);
+}
+if(process.env.POLICY_AFTER_PUSH && args[i]==="push" && r.exitCode===0)
+  await Bun.write(process.env.POLICY_AFTER_PUSH,process.env.CHANGED_POLICY);
 process.exit(r.exitCode??1);`,
   );
   const db = join(p.dir, "prs.json");
@@ -699,7 +767,7 @@ const db=${JSON.stringify(db)};const prs=existsSync(db)?JSON.parse(readFileSync(
 appendFileSync(db+".log",JSON.stringify(args)+"\\n");
 if(args[0]==="--version"){console.log("gh fixture");process.exit(0)}
 if(flag("--repo")!=="github.com/acme/app")process.exit(9);
-if(args[1]==="list"){if(process.env.GH_MALFORMED){console.log(process.env.GH_MALFORMED);process.exit(0)}
+if(args[1]==="list"){if(process.env.INTERRUPT_AFTER_CREATE && prs.length)process.exit(1);if(process.env.GH_MALFORMED){console.log(process.env.GH_MALFORMED);process.exit(0)}
 console.log(JSON.stringify(prs.filter(p=>p.head===flag("--head")&&(!args.includes("--base")||p.base===flag("--base"))).map(({number,url,state,headRefOid,base})=>({number,url,state,headRefOid,baseRefName:base}))));process.exit(0)}
 if(args[1]==="create"){if(process.env.GH_FAIL_CREATE){console.error("HTTP 502");process.exit(1)}
 const head=flag("--head");const sha=Bun.spawnSync([${JSON.stringify(real)},"--git-dir="+${JSON.stringify(bare)},"rev-parse","--verify","refs/heads/"+head]).stdout.toString().trim();
@@ -823,6 +891,13 @@ test("deliver previews exactly, publishes once after checks and never changes lo
   const text = f.run(["deliver", "preview", "1", ...check]).stdout.toString();
   expect(text).toContain(preview.approval);
 
+  const verified = f.ok(["deliver", "verify", "1", ...check]);
+  expect(verified.preview.approval).toBe(preview.approval);
+  expect(verified.preview.tree).toBe(preview.tree);
+  expect(verified.checks[0].exitCode).toBe(0);
+  expect(git(f.repo, "rev-parse", verified.commit + "^{tree}")).toBe(preview.tree);
+  expect(f.run(["deliver", "verify", "1", "--check", "false"]).exitCode).toBe(1);
+  expect(f.branches()).toHaveLength(1);
   // Refused without checks, approval, or with a changed approval.
   expect(f.run(["deliver", "preview", "1"]).exitCode).toBe(2);
   expect(f.run(["deliver", "publish", "1", ...check]).exitCode).toBe(2);
@@ -1026,3 +1101,1083 @@ test("deliver never re-pushes a deleted branch and re-checks the base before eve
   expect(readFileSync(join(first.workspace.path, "a.txt"), "utf8")).toBe("WRITE change");
   f.untouched();
 }, 90000);
+
+const factoryRuntime = { orca: "orca", paseo: "paseo" } as const;
+async function boardFixture(
+  host: (typeof factoryRuntime)[keyof typeof factoryRuntime] = factoryRuntime.orca,
+) {
+  // Seed both rosters offline. Only the Factory invocation selects the host.
+  const f = forge(factoryRuntime.orca);
+  const vb = join(root, "plugins/vercel-factory/node_modules/.bin/vb");
+  const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const port = String(listener.port);
+  listener.stop(true);
+  const extra = { BOARD_URL: "http://127.0.0.1:" + port + "/api/board" };
+  const env = { ...f.env, ...extra };
+  const server = Bun.spawn(
+    [vb, "serve", "--dir", join(f.dir, "board"), "--port", port, "--no-inspect", "--no-open"],
+    { cwd: f.dir, env, stdout: "pipe", stderr: "pipe" },
+  );
+  try {
+    const board = (...args: string[]) => {
+      const r = Bun.spawnSync([vb, ...args, "--json"], { cwd: f.dir, env });
+      expect(r.exitCode, r.stderr.toString() + r.stdout.toString()).toBe(0);
+      return JSON.parse(r.stdout.toString());
+    };
+    for (let i = 0; i < 100; i++) {
+      if (
+        await fetch(extra.BOARD_URL).then(
+          () => true,
+          () => false,
+        )
+      )
+        break;
+      await Bun.sleep(50);
+    }
+    const task = (text: string) =>
+      board("tasks", "create", "engineering", text, "--for", "gettomo").task;
+    const unrelated = board("tasks", "create", "engineering", "Skip this").task;
+    f.ok(["create", "qa", "--model", "codex/test-model", "--preset", "engineer"]);
+    f.ok(["plugin", "install", "vercel-factory"]);
+    const dir = join(f.home, "plugins/vercel-factory/data");
+    const record = JSON.parse(readFileSync(join(dir, "../installed.json"), "utf8"));
+    const worker = join(dir, "..", record.digest + ".js");
+    const config = {
+      url: extra.BOARD_URL,
+      owner: unrelated.task.owner,
+      channel: "engineering",
+      repo: "acme/app",
+      checkout: f.repo,
+      base: "main",
+      builder: "max",
+      reviewer: "qa",
+      checks: ["grep -q 'WRITE fixed' a.txt"],
+    };
+    writeFileSync(join(dir, "config.json"), JSON.stringify(config), { mode: 0o600 });
+    const command = ["plugin", "run", "vercel-factory"];
+    const once = [...command, "--runtime", host, "--channel", "engineering", "--once"];
+    return { f, vb, extra, server, board, task, unrelated, dir, config, command, once, worker };
+  } catch (error) {
+    server.kill();
+    await server.exited;
+    throw error;
+  }
+}
+
+async function configureFactory(
+  fixture: Awaited<ReturnType<typeof boardFixture>>,
+  answers: string[],
+  status: number,
+  env: Record<string, string> = {},
+) {
+  const { f, extra } = fixture;
+  const proc = Bun.spawn([cli, "plugin", "setup", "vercel-factory", "--json"], {
+    cwd: f.repo,
+    env: {
+      ...f.env,
+      ...extra,
+      GETTOMO_PASEO_URL: "ws://127.0.0.1:9/ws",
+      ...env,
+      VERCEL_TOKEN: "private-token",
+    },
+    stdin: Buffer.from(answers.join("\n") + "\n"),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, out, err] = await Promise.all([proc.exited, proc.stdout.text(), proc.stderr.text()]);
+  expect(code, err + out).toBe(status);
+  expect(err + out).not.toContain("private-token");
+  expect(err + out).not.toContain("manual-secret");
+  const result = JSON.parse(out);
+  if (status === 0) {
+    for (const text of ["Orca", "Paseo", "register", "acme/app", "main", "max", "qa", "Eve"])
+      expect(err).toContain(text);
+    expect(err).toContain(env["GETTOMO_PASEO_URL"] ? "Paseo: reachable" : "start a local daemon");
+    expect(result.status).toBe(answers.at(-1) === "yes" ? "saved" : "cancelled");
+  }
+}
+if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
+  test("Board factory setup accepts nested Board channels on first save and rerun", async () => {
+    const fixture = await boardFixture();
+    const { config, dir, server } = fixture;
+    try {
+      const file = join(dir, "config.json");
+      unlinkSync(file);
+      const channel = "www/production";
+      const answers = [config.owner, channel, "max", "qa", config.checks[0]!, "yes"];
+      await configureFactory(fixture, answers, 0);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ ...config, channel });
+      await configureFactory(fixture, ["", "", "", "", "", "yes"], 0);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ ...config, channel });
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 30000);
+  test("Board factory setup rejects invalid Board channels before overwriting settings", async () => {
+    const fixture = await boardFixture();
+    const { dir, server } = fixture;
+    try {
+      const file = join(dir, "config.json");
+      const saved = readFileSync(file, "utf8");
+      for (const channel of ["Engineering", "foo.bar", "_ops", "a//b", "a".repeat(2049)]) {
+        await configureFactory(fixture, ["", channel, "", "", "", "yes"], 2);
+        expect(readFileSync(file, "utf8")).toBe(saved);
+      }
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 30000);
+  test("Board factory setup guides Orca and preserves manual settings and approval bindings", async () => {
+    const fixture = await boardFixture();
+    const { f, config, dir, server, task, board, once, extra, command } = fixture;
+    try {
+      const fix = task("WRITE fixed");
+      const file = join(dir, "config.json");
+      unlinkSync(file);
+      const marker = join(f.dir, "unexpected-check");
+      config.checks[0] = 'touch "' + marker + '" && ' + config.checks[0];
+      const answers = [config.owner, config.channel, "max", "qa", config.checks[0]!, "yes"];
+      await configureFactory(fixture, ["wrong-owner", ...answers.slice(1)], 2);
+      expect(existsSync(file)).toBe(false);
+      await configureFactory(fixture, answers, 0);
+      expect(existsSync(marker)).toBe(false);
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(config);
+      expect(board("read", fix.id).message.task.state).toBe("ready");
+      expect(existsSync(join(f.dir, "turns"))).toBe(false);
+      expect(f.prs()).toHaveLength(0);
+      const manual = JSON.stringify({ custom: "manual-secret", ...config });
+      writeFileSync(file, manual);
+      const preview = f.ok(once, extra);
+      expect(preview.status).toBe("awaiting_approval");
+      const binding = join(dir, fix.id + ".json");
+      const saved = readFileSync(binding, "utf8");
+      for (const reviewer of ["max", "unknown"]) {
+        await configureFactory(fixture, ["", "", "", reviewer, "", "yes"], 2);
+        expect(readFileSync(file, "utf8")).toBe(manual);
+      }
+      await configureFactory(fixture, ["", "changed", "", "", "", "yes"], 2);
+      expect(readFileSync(file, "utf8")).toBe(manual);
+      await configureFactory(fixture, ["", "changed", "", "", "", "no"], 0);
+      expect(readFileSync(file, "utf8")).toBe(manual);
+      await configureFactory(fixture, ["", "", "", "", "", "yes"], 0);
+      expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(JSON.parse(manual));
+      expect(readFileSync(binding, "utf8")).toBe(saved);
+      expect(f.ok([...command, "--resume", fix.id], extra).approval).toBe(preview.approval);
+      f.untouched();
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 60000);
+  test("Board factory rejects unknown and conflicting options before loading private configuration", () => {
+    const f = sandbox();
+    f.json(["plugin", "install", "vercel-factory"]);
+    const run = ["plugin", "run", "vercel-factory"];
+    const secret = "demo-approval";
+    for (const options of [
+      ["--once", "--resume", "1", "--approve", secret],
+      ["--unknown=" + secret],
+      ["--approve=" + secret, "--resume", "1", "--approve", secret],
+      ["--resume", "1", "--approve"],
+    ]) {
+      const result = f.run([...run, ...options, "--json"]);
+      expect(result.status).toBe(2);
+      expect(JSON.parse(result.stdout).error.message).toContain("--once");
+      expect(result.stdout + result.stderr).not.toContain(secret);
+    }
+  });
+  for (const interruption of ["cancellation", "worker exit"] as const)
+    test("Board factory Paseo fixture stops an active edit on " + interruption, async () => {
+      const { f, server, extra, task, board, once, worker } = await boardFixture(
+        factoryRuntime.paseo,
+      );
+      const daemon = paseoDaemon(f.home);
+      try {
+        const fix = task("WRITE early");
+        const env = { ...f.env, ...extra, GETTOMO_PASEO_URL: daemon.GETTOMO_PASEO_URL };
+        const child =
+          interruption === "cancellation"
+            ? Bun.spawn([cli, ...once, "--json"], {
+                cwd: f.repo,
+                env,
+                timeout: 30000,
+                stderr: "pipe",
+              })
+            : Bun.spawn([process.execPath, worker], {
+                cwd: f.repo,
+                env,
+                stdin: new Blob([
+                  JSON.stringify({
+                    cli,
+                    home: f.home,
+                    runtime: factoryRuntime.paseo,
+                    args: ["--once", "--channel", "engineering"],
+                  }),
+                ]),
+              });
+        let progress = "";
+        const collect = (async () => {
+          if (child.stderr)
+            for await (const chunk of child.stderr) progress += Buffer.from(chunk).toString();
+        })();
+        try {
+          for (let i = 0; i < 400 && !daemon.calls[0]?.waiting; i++) await Bun.sleep(25);
+          const builder = daemon.calls[0]!;
+          expect(builder.waiting).toBe(true);
+          if (interruption === "cancellation") {
+            expect(child.exitCode).toBeNull();
+            expect(progress).toContain("Board task #" + fix.id + " · Building");
+            expect(progress).not.toMatch(/passed|WRITE early|approval/);
+            board("tasks", "cancel", fix.id, "stopped");
+          } else child.kill("SIGKILL");
+          expect(await child.exited).not.toBe(0);
+          await collect;
+          if (interruption === "cancellation") {
+            expect(progress).toContain("Check Board");
+            expect(progress).not.toContain("passed");
+          }
+          for (let i = 0; i < 200 && !builder.stopped; i++) await Bun.sleep(25);
+          expect(readFileSync(join(builder.cwd, "a.txt"), "utf8")).toBe("WRITE early");
+          await daemon.releaseLateWrite();
+          expect(existsSync(join(builder.cwd, "late.txt"))).toBe(false);
+          expect(builder.stopped).toBe(true);
+          expect(daemon.calls).toHaveLength(1);
+          expect(board("read", fix.id).message.task.state).toBe(
+            interruption === "cancellation" ? "canceled" : "claimed",
+          );
+          // On worker exit the surviving CLI saves its result after the daemon acknowledges reload.
+          let status = f.ok(["task", "1"]).task.status;
+          for (let i = 0; i < 20 && status === "running"; i++) {
+            await Bun.sleep(100);
+            status = f.ok(["task", "1"]).task.status;
+          }
+          expect(status).toBe("failed");
+          expect(f.prs()).toHaveLength(0);
+          expect(f.branches()).toHaveLength(1);
+          f.untouched();
+        } finally {
+          if (child.exitCode === null && !child.signalCode) child.kill();
+        }
+      } finally {
+        await daemon.server.stop(true);
+        server.kill();
+        await server.exited;
+      }
+    }, 45000);
+  test("Board factory Paseo fixture rejects remote edits", async () => {
+    const { f, server, extra, task, board, once } = await boardFixture(factoryRuntime.paseo);
+    try {
+      const fix = task("WRITE fixed");
+      const remoteHost = { ...extra, GETTOMO_PASEO_URL: "ws://192.0.2.1:9/ws" };
+      const result = f.run(once, remoteHost);
+      const remote = f.run(
+        ["ask", "max", "WRITE fixed", "--edit", "--runtime", factoryRuntime.paseo],
+        remoteHost,
+      );
+      expect(remote.stderr.toString()).toContain("cannot run editable sessions");
+      expect(existsSync(join(f.home, "worktrees"))).toBe(false);
+      expect(result.exitCode).not.toBe(0);
+      expect(board("read", fix.id).message.task.state).toBe("blocked");
+      expect(f.prs()).toHaveLength(0);
+      f.untouched();
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 30000);
+  test("Board factory setup on Paseo resumes permission and recovers one reviewed PR", async () => {
+    const fixture = await boardFixture(factoryRuntime.paseo);
+    const { f, server, extra, task, board, once, command, config, dir } = fixture;
+    const daemon = paseoDaemon(f.home);
+    let progress = "";
+    const run = async (args: string[], expectedExit = 0, env: Record<string, string> = {}) => {
+      const proc = Bun.spawn([cli, ...args, "--json"], {
+        cwd: f.repo,
+        env: { ...f.env, ...extra, GETTOMO_PASEO_URL: daemon.GETTOMO_PASEO_URL, ...env },
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 45000,
+      });
+      const [code, out, err] = await Promise.all([
+        proc.exited,
+        proc.stdout.text(),
+        proc.stderr.text(),
+      ]);
+      expect(code, err + out).toBe(expectedExit);
+      progress = err;
+      expect(progress).not.toMatch(/WRITE fixed|PERMISSION|diff --git|--approve/);
+      return JSON.parse(out);
+    };
+    try {
+      unlinkSync(join(dir, "config.json"));
+      await configureFactory(
+        fixture,
+        [config.owner, config.channel, config.builder, config.reviewer, config.checks[0]!, "yes"],
+        0,
+        { GETTOMO_PASEO_URL: daemon.GETTOMO_PASEO_URL },
+      );
+      expect(daemon.calls).toHaveLength(0);
+      const fix = task("WRITE fixed PERMISSION");
+      const resume = [...command, "--resume", fix.id];
+      expect((await run(once, 1)).error.message).toContain("needs-attention");
+      expect(progress).toContain("Board task #" + fix.id + " · local task #1");
+      expect(progress).toContain("permission");
+      expect(progress).not.toContain("passed");
+      await run(resume, 1);
+      expect(progress).toContain("Blocked");
+      expect(progress).not.toMatch(/Building|passed/);
+      expect(daemon.calls).toHaveLength(1);
+      expect(board("read", fix.id).message.task.state).toBe("blocked");
+      const builder = daemon.calls[0]!;
+      expect(builder.labels["gettomo.edit"]).toBe("true");
+      expect(builder.cwd).not.toBe(f.repo);
+      expect(git(builder.cwd, "rev-parse", "HEAD")).toBe(git(f.repo, "rev-parse", "HEAD"));
+      expect(
+        Bun.spawnSync(["grep", "-q", "WRITE fixed", "a.txt"], { cwd: builder.cwd }).exitCode,
+      ).toBe(1);
+      expect(readFileSync(join(builder.cwd, "a.txt"), "utf8")).toBe("committed\n");
+      daemon.allow();
+      board("tasks", "unblock", fix.id);
+      const preview = await run(resume);
+      expect(preview.status).toBe("awaiting_approval");
+      expect(progress).toMatch(
+        /Resuming.*Running checks.*Checks passed.*Reviewing.*Review passed.*Awaiting approval/s,
+      );
+      expect(progress).not.toContain(preview.approval);
+      expect((await run(resume)).approval).toBe(preview.approval);
+      expect(progress).toContain("Awaiting approval");
+      expect(progress).not.toMatch(/Building|Running checks|Reviewing/);
+      expect(progress).not.toContain(preview.approval);
+      expect(daemon.calls).toHaveLength(2);
+      expect(daemon.calls[1]!.labels["gettomo.edit"]).toBeUndefined();
+      expect(daemon.calls[1]!.id).not.toBe(builder.id);
+      expect(daemon.calls[1]!.prompt).toContain("Review candidate " + preview.tree);
+      expect(daemon.calls[1]!.prompt).toContain("+WRITE fixed");
+      expect(f.prs()).toHaveLength(0);
+      await run([...resume, "--approve", preview.approval], 1, { INTERRUPT_AFTER_CREATE: "1" });
+      expect(progress).not.toContain(preview.approval);
+      expect(board("read", fix.id).message.task.state).toBe("claimed");
+      expect(f.prs()).toHaveLength(1);
+      for (let i = 0; i < 2; i++) expect((await run(resume)).url).toBe(f.prs()[0].url);
+      expect(f.prs()).toHaveLength(1);
+      expect(git(f.bare, "rev-parse", f.prs()[0].headRefOid + "^{tree}")).toBe(preview.tree);
+      const thread = board("read", fix.id);
+      expect(thread.message.task.state).toBe("completed");
+      expect(thread.replies.filter((m: any) => m.text.includes(f.prs()[0].url))).toHaveLength(1);
+      expect(daemon.calls).toHaveLength(2);
+      f.untouched();
+    } finally {
+      await daemon.server.stop(true);
+      server.kill();
+      await server.exited;
+    }
+  }, 120000);
+  test("Board factory requires a fresh review and approval after an unconfirmed missing push", async () => {
+    const { f, extra, server, board, task, command, once } = await boardFixture();
+    try {
+      const fix = task("WRITE fixed");
+      const resume = [...command, "--resume", fix.id];
+      const first = f.ok(once, extra);
+      const approve = [...resume, "--approve", first.approval];
+      expect(f.run(approve, { ...extra, FAIL_BEFORE_PUSH: "1" }).exitCode).not.toBe(0);
+      expect(f.branches()).toHaveLength(1);
+      const retry = f.ok(resume, extra);
+      expect(retry.status).toBe("awaiting_approval");
+      expect(retry.branch).not.toBe(first.branch);
+      expect(retry.approval).not.toBe(first.approval);
+      expect(retry.tree).toBe(first.tree);
+      expect(f.ok(resume, extra).approval).toBe(retry.approval);
+      expect(f.run(approve, extra).exitCode).not.toBe(0);
+      expect(f.branches()).toHaveLength(1);
+      expect(f.prs()).toHaveLength(0);
+      const done = f.ok([...resume, "--approve", retry.approval], extra);
+      expect(done.status).toBe("completed");
+      expect(f.prs()).toHaveLength(1);
+      expect(f.prs()[0].head).toBe(retry.branch);
+      expect(f.calls()).toHaveLength(3);
+      expect(board("read", fix.id).message.task.result).toBe(done.url);
+      f.untouched();
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 90000);
+
+  test("Board factory publishes exactly the approved public proposal and preserves human edits", async () => {
+    const { f, extra, server, task, command, once, dir, config } = await boardFixture();
+    try {
+      const fix = task("WRITE fixed private-board-note /Users/alice/private token=TEST_VALUE");
+      writeFileSync(
+        join(dir, "config.json"),
+        JSON.stringify({
+          ...config,
+          checks: [...config.checks, "echo sensitive-check-output"],
+        }),
+      );
+      const resume = [...command, "--resume", fix.id];
+      const first = f.ok(once, extra);
+      expect(first.pr.title).toContain("a.txt");
+      expect(first.pr.body).toContain("2 local checks passed");
+      expect(first.pr.body).toContain("Independent review passed");
+      expect(first.pr.body).not.toContain("Observed");
+      expect(first.message).toContain(first.pr.body);
+      for (const value of [
+        "private-board-note",
+        "/Users/alice",
+        "TEST_VALUE",
+        "sensitive-check-output",
+        first.approval,
+        f.dir,
+      ])
+        expect(JSON.stringify(first.pr)).not.toContain(value);
+      for (const [flag, text] of [
+        ["--summary", "/Users/alice/private"],
+        ["--summary", "token=TEST_VALUE"],
+        ["--summary", first.approval],
+        ["--summary", "one\ntwo"],
+        ["--observed", 'Login failed for {"token":"TEST_VALUE"}'],
+        ["--observed", '{"password":"TEST_VALUE"}'],
+        ["--limits", "{'api_key': 'TEST_VALUE'}"],
+      ] as const) {
+        const rejected = f.run([...resume, flag, text], extra);
+        expect(rejected.exitCode).not.toBe(0);
+        expect(rejected.stderr.toString() + rejected.stdout.toString()).not.toContain(text);
+      }
+      const title = "Keep CLI/SDK filters on refresh";
+      const summary = "Restore the selected filter when /new reloads the list.";
+      const edited = f.ok([...resume, "--pr-title", title, "--summary", summary], extra);
+      expect(edited.approval).not.toBe(first.approval);
+      const changed = f.ok(
+        [...resume, "--observed", "Refresh cleared the filter.", "--limits", "Desktop only."],
+        extra,
+      );
+      expect(changed.approval).not.toBe(edited.approval);
+      expect(changed.commit).toBe(first.commit);
+      expect(changed.tree).toBe(first.tree);
+      expect(changed.pr.title).toBe(title);
+      for (const text of [
+        summary,
+        "Refresh cleared the filter.",
+        "Desktop only.",
+        "2 local checks passed",
+        "## Files",
+      ])
+        expect(changed.pr.body).toContain(text);
+      expect(f.ok(resume, extra).pr).toEqual(changed.pr);
+      expect(f.run([...resume, "--approve", edited.approval], extra).exitCode).not.toBe(0);
+      expect(
+        f.run([...resume, "--approve", changed.approval, "--summary", "Replace"], extra).exitCode,
+      ).not.toBe(0);
+      expect(f.branches()).toHaveLength(1);
+      expect(
+        f.run([...resume, "--approve", changed.approval], { ...extra, INTERRUPT_AFTER_CREATE: "1" })
+          .exitCode,
+      ).not.toBe(0);
+      expect(f.prs()[0]).toMatchObject(changed.pr);
+      const human = { ...f.prs()[0], title: "Edited on GitHub", body: "Keep this note" };
+      writeFileSync(f.db, JSON.stringify([human]));
+      expect(f.ok(resume, extra).url).toBe(human.url);
+      expect(f.prs()).toEqual([human]);
+      expect(f.calls()).toHaveLength(2);
+      f.untouched();
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 90000);
+
+  test("Board factory rechecks a publication receipt after an empty PR listing", async () => {
+    const { f, extra, server, board, task, command, once } = await boardFixture();
+    try {
+      const fix = task("WRITE fixed");
+      const resume = [...command, "--resume", fix.id];
+      const preview = f.ok(once, extra);
+      const approve = [...resume, "--approve", preview.approval];
+      expect(f.run(approve, { ...extra, INTERRUPT_AFTER_CREATE: "1" }).exitCode).not.toBe(0);
+      expect(f.prs()).toHaveLength(1);
+      expect(f.ok(resume, { ...extra, GH_MALFORMED: "[]" }).approval).toBe(preview.approval);
+      expect(board("read", fix.id).message.task.state).toBe("blocked");
+      const url = f.prs()[0].url;
+      expect(f.ok(resume, extra).url).toBe(url);
+      expect(f.ok(resume, extra).url).toBe(url);
+      expect(board("read", fix.id).message.task.result).toBe(url);
+      expect(readFileSync(join(f.dir, "pushes"), "utf8")).toBe("1");
+      expect(readFileSync(f.db + ".log", "utf8").match(/"create"/g)).toHaveLength(1);
+      expect(f.calls()).toHaveLength(2);
+      f.untouched();
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 60000);
+
+  test("Board factory requires approval after a push and respects a later branch deletion", async () => {
+    const { f, extra, server, board, task, command, once } = await boardFixture();
+    try {
+      const fix = task("WRITE fixed");
+      const resume = [...command, "--resume", fix.id];
+      const preview = f.ok(once, extra);
+      const approve = [...resume, "--approve", preview.approval];
+      expect(f.run(approve, { ...extra, GH_FAIL_CREATE: "1" }).exitCode).not.toBe(0);
+      expect(git(f.bare, "rev-parse", preview.branch)).toBe(preview.commit);
+      for (let restart = 0; restart < 2; restart++)
+        expect(f.ok(resume, extra).approval).toBe(preview.approval);
+      expect(board("read", fix.id).message.task.state).toBe("blocked");
+      expect(f.prs()).toHaveLength(0);
+      git(f.bare, "branch", "-D", preview.branch);
+      expect(f.run(approve, extra).exitCode).not.toBe(0);
+      expect(f.branches()).toHaveLength(1);
+      expect(readFileSync(join(f.dir, "pushes"), "utf8")).toBe("1");
+      expect(f.prs()).toHaveLength(0);
+      expect(f.calls()).toHaveLength(2);
+      f.untouched();
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 60000);
+
+  test("Board factory holds a failed publication check for retry without another build", async () => {
+    const { f, extra, server, board, task, dir, config, command, once } = await boardFixture();
+    try {
+      const fix = task("WRITE fixed");
+      writeFileSync(
+        join(dir, "config.json"),
+        JSON.stringify({
+          ...config,
+          checks: [...config.checks, 'test "$FAIL_FINAL_CHECK" != 1'],
+        }),
+      );
+      const preview = f.ok(once, extra);
+      const publish = [...command, "--resume", fix.id, "--approve", preview.approval];
+      const failure = f.run(publish, { ...extra, FAIL_FINAL_CHECK: "1" });
+      expect(failure.exitCode).toBe(1);
+      expect(JSON.parse(failure.stdout.toString()).error.message).toContain("Check #2");
+      expect(failure.stderr.toString()).toContain("retry approval");
+      expect(failure.stdout.toString() + failure.stderr.toString()).not.toContain(
+        "FAIL_FINAL_CHECK",
+      );
+      expect(board("read", fix.id).message.task.state).toBe("blocked");
+      expect(f.branches()).toHaveLength(1);
+      expect(f.prs()).toHaveLength(0);
+      expect(f.ok(publish, extra).status).toBe("completed");
+      expect(f.calls()).toHaveLength(2);
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 60000);
+
+  for (const change of ["branch", "settings"] as const)
+    test("Board factory refuses PR creation after a post-push " + change + " change", async () => {
+      const { f, extra, server, task, board, once, command, dir, config } = await boardFixture();
+      try {
+        const fix = task("WRITE fixed");
+        const preview = f.ok(once, extra);
+        const env: Record<string, string> =
+          change === "branch"
+            ? { DRIFT_AFTER_PUSH: "refs/heads/" + preview.branch }
+            : {
+                POLICY_AFTER_PUSH: join(dir, "config.json"),
+                CHANGED_POLICY: JSON.stringify({ ...config, checks: ["false"] }),
+              };
+        const publish = [...command, "--resume", fix.id, "--approve", preview.approval];
+        expect(f.run(publish, { ...extra, ...env }).exitCode).not.toBe(0);
+        expect(f.branches()).toHaveLength(2);
+        expect(git(f.bare, "rev-parse", preview.branch)).toBe(
+          change === "branch" ? git(f.bare, "rev-parse", "main") : preview.commit,
+        );
+        expect(f.prs()).toHaveLength(0);
+        expect(readFileSync(f.db + ".log", "utf8")).not.toContain('"create"');
+        expect(board("read", fix.id).message.task.state).toBe("claimed");
+        expect(f.calls()).toHaveLength(2);
+        f.untouched();
+      } finally {
+        server.kill();
+        await server.exited;
+      }
+    }, 60000);
+
+  test("Board factory stops the Orca builder after cancellation", async () => {
+    const { f, vb, extra, server, board, task, once } = await boardFixture();
+    try {
+      const active = task("WRITE early CANCEL_BUILDER LATE_EDIT");
+      expect(
+        f.run(once, { ...extra, VB_BIN: vb, TEST_URL: extra.BOARD_URL, TEST_TASK: active.id })
+          .exitCode,
+      ).not.toBe(0);
+      expect(board("read", active.id).message.task.state).toBe("canceled");
+      expect(f.calls()).toHaveLength(1);
+      expect(f.ok(["task", "1"]).task.status).toBe("failed");
+      expect(existsSync(join(f.calls()[0].cwd, "late.txt"))).toBe(false);
+      expect(f.prs()).toHaveLength(0);
+      f.untouched();
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 40000);
+
+  test("Board factory loses its worker during an Orca edit without publishing", async () => {
+    const { f, extra, server, task, board, worker } = await boardFixture();
+    try {
+      const fix = task("WRITE fixed HOLD LATE_EDIT");
+      const child = Bun.spawn([process.execPath, worker], {
+        env: { ...f.env, ...extra },
+        cwd: f.repo,
+        stdin: new Blob([
+          JSON.stringify({
+            cli,
+            home: f.home,
+            runtime: factoryRuntime.orca,
+            args: ["--once", "--channel", "engineering"],
+          }),
+        ]),
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      try {
+        for (let i = 0; i < 400 && !existsSync(join(f.dir, "turns")); i++) await Bun.sleep(25);
+        const tree = f.calls()[0].cwd;
+        child.kill("SIGKILL");
+        await child.exited;
+        await Bun.sleep(2000);
+        expect(existsSync(join(tree, "late.txt"))).toBe(false);
+        expect(f.ok(["task", "1"]).task.status).toBe("failed");
+        expect(board("read", fix.id).message.task.state).toBe("claimed");
+        expect(f.calls()).toHaveLength(1);
+        expect(f.prs()).toHaveLength(0);
+        expect(f.branches()).toHaveLength(1);
+        f.untouched();
+      } finally {
+        if (child.exitCode === null && !child.signalCode) child.kill();
+      }
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 30000);
+
+  for (const cause of ["check", "review"] as const)
+    test("Board factory repairs one failed " + cause + " in the original session", async () => {
+      const { f, extra, server, task, board, once } = await boardFixture();
+      try {
+        const fix = task(cause === "check" ? "WRITE broken" : "WRITE fixed");
+        const output = f.run(once, { ...extra, FIX_ON_REPAIR: "1", REJECT_REVIEW: "1" });
+        expect(output.exitCode).toBe(0);
+        const result = JSON.parse(output.stdout.toString());
+        const progress = output.stderr.toString();
+        expect(progress).toContain(cause === "check" ? "Check failed" : "Review requested changes");
+        expect(progress).toMatch(
+          /Repairing.*Running checks.*Checks passed.*Reviewing.*Review passed/s,
+        );
+        expect(progress).not.toContain(result.approval);
+        expect(progress).not.toMatch(/WRITE |fix the regression|diff --git/);
+        expect(result.status).toBe("awaiting_approval");
+        const calls = f.calls();
+        expect(calls).toHaveLength(cause === "check" ? 3 : 4);
+        const repair = calls.at(-2);
+        expect(JSON.stringify(repair.args)).not.toContain("fix the regression");
+        expect(repair.resume).toBe(calls[0].sid);
+        expect(repair.cwd).toBe(calls[0].cwd);
+        expect(repair.prompt).toContain(cause === "check" ? "check" : "fix the regression");
+        expect(calls.at(-1).sid).not.toBe(repair.sid);
+        expect(calls.at(-1).prompt).toContain("+WRITE fixed by repair");
+        expect(calls.at(-1).prompt).toContain(result.tree);
+        expect(board("read", fix.id).message.task.state).toBe("blocked");
+        expect(f.prs()).toHaveLength(0);
+        f.untouched();
+      } finally {
+        server.kill();
+        await server.exited;
+      }
+    }, 75000);
+
+  test("Board factory refuses a first repair when the builder tree changed during checks", async () => {
+    const { f, extra, server, task, once, dir, config } = await boardFixture();
+    try {
+      // The check runs in a disposable tree. Simulate another editor in the builder tree.
+      const check = join(f.dir, "drift.cjs");
+      writeFileSync(
+        check,
+        `const fs = require("node:fs");
+        const { cwd } = JSON.parse(fs.readFileSync(process.env.TURNS, "utf8"));
+        fs.writeFileSync(cwd + "/a.txt", "different work");
+        require("node:assert").fail("broken result");`,
+      );
+      writeFileSync(
+        join(dir, "config.json"),
+        JSON.stringify({ ...config, checks: [`node "${check}"`] }),
+      );
+      const fix = task("WRITE broken");
+      const result = f.run(once, extra);
+      expect(result.exitCode).not.toBe(0);
+      expect(result.stderr.toString()).toContain(
+        "Candidate or configuration changed before repair",
+      );
+      expect(JSON.parse(readFileSync(join(dir, fix.id + ".json"), "utf8")).repair).toBeUndefined();
+      expect(f.calls()).toHaveLength(1);
+      expect(f.prs()).toHaveLength(0);
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 60000);
+
+  test("Board factory binds fresh repairs once and rechecks unsent repairs on restart", async () => {
+    const { f, extra, server, task, board, worker, command, dir } = await boardFixture();
+    try {
+      // Forward to the real CLI, stopping at the dispatch boundary to leave an unsent receipt.
+      const probe = join(f.dir, "probe.js");
+      const log = join(f.dir, "operations");
+      writeScript(
+        probe,
+        `import { appendFileSync } from "node:fs";
+        const args = process.argv.slice(2);
+        appendFileSync(${JSON.stringify(log)}, (args[0] === "deliver" ? args[1] : args[0]) + "\\n");
+        if (args[0] === "resume") process.exit(1);
+        const result = Bun.spawnSync([${JSON.stringify(cli)}, ...args], {stdio:["inherit","inherit","inherit"]});
+        process.exit(result.exitCode ?? 1);`,
+      );
+      const fix = task("WRITE broken");
+      const result = Bun.spawnSync([process.execPath, worker], {
+        env: { ...f.env, ...extra },
+        cwd: f.repo,
+        stdin: new Blob([
+          JSON.stringify({
+            cli: probe,
+            home: f.home,
+            runtime: factoryRuntime.orca,
+            args: ["--once", "--channel", "engineering"],
+          }),
+        ]),
+      });
+      expect(result.exitCode).not.toBe(0);
+      expect(JSON.parse(readFileSync(join(dir, fix.id + ".json"), "utf8")).repair).toBeTruthy();
+      expect(readFileSync(log, "utf8").trim().split("\n")).toEqual([
+        "ask",
+        "preview",
+        "verify",
+        "preview",
+        "resume",
+      ]);
+      writeFileSync(join(f.calls()[0].cwd, "a.txt"), "different work");
+      board("tasks", "unblock", fix.id);
+      const resumed = f.run([...command, "--resume", fix.id], extra);
+      expect(resumed.exitCode).not.toBe(0);
+      expect(resumed.stderr.toString()).toContain("Repair candidate changed");
+      expect(f.calls()).toHaveLength(1);
+      expect(f.prs()).toHaveLength(0);
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 60000);
+
+  test("Board factory replays a lost repair receipt and blocks a second rejection", async () => {
+    const { f, extra, server, task, board, once, command, dir } = await boardFixture();
+    try {
+      const fix = task("WRITE fixed");
+      const reject = { ...extra, REJECT_REVIEW: "1" };
+      expect(f.run(once, reject).exitCode).not.toBe(0);
+      const calls = f.calls();
+      expect(calls).toHaveLength(4);
+      expect(calls[3].sid).not.toBe(calls[1].sid);
+      expect(JSON.stringify(board("read", fix.id).message.task.blocked)).toContain(
+        "after one repair",
+      );
+      // Restore the worker checkpoint immediately before dispatch. The CLI
+      // still has the receipt and must not deliver another follow-up.
+      const path = join(dir, fix.id + ".json");
+      const saved = JSON.parse(readFileSync(path, "utf8"));
+      saved.build = saved.repair.parent;
+      delete saved.blocker;
+      writeFileSync(path, JSON.stringify(saved));
+      for (let restart = 0; restart < 2; restart++) {
+        board("tasks", "unblock", fix.id);
+        expect(f.run([...command, "--resume", fix.id], reject).exitCode).not.toBe(0);
+        expect(JSON.parse(readFileSync(path, "utf8")).blocker).toContain("after one repair");
+        expect(f.calls()).toHaveLength(4);
+      }
+      expect(f.prs()).toHaveLength(0);
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 75000);
+
+  test("Board factory distinguishes Bun assertion failures from credential assertions", async () => {
+    const { f, extra, server, task, board, once, dir, config } = await boardFixture();
+    try {
+      const checks = [
+        'node -e \'require("node:assert").ok(process.env.MISSING_FACTORY_TEST_TOKEN, "Authentication required: missing test token")\'',
+        'bun -e \'import {expect} from "bun:test"; expect(await Bun.file("a.txt").text()).toBe("WRITE fixed by repair")\'',
+      ];
+      const counts = [];
+      for (const check of checks) {
+        writeFileSync(join(dir, "config.json"), JSON.stringify({ ...config, checks: [check] }));
+        const fix = task("WRITE broken");
+        const before = existsSync(join(f.dir, "turns")) ? f.calls().length : 0;
+        const result = f.run(once, { ...extra, FIX_ON_REPAIR: "1" });
+        counts.push([result.exitCode, f.calls().length - before]);
+        expect(board("read", fix.id).message.task.state).toBe("blocked");
+      }
+      expect(counts).toEqual([
+        [1, 1],
+        [0, 3],
+      ]);
+      expect(f.prs()).toHaveLength(0);
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 75000);
+
+  test("Board factory blocks a missing token assertion without a repair", async () => {
+    const { f, extra, server, task, board, once, dir, config } = await boardFixture();
+    try {
+      const script = join(f.dir, "setup.cjs");
+      writeFileSync(
+        script,
+        'delete process.env.MISSING_FACTORY_TEST_TOKEN; require("node:assert").ok(process.env.MISSING_FACTORY_TEST_TOKEN, "Missing MISSING_FACTORY_TEST_TOKEN")',
+      );
+      const check = `node "${script}"`;
+      writeFileSync(join(dir, "config.json"), JSON.stringify({ ...config, checks: [check] }));
+      const fix = task("WRITE broken");
+      expect(f.run(once, extra).exitCode).not.toBe(0);
+      const blocked = board("read", fix.id).message.task;
+      expect(blocked.state).toBe("blocked");
+      expect(f.calls()).toHaveLength(1);
+      expect(JSON.stringify(blocked.blocked)).not.toContain("MISSING_FACTORY_TEST_TOKEN");
+      expect(JSON.stringify(blocked.blocked)).toContain("setup");
+      writeFileSync(
+        script,
+        'const {expect} = require("bun:test"); expect(process.env.MISSING_FACTORY_TEST_TOKEN, "Missing MISSING_FACTORY_TEST_TOKEN").toBeDefined()',
+      );
+      writeFileSync(
+        join(dir, "config.json"),
+        JSON.stringify({ ...config, checks: [`bun "${script}"`] }),
+      );
+      task("WRITE broken");
+      expect(f.run(once, extra).exitCode).not.toBe(0);
+      expect(f.calls()).toHaveLength(2);
+      expect(f.prs()).toHaveLength(0);
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 60000);
+
+  test("Board factory repairs a failing comparison with login as data", async () => {
+    const { f, extra, server, task, board, once, dir, config } = await boardFixture();
+    try {
+      const check = `node -e 'const page = require("node:fs").readFileSync("a.txt","utf8") === "WRITE fixed by repair" ? "login" : "home"; require("node:assert").strictEqual(page, "login")'`;
+      writeFileSync(join(dir, "config.json"), JSON.stringify({ ...config, checks: [check] }));
+      const fix = task("WRITE broken");
+      const result = f.run(once, { ...extra, FIX_ON_REPAIR: "1" });
+      const calls = f.calls();
+      expect(calls).toHaveLength(3);
+      expect(result.exitCode).toBe(0);
+      expect(calls[1].resume).toBe(calls[0].sid);
+      expect(calls[1].cwd).toBe(calls[0].cwd);
+      expect(calls[2].prompt).toContain("+WRITE fixed by repair");
+      expect(board("read", fix.id).message.task.state).toBe("blocked");
+      expect(f.prs()).toHaveLength(0);
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 60000);
+
+  test("Board factory never repairs mismatched verdicts or missing check tools", async () => {
+    const { f, extra, server, task, board, once, dir, config } = await boardFixture();
+    try {
+      const fix = task("WRITE fixed");
+      expect(
+        f.run(once, { ...extra, BAD_VERDICT: "NEEDS_CHANGES " + "0".repeat(40) + " wrong tree" })
+          .exitCode,
+      ).not.toBe(0);
+      expect(board("read", fix.id).message.task.state).toBe("blocked");
+      expect(f.calls()).toHaveLength(2);
+      const path = join(dir, fix.id + ".json");
+      const saved = JSON.parse(readFileSync(path, "utf8"));
+      const builder = f.ok(["task", String(saved.build)]).task;
+      saved.repair = {
+        parent: saved.build,
+        agent: builder.agentId,
+        host: builder.host,
+        path: f.calls()[0].cwd,
+        prompt: "Stale repair",
+        approval: "0".repeat(16),
+      };
+      writeFileSync(path, JSON.stringify(saved));
+      board("tasks", "unblock", fix.id);
+      expect(
+        f.run(["plugin", "run", "vercel-factory", "--resume", fix.id], extra).exitCode,
+      ).not.toBe(0);
+      expect(f.calls()).toHaveLength(2);
+      for (const [index, check] of [
+        "printf 'private-output'; exit 2",
+        "missing-factory-test-tool",
+        "kill -TERM $$",
+        "echo 'Authentication required' >&2; exit 1",
+      ].entries()) {
+        writeFileSync(join(dir, "config.json"), JSON.stringify({ ...config, checks: [check] }));
+        task("WRITE fixed");
+        const failure = f.run(once, extra);
+        expect(failure.exitCode).toBe(1);
+        const diagnostic = JSON.parse(failure.stdout.toString()).error.message;
+        expect(diagnostic).toContain(check === "kill -TERM $$" ? "Check interrupted" : "Check #1");
+        expect(diagnostic).toMatch(/unblock.*resume/);
+        expect(failure.stderr.toString()).toContain("Check failed");
+        expect(diagnostic + failure.stderr.toString()).not.toMatch(
+          /private-output|missing-factory-test-tool|Authentication required|kill -TERM/,
+        );
+        expect(f.calls()).toHaveLength(3 + index);
+      }
+      expect(f.prs()).toHaveLength(0);
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 60000);
+
+  test("Board factory stops after one unsuccessful repair, even after a restart", async () => {
+    const { f, extra, server, task, board, once, command } = await boardFixture();
+    try {
+      const fix = task("WRITE broken");
+      expect(f.run(once, extra).exitCode).not.toBe(0);
+      expect(board("read", fix.id).message.task.state).toBe("blocked");
+      expect(f.calls()).toHaveLength(2);
+      const stopped = f.run([...command, "--resume", fix.id], extra);
+      expect(stopped.exitCode).toBe(1);
+      expect(JSON.parse(stopped.stdout.toString()).error.message).toContain("assign a new task");
+      expect(stopped.stderr.toString()).not.toMatch(/resume|resuming/);
+      board("tasks", "unblock", fix.id);
+      expect(f.run([...command, "--resume", fix.id], extra).exitCode).not.toBe(0);
+      expect(f.calls()).toHaveLength(2);
+      expect(f.prs()).toHaveLength(0);
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 60000);
+
+  test("Board factory delivers the reviewed change once across restarts", async () => {
+    const { f, vb, extra, server, board, task, unrelated, dir, config, command, once } =
+      await boardFixture();
+    try {
+      const fix = task("WRITE fixed");
+      const resume = [...command, "--resume", fix.id];
+      expect(git(f.repo, "show", "HEAD:a.txt")).toBe("committed");
+      const start = f.ok(once, extra);
+      expect(start.status).toBe("awaiting_approval");
+      expect(start.message).toContain("--resume " + fix.id);
+      expect(f.prs()).toHaveLength(0);
+      expect(f.calls()).toHaveLength(2);
+      expect(f.calls()[0].sid).not.toBe(f.calls()[1].sid);
+      const progress = board("read", fix.id).replies[0];
+      expect(progress.labels["gettomo.run"]).toBeTruthy();
+      expect(progress.text).not.toContain(start.approval);
+      expect(f.calls()[1].prompt).toContain("+WRITE fixed");
+      expect(f.ok(["task", "2"]).task.requestId).toStartWith("factory:");
+      expect(board("read", unrelated.id).message.task.state).toBe("ready");
+      expect(board("read", fix.id).message.task.state).toBe("blocked");
+      expect(f.ok(resume, extra).approval).toBe(start.approval);
+      expect(f.run([...resume, "--approve", "bad"], extra).exitCode).not.toBe(0);
+      expect(f.prs()).toHaveLength(0);
+      expect(f.ok(once, extra).status).toBe("idle");
+      // A second process takes the lease after a pause, then releases it without doing work.
+      // The original worker must check its start marker and continue across the skipped epoch.
+      board("tasks", "unblock", fix.id);
+      board("tasks", "claim", fix.id, "--as", "gettomo");
+      board("tasks", "release", fix.id, "--as", "gettomo");
+      const approve = [...resume, "--approve", start.approval];
+      expect(f.run(approve, { ...extra, GIT_AUTHOR_NAME: "Different" }).exitCode).not.toBe(0);
+      expect(f.branches()).toHaveLength(1);
+      expect(board("read", fix.id).message.task.state).toBe("blocked");
+      expect(f.run(approve, { ...extra, INTERRUPT_AFTER_CREATE: "1" }).exitCode).not.toBe(0);
+      expect(f.prs()).toHaveLength(1);
+      expect(board("read", fix.id).message.task.state).toBe("claimed");
+      // A second outage during read-only recovery must keep the receipt resumable.
+      expect(f.run(resume, { ...extra, INTERRUPT_AFTER_CREATE: "1" }).exitCode).not.toBe(0);
+      expect(board("read", fix.id).message.task.state).toBe("claimed");
+      const [existing] = f.prs();
+      writeFileSync(f.db, JSON.stringify([{ ...existing, headRefOid: "0".repeat(40) }]));
+      expect(f.run(resume, extra).exitCode).not.toBe(0);
+      expect(board("read", fix.id).message.task.state).toBe("claimed");
+      writeFileSync(f.db, JSON.stringify([existing]));
+      // Base advances between PR creation and the retry. Only read back the matching PR.
+      const base = git(f.bare, "rev-parse", "main");
+      const later = git(f.bare, "commit-tree", base + "^{tree}", "-p", base, "-m", "advance");
+      git(f.bare, "update-ref", "refs/heads/main", later);
+      // Recovery must not require repeating publication authority.
+      const done = f.ok(resume, extra);
+      git(f.bare, "update-ref", "refs/heads/main", base);
+      expect(done.status).toBe("completed");
+      expect(f.ok(resume, extra).url).toBe(done.url);
+      expect(readFileSync(join(f.dir, "pushes"), "utf8")).toBe("1");
+      expect(readFileSync(f.db + ".log", "utf8").match(/"create"/g)).toHaveLength(1);
+      expect(f.prs()).toHaveLength(1);
+      expect(f.prs()[0].url).toBe(done.url);
+      expect(git(f.bare, "rev-parse", f.prs()[0].headRefOid + "^{tree}")).toBe(start.tree);
+      expect(f.calls()).toHaveLength(2);
+      const thread = board("read", fix.id);
+      expect(thread.message.task.state).toBe("completed");
+      expect(thread.replies.filter((m: any) => m.text.includes(done.url))).toHaveLength(1);
+      const stale = task("WRITE fixed");
+      const reviewed = f.ok(once, extra);
+      writeFileSync(join(f.calls()[2].cwd, "a.txt"), "WRITE fixed but changed");
+      expect(
+        f.run([...command, "--resume", stale.id, "--approve", reviewed.approval], extra).exitCode,
+      ).not.toBe(0);
+      expect(f.prs()).toHaveLength(1);
+      // The owner cancels during the publisher's last check. Neither remote write may start.
+      const cancel = task("WRITE fixed");
+      const cancelCmd =
+        'if [ "$GETTOMO_GUARD_WRITES" = 1 ]; then "$VB_BIN" --url "$TEST_URL" tasks cancel ' +
+        cancel.id +
+        " stopped; fi";
+      writeFileSync(
+        join(dir, "config.json"),
+        JSON.stringify({ ...config, checks: [...config.checks, cancelCmd] }),
+      );
+      const cancellation = { ...extra, VB_BIN: vb, TEST_URL: extra.BOARD_URL };
+      const review = f.ok(once, cancellation);
+      const branches = f.branches();
+      expect(
+        f.run([...command, "--resume", cancel.id, "--approve", review.approval], cancellation)
+          .exitCode,
+      ).not.toBe(0);
+      expect(board("read", cancel.id).message.task.state).toBe("canceled");
+      expect(f.branches()).toEqual(branches);
+      expect(f.prs()).toHaveLength(1);
+
+      // An owner changes required checks while the final checks are running.
+      const updated = task("WRITE fixed");
+      const settings = join(dir, "config.json");
+      const changePolicy =
+        'if [ "$GETTOMO_GUARD_WRITES" = 1 ]; then cp "$NEXT_POLICY" "$ACTIVE_POLICY"; fi';
+      writeFileSync(
+        settings,
+        JSON.stringify({ ...config, checks: [...config.checks, changePolicy] }),
+      );
+      const next = join(f.dir, "updated-policy.json");
+      writeFileSync(next, JSON.stringify({ ...config, checks: ["false"] }));
+      const policy = { ...extra, ACTIVE_POLICY: settings, NEXT_POLICY: next };
+      const approved = f.ok(once, policy);
+      const publish = [...command, "--resume", updated.id, "--approve", approved.approval];
+      expect(f.run(publish, policy).exitCode).not.toBe(0);
+      expect(f.branches()).toEqual(branches);
+      expect(f.prs()).toHaveLength(1);
+      expect(board("read", updated.id).message.task.state).toBe("blocked");
+      f.untouched();
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 120000);
+}
