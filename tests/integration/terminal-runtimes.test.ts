@@ -1165,7 +1165,7 @@ async function boardFixture(
 }
 
 async function configureFactory(
-  fixture: Awaited<ReturnType<typeof boardFixture>>,
+  fixture: { f: Pick<ReturnType<typeof project>, "repo" | "env">; extra: { BOARD_URL: string } },
   answers: string[],
   status: number,
   env: Record<string, string> = {},
@@ -1195,8 +1195,29 @@ async function configureFactory(
     expect(err).toContain(env["GETTOMO_PASEO_URL"] ? "Paseo: reachable" : "start a local daemon");
     expect(result.status).toBe(answers.at(-1) === "yes" ? "saved" : "cancelled");
   }
+  return { result, output: err + out };
 }
 if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
+  test("Board factory setup explains how to start an unavailable local Board without saving", async () => {
+    const f = project(factoryRuntime.orca);
+    git(f.repo, "remote", "add", "origin", "https://github.com/acme/app.git");
+    f.ok(["create", "qa", "--model", "codex/test-model", "--preset", "engineer"]);
+    f.ok(["plugin", "install", "vercel-factory"]);
+    const dir = join(f.home, "plugins/vercel-factory/data");
+    const extra = { BOARD_URL: "http://127.0.0.1:0/api/board?token=url-secret" };
+    const { result, output } = await configureFactory(
+      { f, extra },
+      ["owner", "engineering", "max", "qa", "echo check-secret", "yes"],
+      2,
+    );
+    expect(readdirSync(dir)).toEqual([]);
+    expect(result.error.message).toContain("vb serve");
+    expect(result.error.message).toContain("BOARD_URL");
+    expect(result.error.message).toMatch(/retry/i);
+    expect(output).not.toMatch(
+      /config\.json|chmod|url-secret|check-secret|ECONNREFUSED|fetch failed/i,
+    );
+  });
   test("Board factory setup accepts nested Board channels on first save and rerun", async () => {
     const fixture = await boardFixture();
     const { config, dir, server } = fixture;
