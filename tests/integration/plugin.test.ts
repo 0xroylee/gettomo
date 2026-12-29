@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { runtime } from "../../packages/sdk/src/index.ts";
 import { scriptedCli } from "./scripted-cli.ts";
 import { buildCli, sandbox } from "./cli-sandbox.ts";
 
@@ -20,9 +21,9 @@ test("plugin help distinguishes standalone Factory from paired chat plugins", ()
   expect(stdout).toMatch(/Plugins:\s+vercel-factory\s+Standalone/i);
   expect(stdout).toContain("No chat account or plugin enable required");
   expect(stdout).toContain("gettomo plugin setup vercel-factory");
-  for (const runtime of ["paseo", "orca"] as const) {
+  for (const host of [runtime.paseo, runtime.orca]) {
     expect(stdout).toContain(
-      `gettomo plugin run vercel-factory --runtime ${runtime} --channel engineering --once`,
+      `gettomo plugin run vercel-factory --runtime ${host} --channel engineering --once`,
     );
   }
   expect(stdout).toMatch(/team-manager\s+\/tomo today/);
