@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Team prompts now limit prerequisite and final-report evidence with `promptContextChars`. Read the full local results with `gettomo task <id>` or [export a handoff](docs/configuration.md#carry-context-to-a-new-session) with `--handoff`.
+- Bind [local procedures](docs/teammate-skills.md) in `friend.yaml` and select one with `gettomo ask <teammate> --skill <name> "<request>"`. Remove the optional `skills` key before switching to an older CLI.
+
 ## [0.5.6] - 2026-12-30
 
 ### Added

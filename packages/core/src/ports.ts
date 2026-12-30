@@ -48,6 +48,7 @@ export class FriendRegistry extends Context.Service<
     readonly listCommands?: () => Effect.Effect<ReadonlyArray<CommandEntry>, FriendsError>;
     readonly listFriends: () => Effect.Effect<ReadonlyArray<FriendEntry>, FriendsError>;
     readonly readFriend: (name: string) => Effect.Effect<FriendProfile, FriendsError>;
+    readonly readSkill: (name: string) => Effect.Effect<string, FriendsError>;
     readonly createFriend: (profile: FriendProfile) => Effect.Effect<FriendPaths, FriendsError>;
     readonly writeConfig: (
       config: FriendConfig,

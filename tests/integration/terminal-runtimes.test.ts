@@ -3,6 +3,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   statSync,
   mkdirSync,
   readFileSync,
@@ -569,6 +570,26 @@ function project(runtime: string, model = "codex/test-model") {
   return { ...s, raw: s.run, repo, ok, run, untouched, head: git(repo, "rev-parse", "HEAD") };
 }
 
+test("a local skill leaves edit access and worktree isolation to the ask flags", () => {
+  const p = project(runtimeName.rex);
+  appendFileSync(join(p.home, "friends", "max", "friend.yaml"), "\nskills: [verification]\n");
+  const dir = join(p.home, "skills", "verification");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(dir, "SKILL.md"),
+    "---\nname: verification\ndescription: Test access\n---\nWRITE skill\n",
+    { mode: 0o600 },
+  );
+  const args = ["ask", "max", "--skill", "verification", "Check"];
+  expect(p.ok(args).workspace).toBeUndefined();
+  expect(p.calls()[0].args).toContain(sessionAccess.readOnly);
+  const edited = p.ok([...args, "--edit", "--request-id", "edit"]);
+  expect(readFileSync(join(edited.workspace.path, "a.txt"), "utf8")).toBe("WRITE skill");
+  expect(p.run([...args, "--request-id", "edit"]).exitCode).toBe(5);
+  expect(p.calls()).toHaveLength(2);
+  p.untouched();
+});
+
 test("Orca finishes guarded edits without leaving background writers", async () => {
   const p = project("orca");
   const lease = join(p.dir, "lease");
@@ -999,6 +1020,51 @@ test("MCP previews local delivery without exposing paths, granting edit access o
   expect(f.branches()).toHaveLength(1);
   f.untouched();
 });
+
+test("a bound reviewer receives the verified diff before the owner previews delivery", () => {
+  const f = forge(runtimeName.orca);
+  try {
+    f.ok(["create", "reviewer", "--model", "codex/test-model", "--preset", preset.engineer]);
+    const config = join(f.home, "friends", "reviewer", "friend.yaml");
+    writeFileSync(config, readFileSync(config, "utf8") + "\nskills: [diff-review]\n");
+    const dir = join(f.home, "skills", "diff-review");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const file = join(dir, "SKILL.md");
+    copyFileSync(join(import.meta.dir, "../../skills/diff-review/SKILL.md"), file);
+    chmodSync(file, 0o600);
+
+    const edit = f.ok(["ask", "max", "WRITE reviewed", "--edit"]);
+    const id = String(edit.task.id);
+    const check = ["--check", "grep -q 'WRITE reviewed' a.txt"];
+    const verified = f.ok(["deliver", "verify", id, ...check]);
+    expect(verified.checks[0].exitCode).toBe(0);
+    const diff = git(f.repo, "diff", verified.preview.from, verified.commit);
+    const review = f.ok([
+      "ask",
+      "reviewer",
+      "--skill",
+      "diff-review",
+      "Review candidate " + verified.commit + "\n" + diff,
+    ]);
+    const messages = f.calls();
+    expect(messages).toHaveLength(2);
+    expect(messages[0].prompt).not.toContain("## Skill:");
+    expect(messages[1].prompt).toContain("## Skill: diff-review");
+    expect(messages[1].prompt).toContain("blast-radius");
+    expect(messages[1].prompt).toContain("+WRITE reviewed");
+    expect(messages[1].args).not.toContain("workspace-write");
+    expect(review.task.result).toContain("PASS " + verified.commit);
+    expect(review.task.friend).not.toBe(edit.task.friend);
+    const preview = f.ok(["deliver", "preview", id, ...check]);
+    expect(preview.tree).toBe(verified.preview.tree);
+    expect(preview.approval).toBe(verified.preview.approval);
+    expect(f.prs()).toEqual([]);
+    expect(f.branches()).toHaveLength(1);
+    f.untouched();
+  } finally {
+    rmSync(f.dir, { recursive: true, force: true });
+  }
+}, 60000);
 
 test("deliver previews exactly, publishes once after checks and never changes local work", () => {
   const f = forge();

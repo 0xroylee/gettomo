@@ -237,7 +237,7 @@ const finalizeGroup = (turn: Task, reports: readonly AssignmentReport[], options
       friend: lead,
       parentId: turn.id,
       prompt: "Summarize the worker results for task #" + turn.id,
-      wire: synthesisPrompt(turn.prompt, inputs),
+      wire: synthesisPrompt(turn.prompt, inputs, yield* promptContextChars),
       access: "read-only",
       session: {
         mode: "existing",

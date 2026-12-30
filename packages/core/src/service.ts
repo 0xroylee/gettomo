@@ -5,8 +5,11 @@ import { failWith } from "./errors.ts";
 import {
   type FriendConfig,
   type FriendPaths,
+  isAdapterRequestId,
   isGroupTarget,
+  isSkillName,
   isSdkSpaceScope,
+  SKILL_MESSAGE_PREFIX,
   type SessionLink,
   type Task,
 } from "./model.ts";
@@ -86,6 +89,7 @@ export {
   type SlotState,
   turnReportFromPlan,
 } from "./plans.ts";
+export { taskHandoff } from "./handoff.ts";
 export {
   deliverable,
   listSessions,
@@ -109,6 +113,8 @@ interface ThreadAppend {
 export interface AskInput extends WaitOptions {
   readonly threadAppend?: ThreadAppend;
   readonly reuse?: boolean;
+  /** Only the local CLI selects a trusted skill for a new direct session. */
+  readonly skill?: string | undefined;
   /** Start a session that may edit files in its own Git worktree. Only the local CLI sets it. */
   readonly edit?: boolean;
   readonly target: string;
@@ -131,7 +137,13 @@ const askBinding = (input: AskInput, friend: FriendConfig, requestId: string) =>
     if (prior) {
       yield* ledger.conversation(prior.taskId);
       const old = yield* ledger.getTask(prior.taskId);
-      if (old.prompt !== input.prompt || old.friend !== friend.name || old.target !== input.target)
+      // --reuse cannot select a skill and can return here before the atomic claim.
+      if (
+        prior.messageId.startsWith(SKILL_MESSAGE_PREFIX) ||
+        old.prompt !== input.prompt ||
+        old.friend !== friend.name ||
+        old.target !== input.target
+      )
         return yield* failWith("conflict", "Request ID already belongs to different work.");
       if (prior.status !== "failed") {
         yield* requireHost(old.host, "Original request");
@@ -189,6 +201,17 @@ export const ask = (input: AskInput) =>
     const registry = yield* FriendRegistry;
     const host = yield* HostEnv;
     if (input.prompt.trim() === "") return yield* failWith("usage", "the prompt is empty");
+    if (input.skill !== undefined) {
+      if (isGroupTarget(input.target) || input.reuse || input.threadAppend || input.queued)
+        return yield* failWith("usage", "--skill requires a fresh ask to one teammate.");
+      if (input.requestId && isAdapterRequestId(input.requestId))
+        return yield* failWith(
+          "usage",
+          "--skill requires a local request ID without an adapter prefix.",
+        );
+      if (!isSkillName(input.skill))
+        return yield* failWith("invalid", "--skill requires a lowercase skill name.");
+    }
     if (input.edit && isGroupTarget(input.target))
       return yield* failWith("usage", "--edit starts one Friend's session, not a group's");
     if (input.edit && input.reuse)
@@ -244,6 +267,15 @@ export const ask = (input: AskInput) =>
       return yield* finishTurn(dispatched, timed);
     }
     const friend = target.friend;
+    let skill;
+    if (input.skill !== undefined) {
+      if (!friend.skills?.includes(input.skill))
+        return yield* failWith(
+          "blocked",
+          "This skill is not listed in the teammate's friend.yaml.",
+        );
+      skill = { name: input.skill, body: yield* registry.readSkill(input.skill) };
+    }
     const binding = yield* askBinding(input, friend, requestId);
     if ("existing" in binding) return yield* finishTurn(binding.existing, timed);
     const dispatched = yield* dispatch({
@@ -252,10 +284,11 @@ export const ask = (input: AskInput) =>
       kind: binding.parentId === null ? "direct" : "followup",
       target: friend.name,
       friend,
-      prompt: input.prompt,
+      prompt: skill ? `[skill: ${skill.name}]\n${input.prompt}` : input.prompt,
+      ...(skill ? { messageId: SKILL_MESSAGE_PREFIX + host.newId() } : {}),
       wire:
         binding.parentId === null
-          ? directPrompt(friend, input.prompt, notes, input.threadContext, budget)
+          ? directPrompt(friend, input.prompt, notes, input.threadContext, budget, skill)
           : input.prompt,
       access: input.edit ? "edit" : "read-only",
       expectedHost: input.threadAppend?.host,

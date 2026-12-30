@@ -115,7 +115,14 @@ export function resolveFriendAvatar(name: string, preset?: FriendPreset, avatar?
   return ":robot_face:";
 }
 
+/** The receipt retains this identifier on failed retries. Literal prompts can match a skill label. */
+export const SKILL_MESSAGE_PREFIX = "friends-skill-";
+
+export const isSkillName = (value: unknown): value is string =>
+  typeof value === "string" && value.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
+
 export interface FriendConfig {
+  readonly skills?: readonly string[];
   readonly name: string;
   readonly preset: FriendPreset;
   /** `provider/model`, for example `claude/claude-opus-5-5`. Applies to new sessions only. */
