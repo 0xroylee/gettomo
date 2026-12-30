@@ -36,6 +36,8 @@ The card shows up to five PRs per page. Use **Next** and **Previous** to navigat
 - **Review** includes unknown or incomplete evidence, pending CI, missing current approvals, or rules that need checking. A missing check is never counted as a pass.
 - **Hold** includes drafts, changes requested, failed checks, conflicts, and changed revisions.
 
+A summary such as **3 passed, 2 skipped** counts the check runs GitHub reported for the reviewed commit. A workflow can skip jobs by design. The plugin cannot infer whether a skipped job was required, so skips do not count as passes or promote a PR to **Candidate**. Missing or incomplete records remain unverified.
+
 **Refresh status** rechecks only the original repository and PR numbers, pinned to the original head and base commits. Once a revision changes, that PR requires a new review even if it returns to the earlier commit. Other PRs can still refresh. A known failure on the pinned commit remains a **Hold** when other CI evidence is missing.
 
 **End review**, a worker restart or ten minutes from the consent card end access. The worker checks that its installation and Slack pairing are still active before each GitHub read. Disabling the plugin cannot recall an already dispatched request. An expired card cannot renew itself. Send the command again. The report remains in Slack.

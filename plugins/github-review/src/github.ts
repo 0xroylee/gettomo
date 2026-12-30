@@ -110,14 +110,14 @@ function checks(runs: unknown, combined: unknown, sha: string, partial: boolean)
     list.some((row) => record(row)["head_sha"] !== sha)
   )
     return "CI unverified";
-  const results = list.map((item) =>
-    record(item)["status"] === checkStatus.completed
-      ? record(item)["conclusion"]
-      : checkStatus.pending,
-  );
-  if (statuses.length) results.push(c["state"]);
-  if (!results.length) return "No CI evidence";
-  return results.every((v) => v === checkConclusion.success) ? "CI passed" : "CI incomplete";
+  if (!list.length && !statuses.length) return "No CI evidence";
+  if (statuses.length && c["state"] !== checkConclusion.success) return "CI incomplete";
+  const results = list.map((item) => outcome(record(item)));
+  const passed = results.filter((result) => result === checkConclusion.success).length;
+  if (passed === results.length) return "CI passed";
+  const skipped = results.filter((result) => result === checkConclusion.skipped).length;
+  if (passed + skipped === results.length) return `CI · ${passed} passed, ${skipped} skipped`;
+  return "CI incomplete";
 }
 function reviews(value: unknown, sha: string) {
   if (!Array.isArray(value) || value.length >= 100) return "Reviews unverified";

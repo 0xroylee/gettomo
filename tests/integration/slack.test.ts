@@ -4301,6 +4301,8 @@ if (process.env["GETTOMO_TEST_GITHUB_REVIEW"] === "1")
           // Draft #42 sorts behind five other PRs despite arriving first from GitHub.
           const pulls=[{...pr,draft:true},...Array.from({length:5},(_,i)=>({...pr,number:50+i}))];
           const pass=${JSON.stringify(passed)};
+          const skipped={...pass,conclusion:${JSON.stringify(checkConclusion.skipped)}};
+          const checks=[pass,pass,pass,skipped,skipped].map(result=>({...result,head_sha:head.sha}));
           const run={...pass,id:17,workflow_id:7,run_attempt:2,path:".github/workflows/ci.yml",event:"pull_request",
             run_started_at:"2026-12-10T12:20:00Z",
             repository:repo,head_sha:head.sha,created_at:"2026-12-10T12:00:00Z",pull_requests:[pr]};
@@ -4313,6 +4315,8 @@ if (process.env["GETTOMO_TEST_GITHUB_REVIEW"] === "1")
             const detail=pulls.find(p=>path==="pulls/"+p.number);
             if(detail)return Response.json(detail);
             if(path==="branches/main")return Response.json({name:"main",commit:{sha:base.sha},protected:false});
+            if(path==="commits/"+head.sha+"/check-runs")return Response.json({total_count:checks.length,check_runs:checks});
+            if(path==="commits/"+head.sha+"/status")return Response.json({sha:head.sha,total_count:0,statuses:[],state:${JSON.stringify(checkStatus.pending)}});
             if(path==="actions/runs")return Response.json({total_count:1,workflow_runs:[run]});
             if(path==="actions/runs/17/attempts/2/jobs")return Response.json({total_count:1,jobs:[job]});
             if(path==="git/commits/"+pr.merge_commit_sha)return Response.json({sha:pr.merge_commit_sha,parents:[base,head]});
@@ -4336,6 +4340,7 @@ if (process.env["GETTOMO_TEST_GITHUB_REVIEW"] === "1")
       const reads = () => readFileSync(requests, "utf8").trim().split("\n");
       press("Allow this review");
       await until(() => latest()["blocks"]?.includes("Refresh status") === true);
+      expect(latest()["blocks"]).toContain("3 passed, 2 skipped");
       const initial = reads();
       expect(initial.some((url) => url.includes("/actions/"))).toBe(false);
       const button = "Test evidence #42";

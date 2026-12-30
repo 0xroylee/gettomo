@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { review, repository } from "../src/github.ts";
+import { checkConclusion, checkStatus, review, repository } from "../src/github.ts";
 const repo = "octo/example";
 const sha = "a".repeat(40);
 const base = "b".repeat(40);
@@ -58,6 +58,68 @@ test("one review reads only fixed paths and refresh pins the first PR, head and 
   expect(changed.calls).toEqual(["pulls/1"]);
   await expect(review("other/repo", snap, limit(), read)).rejects.toThrow();
   expect(calls).toHaveLength(8);
+});
+test("PR #166 reports passed and skipped checks in the public review summary", async () => {
+  const checks = [
+    { name: "changes", conclusion: checkConclusion.success },
+    { name: "verify", conclusion: checkConclusion.success },
+    { name: "check", conclusion: checkConclusion.success },
+    { name: "docs", conclusion: checkConclusion.skipped },
+    { name: "core-isolation", conclusion: checkConclusion.skipped },
+  ].map((check) => ({ ...check, head_sha: sha, status: checkStatus.completed }));
+  const io = fake({
+    "pulls?state=open&per_page=100": [pr(166)],
+    "pulls/166": pr(166),
+    "pulls/166/reviews?per_page=100": [{ user: { id: 7 }, state: "APPROVED", commit_id: sha }],
+    ["commits/" + sha + "/check-runs?per_page=100"]: {
+      total_count: checks.length,
+      check_runs: checks,
+    },
+    ["commits/" + sha + "/status?per_page=100"]: {
+      sha,
+      total_count: 0,
+      statuses: [],
+      state: checkStatus.pending,
+    },
+  });
+  const snap = await review(repo, undefined, limit(), io.read);
+  expect(snap.pages[0]).toContain("Review · #166");
+  expect(snap.pages[0]).toContain("CI · 3 passed, 2 skipped");
+  expect(io.calls.filter((path) => path === "pulls/166")).toHaveLength(1);
+});
+test("skipped checks stay distinct from passing checks and legacy status", async () => {
+  const skipped = {
+    head_sha: sha,
+    status: checkStatus.completed,
+    conclusion: checkConclusion.skipped,
+  };
+  const legacy = { sha, total_count: 1, statuses: [{ state: checkConclusion.success }] };
+  const legacyPassed = { ...legacy, state: checkConclusion.success };
+  const legacyPending = {
+    ...legacy,
+    state: checkStatus.pending,
+    statuses: [{ state: checkStatus.pending }],
+  };
+  for (const [rows, combined, expected] of [
+    [[skipped], legacyPassed, "CI · 0 passed, 1 skipped"],
+    [[skipped], legacyPending, "CI incomplete"],
+    [[skipped, { ...skipped, status: checkStatus.queued }], legacyPassed, "CI incomplete"],
+    [[skipped, { ...skipped, conclusion: null }], legacyPassed, "CI incomplete"],
+    [[skipped, { ...skipped, head_sha: base }], legacyPassed, "CI unverified"],
+    [[skipped], { ...legacyPassed, total_count: 2 }, "CI unverified"],
+    [[skipped], null, "CI unverified"],
+  ] as const) {
+    const io = fake({
+      ["commits/" + sha + "/check-runs?per_page=100"]: {
+        total_count: rows.length,
+        check_runs: rows,
+      },
+      ["commits/" + sha + "/status?per_page=100"]: combined,
+    });
+    const snap = await review(repo, undefined, limit(), io.read);
+    expect(snap.pages[0]).toContain("Review · #1");
+    expect(snap.pages[0]).toContain(expected);
+  }
 });
 test("missing evidence, old approvals, conflicts and rate limits never become candidates", async () => {
   for (const [override, reason] of [
