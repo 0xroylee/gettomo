@@ -111,9 +111,9 @@ SDK 调用本地 CLI，可以直接使用已保存的团队和成员。
 
 <a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>聊天桥接也会推进[排队的团队任务](docs/groups.md#queue-a-group-run)。在另一个项目目录运行 `npx gettomo@latest bridge start` 即可切换聊天所用的项目。`npx gettomo@latest daemon` 仍可作为别名使用。
 
-### 源码版的任务交接与成员技能
+### 任务交接与成员技能
 
-[导出任务摘要](docs/configuration.md#carry-context-to-a-new-session)，核对后交给新会话。也可以[按需选择本地技能](docs/teammate-skills.md)，让成员排查问题、独立审查改动或核对交付证据。
+用 `gettomo task 12 --handoff` [导出任务摘要](docs/configuration.md#carry-context-to-a-new-session)，核对后交给新会话。运行 `gettomo skill install diff-review` 即可安装内置审查流程，无需克隆仓库。随后在[成员配置](docs/teammate-skills.md)中授权，并在单次任务中用 `--skill diff-review` 选择它。
 
 ### 可选插件
 
@@ -132,7 +132,7 @@ npx gettomo@latest plugin install github-review
 在刚才的项目中安装 SDK 和 CLI，即可用代码让同一个团队审查发版风险。即使用 Node.js 20 或更高版本运行应用，也要确保 `PATH` 中有 Bun 1.4.4 或更高版本。
 
 ```sh
-bun add @gettomo/sdk@0.3.2 gettomo@0.5.6
+bun add @gettomo/sdk@0.3.2 gettomo@0.6.0
 ```
 
 将以下代码保存为 `review.mjs`，运行 `bun review.mjs` 或 `node review.mjs`。
@@ -155,7 +155,7 @@ console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(B
 也可以让编程助手引导你完成配置。在项目中打开 Claude Code、Codex、Cursor、Windsurf 或 Paseo，粘贴以下提示词。
 
 ```text
-请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.6/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。所有 CLI 命令都用 npx gettomo@latest 运行，跳过全局安装。
+请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.6.0/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。所有 CLI 命令都用 npx gettomo@latest 运行，跳过全局安装。
 ```
 
 ## <a name="how-it-works-and-data-boundaries"></a>工作方式与数据边界
@@ -180,10 +180,10 @@ console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(B
 
 在 [GitHub 里程碑](https://github.com/0xroylee/gettomo/milestones)跟踪开发进度，在 [CHANGELOG.md](CHANGELOG.md) 查看各版本完整变更记录。
 
+- [x] [**v0.6.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.6.0)。限制团队报告长度、导出任务摘要，并按需安装和使用[成员技能](docs/teammate-skills.md)。
 - [x] [**v0.5.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.5.0) — [SDK 0.3.0](docs/sdk.md) 与 CLI 共用本地团队。通过 `team.run(goal)` 交给团队一个目标，随后可以查看、继续或取消任务。[SDK 不兼容变更与迁移指南](docs/sdk.md#migrate-from-sdk-02)
 - [x] [**v0.4.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.4.0) — [SDK 0.2 的 Space 和工作流](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md)、[MCP 工具](docs/mcp.md)和 Slack 每日简报。
 - [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0) — 本地运行环境、独立工作树编辑、团队队列和聊天桥接。
-- [ ] [**v0.6.0**](https://github.com/0xroylee/gettomo/milestone/4)。可复用的团队技能、按需加载的成员技能，以及用于对比模型并提出角色改进建议的 `gettomo bench`。[#52](https://github.com/0xroylee/gettomo/issues/52) · [#53](https://github.com/0xroylee/gettomo/issues/53)
 - [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5)。稳定 SDK、无界面入口与运行环境契约，并提供带版本号的 SQLite 迁移保障。[#54](https://github.com/0xroylee/gettomo/issues/54)
 - [ ] **后续计划。** 按 token 预算组装上下文、自动会话摘要和 `MEMORY.md` 压缩。[#51](https://github.com/0xroylee/gettomo/issues/51)
 

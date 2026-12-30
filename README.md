@@ -111,9 +111,9 @@ The SDK calls the local CLI and can reuse your saved teams and teammates.
 
 <a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>The bridge also picks up [queued team runs](docs/groups.md#queue-a-group-run). Run `npx gettomo@latest bridge start` from a different project to switch the active chat project. `npx gettomo@latest daemon` remains an alias.
 
-### Context and teammate skills in the source build
+### Context and teammate skills
 
-[Export a task handoff](docs/configuration.md#carry-context-to-a-new-session) to brief a fresh session. [Select a local skill](docs/teammate-skills.md) for an investigation, independent diff review or delivery check.
+Use `gettomo task 12 --handoff` to [brief a fresh session](docs/configuration.md#carry-context-to-a-new-session). Review the output before sharing it. Run `gettomo skill install diff-review` to install a built-in procedure offline. [Allow it for one teammate](docs/teammate-skills.md) and select it with `--skill diff-review` on a fresh ask.
 
 ### Optional plugins
 
@@ -134,7 +134,7 @@ npx gettomo@latest plugin install github-review
 Install the SDK and CLI in the same project to run a release review with your saved team. Keep Bun 1.4.4+ on your `PATH` even if your app runs on Node.js 20+.
 
 ```sh
-bun add @gettomo/sdk@0.3.2 gettomo@0.5.6
+bun add @gettomo/sdk@0.3.2 gettomo@0.6.0
 ```
 
 Save this as `review.mjs` and run `bun review.mjs` or `node review.mjs`.
@@ -157,7 +157,7 @@ The script prints the final report when ready. Otherwise, it shows the run ID, s
 For guided setup, paste this prompt into Claude Code, Codex, Cursor, Windsurf, or Paseo inside your project.
 
 ```text
-Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.6/docs/agent-setup.md and follow it to set up GetTomo for this project. Use npx gettomo@latest for every CLI command and skip the global install.
+Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.6.0/docs/agent-setup.md and follow it to set up GetTomo for this project. Use npx gettomo@latest for every CLI command and skip the global install.
 ```
 
 ## How it works and data boundaries
@@ -182,10 +182,10 @@ The diagram shows an expanded team. Alex asks Max to trace a login redirect and 
 
 Track progress on [GitHub milestones](https://github.com/0xroylee/gettomo/milestones) and read full release notes in [CHANGELOG.md](CHANGELOG.md).
 
+- [x] [**v0.6.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.6.0) — Bounded team reports, task handoffs and [on-demand teammate skills](docs/teammate-skills.md).
 - [x] [**v0.5.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.5.0) — [SDK 0.3.0](docs/sdk.md) shares saved teams with the CLI. Use `team.run(goal)` to delegate a goal, then inspect, resume or cancel the run. [Breaking SDK changes and migration](docs/sdk.md#migrate-from-sdk-02)
 - [x] [**v0.4.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.4.0) — [SDK 0.2 Spaces and workflows](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md), [MCP tools](docs/mcp.md) and Slack briefings.
 - [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0) — Local runtimes, worktree edits, team queues and chat bridges.
-- [ ] [**v0.6.0**](https://github.com/0xroylee/gettomo/milestone/4). Reusable team skills, on-demand teammate skills, and `gettomo bench` for comparing models and proposing profile improvements. [#52](https://github.com/0xroylee/gettomo/issues/52) · [#53](https://github.com/0xroylee/gettomo/issues/53)
 - [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5). Stable SDK, headless entry points, and runtime contracts, plus versioned SQLite migrations. [#54](https://github.com/0xroylee/gettomo/issues/54)
 - [ ] **Future work.** Token-budgeted context assembly, automatic session summarization and `MEMORY.md` compaction. [#51](https://github.com/0xroylee/gettomo/issues/51)
 

@@ -2,6 +2,7 @@ import { type AdapterDescriptor, defineAdapterPackage } from "@gettomo/core";
 
 export {
   editProfileFile,
+  installSkill,
   makeFileRegistry,
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,

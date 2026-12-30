@@ -8,6 +8,7 @@ import {
   renameSync,
   rmSync,
   readdirSync,
+  realpathSync,
   readFileSync,
   statSync,
   writeFileSync,
@@ -342,12 +343,68 @@ function requirePrivate(path: string, mode: typeof PRIVATE_DIR_MODE | typeof PRI
   return stat;
 }
 
-function loadSkill(home: string, name: string): string {
+// Walk existing ancestors before recursive creation. macOS aliases these system paths.
+function checkHomeParent(path: string): void {
+  const parent = dirname(path);
+  if (path === parent) return;
+  checkHomeParent(parent);
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) return;
+  if (
+    process.platform === "darwin" &&
+    ["/tmp", "/var", "/etc"].includes(path) &&
+    realpathSync(path) === "/private" + path
+  )
+    return;
+  throw new Damaged("Linked home ancestor");
+}
+
+function privateSkillPath(home: string, name: string, create = false) {
   if (!isSkillName(name)) throw new Damaged("Invalid skill name");
   const root = join(home, "skills");
   const dir = join(root, name);
-  const path = join(dir, "SKILL.md");
-  for (const folder of [home, root, dir]) requirePrivate(folder, PRIVATE_DIR_MODE);
+  if (create) checkHomeParent(dirname(home));
+  for (const folder of [home, root, dir]) {
+    if (create) mkdirSync(folder, { recursive: true, mode: PRIVATE_DIR_MODE });
+    requirePrivate(folder, PRIVATE_DIR_MODE);
+  }
+  return join(dir, "SKILL.md");
+}
+
+/** Publish a complete document without replacing a local copy, even on a racing install. */
+export function installSkill(home: string, name: string, source: string) {
+  try {
+    const path = privateSkillPath(home, name, true);
+    if (lstatSync(path, { throwIfNoEntry: false })) {
+      const stat = requirePrivate(path, PRIVATE_FILE_MODE);
+      if (stat.size === Buffer.byteLength(source) && readFileSync(path).equals(Buffer.from(source)))
+        return { name, path, installed: false };
+      throw new FriendsError({
+        code: "conflict",
+        message: `Local skill "${name}" differs. Back it up and move it before installing.`,
+      });
+    }
+    const staged = mkdtempSync(join(dirname(path), ".new-"));
+    try {
+      const file = join(staged, "SKILL.md");
+      writeFileSync(file, source, privateFile);
+      requirePrivate(file, PRIVATE_FILE_MODE);
+      linkSync(file, path);
+    } finally {
+      rmSync(staged, { recursive: true, force: true });
+    }
+    return { name, path, installed: true };
+  } catch (error) {
+    if (error instanceof FriendsError) throw error;
+    throw new FriendsError({
+      code: "blocked",
+      message:
+        "Cannot install skill. Check the home parent, private directories (0700) and SKILL.md (0600) for links and permissions.",
+    });
+  }
+}
+
+function loadSkill(home: string, name: string): string {
+  const path = privateSkillPath(home, name);
   if (requirePrivate(path, PRIVATE_FILE_MODE).size > 64 * 1024)
     throw new Damaged("Skill exceeds 64 KiB");
   const source = readText(path, "SKILL.md").replaceAll("\r\n", "\n");

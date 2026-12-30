@@ -1,4 +1,5 @@
 import { runtimeNames } from "@gettomo/core";
+import { bundledSkills } from "./bundled-skills.ts";
 import type { Theme } from "./theme.ts";
 
 export const NAME = "gettomo";
@@ -31,6 +32,7 @@ export const mainHelp = (version: string): string =>
     "  edit <name> [--file role|memory|config] Open a teammate's file in $EDITOR",
     "  edit <name> --role <text>              Replace the role without an editor",
     "  set <name> model|description|avatar <value>   Change a teammate setting",
+    "  skill install <name>                   Install one bundled skill without granting access",
     "  remember <name> <text>                 Add an entry to the teammate's memory",
     "  memory <name>                          Show the teammate's memory entries",
     "  notes add|list|show|update|remove      Shared notes for this project (context only)",
@@ -99,6 +101,14 @@ const bridgeHelp = (cmd: "bridge" | "daemon", summary: string): ReadonlyArray<st
 ];
 
 const commandHelp: Record<string, ReadonlyArray<string>> = {
+  skill: [
+    "Usage: gettomo skill install <name> [--home <dir>] [--json]",
+    "",
+    `Choose one of ${bundledSkills.map(({ name }) => name).join(", ")}.`,
+    "Installs skills/<name>/SKILL.md offline. Existing files are never overwritten.",
+    "To grant access, list the name under skills in a teammate's friend.yaml.",
+    "Select it with gettomo ask <teammate> --skill <name> <prompt>.",
+  ],
   plugin: [
     "Usage: gettomo plugin list",
     "       gettomo plugin install <name> [--from <trusted package directory>]",

@@ -63,6 +63,16 @@ describe("classifyPaths", () => {
     });
   });
 
+  test("bundled skill documents are CLI inputs even in a Markdown-only PR", () => {
+    for (const name of ["investigation", "diff-review", "verification"] as const) {
+      expect(classifyPaths(["README.md", `skills/${name}/SKILL.md`])).toEqual({
+        code: true,
+        core: false,
+      });
+    }
+    expect(classifyPaths(["skills/gettomo/SKILL.md"])).toEqual({ code: false, core: false });
+  });
+
   test("non-core workspace code runs code checks without core isolation", () => {
     expect(classifyPaths(["apps/cli/src/format.ts"])).toEqual({ code: true, core: false });
     expect(classifyPaths(["packages/storage/src/index.ts", "README.md"])).toEqual({

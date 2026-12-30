@@ -2,8 +2,17 @@
 
 ## [Unreleased]
 
-- Team prompts now limit prerequisite and final-report evidence with `promptContextChars`. Read the full local results with `gettomo task <id>` or [export a handoff](docs/configuration.md#carry-context-to-a-new-session) with `--handoff`.
-- Bind [local procedures](docs/teammate-skills.md) in `friend.yaml` and select one with `gettomo ask <teammate> --skill <name> "<request>"`. Remove the optional `skills` key before switching to an older CLI.
+## [0.6.0] - 2026-12-30
+
+### Added
+
+- Install one of three bundled skills with `gettomo skill install investigation`, `gettomo skill install diff-review` or `gettomo skill install verification`. The installer works offline without a checkout and preserves local edits. [Allow a skill in a teammate’s profile](https://github.com/0xroylee/gettomo/blob/v0.6.0/docs/teammate-skills.md) and choose it explicitly with `gettomo ask <teammate> --skill <name> "<request>"`.
+- Use `gettomo task <id> --handoff` to [export a compact task brief](https://github.com/0xroylee/gettomo/blob/v0.6.0/docs/configuration.md#carry-context-to-a-new-session). Review the text before sharing. A handoff grants no permissions.
+- Team prompts now limit prerequisite and final-report evidence with `promptContextChars`. Read the full local results with `gettomo task <id>`.
+
+### Upgrade
+
+- Install `gettomo@0.6.0`. SDK 0.3.2 stays compatible. Before [rolling back](https://github.com/0xroylee/gettomo/blob/v0.6.0/docs/release.md#upgrade-and-roll-back) to an older CLI, back up your home and remove the optional `skills` key from bound teammate profiles.
 
 ## [0.5.6] - 2026-12-30
 
