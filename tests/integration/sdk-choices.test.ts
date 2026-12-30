@@ -17,6 +17,7 @@ import {
   type GetTomoOptions,
   default as GetTomo,
   preset,
+  type RunSummary,
   runtime,
   status,
   type TomoBriefing,
@@ -36,6 +37,7 @@ test("SDK choices match the core runtime, roster and task contracts", () => {
   expectTypeOf<TomoTaskStatus>().toEqualTypeOf<TaskStatus>();
   expectTypeOf<TomoPreset>().toEqualTypeOf<FriendPreset>();
   expectTypeOf<Briefing>().toExtend<TomoBriefing>();
+  expectTypeOf<GetTomo["runs"]["list"]>().returns.toEqualTypeOf<Promise<readonly RunSummary[]>>();
 });
 
 test("SDK accepts the named runtime and rejects invalid external runtime values", async () => {

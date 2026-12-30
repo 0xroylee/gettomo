@@ -264,6 +264,14 @@ export default class GetTomo {
   }
 
   readonly runs = {
+    list: () =>
+      this.#withClient((rpc) =>
+        rpc.runList().catch((error: unknown) => {
+          if (error instanceof TomoError && error.rpcCode === -32601)
+            throw new TomoError("usage", "Install gettomo@0.5.6 or later for runs.list().");
+          throw error;
+        }),
+      ),
     retrieve: (id: number) => this.#withClient(async (rpc) => this.#run(await rpc.runRetrieve(id))),
     resume: (id: number, options: WaitOptions = {}) =>
       this.#withClient(async (rpc) => this.#run(await rpc.runResume({ ...options, id }))),

@@ -238,11 +238,13 @@ export type RunStatus = (typeof runStatus)[keyof typeof runStatus];
 export interface RunTask extends Pick<TomoTask, "id" | "kind" | "status" | "result" | "error"> {
   readonly agent: string;
 }
-export interface RunData {
+export interface RunSummary {
   readonly id: number;
   readonly team: string;
   readonly idempotencyKey: string;
   readonly status: RunStatus;
+}
+export interface RunData extends RunSummary {
   readonly tasks: readonly RunTask[];
   readonly result: string | null;
   readonly error: string | null;

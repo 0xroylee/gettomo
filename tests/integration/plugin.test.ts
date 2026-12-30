@@ -105,16 +105,25 @@ test("GitHub Review accepts both approved releases and requires uninstall before
   ]);
 });
 
-test.each(["0.1.0", "0.1.1"])("GitHub Review installs registry release %s", async (latest) => {
+function registryInstall(name: string) {
   const s = sandbox();
   const installedCli = join(s.dir, "gettomo.js");
   copyFileSync(cliBin, installedCli);
-  const name = "github-review";
-  const pkg = "@gettomo/plugin-github-review";
+  const pkg = "@gettomo/plugin-" + name;
   const folder = join(s.dir, "package");
   mkdirSync(folder);
-  writeFileSync(join(folder, "worker.js"), 'throw Error("must not start at install")');
-  const releases = latest === "0.1.1" ? ["0.1.0", "0.1.1", "0.1.2"] : ["0.1.0"];
+  const stage = (version: string, plugin: object, code: string) => {
+    writeFileSync(
+      join(folder, "package.json"),
+      JSON.stringify({ name: pkg, version, gettomoPlugin: plugin }),
+    );
+    writeFileSync(join(folder, "worker.js"), code);
+    expect(
+      Bun.spawnSync(["tar", "-czf", version + ".tgz", "package"], { cwd: s.dir }).exitCode,
+    ).toBe(0);
+  };
+  let latest = "";
+  let releases: string[] = [];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -137,19 +146,16 @@ test.each(["0.1.0", "0.1.1"])("GitHub Review installs registry release %s", asyn
       return new Response(null, { status: 404 });
     },
   });
-  try {
-    for (const version of releases) {
-      writeFileSync(
-        join(folder, "package.json"),
-        JSON.stringify({ name: pkg, version, gettomoPlugin: { api: 1, command: "prs" } }),
-      );
-      expect(
-        Bun.spawnSync(["tar", "-czf", version + ".tgz", "package"], { cwd: s.dir }).exitCode,
-      ).toBe(0);
-    }
+  const install = async (tag: string, versions = [tag]) => {
+    latest = tag;
+    releases = versions;
     const child = Bun.spawn([installedCli, "plugin", "install", name, "--json"], {
       cwd: s.dir,
-      env: s.env({ npm_config_registry: server.url.href, npm_config_fetch_retries: "0" }),
+      env: s.env({
+        npm_config_registry: server.url.href,
+        npm_config_fetch_retries: "0",
+        npm_config_prefer_online: "true",
+      }),
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -158,12 +164,76 @@ test.each(["0.1.0", "0.1.1"])("GitHub Review installs registry release %s", asyn
       new Response(child.stdout).text(),
       new Response(child.stderr).text(),
     ]);
+    return { status, stdout, stderr };
+  };
+  return { ...s, stage, install, stop: () => server.stop(true) };
+}
+
+test.each(["0.1.0", "0.1.1"])("GitHub Review installs registry release %s", async (latest) => {
+  const name = "github-review";
+  const registry = registryInstall(name);
+  const releases = latest === "0.1.1" ? ["0.1.0", "0.1.1", "0.1.2"] : ["0.1.0"];
+  try {
+    for (const version of releases)
+      registry.stage(
+        version,
+        { api: 1, command: "prs" },
+        'throw Error("must not start at install")',
+      );
+    const { status, stdout, stderr } = await registry.install(latest, releases);
     expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
     expect(JSON.parse(stdout)).toMatchObject({ name, version: latest, enabled: false });
   } finally {
-    await server.stop(true);
+    await registry.stop();
   }
 });
+
+test("Factory registry install rejects a downgrade and preserves the installed worker", async () => {
+  const name = "vercel-factory";
+  const registry = registryInstall(name);
+  const root = join(registry.home, "plugins", name);
+  const record = join(root, "installed.json");
+  const saved = join(root, "data", "saved");
+  const run = ["plugin", "run", name];
+  try {
+    for (const version of ["0.1.1", "0.2.0"]) {
+      registry.stage(
+        version,
+        { api: 1, command: "factory", standalone: { min: 1, max: 1 } },
+        `console.log(JSON.stringify({ message: "${version}" }));`,
+      );
+    }
+    const initial = await registry.install("0.1.1");
+    expect({ status: initial.status, stderr: initial.stderr }).toEqual({ status: 0, stderr: "" });
+    expect(registry.json(run)).toEqual({ message: "0.1.1" });
+    writeFileSync(saved, "preserve");
+    const upgrade = await registry.install("0.2.0", ["0.1.1", "0.2.0"]);
+    expect({ status: upgrade.status, stderr: upgrade.stderr }).toEqual({ status: 0, stderr: "" });
+    expect(registry.json(run)).toEqual({ message: "0.2.0" });
+    const worker = join(root, JSON.parse(readFileSync(record, "utf8")).digest + ".js");
+    writeFileSync(worker, "changed");
+    const reinstall = await registry.install("0.2.0", ["0.1.1", "0.2.0"]);
+    expect({ status: reinstall.status, stderr: reinstall.stderr }).toEqual({
+      status: 0,
+      stderr: "",
+    });
+    expect(registry.json(run)).toEqual({ message: "0.2.0" });
+    const currentRecord = readFileSync(record, "utf8");
+    const currentWorker = readFileSync(worker, "utf8");
+    const entries = readdirSync(root).toSorted();
+    const { status, stdout, stderr } = await registry.install("0.1.1");
+    expect(status).toBe(2);
+    expect(JSON.parse(stdout).error.message).toContain("0.2.0 to 0.1.1");
+    expect(stderr).toContain("0.2.0 to 0.1.1");
+    expect(readFileSync(record, "utf8")).toBe(currentRecord);
+    expect(readFileSync(worker, "utf8")).toBe(currentWorker);
+    expect(readFileSync(saved, "utf8")).toBe("preserve");
+    expect(readdirSync(root).toSorted()).toEqual(entries);
+    expect(registry.json(run)).toEqual({ message: "0.2.0" });
+  } finally {
+    await registry.stop();
+  }
+}, 30000);
 
 test("a missing global value cannot expose a private standalone option", () => {
   const s = sandbox();

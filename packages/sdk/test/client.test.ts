@@ -542,6 +542,21 @@ test("a lost SDK response retains the generated key for exact replay", async () 
   }
 });
 
+test("a pre-list CLI still supports other SDK methods and explains how to enable list", async () => {
+  const { dir, scriptPath } = writeMockWorker(`
+ import {createInterface} from "node:readline";
+ for await(const line of createInterface({input:process.stdin})){
+ const {id,method}=JSON.parse(line);
+ const response=method===${JSON.stringify(rpcMethod.sdkInfo)}?{result:{version:"0.5.5",host:"test"}}:
+ method===${JSON.stringify(rpcMethod.catalog)}?{result:{groups:[]}}:
+ {error:{code:-32601,message:"Unknown RPC method."}};
+ console.log(JSON.stringify({jsonrpc:"2.0",id,...response}));
+ }`);
+  const tomo = new GetTomo({ cwd: dir, command: [process.execPath, scriptPath] });
+  await expect(tomo.runs.list()).rejects.toThrow("gettomo@0.5.6");
+  expect(await tomo.teams.list()).toEqual([]);
+});
+
 test("an old CLI receives no mutation and gives an actionable upgrade message", async () => {
   const { dir, scriptPath } = writeMockWorker(`
  import {createInterface} from "node:readline";

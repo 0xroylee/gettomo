@@ -10,16 +10,18 @@ For new local Paseo Codex builders, you can [save an edit permission mode](https
 
 ## Install with GetTomo
 
-Install GetTomo CLI 0.5.4 and the Board CLI, which provides the `vb` command. Then install Factory 0.2.0 in a separate GetTomo home.
+Install GetTomo CLI 0.5.6 and the Board CLI, which provides the `vb` command. Then install Factory 0.2.0 in a separate GetTomo home.
 
 ```sh
-npm install -g gettomo@0.5.4 @vercel/board@0.89.0
+npm install -g gettomo@0.5.6 @vercel/board@0.89.0
 export GETTOMO_CLI="$(command -v gettomo)"
 export GETTOMO_HOME="$HOME/.gettomo-factory"
 "$GETTOMO_CLI" plugin install vercel-factory
 ```
 
 To upgrade Factory, rerun `gettomo plugin install vercel-factory` with the same `GETTOMO_HOME`. This keeps your settings and task bindings. Check for `vercel-factory 0.2.0 standalone` with `gettomo plugin list`.
+
+CLI 0.5.6 refuses to replace a newer installed worker when a registry or checkout offers an older one. If this happens, check your registry and keep using the installed version. Use `--from` only for a trusted local package, including an intentional rollback after backing up the Factory home.
 
 For a local package, unpack the plugin tarball and run `"$GETTOMO_CLI" plugin install vercel-factory --from /path/to/package` with the directory containing `worker.js` and `package.json`. You can then follow [Assign work](#assign-work) using a separate Board installation.
 
@@ -38,7 +40,7 @@ export GETTOMO_HOME="$HOME/.gettomo-factory"
 "$GETTOMO_CLI" plugin install vercel-factory
 ```
 
-To update a previous source installation, rebuild the CLI and plugin, then repeat `plugin install vercel-factory` with the same home. This keeps your configuration and task bindings. The CLI accepts stable 0.1.x packages declaring support for standalone API 1. If you installed an earlier preview, reinstall before running a task.
+To update a previous source installation, rebuild the CLI and plugin, then repeat `plugin install vercel-factory` with the same home. This keeps your configuration and task bindings. The CLI accepts stable 0.1.x and 0.2.x packages declaring support for standalone API 1. If you installed an earlier preview, reinstall before running a task.
 
 ## Assign work
 

@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-30
+
+### Added
+
+- With SDK 0.3.2 and CLI 0.5.6, use `await tomo.runs.list()` to find a team run after restarting an app. The list shows IDs, teams, retry keys and statuses for visible SDK runs without advancing them. See [Recover after an interruption](https://github.com/0xroylee/gettomo/blob/v0.5.6/docs/sdk.md#recover-after-an-interruption).
+
+### Fixed
+
+- On first interactive setup, pressing Enter selects a detected runtime when no preference is set. If none is detected, Enter exits with setup instructions. Existing preferences and manual choices still work.
+- `gettomo plugin install vercel-factory` refuses to downgrade an installed worker when a registry or checkout offers an older version. Explicit local installation with `--from` remains available for intentional rollbacks.
+
+### Upgrade
+
+- Install `gettomo@0.5.6` and `@gettomo/sdk@0.3.2` together to use run discovery. Existing SDK 0.3.1 callers can keep using their current methods. Run `gettomo plugin install vercel-factory` in your Factory home to update to 0.2.0 and check the version with `gettomo plugin list`.
+
 ## [0.5.5] - 2026-12-30
 
 ### Added

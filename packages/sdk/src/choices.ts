@@ -44,6 +44,7 @@ export const runStatus = {
 } as const;
 
 export const rpcMethod = {
+  runList: "runList",
   runCreate: "runCreate",
   runRetrieve: "runRetrieve",
   runResume: "runResume",

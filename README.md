@@ -130,7 +130,7 @@ npx gettomo@latest plugin install github-review
 Install the SDK and CLI in the same project to run a release review with your saved team. Keep Bun 1.4.4+ on your `PATH` even if your app runs on Node.js 20+.
 
 ```sh
-bun add @gettomo/sdk@0.3.1 gettomo@0.5.5
+bun add @gettomo/sdk@0.3.2 gettomo@0.5.6
 ```
 
 Save this as `review.mjs` and run `bun review.mjs` or `node review.mjs`.
@@ -153,7 +153,7 @@ The script prints the final report when ready. Otherwise, it shows the run ID, s
 For guided setup, paste this prompt into Claude Code, Codex, Cursor, Windsurf, or Paseo inside your project.
 
 ```text
-Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.5/docs/agent-setup.md and follow it to set up GetTomo for this project. Use npx gettomo@latest for every CLI command and skip the global install.
+Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.6/docs/agent-setup.md and follow it to set up GetTomo for this project. Use npx gettomo@latest for every CLI command and skip the global install.
 ```
 
 ## How it works and data boundaries

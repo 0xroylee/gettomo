@@ -17,6 +17,7 @@ export {
 } from "./helpers.js";
 export type {
   AgentAvatar,
+  RunSummary,
   RunTask,
   RunStatus,
   CatalogFriend,

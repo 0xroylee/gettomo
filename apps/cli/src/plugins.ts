@@ -95,6 +95,7 @@ function install(
   name: Name,
   local: string | undefined,
   current: Installation | undefined,
+  allowDowngrade: boolean,
 ) {
   mkdirSync(join(dir, "data"), { recursive: true, mode: PRIVATE_DIR_MODE });
   const temp = mkdtempSync(join(dir, "install-"));
@@ -137,6 +138,8 @@ function install(
       !validCommand(plugin.command)
     )
       invalid("Incompatible plugin package, version or interface.");
+    if (!allowDowngrade && current && Bun.semver.order(manifest.version, current.version) < 0)
+      invalid(`Cannot downgrade ${name} from ${current.version} to ${manifest.version}.`);
     const code = readFileSync(join(source, "worker.js"), "utf8");
     if (!code.trim()) invalid("Empty plugin entry point.");
     const entry: Installation = {
@@ -295,7 +298,7 @@ export const pluginCommand: Command = {
                   : local && existsSync(join(local, "worker.js"))
                     ? local
                     : undefined;
-              entry = install(dir, name, source, current);
+              entry = install(dir, name, source, current, from !== undefined);
             } else {
               if (!current) return invalid("Plugin is not installed.");
               if (verb === action.uninstall) {
