@@ -1,0 +1,321 @@
+import { expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createPromptDriver, run } from "../src/index.ts";
+
+function interactiveSetup(
+  overrides: Record<string, string> = {},
+  args: readonly string[] = ["setup"],
+  initialConfig?: string,
+) {
+  const root = mkdtempSync(join(tmpdir(), "gettomo-setup-runtime-"));
+  const home = join(root, "home");
+  const cwd = join(root, "project");
+  mkdirSync(cwd);
+  if (initialConfig !== undefined) {
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(home, "config.yaml"), initialConfig);
+  }
+  const stdin = Object.assign(new EventEmitter(), {
+    isRaw: false,
+    paused: true,
+    setRawMode(this: { isRaw: boolean }, value: boolean) {
+      this.isRaw = value;
+    },
+    pause(this: { paused: boolean }) {
+      this.paused = true;
+    },
+    resume(this: { paused: boolean }) {
+      this.paused = false;
+    },
+  });
+  let output = "";
+  const env = {
+    HOME: root,
+    PATH: "",
+    NO_COLOR: "1",
+    GETTOMO_HOME: home,
+    GETTOMO_PASEO_URL: "ws://127.0.0.1:9/ws",
+    GETTOMO_CODEX_BIN: "/bin/sh",
+    GETTOMO_CODEX_MODELS: "fixture-model",
+    GETTOMO_CLAUDE_BIN: "/nonexistent/claude",
+    GETTOMO_ORCA_BIN: "/nonexistent/orca",
+    GETTOMO_HERDR_BIN: "/nonexistent/herdr",
+    GETTOMO_REX_BIN: "/nonexistent/rex",
+    ...overrides,
+  };
+  const prompts = createPromptDriver(
+    stdin,
+    (text) => {
+      output += text;
+    },
+    env,
+  );
+  const result = run(args, {
+    env,
+    cwd,
+    entry: "/fixture",
+    prompts,
+    write: (text) => {
+      output += text;
+    },
+  });
+  const screen = () => Bun.stripANSI(output);
+  const waitFor = async (text: string) => {
+    const deadline = Date.now() + 5000;
+    while (!output.includes(text)) {
+      if (Date.now() > deadline) throw new Error("Timed out waiting for " + text + "\n" + screen());
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  };
+  const send = (keys: string) => stdin.emit("data", Buffer.from(keys));
+  const config = () =>
+    existsSync(join(home, "config.yaml")) ? readFileSync(join(home, "config.yaml"), "utf8") : null;
+  return {
+    result,
+    screen,
+    waitFor,
+    send,
+    config,
+    home,
+    cleanup: () => rmSync(root, { recursive: true, force: true }),
+  };
+}
+
+test("fresh setup with only Orca installed focuses Orca and one Enter creates the starter team", async () => {
+  const s = interactiveSetup({ GETTOMO_ORCA_BIN: "/bin/sh" });
+  try {
+    await s.waitFor("Enter selects");
+    expect(s.screen()).toContain("› Orca");
+    expect(s.screen()).toContain("Paseo [not found]");
+    s.send("\r");
+    await s.waitFor("Starter team model");
+    s.send("\r");
+    const result = await s.result;
+    expect(result.exitCode).toBe(0);
+    expect(s.config()).toContain("runtime: orca");
+    expect(result.stdout).toContain("Teammates: alex, max");
+    expect(result.stdout).toContain("Teams: @engineering");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("runtime menu lists detected runtimes first in runtimeNames order", async () => {
+  const s = interactiveSetup({
+    GETTOMO_ORCA_BIN: "/bin/sh",
+    GETTOMO_REX_BIN: "/bin/sh",
+  });
+  try {
+    await s.waitFor("Enter selects");
+    const order = [
+      ...s.screen().matchAll(/(Paseo|Orca|Herdr|Rex) \[(?:reachable|installed|not found)\]/g),
+    ].map((match) => match[1]);
+    expect(order).toEqual(["Orca", "Rex", "Paseo", "Herdr"]);
+    expect(s.screen()).toContain("› Orca");
+    s.send("\x03");
+    expect((await s.result).exitCode).toBe(1);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("setup with no detected runtime shows an install hint first and Enter cancels cleanly", async () => {
+  const s = interactiveSetup();
+  try {
+    await s.waitFor("Enter selects");
+    const screen = s.screen();
+    expect(screen).toContain("› Install or start a runtime, then rerun setup");
+    expect(screen).toContain("Paseo [not found]");
+    expect(screen.indexOf("Install or start a runtime")).toBeLessThan(
+      screen.indexOf("Paseo [not found]"),
+    );
+    s.send("\r");
+    const result = await s.result;
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("Setup cancelled.");
+    expect(s.config()).toBeNull();
+    expect(existsSync(join(s.home, "friends", "alex"))).toBe(false);
+    expect(existsSync(join(s.home, "groups", "engineering"))).toBe(false);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("setup with no detected runtime still lets the owner pick one manually", async () => {
+  const s = interactiveSetup();
+  try {
+    await s.waitFor("Enter selects");
+    s.send("\x1b[B".repeat(4) + "\r");
+    await s.waitFor("Starter team model");
+    expect(s.screen()).toContain("Step 2/3 · Runtime · Rex");
+    s.send("\r");
+    const result = await s.result;
+    expect(result.exitCode).toBe(0);
+    expect(s.config()).toContain("runtime: rex");
+    expect(result.stdout).toContain("Teammates: alex, max");
+    expect(result.stdout).toContain("Teams: @engineering");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("setup with no detected runtime keeps Herdr session validation when picked manually", async () => {
+  const s = interactiveSetup();
+  try {
+    await s.waitFor("Enter selects");
+    s.send("\x1b[B".repeat(3) + "\r");
+    await s.waitFor("Herdr session");
+    s.send("\r");
+    await s.waitFor("Enter a valid named Herdr session.");
+    s.send("\x03");
+    const result = await s.result;
+    expect(result.exitCode).toBe(1);
+    expect(s.config()).toBeNull();
+  } finally {
+    s.cleanup();
+  }
+});
+
+const paseoServerInfo = JSON.stringify({
+  type: "session",
+  message: {
+    type: "status",
+    payload: {
+      status: "server_info",
+      serverId: "fixture-server",
+      protocolVersion: 1,
+      features: {},
+    },
+  },
+});
+
+function paseoFixture() {
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(req, httpServer) {
+      if (httpServer.upgrade(req)) return;
+      return new Response("upgrade required", { status: 400 });
+    },
+    websocket: {
+      open(ws) {
+        ws.send(paseoServerInfo);
+      },
+      message(ws, raw) {
+        const data = JSON.parse(String(raw));
+        if (data.type !== "session" || data.message?.type !== "get_providers_snapshot_request")
+          return;
+        const request = data.message;
+        ws.send(
+          JSON.stringify({
+            type: "session",
+            message: {
+              type: "get_providers_snapshot_response",
+              payload: {
+                requestId: request.requestId,
+                cwd: request.cwd,
+                generatedAt: new Date().toISOString(),
+                entries: [
+                  {
+                    provider: "codex",
+                    label: "Codex",
+                    status: "ready",
+                    enabled: true,
+                    models: [
+                      {
+                        provider: "codex",
+                        id: "fixture-model",
+                        label: "fixture-model",
+                        isDefault: true,
+                        isSelectable: true,
+                      },
+                    ],
+                  },
+                ],
+              },
+            },
+          }),
+        );
+      },
+    },
+  });
+  return {
+    url: `ws://127.0.0.1:${server.port}/ws`,
+    stop: () => server.stop(true),
+  };
+}
+
+test("reachable Paseo still skips the interactive Runtime menu", async () => {
+  const paseo = paseoFixture();
+  const s = interactiveSetup({ GETTOMO_PASEO_URL: paseo.url });
+  try {
+    await s.waitFor("Starter team model");
+    expect(s.screen()).not.toContain("Where GetTomo launches");
+    expect(s.screen()).toContain("Step 2/3 · Runtime · Paseo");
+    s.send("\r");
+    const result = await s.result;
+    expect(result.exitCode).toBe(0);
+    expect(s.config()).toContain("runtime: paseo");
+    expect(result.stdout).toContain("Teammates: alex, max");
+    expect(result.stdout).toContain("Teams: @engineering");
+  } finally {
+    paseo.stop();
+    s.cleanup();
+  }
+});
+
+test("saved installed runtime remains focused in the Runtime menu", async () => {
+  const s = interactiveSetup(
+    { GETTOMO_ORCA_BIN: "/bin/sh", GETTOMO_REX_BIN: "/bin/sh" },
+    ["setup"],
+    "runtime: rex\n",
+  );
+  try {
+    await s.waitFor("Enter selects");
+    expect(s.screen()).toContain("› Rex");
+    const order = [
+      ...s.screen().matchAll(/(Paseo|Orca|Herdr|Rex) \[(?:reachable|installed|not found)\]/g),
+    ].map((match) => match[1]);
+    expect(order).toEqual(["Rex", "Orca", "Paseo", "Herdr"]);
+    s.send("\x03");
+    expect((await s.result).exitCode).toBe(1);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("environment runtime remains focused when installed", async () => {
+  const s = interactiveSetup({
+    GETTOMO_RUNTIME: "herdr",
+    GETTOMO_ORCA_BIN: "/bin/sh",
+    GETTOMO_HERDR_BIN: "/bin/sh",
+  });
+  try {
+    await s.waitFor("Enter selects");
+    expect(s.screen()).toContain("› Herdr");
+    s.send("\x03");
+    expect((await s.result).exitCode).toBe(1);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("--runtime skips the interactive Runtime menu", async () => {
+  const s = interactiveSetup({}, ["setup", "--runtime", "rex"]);
+  try {
+    await s.waitFor("Starter team model");
+    expect(s.screen()).not.toContain("Where GetTomo launches");
+    expect(s.screen()).toContain("Step 2/3 · Runtime · Rex");
+    s.send("\r");
+    const result = await s.result;
+    expect(result.exitCode).toBe(0);
+    expect(s.config()).toContain("runtime: rex");
+    expect(result.stdout).toContain("Teammates: alex, max");
+    expect(result.stdout).toContain("Teams: @engineering");
+  } finally {
+    s.cleanup();
+  }
+});

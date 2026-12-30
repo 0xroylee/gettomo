@@ -31,7 +31,7 @@ import { Effect } from "effect";
 import { UsageError, type Parsed } from "../args.ts";
 import type { CliExecute, CliIo } from "../cli.ts";
 import { channelStatus, networkLabels, networks, runSetupDaemon } from "./channel-setup.ts";
-import type { PromptDriver } from "./prompts.ts";
+import { SetupCancelledError, type PromptDriver } from "./prompts.ts";
 import {
   heading,
   inline,
@@ -135,25 +135,50 @@ export async function setupHome(
     ) {
       runtimeSettled = true;
     } else {
-      const ordered = runtimeNames.toSorted(
-        (a, b) => Number(b === runtime) - Number(a === runtime),
-      );
-      runtime = await prompts.select(
+      const installed = (kind: (typeof runtimeNames)[number]) =>
+        kind === "paseo" ? paseoReady : !!hosts.find((host) => host?.kind === kind)?.binary;
+      const preferred =
+        (gettomoEnv(io.env, "RUNTIME") !== undefined || saved !== null) && isRuntimeName(runtime)
+          ? runtime
+          : null;
+      const detected = runtimeNames.filter(installed);
+      const missing = runtimeNames.filter((kind) => !installed(kind));
+      const ordered = preferred
+        ? [
+            ...(installed(preferred) ? [preferred] : []),
+            ...detected.filter((kind) => kind !== preferred),
+            ...(installed(preferred) ? [] : [preferred]),
+            ...missing.filter((kind) => kind !== preferred),
+          ]
+        : [...detected, ...missing];
+      const choices = ordered.map((kind) => {
+        const available = installed(kind);
+        return {
+          value: kind as (typeof runtimeNames)[number] | null,
+          label: runtimeLabel(kind),
+          status: {
+            label: available ? (kind === "paseo" ? "reachable" : "installed") : "not found",
+            available,
+          },
+        };
+      });
+      const selected = await prompts.select<(typeof runtimeNames)[number] | null>(
         step(2, "Runtime"),
-        ordered.map((kind) => {
-          const installed =
-            kind === "paseo" ? paseoReady : !!hosts.find((host) => host?.kind === kind)?.binary;
-          return {
-            value: kind,
-            label: runtimeLabel(kind),
-            status: {
-              label: installed ? (kind === "paseo" ? "reachable" : "installed") : "not found",
-              available: installed,
-            },
-          };
-        }),
+        ordered.some(installed)
+          ? choices
+          : [
+              {
+                value: null,
+                label: "Install or start a runtime, then rerun setup",
+                description:
+                  "GetTomo needs Paseo, Orca, Herdr or Rex. Press Enter to cancel setup.",
+              },
+              ...choices,
+            ],
         { description: "Where GetTomo launches and supervises your coding agents." },
       );
+      if (selected === null) throw new SetupCancelledError();
+      runtime = selected;
     }
   }
   if (!isRuntimeName(runtime)) throw new UsageError("Choose paseo, orca, herdr or rex for setup.");
