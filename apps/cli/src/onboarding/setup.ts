@@ -192,6 +192,7 @@ export async function setupHome(
     avatarStyle = normalized === "builtin" ? undefined : normalized;
   }
   const config: HomeConfig = {
+    promptContextChars: saved?.promptContextChars,
     runtime,
     paseoCodexEditMode: runtime === runtimeName.paseo ? saved?.paseoCodexEditMode : undefined,
     paseoUrl: runtime === "paseo" && paseoUrl !== DEFAULT_PASEO_URL ? paseoUrl : undefined,

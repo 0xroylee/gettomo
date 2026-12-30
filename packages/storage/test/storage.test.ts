@@ -512,6 +512,7 @@ test("home defaults round-trip with private mode and only the active runtime's s
         runtime: "paseo",
         paseoUrl: "wss://localhost:8080/ws",
         herdrSession: "ignored",
+        promptContextChars: 2048,
         paseoCodexEditMode: paseoCodexEditMode.review,
       }),
     );
@@ -522,6 +523,7 @@ test("home defaults round-trip with private mode and only the active runtime's s
       runtime: "paseo",
       paseoUrl: "wss://localhost:8080/ws",
       paseoCodexEditMode: paseoCodexEditMode.review,
+      promptContextChars: 2048,
     });
     const original = readFileSync(path);
     const configError = { blocked: "blocked" } as const;
@@ -566,6 +568,11 @@ test.each([
   "rex",
   "[]",
   "runtime: [",
+  "runtime: rex\npromptContextChars: 0",
+  "runtime: rex\npromptContextChars: -1",
+  "runtime: rex\npromptContextChars: 1.5",
+  "runtime: rex\npromptContextChars: '12'",
+  "runtime: rex\npromptContextChars: 9007199254740992",
   "runtime: scripted\nruntime: rex",
   'runtime: rex\n"runt\\u0069me": paseo',
   "{runtime: scripted, runtime: rex}",

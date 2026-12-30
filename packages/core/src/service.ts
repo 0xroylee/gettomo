@@ -26,6 +26,7 @@ import {
   dispatch,
   existingOutcome,
   notesForWork,
+  promptContextChars,
   reconcile,
   requireHost,
   sameAccess,
@@ -198,6 +199,7 @@ export const ask = (input: AskInput) =>
     yield* checkLimit(input.limit);
     const requestId = input.requestId ?? host.newId();
     const notes = yield* notesForWork;
+    const budget = yield* promptContextChars;
     const target = yield* readTarget(input.target);
     if (target.kind === "group") {
       if (input.threadAppend !== undefined)
@@ -234,6 +236,7 @@ export const ask = (input: AskInput) =>
           notes,
           input.limit ?? DEFAULT_LIMIT,
           input.threadContext,
+          budget,
         ),
         access: "read-only",
         ...binding,
@@ -252,7 +255,7 @@ export const ask = (input: AskInput) =>
       prompt: input.prompt,
       wire:
         binding.parentId === null
-          ? directPrompt(friend, input.prompt, notes, input.threadContext)
+          ? directPrompt(friend, input.prompt, notes, input.threadContext, budget)
           : input.prompt,
       access: input.edit ? "edit" : "read-only",
       expectedHost: input.threadAppend?.host,

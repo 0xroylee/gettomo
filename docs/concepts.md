@@ -46,7 +46,7 @@ Paseo uses its own [permissions](configuration.md#what-is-not-protected). Orca, 
 
 ## What teammates share
 
-If everyone needs to know which database to use for tests, put that in [project notes](configuration.md#share-project-notes). GetTomo includes those notes in every new session for the project.
+If everyone needs to know which database to use for tests, put that in [project notes](configuration.md#share-project-notes). New sessions for the project receive notes within the [configured context limit](configuration.md#limit-the-context-in-a-new-session).
 
 If only Max needs a reminder, save it in Max's memory. GetTomo sends that memory to Max when he starts a task. It leaves Alex's memory out of team planning because Alex's reply can become instructions for others.
 

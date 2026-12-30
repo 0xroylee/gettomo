@@ -111,6 +111,13 @@ export const notesForWork = Effect.gen(function* () {
   return notes;
 });
 
+export const promptContextChars = Effect.gen(function* () {
+  const registry = yield* FriendRegistry;
+  return registry.readHomeConfig
+    ? (yield* registry.readHomeConfig())?.promptContextChars
+    : undefined;
+});
+
 interface DispatchInput {
   readonly scope: string;
   readonly requestId: string;
