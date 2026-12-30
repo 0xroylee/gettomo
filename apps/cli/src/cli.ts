@@ -2,10 +2,11 @@ import { pluginCommand } from "./plugins.ts";
 import { descriptor as channels } from "@gettomo/channels";
 import { type AdapterDescriptor, FriendsError } from "@gettomo/core";
 import { descriptor as runtimes } from "@gettomo/runtimes";
-import { descriptor as storage } from "@gettomo/storage";
+import { descriptor as storage, installSkill } from "@gettomo/storage";
 import { Effect } from "effect";
 import packageJson from "../package.json" with { type: "json" };
 import { type FlagSpec, type Parsed, parseArgs, UsageError } from "./args.ts";
+import { bundledSkills } from "./bundled-skills.ts";
 import { helpFor, mainHelp, NAME, styleHelp } from "./help.ts";
 import { networks, nonInteractiveSetup, setupChannel } from "./onboarding/channel-setup.ts";
 import { createPromptDriver, SetupCancelledError } from "./onboarding/prompts.ts";
@@ -18,6 +19,7 @@ import {
   type CliResult,
   type Command,
   type Context,
+  dataHome,
   exactly,
   executor,
   failure,
@@ -172,7 +174,7 @@ const runCommand = async (
     }
   }
   const command = commandTable[first];
-  if (command === undefined && first !== "setup") {
+  if (command === undefined && first !== "setup" && first !== "skill") {
     return usageError(
       first.startsWith("-") ? `unknown option: ${first}` : `unknown command: ${first}`,
       false,
@@ -183,7 +185,7 @@ const runCommand = async (
   let parsed: Parsed;
   let colorFlag: ColorFlag | undefined;
   try {
-    parsed = parseArgs(rest, command?.flags ?? setupFlags);
+    parsed = parseArgs(rest, command?.flags ?? (first === "setup" ? setupFlags : {}));
     colorFlag = parseColorFlag(parsed.values.get("color"));
   } catch (error) {
     if (
@@ -228,12 +230,21 @@ const runCommand = async (
   if (parsed.booleans.has("help")) {
     return {
       exitCode: 0,
-      stdout: styleHelp(helpFor(command?.help ?? "setup") ?? helpText(), stdoutTheme),
+      stdout: styleHelp(helpFor(command?.help ?? first) ?? helpText(), stdoutTheme),
       stderr: "",
     };
   }
   let context: Context | undefined;
   try {
+    if (first === "skill") {
+      const [verb, selected] = exactly(parsed, 2, "skill install <name>");
+      const skill = bundledSkills.find((entry) => entry.name === selected);
+      if (verb !== "install" || !skill)
+        throw new UsageError("Choose one bundled skill. Run 'gettomo skill --help' for names.");
+      const result = installSkill(dataHome(parsed, io), skill.name, skill.source);
+      const text = `${result.installed ? "Installed" : "Already installed"} ${skill.name}. Teammate access is unchanged.\n`;
+      return { exitCode: 0, stdout: json ? toJson(result) : text, stderr: "" };
+    }
     if ((first === "ask" || first === "resume") && parsed.booleans.has("stdin")) {
       if (!io.stdin || parsed.positionals.length !== 1)
         return usageError(

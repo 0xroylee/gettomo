@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
+import { bundledSkillNames } from "../apps/cli/src/skill-documents.ts";
 
 export interface ChangeClassification {
   readonly code: boolean;
@@ -11,7 +12,9 @@ export interface DiffResult {
   readonly paths: ReadonlyArray<string> | null;
 }
 
-const isDocsOnlyPath = (path: string): boolean => path.endsWith(".md") || path.startsWith("brand/");
+const bundledDocuments = new Set(bundledSkillNames.map((name) => `skills/${name}/SKILL.md`));
+const isDocsOnlyPath = (path: string): boolean =>
+  (path.endsWith(".md") && !bundledDocuments.has(path)) || path.startsWith("brand/");
 
 const isCoreSensitivePath = (path: string): boolean =>
   path.startsWith("packages/core/") ||

@@ -15,6 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { bundledSkillNames } from "../apps/cli/src/skill-documents.ts";
 import { preset, runtime, status } from "../packages/sdk/src/choices.ts";
 
 // Real credential values and build-machine paths, not the public prefixes the CLI checks for.
@@ -361,6 +362,37 @@ function verify(candidate: string, options: { previous?: string; sdk?: string; k
       checkSavedTask(entries, saved);
       return saved;
     });
+
+    // Verify the installed bundle outside a checkout. Installation alone must not
+    // authorize a skill, and each procedure must work without fetching files.
+    if (Bun.semver.order(manifest.version, "0.6.0-0") >= 0) {
+      step("bundled teammate skills", () => {
+        const state = join(cwd, "skill-state");
+        const runCli = cli(prefix, state);
+        createState(runCli);
+        const config = join(state, "friends", "max", "friend.yaml");
+        const before = readFileSync(config, "utf8");
+        for (const name of bundledSkillNames) {
+          runCli("skill", "install", name);
+          const file = join(state, "skills", name, "SKILL.md");
+          if (
+            fingerprint(file) !==
+            fingerprint(join(import.meta.dir, "..", "skills", name, "SKILL.md"))
+          )
+            throw new Error(`Installed ${name} differs from its source`);
+        }
+        if (readFileSync(config, "utf8") !== before)
+          throw new Error("Skill installation changed the teammate profile");
+        writeFileSync(config, before + "\nskills: " + JSON.stringify(bundledSkillNames) + "\n");
+        for (const name of bundledSkillNames) {
+          const { task } = JSON.parse(
+            runCli("ask", "max", "ping", "--skill", name, "--json"),
+          ) as TaskEntry;
+          if (task.status !== status.completed || task.result !== "pong")
+            throw new Error(`Installed ${name} did not complete its test request`);
+        }
+      });
+    }
 
     const consumer = join(cwd, "consumer");
     if (sdk) {
