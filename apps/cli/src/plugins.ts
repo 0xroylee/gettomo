@@ -27,10 +27,8 @@ const standaloneApi = 1;
 const standalone = (name: Name) => official[name].channels.length === 0;
 const compatible = (name: Name, version: unknown) =>
   typeof version === "string" &&
-  (standalone(name)
-    ? /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) &&
-      Bun.semver.satisfies(version, official[name].version)
-    : version === official[name].version);
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) &&
+  Bun.semver.satisfies(version, official[name].version);
 
 export type Installation = {
   standaloneApi?: number;

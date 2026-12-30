@@ -2,6 +2,20 @@
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-30
+
+### Added
+
+- In the Slack owner DM, send `/tomo prs owner/repo`, allow the review and select **Test evidence** for a PR. GitHub Review 0.1.1 links to individual steps in a recent Actions run and flags stale bases, mismatched merge parents and unverified checkouts. The view never runs code or suppresses tests.
+
+### Fixed
+
+- The review summary now shows counts such as **3 passed, 2 skipped** when completed checks include skips. Skipped checks do not count as passes.
+
+### Upgrade
+
+- Upgrade the CLI to 0.5.5 first. Existing GitHub Review 0.1.0 installations still work. To use the new card, replace the plugin and enable it again in the same GetTomo home. See the [upgrade instructions](https://github.com/0xroylee/gettomo/blob/v0.5.5/plugins/github-review/README.md#upgrade-an-existing-installation) for the verified archive and rollback steps.
+
 ## [0.5.4] - 2026-12-30
 
 ### Added

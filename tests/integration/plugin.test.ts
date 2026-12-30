@@ -1,6 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -11,7 +12,7 @@ import {
 import { join } from "node:path";
 import { runtime } from "../../packages/sdk/src/index.ts";
 import { scriptedCli } from "./scripted-cli.ts";
-import { buildCli, sandbox } from "./cli-sandbox.ts";
+import { bin as cliBin, buildCli, sandbox } from "./cli-sandbox.ts";
 
 beforeAll(buildCli);
 
@@ -38,18 +39,20 @@ test("install pins a compatible package, requires configuration, and keeps data 
   expect(s.json(["plugin", "list"])).toEqual([]);
   const folder = join(s.dir, "package");
   mkdirSync(folder);
-  const manifest = (api: number) =>
+  const manifest = (api: number, version = "0.1.0") =>
     writeFileSync(
       join(folder, "package.json"),
       JSON.stringify({
         name: "@gettomo/plugin-team-manager",
-        version: "0.1.0",
+        version,
         gettomoPlugin: { api, command: "today" },
       }),
     );
   writeFileSync(join(folder, "worker.js"), 'throw Error("must not start at install")');
   const install = ["plugin", "install", name, "--from", folder];
   manifest(2);
+  expect(s.run(install).status).toBe(2);
+  manifest(1, "0.1.1");
   expect(s.run(install).status).toBe(2);
   manifest(1);
   expect(s.json(install)).toMatchObject({ name, enabled: false, version: "0.1.0" });
@@ -63,6 +66,103 @@ test("install pins a compatible package, requires configuration, and keeps data 
   expect(existsSync(data)).toBe(true);
   expect(s.json(["plugin", "list"])).toEqual([]);
   expect(s.run(["plugin", "install", "../unknown"]).status).toBe(2);
+});
+
+test("GitHub Review accepts both approved releases and requires uninstall before replacement", () => {
+  const s = sandbox();
+  const name = "github-review";
+  const folder = join(s.dir, "package");
+  mkdirSync(folder);
+  const stage = (version: string) =>
+    writeFileSync(
+      join(folder, "package.json"),
+      JSON.stringify({
+        name: "@gettomo/plugin-github-review",
+        version,
+        gettomoPlugin: { api: 1, command: "prs" },
+      }),
+    );
+  writeFileSync(join(folder, "worker.js"), 'throw Error("must not start at install")');
+  const install = ["plugin", "install", name, "--from", folder];
+  stage("0.1.0");
+  expect(s.json(install)).toMatchObject({ version: "0.1.0", enabled: false });
+  stage("0.1.1");
+  expect(s.run(install).stderr).toContain("Uninstall before replacing the package");
+  expect(s.json(["plugin", "list"])).toEqual([
+    { name, version: "0.1.0", enabled: false, channels: [] },
+  ]);
+  expect(s.json(["plugin", "disable", name])).toMatchObject({ version: "0.1.0", enabled: false });
+  expect(s.run(["plugin", "uninstall", name]).status).toBe(0);
+  for (const version of ["0.1.2", "0.1.1-rc.1", "0.1.1+build.1"]) {
+    stage(version);
+    expect(s.run(install).status).toBe(2);
+  }
+  stage("0.1.1");
+  expect(s.json(install)).toMatchObject({ version: "0.1.1", enabled: false });
+  expect(s.run(["plugin", "enable", name, "--channels", "slack"]).status).toBe(2);
+  expect(s.json(["plugin", "list"])).toEqual([
+    { name, version: "0.1.1", enabled: false, channels: [] },
+  ]);
+});
+
+test.each(["0.1.0", "0.1.1"])("GitHub Review installs registry release %s", async (latest) => {
+  const s = sandbox();
+  const installedCli = join(s.dir, "gettomo.js");
+  copyFileSync(cliBin, installedCli);
+  const name = "github-review";
+  const pkg = "@gettomo/plugin-github-review";
+  const folder = join(s.dir, "package");
+  mkdirSync(folder);
+  writeFileSync(join(folder, "worker.js"), 'throw Error("must not start at install")');
+  const releases = latest === "0.1.1" ? ["0.1.0", "0.1.1", "0.1.2"] : ["0.1.0"];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request, listener) {
+      const path = decodeURIComponent(new URL(request.url).pathname);
+      if (path === "/" + pkg) {
+        return Response.json({
+          name: pkg,
+          "dist-tags": { latest },
+          versions: Object.fromEntries(
+            releases.map((version) => [
+              version,
+              { name: pkg, version, dist: { tarball: new URL(version + ".tgz", listener.url) } },
+            ]),
+          ),
+        });
+      }
+      if (releases.some((version) => path === `/${version}.tgz`))
+        return new Response(Bun.file(join(s.dir, path.slice(1))));
+      return new Response(null, { status: 404 });
+    },
+  });
+  try {
+    for (const version of releases) {
+      writeFileSync(
+        join(folder, "package.json"),
+        JSON.stringify({ name: pkg, version, gettomoPlugin: { api: 1, command: "prs" } }),
+      );
+      expect(
+        Bun.spawnSync(["tar", "-czf", version + ".tgz", "package"], { cwd: s.dir }).exitCode,
+      ).toBe(0);
+    }
+    const child = Bun.spawn([installedCli, "plugin", "install", name, "--json"], {
+      cwd: s.dir,
+      env: s.env({ npm_config_registry: server.url.href, npm_config_fetch_retries: "0" }),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+    expect(JSON.parse(stdout)).toMatchObject({ name, version: latest, enabled: false });
+  } finally {
+    await server.stop(true);
+  }
 });
 
 test("a missing global value cannot expose a private standalone option", () => {
