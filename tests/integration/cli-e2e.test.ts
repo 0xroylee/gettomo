@@ -2773,6 +2773,39 @@ const git = (cwd: string, ...args: string[]) =>
     encoding: "utf8",
   });
 describe("project notes", () => {
+  test("prompt budget keeps recent context and full requests without rewriting source data", () => {
+    const s = sandbox({ replies: [{ match: "check group", text: COORDINATOR_REPLY }] });
+    s.setup();
+    expect(git(s.dir, "init", "-q").status).toBe(0);
+    expect(git(s.dir, "commit", "-q", "--allow-empty", "-m", "base").status).toBe(0);
+    const old = "old-context-".repeat(10);
+    s.json(["remember", "max", old]);
+    s.json(["remember", "max", "recent-private"]);
+    s.json(["notes", "add", old]);
+    s.json(["notes", "add", "recent-shared"]);
+    const memory = join(s.home, "friends", "max", "MEMORY.md");
+    const original = readFileSync(memory);
+    writeFileSync(join(s.home, "config.yaml"), "runtime: rex\npromptContextChars: 48\n");
+    const request = "complete request ".repeat(12).trim();
+    s.json(["ask", "max", request]);
+    s.json(["ask", "@engineering", "check group"]);
+    const [direct, lead, worker] = s.state().messages.map((m) => m.prompt);
+    expect(direct?.endsWith(request)).toBe(true);
+    for (const prompt of [direct, lead, worker]) {
+      expect(prompt).not.toContain("old-context");
+      expect(prompt).toContain("recent-shared");
+      expect(prompt).toContain("gettomo notes");
+    }
+    for (const prompt of [direct, worker]) {
+      expect(prompt).toContain("recent-private");
+      expect(prompt).toContain("gettomo memory max");
+    }
+    expect(lead).not.toContain("recent-private");
+    expect(lead).not.toContain("gettomo memory");
+    expect(readFileSync(memory)).toEqual(original);
+    expect(JSON.stringify(s.json(["notes"]))).toContain(old);
+  });
+
   test("Friends in one project share notes; unrelated checkouts and private memory stay out", () => {
     const s = sandbox();
     s.setup();

@@ -463,6 +463,7 @@ export const paseoCodexEditMode = {
 export type PaseoCodexEditMode = (typeof paseoCodexEditMode)[keyof typeof paseoCodexEditMode];
 
 export interface HomeConfig {
+  readonly promptContextChars?: number | undefined;
   readonly paseoCodexEditMode?: PaseoCodexEditMode | undefined;
   readonly runtime: RuntimeName;
   readonly paseoUrl?: string | undefined;

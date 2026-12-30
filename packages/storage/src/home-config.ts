@@ -26,7 +26,14 @@ function validate(data: unknown): HomeConfig {
     Array.isArray(data) ||
     Object.keys(data).some(
       (key) =>
-        !["runtime", "paseoUrl", "herdrSession", "avatarStyle", "paseoCodexEditMode"].includes(key),
+        ![
+          "promptContextChars",
+          "runtime",
+          "paseoUrl",
+          "herdrSession",
+          "avatarStyle",
+          "paseoCodexEditMode",
+        ].includes(key),
     )
   ) {
     throw new Error("Expected home defaults");
@@ -37,7 +44,15 @@ function validate(data: unknown): HomeConfig {
     herdrSession,
     avatarStyle,
     paseoCodexEditMode: mode,
+    promptContextChars,
   } = data as Record<string, unknown>;
+  if (
+    promptContextChars !== undefined &&
+    (typeof promptContextChars !== "number" ||
+      !Number.isSafeInteger(promptContextChars) ||
+      promptContextChars < 1)
+  )
+    throw new Error("Invalid prompt context budget");
   const editMode = Object.values(paseoCodexEditMode).find((value) => value === mode);
   if (mode !== undefined && (runtime !== runtimeName.paseo || !editMode))
     throw new Error("Invalid Paseo Codex edit mode");
@@ -65,6 +80,7 @@ function validate(data: unknown): HomeConfig {
   }
   return {
     runtime,
+    ...(promptContextChars !== undefined ? { promptContextChars } : {}),
     ...(editMode !== undefined ? { paseoCodexEditMode: editMode } : {}),
     ...(paseoUrl !== undefined ? { paseoUrl } : {}),
     ...(herdrSession !== undefined ? { herdrSession } : {}),
@@ -106,6 +122,9 @@ export const writeHomeConfig = (
       const path = homeConfigPath(home);
       const data = {
         runtime,
+        ...(config.promptContextChars !== undefined
+          ? { promptContextChars: config.promptContextChars }
+          : {}),
         ...(runtime === runtimeName.paseo && config.paseoCodexEditMode !== undefined
           ? { paseoCodexEditMode: config.paseoCodexEditMode }
           : {}),

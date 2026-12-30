@@ -30,6 +30,7 @@ import {
   type DispatchResult,
   existingOutcome,
   notesForWork,
+  promptContextChars,
   requireHost,
   textHash,
   type TurnReport,
@@ -570,6 +571,7 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
       stored,
     );
     const notes = yield* notesForWork;
+    const budget = yield* promptContextChars;
     // One claim per member and instruction text across the whole conversation, so turns
     // settled at the same time (or again) cannot dispatch the same assignment twice.
     const scope = `delegate:${root.id}`;
@@ -698,6 +700,7 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
               item.instructions,
               inputs,
               notes,
+              budget,
             ),
             access: "read-only",
             session: { mode: "new" },
@@ -1102,6 +1105,7 @@ export const retryPlan = (leadId: number, key: string, to?: string, options: Ret
     }
     const inputs = yield* verifiedResults(deps, group);
     const notes = yield* notesForWork;
+    const budget = yield* promptContextChars;
     const result = yield* dispatch({
       scope: latest.requestScope,
       requestId: retryRequestId(latest.id),
@@ -1110,7 +1114,15 @@ export const retryPlan = (leadId: number, key: string, to?: string, options: Ret
       friend: profile,
       parentId: leadId,
       prompt: latest.prompt,
-      wire: delegatedPrompt(profile, view.lead.friend, group.name, latest.prompt, inputs, notes),
+      wire: delegatedPrompt(
+        profile,
+        view.lead.friend,
+        group.name,
+        latest.prompt,
+        inputs,
+        notes,
+        budget,
+      ),
       access: "read-only",
       session: { mode: "new" },
       ...(marker === undefined ? {} : { messageId: marker }),
