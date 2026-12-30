@@ -144,6 +144,8 @@ interface Preview {
   baseHead: string;
   source: string;
   worktree: string;
+  remoteBranch: string | null;
+  pullRequests: unknown[];
   unconfirmedCommit?: string;
 }
 interface Verification {
@@ -156,6 +158,7 @@ interface Publication extends Verification {
   pr: { url: string; headRefOid: string; state: string };
 }
 export type Review = {
+  replay?: { onto: string; tree: string };
   copy?: { deliveryRecord: string; edits: PublicText };
   approval: string;
   tree: string;
@@ -227,17 +230,7 @@ export function approvalFor({ key, review }: Binding) {
   return digest(pr ? [key, review, pr] : [key, review]).slice(0, 16);
 }
 
-// Board credentials stay in the adapter. Teammates get only the assigned brief or diff.
-export function delivery(
-  input: Input,
-  config: Config,
-  record: Binding,
-  save: () => void,
-  renew: () => Promise<void>,
-  signal: AbortSignal,
-  lease: string,
-  authorizeWrite: () => void,
-) {
+function childEnvironment(input: Input, record: Binding) {
   const env = {
     ...process.env,
     GETTOMO_HOME: input.home,
@@ -250,6 +243,64 @@ export function delivery(
       )
     )
       delete env[key];
+  return env;
+}
+
+export function reviewedTarget(
+  input: Input,
+  config: Config,
+  record: Binding,
+): { from: string; baseHead: string } | undefined {
+  const review = record.review;
+  if (!review || record.publication || record.url) return;
+  try {
+    const data = JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          input.cli,
+          "deliver",
+          "target",
+          "--repo",
+          config.repo,
+          "--base",
+          config.base,
+          "--commit",
+          review.commit,
+          "--tree",
+          review.tree,
+          "--json",
+        ],
+        {
+          cwd: config.checkout,
+          env: childEnvironment(input, record),
+          stdio: "pipe",
+          encoding: "utf8",
+        },
+      ),
+    );
+    if (typeof data.from === "string" && typeof data.baseHead === "string") return data;
+  } catch {
+    // Avoid exposing private child output on Board or in progress.
+  }
+  throw Error(
+    "Cannot verify the reviewed commit and live base. Inspect the checkout and origin before resuming.",
+  );
+}
+
+// Board credentials stay in the adapter. Teammates get only the assigned brief or diff.
+export function delivery(
+  input: Input,
+  config: Config,
+  record: Binding,
+  save: () => void,
+  renew: () => Promise<void>,
+  signal: AbortSignal,
+  lease: string,
+  authorizeWrite: () => void,
+  refreshOnto?: string,
+) {
+  const env = childEnvironment(input, record);
   async function cli<T>(args: string[], guard = false, prompt?: string): Promise<T> {
     const collecting = args[0] === "resume" && prompt === undefined;
     // A no-prompt resume never dispatches work. Even after a failed renewal,
@@ -308,6 +359,14 @@ export function delivery(
       );
     }
     if (signal.aborted) throw Error("Board claim lost. Inspect the local task before resuming.");
+    if (status !== 0 && replay && args[0] === "deliver" && args[1] === "preview") {
+      const message = out && JSON.parse(out).error?.message;
+      if (typeof message === "string" && message.startsWith("Refresh conflict in "))
+        throw Error(message + " Ask the builder to resolve the conflict in a new task.");
+      throw Error(
+        "Refresh stopped. Check the original builder edits and live base before resuming.",
+      );
+    }
     if (status !== 0 && args[0] === "deliver" && (args[1] === "verify" || guard)) {
       const { error } = out ? JSON.parse(out) : {};
       // Both verify and publish include the private command and output in check errors.
@@ -355,21 +414,35 @@ export function delivery(
       throw Error(err.trim() || "Local task interrupted. Resume with the same Board task ID.");
     return JSON.parse(out) as T;
   }
+  const replay =
+    refreshOnto && record.review
+      ? { onto: refreshOnto, tree: record.review.replay?.tree ?? record.review.tree }
+      : record.review?.replay;
+  let nextAttempt: number | undefined;
   const options = () => [
     String(record.build),
     "--base",
     config.base,
     "--branch",
-    branchFor(record),
+    branchFor(nextAttempt ? { ...record, attempt: nextAttempt } : record),
+    ...(replay ? ["--onto", replay.onto, "--tree", replay.tree] : []),
     ...config.checks.flatMap((c) => ["--check", c]),
   ];
-  const preview = async () => {
+  const preview = async (refresh = false) => {
     const latest = await cli<Preview>(["deliver", "preview", ...options()]);
     if (
       latest.repo !== config.repo ||
       latest.source !== config.checkout ||
       latest.from !== latest.baseHead ||
-      (record.review &&
+      (nextAttempt && latest.tree !== record.review?.tree) ||
+      (refresh &&
+        (latest.remoteBranch ||
+          latest.pullRequests.length ||
+          latest.unconfirmedCommit ||
+          digest(record.review?.files) !==
+            digest(latest.files.map((f) => f.status + " " + f.path)))) ||
+      (!refresh &&
+        record.review &&
         (record.review.approval !== latest.approval || record.review.tree !== latest.tree))
     )
       throw Error("The reviewed change, repository or base changed. A new review is required.");
@@ -377,15 +450,12 @@ export function delivery(
   };
   async function prepare(brief: string, justBound?: Binding["repair"]): Promise<void> {
     if (record.blocker) throw Error(step.exhausted);
-    if (record.review) {
+    if (record.review && !refreshOnto) {
       const latest = await preview();
       if (latest.unconfirmedCommit !== record.review.commit) return;
-      // Never recreate a possibly deleted remote ref. Reuse the original
-      // builder, but verify and review a fresh destination before approval.
-      record.attempt = (record.attempt ?? 0) + 1;
-      delete record.review;
-      delete record.publication;
-      save();
+      // Reconcile the original branch again on interruption. Replace its
+      // receipt and replay inputs only after review of the new destination.
+      nextAttempt = (record.attempt ?? 0) + 1;
     }
     const repair = record.repair;
     const requestId = "factory:" + record.key + "-repair";
@@ -469,6 +539,7 @@ export function delivery(
       !build.workspace ||
       !build.task.agentId ||
       !build.task.host ||
+      (record.review && record.review.builder !== build.task.agentId) ||
       (repair &&
         (build.task.id === repair.parent ||
           build.task.agentId !== repair.agent ||
@@ -484,8 +555,13 @@ export function delivery(
           "). Resolve any runtime permission, unblock the Board task and resume.",
       );
 
-    const bound = await preview();
+    const replacing = !!refreshOnto || !!nextAttempt;
+    const bound = await preview(replacing);
     const retry = async (reason: string, feedback: string): Promise<void> => {
+      if (replacing)
+        throw Error(
+          reason + " on the refreshed change. Inspect the original worktree and assign a new task.",
+        );
       if (
         (await preview()).approval !== bound.approval ||
         digest(configFor(join(input.home, "plugins", "vercel-factory", "data"))) !== digest(config)
@@ -589,8 +665,18 @@ export function delivery(
     }
     if (verdict !== "PASS " + tree)
       throw Error("Invalid verdict for this tree. Inspect review task " + review.task.id);
+    if (
+      (await preview(replacing)).approval !== approval ||
+      digest(configFor(join(input.home, "plugins", "vercel-factory", "data"))) !== digest(config)
+    )
+      throw Error("Candidate or configuration changed during review.");
+    if (nextAttempt) {
+      record.attempt = nextAttempt;
+      delete record.publication;
+    }
     record.review = {
-      copy: { deliveryRecord: checked.deliveryRecord, edits: {} },
+      ...(replay ? { replay } : {}),
+      copy: { deliveryRecord: checked.deliveryRecord, edits: record.review?.copy?.edits ?? {} },
       tree,
       branch,
       approval,
@@ -600,7 +686,6 @@ export function delivery(
       files: bound.files.map((f) => f.status + " " + f.path),
     };
     save();
-    await preview();
     progress(input, record, step.reviewed);
   }
   async function recover() {

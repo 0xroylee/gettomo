@@ -15,6 +15,7 @@ import {
   previewDelivery,
   verifyDelivery,
   publishDelivery,
+  deliveryTarget,
   publishedDelivery,
 } from "@gettomo/runtimes";
 import { Effect } from "effect";
@@ -86,7 +87,18 @@ const formatDelivery = (p: DeliveryPreview) => {
 export const workCommands: Record<string, Command> = {
   deliver: {
     flags: {
-      values: ["approve", "base", "remote", "branch", "title", "commit", "tree", "repo", "pr"],
+      values: [
+        "approve",
+        "base",
+        "remote",
+        "branch",
+        "title",
+        "commit",
+        "tree",
+        "repo",
+        "pr",
+        "onto",
+      ],
       lists: ["check"],
     },
     help: "deliver",
@@ -112,7 +124,7 @@ export const workCommands: Record<string, Command> = {
           throw new UsageError("Invalid pull request proposal.");
         }
       }
-      if (sub === "status") {
+      if (sub === "status" || sub === "target") {
         const required = (key: string) => {
           const value = parsed.values.get(key);
           if (!value) throw new UsageError("Missing --" + key);
@@ -122,21 +134,28 @@ export const workCommands: Record<string, Command> = {
           first ||
           rest.length ||
           parsed.values.has("approve") ||
+          parsed.values.has("onto") ||
           parsed.values.has("remote") ||
           parsed.values.has("title") ||
           parsed.lists.has("check")
         )
-          throw new UsageError("Check deliver status options.");
+          throw new UsageError("Check deliver " + sub + " options.");
         const expected = {
           repo: required("repo"),
-          branch: required("branch"),
           base: required("base"),
           commit: required("commit"),
           tree: required("tree"),
         };
+        const branch = sub === "status" ? required("branch") : undefined;
+        if (!branch && parsed.values.has("branch"))
+          throw new UsageError("Check deliver target options.");
         return Effect.try({
           try: () => {
-            const pr = publishedDelivery(io.env, io.cwd, expected);
+            if (!branch) {
+              const data = deliveryTarget(io.env, io.cwd, expected);
+              return { data, text: data.from + " → " + data.baseHead + "\n" };
+            }
+            const pr = publishedDelivery(io.env, io.cwd, { ...expected, branch });
             return { data: { pr }, text: (pr?.url ?? "No matching pull request.") + "\n" };
           },
           catch: (e) =>
@@ -145,9 +164,11 @@ export const workCommands: Record<string, Command> = {
               : new FriendsError({ code: "failed", message: "Cannot verify pull request." }),
         });
       }
+      const onto = parsed.values.get("onto");
+      const tree = parsed.values.get("tree");
       if (
         parsed.values.has("repo") ||
-        parsed.values.has("tree") ||
+        (onto === undefined) !== (tree === undefined) ||
         (parsed.values.has("commit") && sub !== "publish")
       )
         throw new UsageError("Check deliver options.");
@@ -177,6 +198,7 @@ export const workCommands: Record<string, Command> = {
                 title: parsed.values.get("title"),
                 env: io.env,
                 evidence: join(dataHome(parsed, io), "deliveries"),
+                replay: onto !== undefined && tree !== undefined ? { onto, tree } : undefined,
                 expectedCommit: parsed.values.get("commit"),
                 beforeWrite: io.env["GETTOMO_GUARD_WRITES"] === "1" ? confirmWrite : undefined,
               };

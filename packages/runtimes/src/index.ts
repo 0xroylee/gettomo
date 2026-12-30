@@ -8,6 +8,7 @@ export {
   previewDelivery,
   verifyDelivery,
   publishDelivery,
+  deliveryTarget,
   publishedDelivery,
 } from "./delivery.ts";
 export { isTerminalHost, probeTerminalHost, type TerminalHostProbe } from "./terminal-host.ts";

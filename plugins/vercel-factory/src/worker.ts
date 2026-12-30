@@ -14,6 +14,7 @@ import {
   branchFor,
   configFor,
   delivery,
+  reviewedTarget,
   digest,
   runtime,
   type Binding,
@@ -25,6 +26,9 @@ const completed = "completed";
 const hold = "gettomo-review";
 const worker = "gettomo";
 const command = "gettomo plugin run vercel-factory --resume ";
+
+const isOid = (oid: unknown) =>
+  typeof oid === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid);
 
 function binding(file: string, id: string, key: string, input: Input, epoch: number) {
   const { once } = input;
@@ -59,9 +63,10 @@ function binding(file: string, id: string, key: string, input: Input, epoch: num
       (!record.build ||
         !review ||
         review.branch !== branchFor(record) ||
-        ![review.tree, review.commit].every(
-          (oid) => typeof oid === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(oid),
-        ) ||
+        (review.replay !== undefined &&
+          (!review.replay || !isOid(review.replay.tree) || !isOid(review.replay.onto))) ||
+        !isOid(review.tree) ||
+        !isOid(review.commit) ||
         typeof review.approval !== "string" ||
         !/^[a-f0-9]{16}$/.test(review.approval) ||
         typeof review.builder !== "string" ||
@@ -238,6 +243,12 @@ async function run(input: Input) {
       return result();
     if (approve !== undefined && (!record.review || approve !== approvalFor(record)))
       throw Error("Approval does not match the reviewed candidate.");
+    const target = reviewedTarget(input, config, record);
+    const refreshOnto = target && target.from !== target.baseHead ? target.baseHead : undefined;
+    if (refreshOnto && (approve || input.edits || !resume))
+      throw Error(
+        "The base moved. Run " + command + id + " without approval to refresh checks and review.",
+      );
     const preview = () => {
       if (!record.review) throw Error("No verified review.");
       const approval = approvalFor(record);
@@ -271,7 +282,7 @@ async function run(input: Input) {
       }
       // An empty PR listing after an attempted write may be stale. A receipt
       // requires another lookup even when the previous resume returned a hold.
-      if (!approve && !record.publication) {
+      if (!approve && !record.publication && !refreshOnto) {
         if (input.edits && record.review?.copy) {
           Object.assign(record.review.copy.edits, input.edits);
           save();
@@ -328,12 +339,22 @@ async function run(input: Input) {
         throw Error("Local approval required. Inspect the current proposal before publishing.");
       return approve;
     };
-    const flow = delivery(input, config, record, save, renew, abort.signal, lease, () => {
-      // A receipt permits read-only reconciliation after a crash, never a new write.
-      record.publication = verifyApproval();
-      save();
-      awaitingReconciliation = true;
-    });
+    const flow = delivery(
+      input,
+      config,
+      record,
+      save,
+      renew,
+      abort.signal,
+      lease,
+      () => {
+        // A receipt permits read-only reconciliation after a crash, never a new write.
+        record.publication = verifyApproval();
+        save();
+        awaitingReconciliation = true;
+      },
+      refreshOnto,
+    );
     try {
       const recovered = (record.url || record.publication || approve) && (await flow.recover());
       if (!recovered) {
