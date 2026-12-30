@@ -19,11 +19,15 @@ import {
   realpathSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { call, initialize, initialized, mcp } from "./mcp-sandbox.ts";
 import { changedFiles } from "../../packages/runtimes/src/worktree.ts";
-import { preset } from "../../packages/sdk/src/index.ts";
-import { paseoCodexEditMode as editMode } from "../../packages/core/src/index.ts";
+import {
+  preset,
+  runtime as runtimeName,
+  status as taskStatus,
+} from "../../packages/sdk/src/index.ts";
+import { paseoCodexEditMode as editMode, sessionAccess } from "../../packages/core/src/index.ts";
 import { paseoDaemon } from "./paseo-daemon.ts";
 
 const root = join(import.meta.dir, "../..");
@@ -83,11 +87,24 @@ function setup(runtime: string) {
       provider,
       prelude +
         `
+  if(process.env.TEST_PROVIDER_CALLS)
+    appendFileSync(process.env.TEST_PROVIDER_CALLS,JSON.stringify([${JSON.stringify(provider)},...args])+"\\n");
   if(args[0]==="debug"){console.log(JSON.stringify({models:[{slug:"test-model",visibility:"list",display_name:"Test"}]}));process.exit(0)}
   const prompt=await Bun.stdin.text();
   const resume=args.includes("resume")?flag("resume"):args.includes("--resume")?flag("--resume"):null;
   const sid=process.env.FIXED_ID??resume??(args.includes("--session-id")?flag("--session-id"):crypto.randomUUID());
   appendFileSync(process.env.TURNS,JSON.stringify({prompt,resume,sid,home:process.env.HOME,profile:process.env.CODEX_HOME,args,cwd:process.cwd(),gitDir:process.env.GIT_DIR??null})+"\\n");
+  const marker=process.env.TEST_PROJECT_MARKER;
+  const gate=process.env.TEST_PROJECT_GATE;
+  if(gate){
+    const {existsSync,writeFileSync}=await import("node:fs");
+    writeFileSync(gate+".ready","");
+    const deadline=performance.now()+45000;
+    while(existsSync(gate)){
+      if(performance.now()>=deadline)throw new Error("Timed out waiting for the project gate");
+      await Bun.sleep(20);
+    }
+  }
   const write=/WRITE (\\S+)/.exec(prompt);if(write&&(args.includes("workspace-write")||args.includes("acceptEdits")))(await import("node:fs")).writeFileSync("a.txt",write[0]);
   if(resume && process.env.FIX_ON_REPAIR && args.includes("workspace-write"))
     (await import("node:fs")).writeFileSync("a.txt","WRITE fixed by repair");
@@ -105,8 +122,9 @@ function setup(runtime: string) {
   const review=/Review candidate ([a-f0-9]{40,64})/.exec(prompt);
   const text=review?(process.env.BAD_VERDICT??(process.env.REJECT_REVIEW&&!prompt.includes("+WRITE fixed by repair")?"NEEDS_CHANGES "+review[1]+" fix the regression":"\\n\\n---\\n\\nPASS "+review[1])):prompt.includes("## Group @engineering")?"Plan\\n"+String.fromCharCode(96).repeat(3)+"friends-assignments\\n"+JSON.stringify({assignments:[{member:"max",instructions:"inspect login"}]})+"\\n"+String.fromCharCode(96).repeat(3):"verified result";
   const id=prompt.includes("DRIFT")?crypto.randomUUID():sid;
-  if(${JSON.stringify(provider)}==="claude")console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,session_id:id,result:text}));
-  else for(const event of [{type:"thread.started",thread_id:id},{type:"turn.started"},{type:"item.completed",item:{type:"agent_message",text}},{type:"turn.completed"}])console.log(JSON.stringify(event));
+  const reply=marker?(await Bun.file(marker).text()).trim()+(resume?" follow-up":" initial"):text;
+  if(${JSON.stringify(provider)}==="claude")console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,session_id:id,result:reply}));
+  else for(const event of [{type:"thread.started",thread_id:id},{type:"turn.started"},{type:"item.completed",item:{type:"agent_message",text:reply}},{type:"turn.completed"}])console.log(JSON.stringify(event));
   if(process.env.EXTRA_TURN){console.log(JSON.stringify({type:"turn.started"}));console.log(JSON.stringify({type:"item.completed",item:{type:"agent_message",text:"unconfirmed"}}))}
  `,
     );
@@ -372,15 +390,274 @@ test("a late successful retry advances the session even when its task number is 
   expect(s.calls()).toHaveLength(4);
 }, 20000);
 
+const gitWithEnv =
+  (env = process.env) =>
+  (cwd: string, ...args: string[]) => {
+    const r = Bun.spawnSync(
+      ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args],
+      {
+        cwd,
+        env,
+      },
+    );
+    expect(r.exitCode, r.stderr.toString()).toBe(0);
+    return r.stdout.toString().trim();
+  };
+const git = gitWithEnv();
+
+// The detached CLI starts a fresh POSIX process group. The read-only terminal
+// worker and fake provider inherit it, even if the CLI itself times out.
+async function drainCliGroup(pid: number, env: Record<string, string>) {
+  const hasLiveMembers = () => {
+    try {
+      process.kill(-pid, 0);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code === "ESRCH") return false;
+      if (code !== "EPERM") throw error;
+    }
+    // macOS can return EPERM for a group containing only zombies.
+    const ps = Bun.spawnSync(["ps", "-axo", "pgid=,stat="], { env, timeout: 2000 });
+    if (ps.exitCode !== 0) throw new Error("Could not inspect the test CLI process group");
+    return ps.stdout
+      .toString()
+      .split("\n")
+      .some((line) => {
+        const [group, state] = line.trim().split(/\s+/);
+        return Number(group) === pid && state && !state.startsWith("Z");
+      });
+  };
+  const waitForExit = async (ms: number) => {
+    const deadline = performance.now() + ms;
+    while (hasLiveMembers()) {
+      if (performance.now() >= deadline) return false;
+      await Bun.sleep(20);
+    }
+    return true;
+  };
+  if (await waitForExit(500)) return;
+  try {
+    process.kill(-pid, "SIGKILL");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ESRCH" && code !== "EPERM") throw error;
+  }
+  if (!(await waitForExit(5000))) throw new Error("Test CLI process group did not exit");
+}
+
+test("Orca keeps overlapping cross-project asks, resumes and replays separate", async () => {
+  const gitBin = Bun.which("git");
+  if (!gitBin) throw new Error("Git is required for the terminal integration suite");
+  const s = setup(runtimeName.orca);
+  const delivery = { sent: "sent", alreadySent: "already-sent", delivered: "delivered" } as const;
+  const markerFile = "marker.txt";
+  const gate = join(s.dir, "project-a-gate");
+  const providerCalls = join(s.dir, "provider-calls");
+  const env = {
+    ...s.env,
+    PATH: [s.dir, dirname(process.execPath), dirname(gitBin), "/usr/bin", "/bin"].join(delimiter),
+    GETTOMO_ORCA_BIN: join(s.dir, "orca"),
+    GETTOMO_CODEX_BIN: join(s.dir, "codex"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_ALLOW_PROTOCOL: "",
+    TEST_PROJECT_MARKER: markerFile,
+    TEST_PROVIDER_CALLS: providerCalls,
+  };
+  const localGit = gitWithEnv(env);
+  const cleanup: Promise<void>[] = [];
+  const start = (
+    args: string[],
+    cwd = s.dir,
+    timeout = 28000,
+    extra: Record<string, string> = {},
+  ) => {
+    const child = Bun.spawn([cli, ...args, "--json"], {
+      cwd,
+      env: { ...env, ...extra },
+      detached: true,
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout,
+      killSignal: "SIGKILL",
+    });
+    const drained = child.exited.then(() => drainCliGroup(child.pid, env));
+    cleanup.push(drained);
+    void drained.catch(() => {});
+    const output = Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    const ok = async () => {
+      const [[stdout, stderr], code] = await Promise.all([output, child.exited, drained]);
+      expect(code, stderr + stdout).toBe(0);
+      return JSON.parse(stdout);
+    };
+    return { child, ok };
+  };
+  const ok = (args: string[], cwd = s.dir) => start(args, cwd).ok();
+  const requests = () => ({
+    launches: readFileSync(s.log, "utf8").trim().split("\n"),
+    turns: s.calls(),
+    providerCalls: readFileSync(providerCalls, "utf8"),
+  });
+  try {
+    const makeProject = (name: string) => {
+      const cwd = join(s.dir, "project-" + name);
+      const marker = "marker-" + name;
+      const prefix = "cross-project:" + name;
+      const prompt = "Read the project marker for " + name;
+      mkdirSync(cwd);
+      localGit(cwd, "init", "-q", "-b", "main", "--template=");
+      writeFileSync(join(cwd, markerFile), marker + "\n");
+      localGit(cwd, "add", markerFile);
+      localGit(cwd, "commit", "-qm", "base");
+      return {
+        cwd,
+        marker,
+        prefix,
+        prompt,
+        ask: ["ask", "max", prompt, "--request-id", prefix + ":ask"],
+      };
+    };
+    const a = makeProject("a");
+    const b = makeProject("b");
+    await ok(["create", "max", "--model", "codex/test-model", "--preset", preset.engineer]);
+
+    // Keep A's provider inside its first turn until B's ask has returned a reply.
+    writeFileSync(gate, "");
+    const first = start([...a.ask, "--timeout", "50"], a.cwd, 55000, {
+      TEST_PROJECT_GATE: gate,
+    });
+    const deadline = performance.now() + 15000;
+    while (
+      !existsSync(gate + ".ready") &&
+      first.child.exitCode === null &&
+      performance.now() < deadline
+    )
+      await Bun.sleep(20);
+    expect(existsSync(gate + ".ready"), "Project A's provider did not start").toBe(true);
+    expect(s.calls()).toMatchObject([{ cwd: a.cwd, resume: null }]);
+
+    const bReport = await ok(b.ask, b.cwd);
+    expect(bReport.task).toMatchObject({
+      status: taskStatus.completed,
+      result: b.marker + " initial",
+    });
+    expect(first.child.exitCode).toBeNull();
+    unlinkSync(gate);
+    const aReport = await first.ok();
+    expect(aReport.task.id).not.toBe(bReport.task.id);
+    expect(aReport.task.agentId).not.toBe(bReport.task.agentId);
+
+    const started = requests();
+    expect(started.turns).toHaveLength(2);
+    expect(started.turns[0].sid).not.toBe(started.turns[1].sid);
+    const projects = [
+      { ...a, original: aReport },
+      { ...b, original: bReport },
+    ];
+    const followups = [];
+    for (const [index, { ask, cwd, marker, prefix, prompt, original }] of projects.entries()) {
+      const turn = started.turns[index];
+      expect(original).toMatchObject({
+        delivery: delivery.sent,
+        task: {
+          friend: "max",
+          requestId: prefix + ":ask",
+          result: marker + " initial",
+          status: taskStatus.completed,
+        },
+      });
+      expect(original.workspace).toBeUndefined();
+      expect(turn).toMatchObject({ cwd, home: s.dir, resume: null });
+      expect(turn.prompt).toContain(prompt);
+      expect(turn.args).toContain(sessionAccess.readOnly);
+
+      const before = requests();
+      expect(await ok(["resume", String(original.task.id)], cwd)).toMatchObject({
+        delivery: delivery.alreadySent,
+        task: original.task,
+      });
+      expect(requests()).toEqual(before);
+
+      const followupPrompt = "Read the marker again for " + marker;
+      const args = [
+        "resume",
+        String(original.task.id),
+        followupPrompt,
+        "--request-id",
+        prefix + ":resume",
+      ];
+      const report = await ok(args, cwd);
+      expect(report).toMatchObject({
+        delivery: delivery.sent,
+        task: {
+          agentId: original.task.agentId,
+          parentId: original.task.id,
+          requestId: prefix + ":resume",
+          result: marker + " follow-up",
+          status: taskStatus.completed,
+        },
+      });
+      expect(report.workspace).toBeUndefined();
+      expect(s.calls()).toMatchObject([
+        ...before.turns,
+        {
+          cwd,
+          sid: turn.sid,
+          resume: turn.sid,
+          prompt: followupPrompt,
+          args: expect.arrayContaining([sessionAccess.readOnly]),
+        },
+      ]);
+      followups.push({ ask, cwd, original, args, report });
+    }
+
+    const finished = requests();
+    expect(finished.turns).toHaveLength(4);
+    // Orca routes read-only workers to the existing checkout via --worktree.
+    const launchRoots = finished.launches.map((line) => {
+      const args: string[] = JSON.parse(line);
+      return args[args.indexOf("--worktree") + 1];
+    });
+    expect(launchRoots).toEqual([...projects, ...projects].map(({ cwd }) => "path:" + cwd));
+    for (const { ask, cwd, original, args, report } of followups) {
+      for (const [command, expected] of [
+        [ask, original],
+        [args, report],
+      ] as const) {
+        const task = ["task", String(expected.task.id)];
+        const before = await ok(task, cwd);
+        expect(before.receipt).toMatchObject({
+          requestId: expected.task.requestId,
+          taskId: expected.task.id,
+          agentId: expected.task.agentId,
+          status: delivery.delivered,
+          attempts: 1,
+        });
+        const beforeReplay = requests();
+        expect(await ok(command, cwd)).toMatchObject({
+          delivery: delivery.alreadySent,
+          task: expected.task,
+        });
+        expect(requests()).toEqual(beforeReplay);
+        expect((await ok(task, cwd)).receipt).toEqual(before.receipt);
+        expect(requests()).toEqual(finished);
+      }
+      expect(localGit(cwd, "status", "--porcelain")).toBe("");
+    }
+    expect(await ok(["tasks"])).toHaveLength(4);
+  } finally {
+    rmSync(gate, { force: true });
+    const results = await Promise.allSettled(cleanup);
+    expect(results.filter((result) => result.status === "rejected")).toEqual([]);
+    rmSync(s.dir, { recursive: true, force: true });
+  }
+}, 120000);
+
 // Editable sessions: a real Git repository, real worktrees and the real
 // worker. Only terminal managers and model CLIs are fixtures.
-const git = (cwd: string, ...args: string[]) => {
-  const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
-    cwd,
-  });
-  expect(r.exitCode, r.stderr.toString()).toBe(0);
-  return r.stdout.toString().trim();
-};
 function project(runtime: string, model = "codex/test-model") {
   const s = setup(runtime);
   const repo = join(s.dir, "project");
