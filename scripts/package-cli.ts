@@ -83,7 +83,7 @@ try {
       "gettomo tasks",
       "```",
       "",
-      `Optional plugins use your paired bots. See [Team Manager](${docs("plugins/team-manager/README.md")}) for daily plans and [GitHub Review](${docs("plugins/github-review/README.md")}) for read-only PR checks in Slack.`,
+      `The optional [Vercel Factory plugin](${docs("plugins/vercel-factory/README.md")}) runs Board tasks on local Paseo or Orca without chat pairing. See [Team Manager](${docs("plugins/team-manager/README.md")}) for daily plans and [GitHub Review](${docs("plugins/github-review/README.md")}) for read-only PR checks in Slack.`,
       "",
       "`gettomo --help` lists every command, and `gettomo <command> --help` explains one.",
       "",

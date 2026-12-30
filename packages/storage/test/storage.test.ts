@@ -17,6 +17,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AgentRuntime,
+  paseoCodexEditMode,
+  runtimeName,
   findActivityCandidates,
   HostEnv,
   readActivity,
@@ -307,6 +309,40 @@ describe("file registry", () => {
     expect(await code(registry.readFriend("nobody"))).toBe("not-found");
   });
 
+  test("a stale avatar write leaves a removed teammate available for recreation", async () => {
+    const registry = makeFileRegistry(temp());
+    const paths = await run(registry.createFriend(profile));
+    const prior = await run(registry.readFriend("max"));
+    rmSync(paths.dir, { recursive: true });
+    expect(await code(registry.writeConfig({ ...prior, avatar: ":rocket:" }, prior))).toBe(
+      "conflict",
+    );
+    expect(existsSync(paths.dir)).toBe(false);
+    await run(registry.createFriend(profile));
+  });
+
+  test("a stale avatar write is refused when the role changed", async () => {
+    const registry = makeFileRegistry(temp());
+    await run(registry.createFriend(profile));
+    const prior = await run(registry.readFriend("max"));
+    await run(registry.writeRole("max", "New role\n"));
+    expect(await code(registry.writeConfig({ ...prior, avatar: ":rocket:" }, prior))).toBe(
+      "conflict",
+    );
+    expect((await run(registry.readFriend("max"))).avatar).toBeUndefined();
+  });
+
+  test("a stale avatar write cannot undo a concurrent profile change", async () => {
+    const registry = makeFileRegistry(temp());
+    await run(registry.createFriend(profile));
+    const prior = await run(registry.readFriend("max"));
+    await run(registry.writeConfig({ ...prior, description: "new description" }));
+    expect(await code(registry.writeConfig({ ...prior, avatar: ":rocket:" }, prior))).toBe(
+      "conflict",
+    );
+    expect((await run(registry.readFriend("max"))).description).toBe("new description");
+  });
+
   test("avatar round-trips as an optional friend setting", async () => {
     const registry = makeFileRegistry(temp());
     await run(registry.createFriend(profile));
@@ -476,6 +512,8 @@ test("home defaults round-trip with private mode and only the active runtime's s
         runtime: "paseo",
         paseoUrl: "wss://localhost:8080/ws",
         herdrSession: "ignored",
+        promptContextChars: 2048,
+        paseoCodexEditMode: paseoCodexEditMode.review,
       }),
     );
     expect(path).toBe(homeConfigPath(home));
@@ -484,7 +522,20 @@ test("home defaults round-trip with private mode and only the active runtime's s
     expect(await run(readHomeConfig(home))).toEqual({
       runtime: "paseo",
       paseoUrl: "wss://localhost:8080/ws",
+      paseoCodexEditMode: paseoCodexEditMode.review,
+      promptContextChars: 2048,
     });
+    const original = readFileSync(path);
+    const configError = { blocked: "blocked" } as const;
+    for (const badMode of [0o400, 0o644, 0o700]) {
+      chmodSync(path, badMode);
+      expect(await code(readHomeConfig(home))).toBe(configError.blocked);
+      expect(await code(writeHomeConfig(home, { runtime: runtimeName.rex }))).toBe(
+        configError.blocked,
+      );
+      expect(readFileSync(path)).toEqual(original);
+    }
+    chmodSync(path, 0o600);
     await run(
       writeHomeConfig(home, {
         runtime: "herdr",
@@ -517,6 +568,11 @@ test.each([
   "rex",
   "[]",
   "runtime: [",
+  "runtime: rex\npromptContextChars: 0",
+  "runtime: rex\npromptContextChars: -1",
+  "runtime: rex\npromptContextChars: 1.5",
+  "runtime: rex\npromptContextChars: '12'",
+  "runtime: rex\npromptContextChars: 9007199254740992",
   "runtime: scripted\nruntime: rex",
   'runtime: rex\n"runt\\u0069me": paseo',
   "{runtime: scripted, runtime: rex}",
@@ -534,6 +590,11 @@ test.each([
   "runtime: herdr\nherdrSession: '-leading-dash'",
   "runtime: herdr\nherdrSession: 123",
   "runtime: herdr\nherdrSession: " + "a".repeat(65),
+  "runtime: paseo\npaseoCodexEditMode: typo",
+  "runtime: paseo\npaseoCodexEditMode: true",
+  "runtime: paseo\npaseoCodexEditMode: null",
+  "runtime: paseo\npaseoCodexEditMode: auto\npaseoCodexEditMode: full-access",
+  "runtime: orca\npaseoCodexEditMode: full-access",
   "runtime: rex\navatarStyle: invalid",
   "runtime: rex\navatarStyle: winkfold:all",
   "runtime: rex\navatarStyle: 42",

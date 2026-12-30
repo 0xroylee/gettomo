@@ -2,11 +2,41 @@
 
 ## Saved runtime defaults
 
-`gettomo setup` writes `$GETTOMO_HOME/config.yaml` with the selected runtime and its optional `paseoUrl`, `herdrSession`, or `avatarStyle`. CLI flags take precedence over `GETTOMO_*` variables, followed by legacy `FRIENDS_*` variables, the YAML values, and built-in defaults. Paseo URLs must use WebSockets and omit credentials, query strings, and fragments. A damaged config blocks commands with exit status 4. Repair the file before rerunning setup.
+`gettomo setup` writes `$GETTOMO_HOME/config.yaml` with the selected runtime and its optional `paseoUrl`, `paseoCodexEditMode`, `herdrSession`, or `avatarStyle`. CLI flags take precedence over `GETTOMO_*` variables, followed by legacy `FRIENDS_*` variables, the YAML values, and built-in defaults. Paseo URLs must use WebSockets and omit credentials, query strings, and fragments. A damaged config blocks commands with exit status 4. Repair the file before rerunning setup.
 
 New installations use `~/.gettomo`. GetTomo reuses an existing `~/.agent-friends` directory, including Slack pairing and session links. To override the location, use `--home`, `GETTOMO_HOME` or `FRIENDS_HOME`, in that order. See [upgrade and rollback](release.md#upgrade-and-roll-back).
 
 The default runtime is Paseo at `ws://127.0.0.1:6767/ws`. Use `--paseo-url` or `GETTOMO_PASEO_URL` to select a different daemon. Use `--runtime` or `GETTOMO_RUNTIME` to [choose another runtime host](terminal-runtimes.md#choose-a-host). The corresponding `GETTOMO_*` settings take precedence over legacy `FRIENDS_*` variables.
+
+### Limit the context in a new session
+
+Add `promptContextChars` to your existing `$GETTOMO_HOME/config.yaml` to change how much background material GetTomo sends when opening a session. Keep your runtime and other settings.
+
+```yaml
+runtime: paseo
+promptContextChars: 4096
+```
+
+The default is 8,192 characters **per section**. The value must be a positive integer. GetTomo counts UTF-16 code units, including JSON punctuation for project notes and prior chat replies. Private memory, project notes and prior chat each get their own allowance. The role, current request, trust instructions and omission notices stay outside those limits.
+
+When a section overflows, GetTomo works backward from the newest entry, stopping at the first one that would exceed the allowance. If the newest entry alone is too large, the teammate receives a pointer to the source with no entries from that section. Use `gettomo memory <name>`, `gettomo notes` or the original chat thread to inspect the source. The limit leaves files and chat history intact. Team leaders still receive no private memory when preparing assignments.
+
+Older CLI versions reject unknown configuration keys. Remove `promptContextChars` before rolling back to a version without this setting.
+
+### Local Paseo edit permissions
+
+To save the Codex mode across CLI upgrades, edit the private `config.yaml` in your GetTomo home. Keep existing settings. For example, a dedicated Factory home can use the following settings.
+
+```yaml
+runtime: paseo
+paseoCodexEditMode: auto-review
+```
+
+The file must belong to you and have mode `0600` (`chmod 600`). Omit the key to use Paseo’s default. Set `auto` for default permissions or `auto-review` to let Codex review approval requests. Some actions may still need you.
+
+**Full Access** (`full-access`) gives the agent broad access to your machine, including files outside its worktree. Use it only in a separate, trusted home for trusted tasks. Every new local Paseo Codex `ask --edit` in that home, including Factory builders, inherits the setting. A worktree isolates Git changes only.
+
+Rerunning setup for Paseo preserves the setting. Switching the saved runtime removes it. Changes apply to new sessions only. Reviewers without `--edit`, other providers, and other runtimes keep their usual permissions. Factory still requires local authorization to publish a PR.
 
 ## How it works
 
@@ -14,7 +44,7 @@ See the [glossary](../GLOSSARY.md) for the canonical terms across headquarters, 
 
 - **Teammates** live in `friends/<name>/`: `friend.yaml` with preset, model, description, and optional avatar, plus `ROLE.md` and `MEMORY.md`. Use `gettomo edit`, `gettomo set`, and `gettomo remember`, or edit the files directly. A model change applies to new sessions only. Use `gettomo set <name> avatar` (or `gettomo create --avatar`) with an HTTPS image URL, a Slack `:emoji:` shortcode, `winkfold[:<doodles|blocks|profiles|bloom|stamps|pixels|blots|bauhaus|pack/character>]` for a collision-free Winkfold avatar, or `off` to clear the override. Set a team-wide default style in `config.yaml` with `gettomo setup --avatar-style <builtin|winkfold[:<pack>]>`.
 - **Models** select the LLM provider and model powering a teammate, such as Grok, Claude, or Codex, and depend on the active runtime. By default, `gettomo models` lists the providers Paseo reports. See [terminal model selection](terminal-runtimes.md#models-and-permissions) for Orca, Herdr, and Rex.
-- **Asking** starts a new session on the selected runtime unless you request [session reuse](sessions.md#from-a-terminal). For a direct ask the opening prompt holds the teammate's role and its own `MEMORY.md`; the CLI never puts one teammate's memory file into another teammate's prompt. A team leader's prompt leaves out the leader's memory, because the leader's reply becomes instructions for other teammates.
+- **Asking** starts a new session on the selected runtime unless you request [session reuse](sessions.md#from-a-terminal). For a direct ask the opening prompt holds the teammate's role and [bounded context](#limit-the-context-in-a-new-session) from its own `MEMORY.md`; the CLI never puts one teammate's memory file into another teammate's prompt. A team leader's prompt leaves out the leader's memory, because the leader's reply becomes instructions for other teammates.
 - **Teams** live in `groups/<name>.yaml` and send the request to the leader named in `lead` with the list of teammates in `members`. Assignments in the leader's reply become subtasks for valid teammates only. The CLI rejects and records an assignment to the leader itself, to a non-member, to a team, or to the same teammate twice. Assigned teammates cannot delegate further.
 - **Resuming** works after the CLI restarts: `gettomo resume <task>` waits for a reply, and `gettomo resume <task> "<prompt>"` follows up in the same session. Follow-ups never interrupt a running turn and refuse a busy session.
 - **Existing sessions.** `gettomo link <teammate> --agent <id>` starts tracking a session started elsewhere, without sending anything.

@@ -7,11 +7,24 @@ export function repository(input: string) {
     ? name
     : undefined;
 }
-type Head = { number: number; head: string; base: string; branch: string; invalidated?: boolean };
-export type Snapshot = { repo: string; heads: Head[]; pages: string[]; limited: boolean };
+type Head = {
+  number: number;
+  head: string;
+  base: string;
+  branch: string;
+  merge?: string;
+  invalidated?: boolean;
+};
+export type Snapshot = {
+  repo: string;
+  heads: Head[];
+  pages: string[];
+  pageNumbers: number[][];
+  limited: boolean;
+};
 type Read = (url: string, options: RequestInit) => Promise<Response>;
 const tier = { candidate: "🟢 Candidate", review: "🟡 Review", hold: "🔴 Hold" } as const;
-type Item = { group: (typeof tier)[keyof typeof tier]; text: string };
+type Item = { number: number; group: (typeof tier)[keyof typeof tier]; text: string };
 const record = (v: unknown): Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
 const hash = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{40}$/.test(v);
@@ -37,13 +50,34 @@ function pin(value: unknown, repo: string): Head {
     throw Error("Invalid PR");
   return { number, head, base, branch };
 }
-const failures = new Set([
-  "failure",
-  "error",
-  "cancelled",
-  "timed_out",
-  "action_required",
-  "startup_failure",
+export const checkStatus = {
+  completed: "completed",
+  queued: "queued",
+  inProgress: "in_progress",
+  pending: "pending",
+  requested: "requested",
+  waiting: "waiting",
+} as const;
+export type CheckStatus = (typeof checkStatus)[keyof typeof checkStatus];
+export const checkConclusion = {
+  success: "success",
+  failure: "failure",
+  cancelled: "cancelled",
+  skipped: "skipped",
+  timedOut: "timed_out",
+  neutral: "neutral",
+  error: "error",
+  actionRequired: "action_required",
+  startupFailure: "startup_failure",
+} as const;
+export type CheckConclusion = (typeof checkConclusion)[keyof typeof checkConclusion];
+const failures = new Set<string>([
+  checkConclusion.failure,
+  checkConclusion.error,
+  checkConclusion.cancelled,
+  checkConclusion.timedOut,
+  checkConclusion.actionRequired,
+  checkConclusion.startupFailure,
 ]);
 function checks(runs: unknown, combined: unknown, sha: string, partial: boolean) {
   const r = record(runs),
@@ -53,13 +87,14 @@ function checks(runs: unknown, combined: unknown, sha: string, partial: boolean)
   // A verified failure is conclusive even if the other source is missing.
   // A pass needs both sources, complete and pinned to the same commit.
   if (
-    (c["sha"] === sha && (c["state"] === "failure" || c["state"] === "error")) ||
+    (c["sha"] === sha &&
+      (c["state"] === checkConclusion.failure || c["state"] === checkConclusion.error)) ||
     (Array.isArray(list) &&
       list.some((item) => {
         const run = record(item);
         return (
           run["head_sha"] === sha &&
-          run["status"] === "completed" &&
+          run["status"] === checkStatus.completed &&
           failures.has(String(run["conclusion"]))
         );
       }))
@@ -75,12 +110,14 @@ function checks(runs: unknown, combined: unknown, sha: string, partial: boolean)
     list.some((row) => record(row)["head_sha"] !== sha)
   )
     return "CI unverified";
-  const results = list.map((item) =>
-    record(item)["status"] === "completed" ? record(item)["conclusion"] : "pending",
-  );
-  if (statuses.length) results.push(c["state"]);
-  if (!results.length) return "No CI evidence";
-  return results.every((v) => v === "success") ? "CI passed" : "CI incomplete";
+  if (!list.length && !statuses.length) return "No CI evidence";
+  if (statuses.length && c["state"] !== checkConclusion.success) return "CI incomplete";
+  const results = list.map((item) => outcome(record(item)));
+  const passed = results.filter((result) => result === checkConclusion.success).length;
+  if (passed === results.length) return "CI passed";
+  const skipped = results.filter((result) => result === checkConclusion.skipped).length;
+  if (passed + skipped === results.length) return `CI · ${passed} passed, ${skipped} skipped`;
+  return "CI incomplete";
 }
 function reviews(value: unknown, sha: string) {
   if (!Array.isArray(value) || value.length >= 100) return "Reviews unverified";
@@ -99,24 +136,12 @@ function reviews(value: unknown, sha: string) {
     ? votes.size + " approval" + (votes.size === 1 ? "" : "s")
     : "No current approval";
 }
-export async function review(
-  repo: string,
-  previous: Snapshot | undefined,
-  expires: number,
-  read: Read = fetch,
-  binding?: { check?: () => Promise<boolean>; active: () => boolean },
-): Promise<Snapshot> {
-  if (
-    !repo ||
-    repository(repo) !== repo ||
-    !Number.isFinite(expires) ||
-    Date.now() >= expires ||
-    (previous && previous.repo !== repo)
-  )
+type Binding = { check?: () => Promise<boolean>; active: () => boolean };
+function reader(repo: string, expires: number, read: Read, binding?: Binding) {
+  if (!repo || repository(repo) !== repo || !Number.isFinite(expires) || Date.now() >= expires)
     throw Error("Invalid scope");
   const deadline = Math.min(expires, Date.now() + 60000);
   let exhausted = false;
-  let limited = previous?.limited ?? false;
   async function get(path: string, onPartial?: () => void): Promise<unknown> {
     if (exhausted || Date.now() >= deadline) return null;
     if (binding?.check && !(await binding.check())) throw Error("Review disabled");
@@ -140,8 +165,7 @@ export async function review(
         exhausted = true;
       if (!res.ok) return null;
       if (res.headers.get("link")?.includes('rel="next"')) {
-        if (path.startsWith("pulls?")) limited = true;
-        else if (onPartial) onPartial();
+        if (onPartial) onPartial();
         else return null;
       }
       return await res.json();
@@ -149,9 +173,43 @@ export async function review(
       return null;
     }
   }
+  return {
+    get,
+    get exhausted() {
+      return exhausted;
+    },
+    get timedOut() {
+      return Date.now() >= deadline;
+    },
+  };
+}
+
+function branchRef(branch: string) {
+  return /^[a-zA-Z0-9_./-]+$/.test(branch) &&
+    branch.split("/").every((part) => part && part !== "." && part !== "..")
+    ? encodeURIComponent(branch)
+    : undefined;
+}
+function mergeSha(p: Record<string, unknown>) {
+  const sha = p["merge_commit_sha"];
+  return p["mergeable"] === true && hash(sha) ? sha : undefined;
+}
+export async function review(
+  repo: string,
+  previous: Snapshot | undefined,
+  expires: number,
+  read: Read = fetch,
+  binding?: Binding,
+): Promise<Snapshot> {
+  if (previous && previous.repo !== repo) throw Error("Invalid scope");
+  const scan = reader(repo, expires, read, binding);
+  const { get } = scan;
+  let limited = previous?.limited ?? false;
   const heads = previous?.heads.map((head) => ({ ...head })) ?? [];
   if (!previous) {
-    const open = await get("pulls?state=open&per_page=100");
+    const open = await get("pulls?state=open&per_page=100", () => {
+      limited = true;
+    });
     if (!Array.isArray(open) || open.length > 100) throw Error("Cannot list PRs");
     heads.push(...open.map((row) => pin(row, repo)));
   }
@@ -161,13 +219,17 @@ export async function review(
     const { number, head, branch, base } = expected;
     const id = "#" + number + " · " + head.slice(0, 8);
     if (expected.invalidated) {
-      items.push({ group: tier.hold, text: id + " · Revision changed. Start a new review." });
+      items.push({
+        number,
+        group: tier.hold,
+        text: id + " · Revision changed. Start a new review.",
+      });
       continue;
     }
     const path = "pulls/" + number;
     const p = record(await get(path));
     if (!p["number"]) {
-      items.push({ group: tier.review, text: id + " · Details unavailable" });
+      items.push({ number, group: tier.review, text: id + " · Details unavailable" });
       continue;
     }
     const current = pin(p, repo);
@@ -180,19 +242,20 @@ export async function review(
     ) {
       expected.invalidated = true;
       items.push({
+        number,
         group: tier.hold,
         text: id + " · Revision or target changed. Start a new review.",
       });
       continue;
     }
+    const mergeCommit = mergeSha(p);
+    if (mergeCommit) expected.merge = mergeCommit;
+    else delete expected.merge;
     const key = branch + "@" + base;
     if (!rules.has(key)) {
       let policy = "Branch rules unverified";
-      if (
-        /^[a-zA-Z0-9_./-]+$/.test(branch) &&
-        branch.split("/").every((part) => part && part !== "." && part !== "..")
-      ) {
-        const ref = encodeURIComponent(branch);
+      const ref = branchRef(branch);
+      if (ref) {
         const info = record(await get("branches/" + ref));
         const applied = await get("rules/branches/" + ref);
         if (record(info["commit"])["sha"] === base && Array.isArray(applied)) {
@@ -234,7 +297,7 @@ export async function review(
     if (candidate) {
       const final = record(await get(path));
       if (!final["number"]) {
-        items.push({ group: tier.review, text: id + " · Final revision unverified" });
+        items.push({ number, group: tier.review, text: id + " · Final revision unverified" });
         continue;
       }
       const verified = pin(final, repo);
@@ -247,6 +310,7 @@ export async function review(
       ) {
         expected.invalidated = true;
         items.push({
+          number,
           group: tier.hold,
           text: id + " · Revision or status changed. Start a new review.",
         });
@@ -262,6 +326,7 @@ export async function review(
           final["mergeable"] === false ||
           final["mergeable_state"] === "blocked";
         items.push({
+          number,
           group: blocked ? tier.hold : tier.review,
           text: id + " · Merge status changed. Refresh to recheck.",
         });
@@ -275,6 +340,7 @@ export async function review(
       .trim()
       .slice(0, 64);
     items.push({
+      number,
       group: hold ? tier.hold : candidate ? tier.candidate : tier.review,
       text: id + " · " + title + "\n" + reason + [ci, votes, merge, policy].join(" · "),
     });
@@ -284,6 +350,7 @@ export async function review(
     items.filter((item) => item.group === group),
   );
   const pages: string[] = [];
+  const pageNumbers: number[][] = [];
   if (!ordered.length) pages.push("No open PRs.");
   for (let i = 0; i < ordered.length; i += 5) {
     const count = ordered.length;
@@ -295,15 +362,298 @@ export async function review(
       Math.min(count, i + 5) +
       " of " +
       count;
-    const rows = ordered.slice(i, i + 5).map((item) => item.group + " · " + item.text);
+    const batch = ordered.slice(i, i + 5);
+    pageNumbers.push(batch.map((item) => item.number));
+    const rows = batch.map((item) => item.group + " · " + item.text);
     pages.push(
       [
         header,
         ...rows,
         "Metadata only. Code, local tests and conflicts between PRs remain unverified." +
-          (exhausted ? " GitHub rate limit reached." : ""),
+          (scan.exhausted ? " GitHub rate limit reached." : ""),
       ].join("\n\n"),
     );
   }
-  return { repo, heads, pages, limited };
+  return { repo, heads, pages, pageNumbers, limited };
+}
+
+const positive = (v: unknown): v is number =>
+  typeof v === "number" && Number.isSafeInteger(v) && v > 0;
+function entries(value: unknown, field: string, markPartial?: () => void) {
+  const r = record(value),
+    rows = r[field];
+  if (!Array.isArray(rows) || rows.length > 100) return;
+  if (r["total_count"] !== rows.length) {
+    if (!markPartial) return;
+    markPartial();
+  }
+  return rows.map(record);
+}
+const knownStatuses = Object.values(checkStatus);
+const conclusions = Object.values(checkConclusion);
+const unknownResult = "unknown";
+function outcome(
+  row: Record<string, unknown>,
+): CheckConclusion | typeof checkStatus.pending | typeof unknownResult {
+  const status = knownStatuses.find((value) => value === row["status"]);
+  if (!status) return unknownResult;
+  if (status !== checkStatus.completed) return checkStatus.pending;
+  return conclusions.find((value) => value === row["conclusion"]) ?? unknownResult;
+}
+// Only describe one run. Never combine workflows, jobs or attempts to infer a suite.
+function latest(value: unknown, repo: string, p: Head) {
+  const rows = entries(value, "workflow_runs");
+  if (!rows?.length) return;
+  // Multiple PRs may share a commit. An empty association is only a
+  // fallback when no run explicitly identifies this PR.
+  const linked = [],
+    unlinked = [];
+  for (const row of rows) {
+    const prs = row["pull_requests"];
+    if (!Array.isArray(prs)) return;
+    if (!prs.length) unlinked.push(row);
+    else if (prs.some((pr) => record(pr)["number"] === p.number)) linked.push(row);
+    else if (!prs.every((pr) => positive(record(pr)["number"]))) return;
+  }
+  const runs = [];
+  for (const r of linked.length ? linked : unlinked) {
+    const id = r["id"],
+      attempt = r["run_attempt"],
+      workflow = r["workflow_id"],
+      path = r["path"],
+      created = r["created_at"],
+      started = r["run_started_at"],
+      prs = r["pull_requests"];
+    const owner = record(r["repository"])["full_name"];
+    if (
+      !positive(id) ||
+      !positive(attempt) ||
+      !positive(workflow) ||
+      typeof path !== "string" ||
+      !path ||
+      typeof created !== "string" ||
+      !Number.isFinite(Date.parse(created)) ||
+      typeof owner !== "string" ||
+      owner.toLowerCase() !== repo.toLowerCase() ||
+      r["head_sha"] !== p.head ||
+      r["event"] !== "pull_request" ||
+      !Array.isArray(prs)
+    )
+      return;
+    const pr = record(prs[0]),
+      base = record(pr["base"]);
+    if (
+      prs.length &&
+      (prs.length !== 1 ||
+        pr["number"] !== p.number ||
+        record(pr["head"])["sha"] !== p.head ||
+        base["ref"] !== p.branch ||
+        base["sha"] !== p.base)
+    )
+      return;
+    // created_at is the original run time, even after reruns. Only
+    // the first attempt (including a queued run) can use it as fallback.
+    const time = started ?? (attempt === 1 ? created : undefined);
+    if (
+      typeof time !== "string" ||
+      !Number.isFinite(Date.parse(time)) ||
+      Date.parse(time) < Date.parse(created)
+    )
+      return;
+    runs.push({
+      id,
+      attempt,
+      workflow,
+      path,
+      started: Date.parse(time),
+      associated: prs.length === 1,
+      result: outcome(r),
+    });
+  }
+  const [first, second] = runs.toSorted((a, b) => b.started - a.started);
+  return first?.started === second?.started ? undefined : first;
+}
+// Slack renders only our links as Markdown. Quote display labels as literal
+// code and strip mention, control, link and code delimiters.
+function literal(name: unknown) {
+  if (typeof name !== "string") return;
+  const clean = name
+    .replace(/[\p{Cc}\p{Cf}`@<>|:/\\\s]+/gu, " ")
+    .trim()
+    .slice(0, 70);
+  return clean ? "`" + clean + "`" : undefined;
+}
+function observations(
+  value: unknown,
+  run: NonNullable<ReturnType<typeof latest>>,
+  repo: string,
+  head: string,
+  partial: boolean,
+) {
+  const jobs = entries(value, "jobs", () => {
+    partial = true;
+  });
+  const lines: { priority: number; text: string }[] = [];
+  const ids = new Set<number>();
+  let incomplete = partial || !jobs?.length;
+  for (const j of jobs ?? []) {
+    const id = j["id"],
+      job = literal(j["name"]),
+      steps = j["steps"];
+    if (
+      !positive(id) ||
+      !job ||
+      ids.has(id) ||
+      j["run_id"] !== run.id ||
+      j["run_attempt"] !== run.attempt ||
+      j["head_sha"] !== head ||
+      !Array.isArray(steps)
+    ) {
+      incomplete = true;
+      continue;
+    }
+    ids.add(id);
+    const numbers = new Set<number>();
+    for (const s of steps.map(record)) {
+      const n = s["number"],
+        label = literal(s["name"]);
+      if (!positive(n) || numbers.has(n) || !label) {
+        incomplete = true;
+        continue;
+      }
+      numbers.add(n);
+      const result = outcome(s),
+        jobResult = outcome(j);
+      const status =
+        result === checkConclusion.failure
+          ? "Step failed"
+          : result === checkConclusion.success &&
+              jobResult === checkConclusion.success &&
+              run.result === checkConclusion.success
+            ? "Step passed"
+            : result === checkConclusion.success
+              ? "Step reported success"
+              : "Step " + result;
+      const url = `https://github.com/${repo}/actions/runs/${run.id}/job/${id}#step:${n}:1`;
+      // Prioritize salient labels for display only. They cannot prove what ran.
+      const priority =
+        result === checkConclusion.failure
+          ? 0
+          : /\b(?:tests?|checks?|verify|slack|chromium|e2e)\b/i.test(label)
+            ? 1
+            : 2;
+      lines.push({
+        priority,
+        text: `[${status} · ${n}](${url}) ${label}\n${job} · job ${jobResult}`,
+      });
+    }
+  }
+  return {
+    lines: lines
+      .filter((line) => !incomplete || line.priority === 0)
+      .toSorted((a, b) => a.priority - b.priority),
+    incomplete,
+  };
+}
+const changed = "Revision or target changed. Start a new review.";
+export async function evidence(
+  snapshot: Snapshot,
+  number: number,
+  expires: number,
+  read: Read = fetch,
+  binding?: Binding,
+): Promise<string> {
+  const { repo } = snapshot;
+  const p = snapshot.heads.find((row) => row.number === number);
+  if (!p || p.invalidated || !positive(number) || !hash(p.head) || !hash(p.base)) return changed;
+  const scan = reader(repo, expires, read, binding);
+  const unavailable = () =>
+    scan.exhausted
+      ? "Unverified · GitHub rate limit reached."
+      : scan.timedOut
+        ? "Unverified · Review timed out."
+        : "Unverified · Latest PR run or association unavailable.";
+  const path = "actions/runs?event=pull_request&head_sha=" + p.head + "&per_page=100";
+  const run = latest(await scan.get(path), repo, p);
+  if (!run) return unavailable();
+  let partial = false;
+  const jobs = await scan.get(
+    "actions/runs/" + run.id + "/attempts/" + run.attempt + "/jobs?per_page=100",
+    () => {
+      partial = true;
+    },
+  );
+  const merge = hash(p.merge) ? record(await scan.get("git/commits/" + p.merge)) : {};
+  const last = latest(await scan.get(path), repo, p);
+
+  const final = record(await scan.get("pulls/" + number));
+  if (final["number"] !== undefined) {
+    const current = pin(final, repo);
+    if (
+      final["state"] !== "open" ||
+      current.number !== number ||
+      current.head !== p.head ||
+      current.base !== p.base ||
+      current.branch !== p.branch
+    ) {
+      p.invalidated = true;
+      return changed;
+    }
+  }
+  if (last && JSON.stringify(last) !== JSON.stringify(run))
+    return "Unverified · Latest run or attempt changed.";
+  const { lines, incomplete } = observations(
+    jobs,
+    run,
+    repo,
+    p.head,
+    partial || !last || !final["number"],
+  );
+  if (!last && !lines.length) return unavailable();
+  const ref = branchRef(p.branch);
+  const branch = ref ? record(await scan.get("branches/" + ref)) : {};
+  if (scan.timedOut) return unavailable();
+  const tip = record(branch["commit"])["sha"];
+  const parents = merge["parents"];
+  const notes = [
+    `Head ${p.head.slice(0, 8)} · base ${p.base.slice(0, 8)} · ${new Date().toISOString()}`,
+  ];
+  if (!final["number"]) notes.push("PR revision unverified.");
+  if (!run.associated) notes.push("PR association unverified.");
+  if (!hash(tip) || branch["name"] !== p.branch) notes.push("Branch tip unavailable.");
+  else
+    notes.push(
+      (tip !== p.base ? "Stale base · " : "") + literal(p.branch) + " tip " + tip.slice(0, 8) + ".",
+    );
+  if (
+    !p.merge ||
+    mergeSha(final) !== p.merge ||
+    merge["sha"] !== p.merge ||
+    !Array.isArray(parents)
+  )
+    notes.push("Merge parents unverified.");
+  else if (
+    parents.length !== 2 ||
+    record(parents[0])["sha"] !== p.base ||
+    record(parents[1])["sha"] !== p.head
+  )
+    notes.push("Merge parents differ from pinned base and head.");
+  else notes.push("Merge " + p.merge.slice(0, 8) + " parents match.");
+  notes.push("Checkout unverified. Step names do not prove test coverage.");
+  if (!last) notes.push("Latest attempt unverified.");
+  if (lines.some((line) => /\bsimulated (?:slack|delivery)\b/i.test(line.text)))
+    notes.push("Chromium replay unverified by simulated delivery.");
+  if (scan.exhausted) notes.push("GitHub rate limit reached.");
+  const url = `https://github.com/${repo}/actions/runs/${run.id}/attempts/${run.attempt}`;
+  notes.push(`[Run ${run.id} · attempt ${run.attempt}](${url}) · ${run.result}`);
+  if (incomplete || !lines.length) notes.push("Job or step details incomplete.");
+  let text = notes.join("\n");
+  for (const line of lines) {
+    if (text.length + line.text.length > 1600) {
+      text += "\nMore steps omitted.";
+      break;
+    }
+    text += "\n\n" + line.text;
+  }
+  return text;
 }

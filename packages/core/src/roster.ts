@@ -1,6 +1,7 @@
 import { Effect } from "effect";
 import { failWith } from "./errors.ts";
 import {
+  avatarChoice,
   AVATAR_REQUIREMENT,
   type FriendConfig,
   type FriendProfile,
@@ -103,7 +104,12 @@ export interface CreateFriendInput {
   readonly avatar?: string | undefined;
 }
 
-const prepareFriend = (input: CreateFriendInput, options?: { readonly ensure?: boolean }) =>
+interface CreationOptions {
+  readonly ensure?: boolean;
+  /** Reuse a compatible avatar from the same validated snapshot used for the write. */
+  readonly keepAvatar?: (saved: string | undefined) => string | undefined;
+}
+const prepareFriend = (input: CreateFriendInput, options?: CreationOptions) =>
   Effect.gen(function* () {
     const registry = yield* FriendRegistry;
     const host = yield* HostEnv;
@@ -124,7 +130,9 @@ const prepareFriend = (input: CreateFriendInput, options?: { readonly ensure?: b
       );
     }
     if (input.role?.trim() === "") return yield* failWith("invalid", "role text is empty");
-    if (input.avatar !== undefined && !isValidAvatar(input.avatar)) {
+    const override =
+      options?.ensure && input.avatar === avatarChoice.off ? undefined : input.avatar;
+    if (override !== undefined && !isValidAvatar(override)) {
       return yield* failWith("invalid", AVATAR_REQUIREMENT);
     }
     const saved = options?.ensure
@@ -145,7 +153,7 @@ const prepareFriend = (input: CreateFriendInput, options?: { readonly ensure?: b
       preset: preset?.id ?? "custom",
       ...modelBinding(model, options?.ensure ? input.model : undefined),
       description: input.description ?? preset?.description ?? "",
-      ...(input.avatar !== undefined ? { avatar: input.avatar } : {}),
+      ...(override !== undefined ? { avatar: override } : {}),
       createdAt: host.now(),
       role: preset?.role ?? `${(input.role ?? "").trim()}\n`,
       memory: memoryHeader(input.name),
@@ -155,19 +163,30 @@ const prepareFriend = (input: CreateFriendInput, options?: { readonly ensure?: b
       existing.model === profile.model &&
       existing.role === profile.role &&
       existing.description === profile.description
-        ? Effect.succeed({ profile: existing, paths: registry.paths(input.name) })
+        ? Effect.succeed(existing)
         : failWith("conflict", "Bot name is already bound to a different definition.");
-    if (saved !== null) return Effect.succeed(yield* confirm(saved));
+    const reconcileAvatar = (existing: FriendProfile) =>
+      Effect.gen(function* () {
+        const chosen = options?.keepAvatar?.(existing.avatar) ?? override;
+        if (input.avatar === undefined || existing.avatar === chosen)
+          return { profile: existing, paths: registry.paths(input.name) };
+        const updated = { ...existing, avatar: chosen };
+        yield* registry.writeConfig(configOf(updated), existing);
+        return { profile: updated, paths: registry.paths(input.name) };
+      });
+    if (saved !== null) return reconcileAvatar(yield* confirm(saved));
     return Effect.gen(function* () {
       const created = yield* Effect.result(registry.createFriend(profile));
       if (created._tag === "Success") return { profile, paths: created.success };
-      if (options?.ensure && created.failure.code === "conflict")
-        return yield* confirm(yield* registry.readFriend(input.name));
+      if (options?.ensure && created.failure.code === "conflict") {
+        const existing = yield* confirm(yield* registry.readFriend(input.name));
+        return yield* reconcileAvatar(existing);
+      }
       return yield* Effect.fail(created.failure);
     });
   });
 
-export const createFriend = (input: CreateFriendInput, options?: { readonly ensure?: boolean }) =>
+export const createFriend = (input: CreateFriendInput, options?: CreationOptions) =>
   Effect.flatten(prepareFriend(input, options));
 
 export const listFriends = Effect.gen(function* () {
@@ -199,25 +218,28 @@ export const setFriend = (name: string, key: string, value: string) =>
     switch (key) {
       case "model": {
         const model = yield* validateModel(value);
-        yield* registry.writeConfig({
-          ...config,
-          ...modelBinding(model, config.requestedModel === undefined ? undefined : value),
-        });
+        yield* registry.writeConfig(
+          {
+            ...config,
+            ...modelBinding(model, config.requestedModel === undefined ? undefined : value),
+          },
+          config,
+        );
         return { key, previous: config.model, value: model };
       }
       case "description":
-        yield* registry.writeConfig({ ...config, description: value });
+        yield* registry.writeConfig({ ...config, description: value }, config);
         return { key, previous: config.description, value };
       case "avatar": {
-        const previous = config.avatar ?? "off";
-        if (value === "off") {
+        const previous = config.avatar ?? avatarChoice.off;
+        if (value === avatarChoice.off) {
           const { avatar: omitted, ...rest } = config;
           void omitted;
-          yield* registry.writeConfig(rest);
-          return { key, previous, value: "off" };
+          yield* registry.writeConfig(rest, config);
+          return { key, previous, value: avatarChoice.off };
         }
         if (!isValidAvatar(value)) return yield* failWith("invalid", AVATAR_REQUIREMENT);
-        yield* registry.writeConfig({ ...config, avatar: value });
+        yield* registry.writeConfig({ ...config, avatar: value }, config);
         return { key, previous, value };
       }
       default:
@@ -254,11 +276,14 @@ export const updateFriend = (input: UpdateFriendInput) =>
       return yield* failWith("invalid", "role text is empty");
     }
     const model = yield* validateModel(input.model);
-    yield* registry.writeConfig({
-      ...configOf(profile),
-      ...modelBinding(model, profile.requestedModel === undefined ? undefined : input.model),
-      description: input.description,
-    });
+    yield* registry.writeConfig(
+      {
+        ...configOf(profile),
+        ...modelBinding(model, profile.requestedModel === undefined ? undefined : input.model),
+        description: input.description,
+      },
+      configOf(profile),
+    );
     if (input.role !== undefined) {
       yield* registry.writeRole(
         input.name,

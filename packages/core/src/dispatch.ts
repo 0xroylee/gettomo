@@ -1,6 +1,6 @@
 import { sessionRuntime } from "./model.ts";
 import { Duration, Effect, Option } from "effect";
-import { FriendsError, failWith } from "./errors.ts";
+import { FriendsError, failWith, type ErrorCode } from "./errors.ts";
 import {
   type DeliveryReceipt,
   isGroupTarget,
@@ -20,6 +20,8 @@ import {
   ProjectNotes,
 } from "./ports.ts";
 import { type Assignment, MAX_LIMIT } from "./prompts.ts";
+
+const unverifiedTurn: ErrorCode = "uncertain";
 
 export const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 export const AGENT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -107,6 +109,13 @@ export const notesForWork = Effect.gen(function* () {
     notes.push(entry.note);
   }
   return notes;
+});
+
+export const promptContextChars = Effect.gen(function* () {
+  const registry = yield* FriendRegistry;
+  return registry.readHomeConfig
+    ? (yield* registry.readHomeConfig())?.promptContextChars
+    : undefined;
 });
 
 interface DispatchInput {
@@ -240,9 +249,10 @@ export const dispatch = (
     if (input.expectedHost !== undefined && runtimeHost !== input.expectedHost)
       return yield* failWith("conflict", "Runtime host mismatch.");
     let lastMessageId: string | undefined;
+    let deliveredMessageIds: string[] | undefined;
     if (
       input.session.mode === "existing" &&
-      runtime.validateSession &&
+      (runtime.validateSession || input.access === "edit") &&
       (!prior || (prior.status === "failed" && input.expectedScopeHead === undefined))
     ) {
       // A retry keeps its old task number, so task order cannot tell us
@@ -266,7 +276,13 @@ export const dispatch = (
       }
       if (!messages.length)
         return yield* failWith("blocked", "No verified delivery for this session.");
-      lastMessageId = yield* runtime.validateSession(input.session.agentId, messages, input.access);
+      if (runtime.validateSession)
+        lastMessageId = yield* runtime.validateSession(
+          input.session.agentId,
+          messages,
+          input.access,
+        );
+      else deliveredMessageIds = messages;
     }
     const claim = yield* ledger.claim({
       scope: input.scope,
@@ -319,6 +335,7 @@ export const dispatch = (
           })
         : runtime.send({
             lastMessageId,
+            deliveredMessageIds,
             ...(input.requireSameCwd ? { cwd: host.cwd } : {}),
             agentId: task.agentId,
             prompt: input.wire,
@@ -477,7 +494,10 @@ export const awaitTask = (
         (error) =>
           new FriendsError({
             code: error.code,
-            message: `${error.message}. Task #${task.id} was delivered; run 'gettomo resume ${task.id}' later.`,
+            message:
+              error.code === unverifiedTurn
+                ? `${error.message} Inspect 'gettomo task ${task.id}' before continuing. Do not resend the prompt.`
+                : `${error.message}. Task #${task.id} was delivered; run 'gettomo resume ${task.id}' later.`,
           }),
       ),
     );

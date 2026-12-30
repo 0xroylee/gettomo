@@ -2,6 +2,64 @@
 
 ## [Unreleased]
 
+## [0.5.5] - 2026-12-30
+
+### Added
+
+- In the Slack owner DM, send `/tomo prs owner/repo`, allow the review and select **Test evidence** for a PR. GitHub Review 0.1.1 links to individual steps in a recent Actions run and flags stale bases, mismatched merge parents and unverified checkouts. The view never runs code or suppresses tests.
+
+### Fixed
+
+- The review summary now shows counts such as **3 passed, 2 skipped** when completed checks include skips. Skipped checks do not count as passes.
+
+### Upgrade
+
+- Upgrade the CLI to 0.5.5 first. Existing GitHub Review 0.1.0 installations still work. To use the new card, replace the plugin and enable it again in the same GetTomo home. See the [upgrade instructions](https://github.com/0xroylee/gettomo/blob/v0.5.5/plugins/github-review/README.md#upgrade-an-existing-installation) for the verified archive and rollback steps.
+
+## [0.5.4] - 2026-12-30
+
+### Added
+
+- Limit private memory, project notes and earlier chat replies in new sessions with `promptContextChars` in `config.yaml`. Each section defaults to 8,192 characters. GetTomo keeps recent complete entries and points to the original source when it omits context.
+
+### Fixed
+
+- Factory 0.2.0 rejects stale approval codes before reclaiming a Board task. If another change lands before publication, run `gettomo plugin run vercel-factory --resume <task>` without approval. The worker reuses clean edits, reruns checks and requests fresh independent review. Inspect the new preview before approving it. Conflicts preserve the original edits.
+- If a PR may already exist, Factory checks for it first. An interrupted branch retry keeps the previous review and publication record until the replacement review succeeds.
+
+### Upgrade
+
+- Upgrade the CLI to 0.5.4 first, then run `gettomo plugin install vercel-factory` in your existing Factory home. Older CLIs stay on Factory 0.1.x. Before rolling back to CLI 0.5.3, remove `promptContextChars` if configured and restore the previous plugin and home backup.
+
+## [0.5.3] - 2026-12-29
+
+### Added
+
+- Save `paseoCodexEditMode` in a private GetTomo home for new local Paseo Codex edit sessions. Choose `auto-review` to let Codex review requests. Omit the key to keep Paseo’s default. Existing sessions, independent reviewers and PR approval keep their current permissions.
+- Use `gettomo plugin --help` to find setup and run examples for standalone Factory on Paseo and Orca.
+
+### Fixed
+
+- Factory 0.1.1 suggests `vb serve` when a local Board is unreachable. A permission pause identifies the original session and gives the commands to resume the Board task. A failed builder now directs you to preserve the worktree before assigning more work.
+- When GetTomo cannot confirm which turn produced a reply, it directs you to inspect the original task and avoid resending the prompt.
+
+### Upgrade
+
+- Upgrade the CLI first. Run `gettomo plugin install vercel-factory` in your existing Factory home to update the worker. Before rolling back to CLI 0.5.2, remove `paseoCodexEditMode` from `config.yaml` if you added it. Older versions reject that key.
+
+## [0.5.2] - 2026-12-29
+
+### Added
+
+- Run an assigned Vercel Board task on local Paseo or Orca with the optional Factory plugin 0.1.0. Use `gettomo plugin setup vercel-factory` to choose a checkout, checks, builder and independent reviewer. Inspect the tested change and proposed PR text before approving publication.
+- Resume an interrupted Factory task with `gettomo plugin run vercel-factory --resume <task>`. GetTomo checks for an existing PR and returns its link to Board once. Creating a new PR still requires local approval.
+- Set reply avatars through `tomo.agents.create` with SDK 0.3.1 and CLI 0.5.2. Omit the avatar to preserve the current choice or use `avatar.off` to restore the default.
+
+### Fixed
+
+- `gettomo plugin list` shows Factory as `standalone` so you can tell it runs without a chat connection.
+- Discord now registers `/new` in verified owner DMs. Use it alone to reset the next conversation or include a prompt to start immediately. A custom `new` command retains priority.
+
 ## [0.5.1] - 2026-12-28
 
 ### Added

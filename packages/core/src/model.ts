@@ -33,30 +33,34 @@ export const winkfoldVariants = [
 ] as const;
 export type WinkfoldVariant = (typeof winkfoldVariants)[number];
 
-export const avatarStyles = [
-  "builtin",
-  "winkfold",
-  "winkfold:doodles",
-  "winkfold:blocks",
-  "winkfold:profiles",
-  "winkfold:bloom",
-  "winkfold:stamps",
-  "winkfold:pixels",
-  "winkfold:blots",
-  "winkfold:bauhaus",
-] as const;
+export const avatarChoice = {
+  off: "off",
+  winkfold: {
+    mixed: "winkfold",
+    doodles: "winkfold:doodles",
+    blocks: "winkfold:blocks",
+    profiles: "winkfold:profiles",
+    bloom: "winkfold:bloom",
+    stamps: "winkfold:stamps",
+    pixels: "winkfold:pixels",
+    blots: "winkfold:blots",
+    bauhaus: "winkfold:bauhaus",
+  },
+} as const;
+
+export const avatarStyles = ["builtin", ...Object.values(avatarChoice.winkfold)] as const;
 export type AvatarStyle = (typeof avatarStyles)[number];
 
 export const isAvatarStyle = (value: string): value is AvatarStyle =>
   (avatarStyles as ReadonlyArray<string>).includes(value);
 
 export const normalizeAvatarStyle = (value: string): AvatarStyle | null => {
-  if (value === "winkfold:all") return "winkfold";
+  if (value === "winkfold:all") return avatarChoice.winkfold.mixed;
   return isAvatarStyle(value) ? value : null;
 };
 
 export const parseWinkfoldVariant = (value: string): WinkfoldVariant | null => {
-  if (value === "winkfold" || value === "winkfold:all") return "all";
+  if (value === avatarChoice.winkfold.mixed || value === "winkfold:all") return "all";
   if (!value.startsWith("winkfold:")) return null;
   const pack = value.slice("winkfold:".length);
   return (winkfoldVariants as ReadonlyArray<string>).includes(pack)
@@ -180,7 +184,8 @@ export type SessionMode = "new" | "existing";
  * Chosen once, by the local user, when a session starts. Every later turn must request
  * the same access. Only a local CLI flag can ask for `edit`, never a prompt or chat message.
  */
-export type SessionAccess = "read-only" | "edit";
+export const sessionAccess = { readOnly: "read-only", edit: "edit" } as const;
+export type SessionAccess = (typeof sessionAccess)[keyof typeof sessionAccess];
 
 /** Where an editable session changes files: a dedicated Git worktree created from `base`. */
 export interface Workspace {
@@ -413,6 +418,7 @@ export const formatModelRef = (ref: ModelRef): string => `${ref.provider}/${ref.
 export const isGroupTarget = (target: string): boolean => target.startsWith("@");
 
 export const ADAPTER_REQUEST_PREFIXES = [
+  "factory:",
   "slack:",
   "telegram:",
   "discord:",
@@ -435,7 +441,13 @@ export const taskOrigin = (requestId: string): string =>
 
 export const isAdapterRequestId = (requestId: string): boolean => taskOrigin(requestId) !== "local";
 
-export const runtimeNames = ["paseo", "orca", "herdr", "rex"] as const;
+export const runtimeName = { paseo: "paseo", orca: "orca", herdr: "herdr", rex: "rex" } as const;
+export const runtimeNames = [
+  runtimeName.paseo,
+  runtimeName.orca,
+  runtimeName.herdr,
+  runtimeName.rex,
+] as const;
 export type RuntimeName = (typeof runtimeNames)[number];
 export const isRuntimeName = (value: string): value is RuntimeName =>
   (runtimeNames as ReadonlyArray<string>).includes(value);
@@ -443,7 +455,16 @@ export const isRuntimeName = (value: string): value is RuntimeName =>
 export const sessionRuntime = (name: string) =>
   name === "scripted" || isRuntimeName(name) ? name : null;
 
+export const paseoCodexEditMode = {
+  auto: "auto",
+  review: "auto-review",
+  full: "full-access",
+} as const;
+export type PaseoCodexEditMode = (typeof paseoCodexEditMode)[keyof typeof paseoCodexEditMode];
+
 export interface HomeConfig {
+  readonly promptContextChars?: number | undefined;
+  readonly paseoCodexEditMode?: PaseoCodexEditMode | undefined;
   readonly runtime: RuntimeName;
   readonly paseoUrl?: string | undefined;
   readonly herdrSession?: string | undefined;

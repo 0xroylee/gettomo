@@ -14,6 +14,10 @@ import { problem } from "./terminal-host.ts";
 
 /** What the owner asked to publish. Every field that decides the result is in the approval code. */
 export interface DeliveryRequest {
+  readonly replay?: { onto: string; tree: string } | undefined;
+  readonly expectedCommit?: string | undefined;
+  /** The invoking worker can require a fresh lease before each GitHub write. */
+  readonly beforeWrite?: (() => void) | undefined;
   readonly task: {
     readonly id: number;
     readonly agentId: string;
@@ -56,7 +60,7 @@ export interface DeliveryPreview {
   readonly base: string;
   /** The base branch head the preview saw. Publication refuses if it moved. */
   readonly baseHead: string;
-  /** The commit the session's worktree started from: the pull request's parent commit. */
+  /** The candidate parent, normally the commit the session started from. */
   readonly from: string;
   readonly branch: string;
   readonly worktree: string;
@@ -72,6 +76,8 @@ export interface DeliveryPreview {
   readonly stat: string;
   /** Current remote state, for information. Publication looks again. */
   readonly remoteBranch: string | null;
+  /** A push was started but never confirmed, and neither ref nor PR is visible. */
+  readonly unconfirmedCommit?: string;
   readonly pullRequests: readonly PullRequest[];
   readonly approval: string;
 }
@@ -359,7 +365,7 @@ export function previewDelivery(request: DeliveryRequest): DeliveryPreview {
       "conflict",
       `${remote}/${base} moved while it was read. Try again. Nothing was published.`,
     );
-  const from = workspace.base;
+  let from = workspace.base;
   if (!run(env, source, [gitBin(env), "merge-base", "--is-ancestor", from, baseHead]).ok)
     throw problem(
       "conflict",
@@ -390,7 +396,29 @@ export function previewDelivery(request: DeliveryRequest): DeliveryPreview {
       excluded.push({ path: file, reason });
       git(env, path, ["reset", "--quiet", from, "--", file], index);
     }
-    const tree = trimmed(git(env, path, ["write-tree"], index));
+    let tree = trimmed(git(env, path, ["write-tree"], index));
+    if (request.replay) {
+      if (request.replay.onto !== baseHead || request.replay.tree !== tree)
+        throw problem("conflict", "Refresh stopped. The target or original edits changed.");
+      // Git's trivial three-way merge in a private index never calls a content
+      // merge driver. Any unmerged entry requires a human decision.
+      git(env, path, ["read-tree", "-i", "-m", from, tree, baseHead], index);
+      const conflicts = git(env, path, ["ls-files", "--unmerged", "-z"], index);
+      if (conflicts) {
+        const files = new Set(
+          conflicts
+            .split("\0")
+            .filter(Boolean)
+            .map((row) => row.slice(row.indexOf("\t") + 1)),
+        );
+        throw problem(
+          "conflict",
+          "Refresh conflict in " + JSON.stringify([...files]) + ". Original edits preserved.",
+        );
+      }
+      tree = trimmed(git(env, path, ["write-tree"], index));
+      from = baseHead;
+    }
     const changed = git(env, path, [
       "diff-tree",
       "-r",
@@ -427,6 +455,7 @@ export function previewDelivery(request: DeliveryRequest): DeliveryPreview {
       `Deliver gettomo task #${request.task.id}`;
     const checks = [...request.checks];
     const fields = {
+      ...(request.replay ? { replay: request.replay } : {}),
       task: request.task.id,
       agent: request.task.agentId,
       remote,
@@ -439,6 +468,10 @@ export function previewDelivery(request: DeliveryRequest): DeliveryPreview {
       title,
       checks,
     };
+    const remoteBranch = remoteHead(env, source, remote, branch);
+    const prs = pullRequests(env, source, repo, branch);
+    const prior =
+      !remoteBranch && !prs.length ? readEvidence(request.evidence, repo, branch) : null;
     return {
       task: request.task.id,
       friend: request.task.friend,
@@ -457,8 +490,9 @@ export function previewDelivery(request: DeliveryRequest): DeliveryPreview {
       excluded,
       ignored,
       stat,
-      remoteBranch: remoteHead(env, source, remote, branch),
-      pullRequests: pullRequests(env, source, repo, branch),
+      remoteBranch,
+      pullRequests: prs,
+      ...(prior?.state === "pushing" ? { unconfirmedCommit: prior.commit } : {}),
       approval: approvalCode(fields),
     };
   } finally {
@@ -501,22 +535,9 @@ const prBody = (preview: DeliveryPreview, checks: readonly CheckResult[]) =>
     "",
   ].join("\n");
 
-/**
- * Publishes the previewed change after recomputing it. It reconciles existing pull requests
- * and the branch before writing anything, runs every check on the exact commit in a disposable
- * worktree, confirms the destination again, then pushes one new branch and opens or reconciles
- * one pull request. Repeating it after a lost acknowledgement finds the same branch and pull
- * request and never publishes twice.
- */
-export function publishDelivery(request: DeliveryRequest, approval: string): DeliveryResult {
-  const preview = previewDelivery(request);
-  if (approval !== preview.approval)
-    throw problem(
-      "conflict",
-      `The change, its destination or its checks differ from the approved preview (approved ${approval}, now ${preview.approval}). Run 'gettomo deliver preview ${preview.task}' again. Nothing was published.`,
-    );
+function candidateCommit(request: DeliveryRequest, preview: DeliveryPreview) {
   const { env } = request;
-  const { source, remote, repo, branch, base } = preview;
+  const { source } = preview;
   // The same task, tree, base head, checks and identity always produce the same commit.
   const date = request.task.updatedAt;
   const commit = trimmed(
@@ -533,6 +554,111 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
   if (!SHA.test(commit))
     throw problem("failed", "Git did not create a commit. Nothing was published.");
 
+  return commit;
+}
+function checkedCommit(
+  env: Environment,
+  source: string,
+  commit: string,
+  commands: readonly string[],
+) {
+  const checks = runChecks(env, source, commit, commands);
+  const failed = checks.find((check) => check.exitCode !== 0);
+  if (failed)
+    throw problem(
+      "failed",
+      `Check "${failed.command}" failed with exit ${failed.exitCode}. Nothing more was published.\n${failed.output}`,
+    );
+  return checks;
+}
+
+/** Compare a local reviewed commit with the live destination without fetching. */
+export function deliveryTarget(
+  env: Environment,
+  source: string,
+  expected: { repo: string; base: string; commit: string; tree: string },
+) {
+  const { repo, base, commit, tree } = expected;
+  if (!SHA.test(commit) || !SHA.test(tree) || destination(env, source, "origin") !== repo)
+    throw problem("conflict", "Invalid delivery destination or commit.");
+  refName(env, source, base, "Base");
+  const [actual, from, ...other] = trimmed(
+    git(env, source, ["show", "-s", "--format=%T %P", commit]),
+  ).split(" ");
+  if (actual !== tree || !from || !SHA.test(from) || other.length)
+    throw problem("conflict", "The reviewed commit must match the tree and have one parent.");
+  const baseHead = remoteHead(env, source, "origin", base);
+  if (!baseHead) throw problem("not-found", "Cannot find the delivery base.");
+  return { from, baseHead };
+}
+
+/** Find an approved PR even if the base advanced or the editable session ended. */
+export function publishedDelivery(
+  env: Environment,
+  source: string,
+  expected: { repo: string; branch: string; base: string; commit: string; tree: string },
+) {
+  const { repo, branch, base, commit, tree } = expected;
+  if (
+    !SHA.test(commit) ||
+    !SHA.test(tree) ||
+    !branch.startsWith("gettomo/") ||
+    destination(env, source, "origin") !== repo
+  )
+    throw problem("conflict", "The saved publication destination or commit is invalid.");
+  refName(env, source, branch, "Branch");
+  const prs = pullRequests(env, source, repo, branch);
+  if (!prs.length) return null;
+  const [pr] = prs;
+  if (
+    !pr ||
+    prs.length !== 1 ||
+    pr.state !== "OPEN" ||
+    pr.baseRefName !== base ||
+    pr.headRefOid !== commit ||
+    remoteHead(env, source, "origin", branch) !== commit ||
+    trimmed(git(env, source, ["rev-parse", "--verify", commit + "^{tree}"])) !== tree
+  )
+    throw problem("conflict", "The existing pull request does not match the reviewed candidate.");
+  return pr;
+}
+
+/** Run the publisher's checks on its exact candidate without touching remote refs. */
+export function verifyDelivery(request: DeliveryRequest, includeRecord = false) {
+  const preview = previewDelivery(request);
+  const commit = candidateCommit(request, preview);
+  const checks = checkedCommit(request.env, preview.source, commit, preview.checks);
+  return {
+    preview,
+    commit,
+    checks,
+    ...(includeRecord ? { deliveryRecord: prBody(preview, checks) } : {}),
+  };
+}
+
+/**
+ * Publishes the previewed change after recomputing it. It reconciles existing pull requests
+ * and the branch before writing anything, runs every check on the exact commit in a disposable
+ * worktree, confirms the destination again, then pushes one new branch and opens or reconciles
+ * one pull request. Repeating it after a lost acknowledgement finds the same branch and pull
+ * request and never publishes twice.
+ */
+export function publishDelivery(
+  request: DeliveryRequest,
+  approval: string,
+  proposal?: { title: string; body: string },
+): DeliveryResult {
+  const preview = previewDelivery(request);
+  if (approval !== preview.approval)
+    throw problem(
+      "conflict",
+      `The change, its destination or its checks differ from the approved preview (approved ${approval}, now ${preview.approval}). Run 'gettomo deliver preview ${preview.task}' again. Nothing was published.`,
+    );
+  const { env } = request;
+  const { source, remote, repo, branch, base } = preview;
+  const commit = candidateCommit(request, preview);
+  if (request.expectedCommit !== undefined && request.expectedCommit !== commit)
+    throw problem("conflict", "The candidate commit changed after review. Nothing was published.");
   const reconcile = () => {
     const rows = pullRequests(env, source, repo, branch);
     const open = rows.filter((row) => row.state === "OPEN");
@@ -569,13 +695,11 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
       `${branch} was targeted by an earlier push and is absent from ${repo}. It is not recreated; choose another --branch. Nothing was published.`,
     );
   // Checks always run on the exact commit before any remote write, including on a repeat.
-  const checks = runChecks(env, source, commit, preview.checks);
-  const failed = checks.find((check) => check.exitCode !== 0);
-  if (failed)
-    throw problem(
-      "failed",
-      `Check "${failed.command}" failed with exit ${failed.exitCode}. Nothing more was published.\n${failed.output}`,
-    );
+  const checks = checkedCommit(env, source, commit, preview.checks);
+  // The guarded caller approves the PR copy separately from the commit title.
+  const record = prBody(preview, checks);
+  if (proposal && (!request.beforeWrite || !proposal.body.endsWith(record)))
+    throw problem("conflict", "The proposed pull request lacks the verified delivery record.");
   // Checks run code with access to this repository's configuration: confirm the destination again.
   if (destination(env, source, remote) !== repo)
     throw problem("rejected", `Remote ${remote} changed during the checks. Nothing was published.`);
@@ -597,6 +721,7 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
   baseMoved();
 
   if (now.head === null) {
+    request.beforeWrite?.();
     writeEvidence(request.evidence, { repo, branch, commit, state: "pushing" });
     // The lease requires the branch to be absent: an existing branch is never overwritten.
     const pushed = run(env, source, [
@@ -623,7 +748,18 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
   const scratch = mkdtempSync(join(tmpdir(), "gettomo-pr-"));
   try {
     const file = join(scratch, "body.md");
-    writeFileSync(file, prBody(preview, checks));
+    writeFileSync(file, proposal?.body ?? record);
+    // gh creates from a branch name. Push confirmation alone cannot prove
+    // the branch still points at the reviewed commit after the base lookup.
+    if (
+      destination(env, source, remote) !== repo ||
+      remoteHead(env, source, remote, branch) !== commit
+    )
+      throw problem(
+        "conflict",
+        "The published branch changed. Inspect the remote before opening a pull request.",
+      );
+    request.beforeWrite?.();
     const created = run(env, source, [
       ghBin(env),
       "pr",
@@ -635,7 +771,7 @@ export function publishDelivery(request: DeliveryRequest, approval: string): Del
       "--head",
       branch,
       "--title",
-      preview.title,
+      proposal?.title ?? preview.title,
       "--body-file",
       file,
     ]);
@@ -726,7 +862,9 @@ function runChecks(env: Environment, source: string, commit: string, checks: rea
         timeout: 3_600_000,
       });
       const output = (result.stdout.toString() + result.stderr.toString()).slice(-2000);
-      results.push({ command, exitCode: result.exitCode ?? 1, output });
+      if (result.exitCode === null || result.signalCode)
+        throw problem("failed", "Check interrupted. Inspect the local check environment.");
+      results.push({ command, exitCode: result.exitCode, output });
       if (result.exitCode !== 0) break;
     }
     return results;

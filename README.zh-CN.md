@@ -116,7 +116,7 @@ SDK 调用本地 CLI，可以直接使用已保存的团队和成员。
 安装后，按对应指南为已配对的机器人启用插件。插件默认关闭。
 
 - [Team Manager](plugins/team-manager/README.md) 每天香港时间 09:00 私信发送工作计划。用 `/tomo today` 查看优先事项并启动选定的工作。
-- [GitHub Review](plugins/github-review/README.md) 经你同意后在 Slack 查看公开 PR。向机器人私信发送 `/tomo prs owner/repo`。
+- [GitHub Review](plugins/github-review/README.md) 经你同意后在 Slack 显示公开 PR 和 GitHub Actions 各步骤的结果。向机器人私信发送 `/tomo prs owner/repo`。
 
 ```sh
 npx gettomo@latest plugin install team-manager
@@ -128,7 +128,7 @@ npx gettomo@latest plugin install github-review
 在刚才的项目中安装 SDK 和 CLI，即可用代码让同一个团队审查发版风险。即使用 Node.js 20 或更高版本运行应用，也要确保 `PATH` 中有 Bun 1.4.4 或更高版本。
 
 ```sh
-bun add @gettomo/sdk@0.3.0 gettomo@0.5.1
+bun add @gettomo/sdk@0.3.1 gettomo@0.5.5
 ```
 
 将以下代码保存为 `review.mjs`，运行 `bun review.mjs` 或 `node review.mjs`。
@@ -151,7 +151,7 @@ console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(B
 也可以让编程助手引导你完成配置。在项目中打开 Claude Code、Codex、Cursor、Windsurf 或 Paseo，粘贴以下提示词。
 
 ```text
-请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.1/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。所有 CLI 命令都用 npx gettomo@latest 运行，跳过全局安装。
+请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.5/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。所有 CLI 命令都用 npx gettomo@latest 运行，跳过全局安装。
 ```
 
 ## <a name="how-it-works-and-data-boundaries"></a>工作方式与数据边界

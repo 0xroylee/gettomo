@@ -49,7 +49,10 @@ export class FriendRegistry extends Context.Service<
     readonly listFriends: () => Effect.Effect<ReadonlyArray<FriendEntry>, FriendsError>;
     readonly readFriend: (name: string) => Effect.Effect<FriendProfile, FriendsError>;
     readonly createFriend: (profile: FriendProfile) => Effect.Effect<FriendPaths, FriendsError>;
-    readonly writeConfig: (config: FriendConfig) => Effect.Effect<void, FriendsError>;
+    readonly writeConfig: (
+      config: FriendConfig,
+      expected?: FriendConfig & { readonly role?: string },
+    ) => Effect.Effect<void, FriendsError>;
     readonly writeRole: (name: string, role: string) => Effect.Effect<void, FriendsError>;
     readonly appendMemory: (name: string, line: string) => Effect.Effect<void, FriendsError>;
     readonly listGroups: () => Effect.Effect<ReadonlyArray<GroupEntry>, FriendsError>;
@@ -233,6 +236,8 @@ export interface SendMessage {
   readonly cwd?: string | undefined;
   /** When present, recheck the ledger's last delivery while claiming the turn. */
   readonly lastMessageId?: string | undefined;
+  /** When the runtime owns execution order, its current turn must belong to this delivered set. */
+  readonly deliveredMessageIds?: readonly string[] | undefined;
   /** When routing automatically, refuse to continue a session whose latest turn changed. */
   readonly expected?:
     | {

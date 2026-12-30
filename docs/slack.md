@@ -207,7 +207,7 @@ Implement `postOnce(key, reply)` with your app's durable delivery records and `c
 
 ## GitHub review in Slack
 
-With the optional [GitHub Review plugin](../plugins/github-review/README.md) enabled, send `/tomo prs 0xroylee/gettomo` in the paired owner DM. Choose **Allow this review** to read public PR metadata, CI, reviews and visible branch rules. **Refresh status** checks the same PR revisions for the remainder of the ten-minute window. **End review** discards that scope.
+With the optional [GitHub Review plugin](../plugins/github-review/README.md) enabled, send `/tomo prs 0xroylee/gettomo` in the paired owner DM. Choose **Allow this review** to read public PR metadata, CI, reviews and visible branch rules. With [GitHub Review 0.1.1](../plugins/github-review/README.md#inspect-test-evidence) and CLI 0.5.5 or later, select **Test evidence** for a PR to see GitHub Actions steps and any revision mismatches. **Refresh status** checks the same PR revisions for the remainder of the ten-minute window. **End review** discards that scope.
 
 The plugin cannot authorize a shell request or change an existing agent task. Use it for initial triage before deciding which changes need a code review or local tests.
 

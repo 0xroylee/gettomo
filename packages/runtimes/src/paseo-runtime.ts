@@ -1,3 +1,17 @@
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { writePrivateFileAtomic, type Environment } from "@gettomo/platform";
+import {
+  createWorktree,
+  editLeaseActive,
+  guardEdit,
+  verifyWorktree,
+  sourceCheckout,
+  changedFiles,
+  type WorktreeRecord,
+} from "./worktree.ts";
+import { problem } from "./terminal-host.ts";
+import { uuid } from "./terminal-store.ts";
 import {
   createPaseoClient,
   DaemonRpcError,
@@ -12,6 +26,8 @@ import {
   PASEO_URL_REQUIREMENT,
   type LiveSession,
   type ProviderInfo,
+  type PaseoCodexEditMode,
+  sessionAccess,
   type TurnOutcome,
   type TurnRef,
 } from "@gettomo/core";
@@ -34,6 +50,10 @@ export const isValidPaseoUrl = (value: string): boolean => {
 
 export interface PaseoRuntimeOptions {
   readonly url: string;
+  readonly home?: string;
+  readonly env?: Environment;
+  readonly readonly?: boolean;
+  readonly codexEditMode?: PaseoCodexEditMode | undefined;
   readonly connectTimeoutMs?: number;
   readonly providersTimeoutMs?: number;
   readonly createClient?: typeof createPaseoClient;
@@ -52,13 +72,9 @@ const describe = (error: unknown): string =>
 const failWith = (code: ErrorCode, action: string) => (error: unknown) =>
   new FriendsError({ code, message: `${action}: ${describe(error)}` });
 
-// GetTomo never asks Paseo to widen a session's permissions. Paseo keeps its own workflow.
-const editRefused = Effect.fail(
-  new FriendsError({
-    code: "rejected",
-    message: "Editable sessions need --runtime orca, herdr or rex. Nothing was sent.",
-  }),
-);
+const editLabel = "gettomo.edit";
+const invalidTree = () =>
+  problem("blocked", "Paseo workspace identity changed. Inspect the original worktree.");
 
 const mismatch = () =>
   new FriendsError({
@@ -67,7 +83,7 @@ const mismatch = () =>
       "Paseo cannot identify the requested turn. No reply was collected. Inspect the session in Paseo.",
   });
 
-async function matchingTail(handle: PaseoAgentHandle, messageId: string) {
+async function matchingTail(handle: PaseoAgentHandle, messageId: string | readonly string[]) {
   const page = await handle.timeline
     .refetch({
       direction: "tail",
@@ -92,7 +108,9 @@ async function matchingTail(handle: PaseoAgentHandle, messageId: string) {
     users.length !== 1 ||
     !first?.turnId ||
     first.item.type !== "user_message" ||
-    (first.item.clientMessageId ?? first.item.messageId) !== messageId
+    !(typeof messageId === "string" ? [messageId] : messageId).includes(
+      first.item.clientMessageId ?? first.item.messageId ?? "",
+    )
   )
     throw mismatch();
   return { page, first };
@@ -140,6 +158,8 @@ const readFailure = (action: string) => (error: unknown) =>
     message: `${action}: ${describe(error)}`,
   });
 
+const workspace = ({ path, base, source }: WorktreeRecord) => ({ path, base, source });
+
 /** Runtime adapter for a Paseo daemon, through the public `@getpaseo/client` SDK. */
 export const makePaseoRuntime = (
   options: PaseoRuntimeOptions,
@@ -149,6 +169,73 @@ export const makePaseoRuntime = (
   let hostId: string | null = null;
   let pinnedHostId: string | null = null;
   let hostMismatch = false;
+
+  // The daemon owns permissions. Only a local daemon can use a worktree on this machine.
+  const { home, env } = options;
+  const local =
+    isValidPaseoUrl(options.url) &&
+    ["localhost", "127.0.0.1", "[::1]"].includes(new URL(options.url).hostname);
+  const editing = Boolean(home && env && local && !options.readonly);
+  function treeFor(id: string, cwd?: string, marked = false) {
+    if (!home || !env || !uuid.test(id)) {
+      if (marked) throw invalidTree();
+      return null;
+    }
+    const dir = join(realpathSync(home), "worktrees");
+    const file = join(dir, id + ".json");
+    if (!existsSync(file)) {
+      if (marked || cwd === join(dir, id)) throw invalidTree();
+      return null;
+    }
+    const record: WorktreeRecord = JSON.parse(readFileSync(file, "utf8"));
+    if (
+      !local ||
+      !hostId ||
+      record.agent !== id ||
+      record.host !== hostId ||
+      record.path !== join(dir, id) ||
+      (cwd !== undefined && record.path !== cwd) ||
+      !/^[a-f0-9]{40,64}$/.test(record.base) ||
+      sourceCheckout(env, record.source).repo !== record.repo
+    )
+      throw invalidTree();
+    verifyWorktree(env, record);
+    return record;
+  }
+  function prepare(id: string, cwd: string) {
+    if (!home || !env || !editing || !uuid.test(id) || !hostId) throw invalidTree();
+    const previous = treeFor(id);
+    const from = sourceCheckout(env, cwd);
+    if (previous) {
+      if (previous.source !== from.source) throw invalidTree();
+      return previous.path;
+    }
+    const made = createWorktree(env, home, id, from);
+    const record: WorktreeRecord = {
+      agent: id,
+      host: hostId,
+      ...from,
+      ...made,
+      created: Date.now(),
+    };
+    writePrivateFileAtomic(made.path + ".json", JSON.stringify(record));
+    return made.path;
+  }
+
+  async function identify(client: PaseoClient) {
+    if (hostId !== null) return hostId;
+    const directory = await client.hosts.list();
+    const id = directory.self?.serverId;
+    if (typeof id !== "string" || id === "") {
+      throw new FriendsError({
+        code: "failed",
+        message: "Paseo did not report a host ID",
+      });
+    }
+    pinnedHostId ??= id;
+    hostId = id;
+    return id;
+  }
 
   const connect = (): Promise<PaseoClient> => {
     if (connecting === null) {
@@ -235,6 +322,18 @@ export const makePaseoRuntime = (
 
   return {
     name: "paseo",
+    editing,
+    verifyWorkspace: (id) =>
+      Effect.try({
+        try: () => {
+          const tree = treeFor(id);
+          if (!tree) throw invalidTree();
+          return workspace(tree);
+        },
+        catch: invalidTree,
+      }),
+    workspaceChanges: (tree) =>
+      Effect.try({ try: () => changedFiles(env ?? {}, tree), catch: invalidTree }),
     close: async () => {
       const client = activeClient;
       const pending = connecting;
@@ -256,21 +355,7 @@ export const makePaseoRuntime = (
         }
       }
     },
-    host: () =>
-      call(async (client) => {
-        if (hostId !== null) return hostId;
-        const directory = await client.hosts.list();
-        const id = directory.self?.serverId;
-        if (typeof id !== "string" || id === "") {
-          throw new FriendsError({
-            code: "failed",
-            message: "Paseo did not report a host ID",
-          });
-        }
-        pinnedHostId ??= id;
-        hostId = id;
-        return id;
-      }, readFailure("cannot read the Paseo host ID")),
+    host: () => call(identify, readFailure("cannot read the Paseo host ID")),
     subscribe: async (notify) => {
       const client = await connect();
       const { subscription } = await client.agents.list({ scope: "active", subscribe: {} });
@@ -364,109 +449,132 @@ export const makePaseoRuntime = (
         );
       }, readFailure("cannot list Paseo providers")),
     start: (request) =>
-      request.access === "edit"
-        ? editRefused
-        : call(async (client) => {
-            const handle = await client.agents.create({
-              agentId: request.agentId,
-              idempotencyKey: request.idempotencyKey,
-              clientMessageId: request.idempotencyKey,
-              cwd: request.cwd,
-              config: { provider: request.model },
-              title: request.title,
-              prompt: request.prompt,
-              labels: { ...request.labels },
-            });
-            if (handle.id !== request.agentId) {
-              throw new FriendsError({
-                code: "uncertain",
-                message: `Paseo started session ${handle.id} instead of ${request.agentId}; attach it with 'gettomo link <task> --agent ${handle.id}' if it is yours`,
-              });
-            }
-            if (handle.status === "error" || handle.status === "closed") {
-              throw new FriendsError({
-                code: "rejected",
-                message: `Paseo created session ${handle.id} but it did not accept the prompt: ${handle.lastError ?? handle.status}`,
-              });
-            }
-          }, deliveryFailure("Paseo did not confirm the new session")),
+      call(async (client) => {
+        const edit = request.access === sessionAccess.edit;
+        const lease = edit && env?.["GETTOMO_EDIT_LEASE"];
+        if (lease && !editLeaseActive(lease)) throw problem("rejected", "Edit lease expired.");
+        const modeId =
+          edit && request.model.startsWith("codex/") ? options.codexEditMode : undefined;
+        const handle = await client.agents.create({
+          agentId: request.agentId,
+          idempotencyKey: request.idempotencyKey,
+          clientMessageId: request.idempotencyKey,
+          cwd: edit ? prepare(request.agentId, request.cwd) : request.cwd,
+          config: { provider: request.model, ...(modeId ? { modeId } : {}) },
+          title: request.title,
+          prompt: request.prompt,
+          labels: {
+            ...request.labels,
+            ...(edit ? { [editLabel]: "true" } : {}),
+          },
+        });
+        if (handle.id !== request.agentId) {
+          throw new FriendsError({
+            code: "uncertain",
+            message: `Paseo started session ${handle.id} instead of ${request.agentId}; attach it with 'gettomo link <task> --agent ${handle.id}' if it is yours`,
+          });
+        }
+        if (handle.status === "error" || handle.status === "closed") {
+          throw new FriendsError({
+            code: "rejected",
+            message: `Paseo created session ${handle.id} but it did not accept the prompt: ${handle.lastError ?? handle.status}`,
+          });
+        }
+      }, deliveryFailure("Paseo did not confirm the new session")),
     send: (request) =>
-      request.access === "edit"
-        ? editRefused
-        : call(async (client) => {
-            const handle = client.agents.ref(request.agentId);
-            const found = await handle.refresh();
-            if (found === null) {
-              throw new FriendsError({
-                code: "rejected",
-                message: `session ${request.agentId} no longer exists; nothing was sent`,
-              });
-            }
-            const { agent } = found;
-            if (request.cwd !== undefined && agent.cwd !== request.cwd)
-              throw new FriendsError({
-                code: "conflict",
-                message: "Session no longer visible in this workspace; nothing was sent",
-              });
-            if (
-              agent.archivedAt ||
-              agent.providerUnavailable ||
-              agent.pendingPermissions.length ||
-              agent.attentionReason === "permission"
-            ) {
-              throw new FriendsError({
-                code: "conflict",
-                message: `session ${request.agentId} needs attention in Paseo; nothing was sent`,
-              });
-            }
-            if (
-              agent.status === "running" ||
-              agent.status === "initializing" ||
-              agent.activeTurn ||
-              agent.nextTurnPending
-            ) {
-              throw new FriendsError({
-                code: "conflict",
-                message: `session ${request.agentId} is busy with another turn; nothing was sent. Retry after it finishes`,
-              });
-            }
-            if (request.expected) {
-              const matched = await matchingTail(handle, request.expected.messageId).catch(
-                () => null,
-              );
-              const snapshot = matched?.page.agent;
-              // Paseo can close an inactive leader while its workers are still
-              // running. Require the exact saved assignment reply before wake-up.
-              const finishedLeader =
-                snapshot?.status === "closed" &&
-                snapshot.attentionReason === "finished" &&
-                !!request.expected.synthesisReply &&
-                !!matched &&
-                assistantReply(matched) === request.expected.synthesisReply;
-              if (
-                !snapshot ||
-                (snapshot.status !== "idle" && !finishedLeader) ||
-                snapshot.id !== request.agentId ||
-                snapshot.cwd !== request.expected.cwd ||
-                `${snapshot.provider}/${snapshot.model}` !== request.expected.model ||
-                snapshot.archivedAt ||
-                snapshot.providerUnavailable ||
-                snapshot.pendingPermissions.length ||
-                snapshot.attentionReason === "permission" ||
-                snapshot.activeTurn ||
-                snapshot.nextTurnPending
-              )
-                throw new FriendsError({
-                  code: "conflict",
-                  message: "The session changed or could not be verified. Nothing sent.",
-                });
-            }
-            // Queue rather than interrupt, so a turn that starts after the check is never cut short.
-            await handle.send(request.prompt, {
-              messageId: request.messageId,
-              activeTurnBehavior: "queue",
+      call(async (client) => {
+        const handle = client.agents.ref(request.agentId);
+        const found = await handle.refresh();
+        if (found === null) {
+          throw new FriendsError({
+            code: "rejected",
+            message: `session ${request.agentId} no longer exists; nothing was sent`,
+          });
+        }
+        const { agent } = found;
+        if (home && uuid.test(agent.id)) await identify(client);
+        const tree = treeFor(agent.id, agent.cwd, agent.labels?.[editLabel] === "true");
+        if (Boolean(tree) !== (request.access === sessionAccess.edit) || (tree && !editing))
+          throw problem("conflict", "Session access changed. Repeat the original --edit setting.");
+        if (request.cwd !== undefined && (tree?.source ?? agent.cwd) !== request.cwd)
+          throw new FriendsError({
+            code: "conflict",
+            message: "Session no longer visible in this workspace; nothing was sent",
+          });
+        if (
+          agent.archivedAt ||
+          agent.providerUnavailable ||
+          agent.pendingPermissions.length ||
+          agent.attentionReason === "permission"
+        ) {
+          throw new FriendsError({
+            code: "conflict",
+            message: `session ${request.agentId} needs attention in Paseo; nothing was sent`,
+          });
+        }
+        if (
+          agent.status === "running" ||
+          agent.status === "initializing" ||
+          agent.activeTurn ||
+          agent.nextTurnPending
+        ) {
+          throw new FriendsError({
+            code: "conflict",
+            message: `session ${request.agentId} is busy with another turn; nothing was sent. Retry after it finishes`,
+          });
+        }
+        if (tree) {
+          const tail = request.deliveredMessageIds
+            ? await matchingTail(handle, request.deliveredMessageIds).catch(() => null)
+            : null;
+          if (
+            !tail ||
+            tail.page.agent?.cwd !== tree.path ||
+            tail.page.agent.status !== "idle" ||
+            assistantReply(tail) === undefined
+          )
+            throw problem(
+              "conflict",
+              "The editable session changed since its last verified turn. Nothing was sent.",
+            );
+        }
+        if (request.expected) {
+          const matched = await matchingTail(handle, request.expected.messageId).catch(() => null);
+          const snapshot = matched?.page.agent;
+          // Paseo can close an inactive leader while its workers are still
+          // running. Require the exact saved assignment reply before wake-up.
+          const finishedLeader =
+            snapshot?.status === "closed" &&
+            snapshot.attentionReason === "finished" &&
+            !!request.expected.synthesisReply &&
+            !!matched &&
+            assistantReply(matched) === request.expected.synthesisReply;
+          if (
+            !snapshot ||
+            (snapshot.status !== "idle" && !finishedLeader) ||
+            snapshot.id !== request.agentId ||
+            snapshot.cwd !== request.expected.cwd ||
+            `${snapshot.provider}/${snapshot.model}` !== request.expected.model ||
+            snapshot.archivedAt ||
+            snapshot.providerUnavailable ||
+            snapshot.pendingPermissions.length ||
+            snapshot.attentionReason === "permission" ||
+            snapshot.activeTurn ||
+            snapshot.nextTurnPending
+          )
+            throw new FriendsError({
+              code: "conflict",
+              message: "The session changed or could not be verified. Nothing sent.",
             });
-          }, deliveryFailure("Paseo did not confirm the message")),
+        }
+        const lease = tree && env?.["GETTOMO_EDIT_LEASE"];
+        if (lease && !editLeaseActive(lease)) throw problem("rejected", "Edit lease expired.");
+        // Queue rather than interrupt, so a turn that starts after the check is never cut short.
+        await handle.send(request.prompt, {
+          messageId: request.messageId,
+          activeTurnBehavior: "queue",
+        });
+      }, deliveryFailure("Paseo did not confirm the message")),
     awaitTurn: (agentId, timeoutMs, messageId) =>
       Effect.tryPromise({
         try: async (): Promise<TurnOutcome> => {
@@ -489,7 +597,40 @@ export const makePaseoRuntime = (
                   return { status: "failed", error: `session ${agentId} no longer exists` };
                 const rem = deadline - Date.now();
                 if (rem <= 0) return { status: "running" };
-                const result = await handle.waitForFinish(rem);
+                const lease = env?.["GETTOMO_EDIT_LEASE"];
+                const result = await guardEdit(
+                  lease,
+                  handle.waitForFinish(rem),
+                  async (pending) => {
+                    if (
+                      !messageId ||
+                      !editing ||
+                      (await client.hosts.list()).self?.serverId !== hostId
+                    )
+                      throw mismatch();
+                    const tree = treeFor(agentId);
+                    // Fetch the authoritative turn last, after host and disk checks.
+                    const { page, first } = await matchingTail(handle, messageId);
+                    const agent = page.agent;
+                    if (
+                      !agent ||
+                      agent.id !== agentId ||
+                      agent.archivedAt ||
+                      agent.nextTurnPending ||
+                      agent.activeTurn?.turnId !== first.turnId ||
+                      !tree ||
+                      tree.path !== agent.cwd ||
+                      !pending() ||
+                      Date.now() >= deadline
+                    )
+                      throw mismatch();
+                    // The public SDK's reload interrupts the active turn without
+                    // sending another prompt. Never reload a different turn.
+                    await handle.reload();
+                  },
+                );
+                if (!result)
+                  return { status: "failed", error: "Edit lease ended during this turn." };
                 if (result.status === "timeout") return { status: "running" };
                 let text = result.lastMessage ?? "";
                 if (messageId !== null) {
@@ -511,6 +652,8 @@ export const makePaseoRuntime = (
                 }
                 switch (result.status) {
                   case "idle":
+                    if (lease && !editLeaseActive(lease))
+                      return { status: "failed", error: "Edit lease ended during this turn." };
                     return { status: "completed", text };
                   case "error":
                     return {
@@ -551,7 +694,10 @@ export const makePaseoRuntime = (
         const found = await client.agents.ref(agentId).refresh();
         if (found === null) return null;
         const { agent } = found;
+        if (home && uuid.test(agent.id)) await identify(client);
+        const tree = treeFor(agent.id, agent.cwd, agent.labels?.[editLabel] === "true");
         return {
+          ...(tree ? { access: "edit" as const, workspace: workspace(tree) } : {}),
           agentId: agent.id,
           cwd: agent.cwd,
           model: agent.model === null ? null : `${agent.provider}/${agent.model}`,

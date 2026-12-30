@@ -7,7 +7,7 @@ Give a leader one goal. The leader can answer directly, delegate independent wor
 Use Node.js 20+ or Bun 1.4.4+. The local CLI needs Bun 1.4.4+ on PATH, including for Node apps. Start Paseo and sign in to a provider or [choose a terminal runtime](terminal-runtimes.md#choose-a-host). Open a trusted checkout with a `package.json`. No chat connection or prior teammate setup is required.
 
 ```sh
-npm install @gettomo/sdk@0.3.0 gettomo@0.5.0
+npm install @gettomo/sdk@0.3.1 gettomo@0.5.5
 ```
 
 Save this as `review.mjs` and run `node review.mjs` or `bun review.mjs`. Each turn uses provider quota. [Review runtime permissions](configuration.md#what-is-not-protected) before using a sensitive checkout.
@@ -50,6 +50,26 @@ const reviewer = await configured.agents.create({
 ```
 
 Use a full ID from the ready models. An agent's explicit model takes priority over the client model. With neither override, GetTomo keeps a saved agent's binding or picks the only ready default for a new agent. Zero or multiple defaults require a choice.
+
+## Set an agent avatar
+
+Avatar overrides require SDK 0.3.1 and CLI 0.5.2 or later. To test locally, install both generated archives as described in the [release guide](release.md#build).
+
+```ts
+import GetTomo, { avatar, type AgentDefinition } from "@gettomo/sdk";
+
+const tomo = new GetTomo();
+const reviewer = {
+  name: "reviewer",
+  role: "Identify missing integration tests.",
+  avatar: avatar.winkfold.doodles,
+} satisfies AgentDefinition & { name: string };
+
+await tomo.agents.create(reviewer);
+await tomo.agents.create({ ...reviewer, avatar: avatar.off });
+```
+
+If your app posts its own replies, it controls how avatars appear. You can also use an HTTPS image URL, a Slack shortcode such as `:rocket:`, or a specific Winkfold character such as `` `${avatar.winkfold.doodles}/winking` ``. Winkfold choices are saved as image URLs. Repeating a matching agent definition with `avatar` omitted preserves the saved override. `avatar.off` clears it and restores the configured avatar fallback.
 
 ## Ask a teammate
 
@@ -112,7 +132,7 @@ For older team tasks use `gettomo resume <task-id>`. A task ID from the old clie
 From the GetTomo repository, run `bun run package:cli` and `bun run package:sdk`. In the consumer project, install both paths together.
 
 ```sh
-npm install /path/to/gettomo/dist/release/gettomo-0.5.0.tgz /path/to/gettomo/dist/release/gettomo-sdk-0.3.0.tgz
+npm install /path/to/gettomo/dist/release/gettomo-0.5.5.tgz /path/to/gettomo/dist/release/gettomo-sdk-0.3.1.tgz
 ```
 
 See [release verification](release.md#verify-and-install) for offline checks.

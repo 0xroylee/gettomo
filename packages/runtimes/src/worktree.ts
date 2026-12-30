@@ -10,6 +10,53 @@ import {
 import { problem } from "./terminal-host.ts";
 import { exclusionReason } from "./delivery.ts";
 
+// The deadline bounds disconnected claims. A local PID also detects worker
+// death between renewals, including SIGKILL. Signal zero only probes liveness.
+export function editLeaseActive(file: string) {
+  try {
+    const [until, owner] = readFileSync(file, "utf8").trim().split("\n");
+    if (!until || !(Date.parse(until) > Date.now())) return false;
+    if (owner !== undefined) {
+      if (!/^[1-9]\d*$/.test(owner)) return false;
+      process.kill(Number(owner), 0);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function guardEdit<T>(
+  lease: string | undefined,
+  work: Promise<T>,
+  stop: (pending: () => boolean) => Promise<void>,
+): Promise<T | undefined> {
+  if (!lease) return work;
+  let waiting = true;
+  let stopping = false;
+  const lost = Promise.withResolvers<undefined>();
+  const check = () => {
+    if (editLeaseActive(lease)) return;
+    clearInterval(timer);
+    stopping = true;
+    void stop(() => waiting).then(() => lost.resolve(undefined), lost.reject);
+  };
+  const timer = setInterval(check, 150);
+  check();
+  try {
+    const result = await Promise.race([work, lost.promise]);
+    // An interrupt can wake the waiter with a partial reply. Once stopping,
+    // only the interruption's own acknowledgement can settle this turn.
+    if (stopping) return lost.promise;
+    // Completion can beat the next poll. Discard a late result without
+    // interrupting a subsequent turn that may already own the host.
+    return editLeaseActive(lease) ? result : undefined;
+  } finally {
+    waiting = false;
+    clearInterval(timer);
+  }
+}
+
 /** A Git worktree owned by one editable session. Recorded only after Git created it. */
 export interface WorktreeRecord {
   agent: string;

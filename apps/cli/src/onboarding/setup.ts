@@ -15,6 +15,7 @@ import {
   nameProblem,
   presets,
   runtimeLabel,
+  runtimeName,
   runtimeNames,
   type AvatarStyle,
   type HomeConfig,
@@ -54,7 +55,7 @@ export const resolvePaseoUrl = (parsed: Parsed, io: CliIo, config: HomeConfig | 
   config?.paseoUrl ??
   DEFAULT_PASEO_URL;
 
-async function reachable(url: string) {
+export async function reachable(url: string) {
   const runtime = makePaseoRuntime({ url, connectTimeoutMs: 650, providersTimeoutMs: 650 });
   try {
     await Effect.runPromise(runtime.providers().pipe(Effect.timeout("1500 millis")));
@@ -222,7 +223,9 @@ export async function setupHome(
     avatarStyle = normalized === "builtin" ? undefined : normalized;
   }
   const config: HomeConfig = {
+    promptContextChars: saved?.promptContextChars,
     runtime,
+    paseoCodexEditMode: runtime === runtimeName.paseo ? saved?.paseoCodexEditMode : undefined,
     paseoUrl: runtime === "paseo" && paseoUrl !== DEFAULT_PASEO_URL ? paseoUrl : undefined,
     herdrSession,
     avatarStyle,

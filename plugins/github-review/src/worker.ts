@@ -1,4 +1,4 @@
-import { repository, review, type Snapshot } from "./github.ts";
+import { evidence, repository, review, type Snapshot } from "./github.ts";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 
@@ -20,11 +20,17 @@ const action = {
   end: "end",
   refresh: "refresh",
   next: "next",
+  evidence: "evidence:",
+  back: "back",
   previous: "previous",
 } as const;
 const slack = "slack";
 const lifetime = 600_000;
-type Button = { label: string; value: (typeof action)[keyof typeof action]; primary?: boolean };
+type Button = {
+  label: string;
+  value: (typeof action)[keyof typeof action] | `${typeof action.evidence}${number}`;
+  primary?: boolean;
+};
 type Scope = { repo: string; expires: number; snapshot?: Snapshot; page: number };
 type EventData = {
   api: number;
@@ -72,6 +78,8 @@ function post(
   buttons: Button[] = [],
   replace?: string,
   scope?: Scope,
+  details: Button[] = [],
+  markdown = false,
 ) {
   if (title.length > 120) {
     body = title + "\n" + body;
@@ -87,7 +95,14 @@ function post(
     context,
     replace,
     text: title + "\n" + body,
-    layout: { title, sections: [{ text: body, actions: buttons }] },
+    layout: {
+      title,
+      markdown,
+      sections: [
+        { text: body, actions: buttons },
+        ...(details.length ? [{ actions: details }] : []),
+      ],
+    },
   }).then((ok) => {
     if (!ok) sessions.delete(context);
     return ok;
@@ -101,7 +116,7 @@ async function handle(m: EventData) {
     if (!repo) return post("GitHub PR review", usage);
     return post(
       "🔎 Review open PRs · " + repo,
-      "Read public GitHub metadata, reviews, CI and branch rules for up to 100 open PRs in this repository. Refresh the same revisions for 10 minutes.\n\nNo checkout, local tests, writes, merges or deployment. Only this private chat receives the report.",
+      "Read public GitHub metadata, reviews, CI (including job steps on request) and branch rules for up to 100 open PRs in this repository. Refresh the same revisions for 10 minutes.\n\nNo checkout, local tests, writes, merges or deployment. Only this private chat receives the report.",
       [
         { label: "Allow this review", value: action.allow, primary: true },
         { label: "Deny", value: action.deny },
@@ -118,6 +133,39 @@ async function handle(m: EventData) {
   sessions.delete(m.context);
   if (m.action === action.deny || m.action === action.end)
     return post("Review closed · " + scope.repo, "No further reads are authorized.", [], m.replace);
+  const snapshot = scope.snapshot;
+  if (snapshot && m.action.startsWith(action.evidence)) {
+    const number = snapshot.pageNumbers[scope.page]?.find((n) => action.evidence + n === m.action);
+    if (!number || !snapshot.heads.some((h) => h.number === number && !h.invalidated)) return;
+    if (
+      !(await post(
+        "Reading " + scope.repo,
+        "Checking test evidence for #" + number + "…",
+        [],
+        m.replace,
+      ))
+    )
+      return;
+    let detail: string;
+    try {
+      detail = await evidence(snapshot, number, scope.expires, fetch, binding);
+    } catch {
+      return post("Test evidence unavailable", usage, [], m.replace);
+    }
+    if (scope.expires <= Date.now()) return post("Review expired", usage, [], m.replace);
+    return post(
+      "Test evidence · #" + number + " · " + scope.repo,
+      detail,
+      [
+        { label: "Back to review", value: action.back },
+        { label: "End review", value: action.end },
+      ],
+      m.replace,
+      scope,
+      [],
+      true,
+    );
+  }
   if (
     (m.action === action.allow && !scope.snapshot) ||
     (m.action === action.refresh && scope.snapshot)
@@ -145,7 +193,7 @@ async function handle(m: EventData) {
     }
   } else if (m.action === action.next) scope.page++;
   else if (m.action === action.previous) scope.page--;
-  else return;
+  else if (m.action !== action.back) return;
   const result = scope.snapshot;
   if (!result) return;
   const page = result.pages[scope.page];
@@ -158,7 +206,14 @@ async function handle(m: EventData) {
     { label: "Refresh status", value: action.refresh },
     { label: "End review", value: action.end },
   );
-  return post("GitHub · " + scope.repo, page, buttons, m.replace, scope);
+  const details: Button[] = [];
+  const rows = page.split("\n\n");
+  result.pageNumbers[scope.page]?.forEach((number, i) => {
+    if (result.heads.find((h) => h.number === number)?.invalidated) {
+      rows[i + 1] = "🔴 Hold · #" + number + " · Revision changed. Start a new review.";
+    } else details.push({ label: "Test evidence #" + number, value: `evidence:${number}` });
+  });
+  return post("GitHub · " + scope.repo, rows.join("\n\n"), buttons, m.replace, scope, details);
 }
 self.addEventListener("message", ({ data: m }: MessageEvent<EventData>) => {
   if (m.api !== api) return;

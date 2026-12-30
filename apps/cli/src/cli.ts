@@ -234,6 +234,27 @@ const runCommand = async (
   }
   let context: Context | undefined;
   try {
+    if ((first === "ask" || first === "resume") && parsed.booleans.has("stdin")) {
+      if (!io.stdin || parsed.positionals.length !== 1)
+        return usageError(
+          (first === "ask" ? "Use ask <teammate>" : "Use resume <id>") +
+            " --stdin without a prompt argument.",
+          json,
+          stderrTheme,
+        );
+      const parts: Buffer[] = [];
+      let size = 0;
+      for await (const chunk of io.stdin) {
+        const bytes = Buffer.from(chunk);
+        size += bytes.length;
+        if (size > 256 * 1024) return usageError("Prompt exceeds 256 KiB.", json, stderrTheme);
+        parts.push(bytes);
+      }
+      parsed = {
+        ...parsed,
+        positionals: [...parsed.positionals, Buffer.concat(parts).toString("utf8")],
+      };
+    }
     const network = networks.find((candidate) => candidate === first);
     const channelSetup = network !== undefined && parsed.positionals[0] === "setup";
     if (

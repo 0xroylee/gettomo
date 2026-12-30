@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { createRpcClient, prepareRpcConnection } from "./client.js";
 import { TomoError } from "./errors.js";
 import type {
+  AgentAvatar,
   RunData,
   CatalogGroup,
   CatalogFriend,
@@ -20,11 +21,14 @@ export interface AgentDefinition {
   readonly role: string;
   readonly model?: string;
   readonly description?: string;
+  /** Omit to keep a saved override, or use `avatar.off` to clear it. */
+  readonly avatar?: AgentAvatar | undefined;
 }
+type TeamAgentDefinition = Omit<AgentDefinition, "avatar">;
 export interface TeamDefinition {
   readonly name: string;
   readonly lead: string;
-  readonly agents: Readonly<Record<string, string | AgentDefinition>>;
+  readonly agents: Readonly<Record<string, string | TeamAgentDefinition>>;
 }
 export interface WaitOptions {
   readonly wait?: boolean;
@@ -146,7 +150,7 @@ export default class GetTomo {
     list: () => this.#withClient(async (rpc) => (await rpc.catalog()).models),
   };
 
-  #definition(catalog: TomoCatalog, name: string, input: AgentDefinition) {
+  #definition(catalog: TomoCatalog, name: string, input: TeamAgentDefinition) {
     if (!input || typeof input.role !== "string" || !input.role.trim())
       throw new TomoError("invalid", "Provide a non-empty role.");
     const saved = catalog.friends.find((f) => f.name === name);
@@ -192,7 +196,10 @@ export default class GetTomo {
       this.#withClient(async (rpc) => this.#agent(lookup((await rpc.catalog()).friends, name))),
     create: (input: AgentDefinition & { readonly name: string }) =>
       this.#withClient(async (rpc) => {
-        await rpc.ensureBot(this.#definition(await rpc.catalog(), input.name, input));
+        await rpc.ensureBot({
+          ...this.#definition(await rpc.catalog(), input.name, input),
+          avatar: input.avatar,
+        });
         return this.#agent(lookup((await rpc.catalog()).friends, input.name));
       }),
     resume: (taskId: number, options: WaitOptions = {}) =>
