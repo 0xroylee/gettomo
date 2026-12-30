@@ -4278,6 +4278,96 @@ if (process.env["GETTOMO_TEST_GITHUB_REVIEW"] === "1")
     },
   );
 
+if (process.env["GETTOMO_TEST_GITHUB_REVIEW"] === "1")
+  slackTest(
+    "GitHub review asks for evidence only when the owner selects a PR on the approved card",
+    async ({ s, start, slash, posts, edits, click, until, acked }) => {
+      const dir = join(s.dir, "review");
+      mkdirSync(dir);
+      const dist = join(import.meta.dir, "../../plugins/github-review/dist");
+      const requests = join(s.dir, "reads.log");
+      writeFileSync(join(dir, "package.json"), readFileSync(join(dist, "package.json")));
+      writeFileSync(
+        join(dir, "worker.js"),
+        `
+        import { appendFileSync as recordRead } from "node:fs";
+        {
+          const repo={full_name:"octo/example"}, head={sha:"a".repeat(40)}, base={ref:"main",sha:"b".repeat(40),repo};
+          const pr={number:42,state:"open",title:"Sample",head,base,mergeable:true,merge_commit_sha:"c".repeat(40)};
+          // Draft #42 sorts behind five other PRs despite arriving first from GitHub.
+          const pulls=[{...pr,draft:true},...Array.from({length:5},(_,i)=>({...pr,number:50+i}))];
+          const pass={status:"completed",conclusion:"success"};
+          const run={...pass,id:17,workflow_id:7,run_attempt:2,path:".github/workflows/ci.yml",event:"pull_request",
+            run_started_at:"2026-12-10T12:20:00Z",
+            repository:repo,head_sha:head.sha,created_at:"2026-12-10T12:00:00Z",pull_requests:[pr]};
+          const job={...pass,id:51,run_id:17,run_attempt:2,head_sha:head.sha,name:"verify",
+            steps:[{...pass,number:3,name:"Consumer tests"}]};
+          globalThis.fetch=async(url,opts)=>{
+            recordRead(${JSON.stringify(requests)},opts.method+" "+url+"\\n");
+            const path=new URL(url).pathname.slice("/repos/octo/example/".length);
+            if(path==="pulls")return Response.json(pulls);
+            const detail=pulls.find(p=>path==="pulls/"+p.number);
+            if(detail)return Response.json(detail);
+            if(path==="branches/main")return Response.json({name:"main",commit:{sha:base.sha},protected:false});
+            if(path==="actions/runs")return Response.json({total_count:1,workflow_runs:[run]});
+            if(path==="actions/runs/17/attempts/2/jobs")return Response.json({total_count:1,jobs:[job]});
+            if(path==="git/commits/"+pr.merge_commit_sha)return Response.json({sha:pr.merge_commit_sha,parents:[base,head]});
+            return Response.json([]);
+          };
+        }
+      ` + readFileSync(join(dist, "worker.js"), "utf8"),
+      );
+      s.json(["plugin", "install", "github-review", "--from", dir]);
+      s.json(["plugin", "enable", "github-review", "--channels", "slack"]);
+      await start();
+      slash("/tomo", "prs octo/example", { channel_id: "D11" });
+      await until(() => posts.some((p) => p["blocks"]?.includes("Allow this review")));
+      const card = posts.find((p) => p["blocks"]?.includes("Allow this review"))!;
+      const latest = () => edits.at(-1) ?? card;
+      const press = (label: string, extra = {}) =>
+        click(card, "allow", {
+          actions: [briefingButton(JSON.parse(latest()["blocks"]!), label)],
+          ...extra,
+        });
+      const reads = () => readFileSync(requests, "utf8").trim().split("\n");
+      press("Allow this review");
+      await until(() => latest()["blocks"]?.includes("Refresh status") === true);
+      const initial = reads();
+      expect(initial.some((url) => url.includes("/actions/"))).toBe(false);
+      const button = "Test evidence #42";
+      expect(latest()["blocks"]).not.toContain(button);
+      press("Next");
+      await until(() => latest()["blocks"]?.includes(button) === true);
+      expect(reads()).toEqual(initial);
+      press(button, { user: { id: "U2" } });
+      await until(acked);
+      expect(reads()).toEqual(initial);
+      press(button);
+      press(button);
+      await until(() => latest()["blocks"]?.includes("Back to review") === true);
+      const detail = latest()["blocks"]!;
+      expect(detail).toContain("Consumer tests");
+      expect(detail).toContain("Checkout unverified");
+      expect(detail).toContain("attempt 2");
+      expect(detail).toMatch(/"type":"(?:markdown|mrkdwn)"/);
+      expect(detail).toContain("https://github.com/octo/example/actions/runs/17/job/51");
+      expect(detail).not.toContain("Already covered");
+      const inspected = reads();
+      expect(
+        inspected.every((url) => url.startsWith("GET https://api.github.com/repos/octo/example/")),
+      ).toBe(true);
+      expect(inspected).toHaveLength(initial.length + 6);
+      expect(inspected.filter((url) => url.includes("/attempts/2/jobs"))).toHaveLength(1);
+      press("Back to review");
+      await until(() => latest()["blocks"]?.includes(button) === true);
+      press("End review");
+      await until(() => latest()["text"]?.includes("Review closed") === true);
+      expect(reads()).toEqual(inspected);
+      expect(edits.every((e) => e["ts"] === "900." + (posts.indexOf(card) + 1))).toBe(true);
+      expect(s.state().messages).toHaveLength(0);
+    },
+  );
+
 if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
   slackTest(
     "Team Manager morning reminders stay reachable on the original Slack card when coverage returns",

@@ -40,11 +40,24 @@ The card shows up to five PRs per page. Use **Next** and **Previous** to navigat
 
 **End review**, a worker restart or ten minutes from the consent card end access. The worker checks that its installation and Slack pairing are still active before each GitHub read. Disabling the plugin cannot recall an already dispatched request. An expired card cannot renew itself. Send the command again. The report remains in Slack.
 
+## Inspect test evidence
+
+Use the [checkout build](#install-from-a-checkout) for this feature. In the approved Slack report, choose the button for a PR, such as **Test evidence #42**. The worker reads GitHub Actions details only for the selected PR. **Back to review** returns to the cached list, and **End review** closes the review. Opening details does not extend the ten-minute grant.
+
+The card summarizes one recent pull request workflow run for the selected head. Follow the links to inspect the attempt, jobs and steps on GitHub. Other workflows may have different results. Read the step status and revision separately.
+
+- **Step passed** means GitHub recorded success for that step. A successful packaged CLI test alone tells you nothing about a separate Slack browser replay.
+- **Step failed** identifies a failure in that step. Missing, skipped or cancelled results leave the test unverified.
+- **Stale base** means the target branch tip differs from the base shown in the review. Start a new review before relying on the result.
+- **Checkout unverified** means the available metadata cannot establish exactly what code the test executed. Even matching head and base hashes do not prove the checkout or the contents of a test script.
+
+Test evidence never changes a PR’s review category, suppresses checks, starts a test or authorizes a merge.
+
 ## Scope and limits
 
 This version sends anonymous HTTPS GET requests to fixed GitHub REST endpoints. It never follows redirects, downloads the checkout, reads the local GitHub CLI login, runs PR scripts, or writes to GitHub. It does not read private repos or privileged branch settings. No AI agent receives the report. An existing agent task retains its own approval requirements.
 
-GitHub [limits anonymous requests](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). Each PR needs several reads. A scan stops starting requests after one minute, on rate limiting, or at scope expiry. Missing or incomplete evidence is marked. Review votes are a summary of returned records, not a branch policy evaluation. This report does not inspect source, unresolved discussions, or conflicts between multiple PRs.
+GitHub [limits anonymous requests](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api). Each PR needs several reads. Opening test evidence uses up to six more, including a fresh check of the branch tip. A scan stops starting requests after one minute, on rate limiting, or at scope expiry. Missing or incomplete evidence is marked. Review votes are a summary of returned records, not a branch policy evaluation. This report does not inspect source, unresolved discussions, or conflicts between multiple PRs.
 
 ## Verification
 
