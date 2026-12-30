@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { evidence, review } from "../src/github.ts";
+import {
+  type CheckConclusion,
+  type CheckStatus,
+  checkConclusion,
+  checkStatus,
+  evidence,
+  review,
+} from "../src/github.ts";
 
 // Selected public REST fields captured on 2026-12-30. The initial PR and
 // matching run can both disagree with the last branch read.
@@ -47,7 +54,10 @@ async function fixture(row = board[0]!, repo = "vercel/board") {
     merge_commit_sha: merge,
     mergeable: true,
   };
-  const passed = { status: "completed", conclusion: "success" };
+  const passed: { status: CheckStatus; conclusion: CheckConclusion } = {
+    status: checkStatus.completed,
+    conclusion: checkConclusion.success,
+  };
   const run = {
     id: runId,
     workflow_id: 22,
@@ -142,12 +152,12 @@ for (const row of board)
   );
 test("latest cancelled attempt cannot inherit a pass and explicit step failures remain visible", async () => {
   const f = await fixture();
-  f.run.conclusion = f.job.conclusion = "cancelled";
-  expect(await f.show()).toContain("cancelled");
+  f.run.conclusion = f.job.conclusion = checkConclusion.cancelled;
+  expect(await f.show()).toContain(checkConclusion.cancelled);
   expect(await f.show()).not.toContain("Step passed");
-  f.job.conclusion = f.run.conclusion = "failure";
+  f.job.conclusion = f.run.conclusion = checkConclusion.failure;
   expect(await f.show()).not.toContain("Step failed");
-  f.step.conclusion = "failure";
+  f.step.conclusion = checkConclusion.failure;
   delete f.data["branches/main"];
   expect(await f.show()).toContain("Step failed");
 });
@@ -168,12 +178,12 @@ test("only the latest attempt can provide evidence, even if an older attempt pas
     ...f.run,
     id: f.run.id + 1,
     created_at: "2026-12-30T01:00:00Z",
-    status: "queued",
+    status: checkStatus.queued,
     conclusion: null,
   };
   f.data[f.runs] = { total_count: 2, workflow_runs: [f.run, next] };
   const latest = await f.show();
-  expect(latest).toContain("pending");
+  expect(latest).toContain(checkStatus.pending);
   expect(latest).not.toContain("Step passed");
   expect(f.paths).not.toContain(f.jobs);
   const g = await fixture();
@@ -205,7 +215,16 @@ test("reject mismatched identities, unsafe IDs and incomplete lists", async () =
     { run_id: 1 },
     { run_attempt: 2 },
     { head_sha: board[1]!.head },
-    { steps: [{ number: 0, name: "test", status: "completed", conclusion: "success" }] },
+    {
+      steps: [
+        {
+          number: 0,
+          name: "test",
+          status: checkStatus.completed,
+          conclusion: checkConclusion.success,
+        },
+      ],
+    },
   ]) {
     const f = await fixture();
     Object.assign(f.job, bad);
@@ -264,7 +283,12 @@ test("empty PR metadata and untrusted labels never establish Chromium or checkou
 });
 test("a partial jobs page retains a linked failure without presenting other steps as passes", async () => {
   const f = await fixture();
-  f.job.steps.push({ ...f.step, number: 7, name: "Failed setup", conclusion: "failure" });
+  f.job.steps.push({
+    ...f.step,
+    number: 7,
+    name: "Failed setup",
+    conclusion: checkConclusion.failure,
+  });
   const result = await evidence(f.snap, f.pr.number, expires(), async (url, init) => {
     const res = await f.read(url, init);
     if (url.endsWith(f.jobs)) res.headers.set("link", '<https://example.org/>; rel="next"');
@@ -284,7 +308,7 @@ test("the latest attempt start wins over a newer run's original creation time", 
     run_attempt: 2,
     created_at: "2026-12-26T01:00:00Z",
     run_started_at: "2026-12-30T01:00:00Z",
-    conclusion: "failure",
+    conclusion: checkConclusion.failure,
   };
   const jobs = "actions/runs/" + rerun.id + "/attempts/2/jobs?per_page=100";
   f.data[f.runs] = { total_count: 2, workflow_runs: [rerun, f.run] };
@@ -295,8 +319,8 @@ test("the latest attempt start wins over a newer run's original creation time", 
         ...f.job,
         run_id: rerun.id,
         run_attempt: 2,
-        conclusion: "failure",
-        steps: [{ ...f.step, conclusion: "failure" }],
+        conclusion: checkConclusion.failure,
+        steps: [{ ...f.step, conclusion: checkConclusion.failure }],
       },
     ],
   };
@@ -328,4 +352,17 @@ test("a shared head does not let a different PR or empty association hide linked
   const conflict = { ...other, pull_requests: [{ ...f.pr, base: { ...f.pr.base, ref: "other" } }] };
   f.data[f.runs] = { total_count: 2, workflow_runs: [conflict, f.run] };
   expect(await f.show()).toContain("Unverified");
+});
+test("unrecognized GitHub status and conclusion values cannot report a passing step", async () => {
+  for (const bad of [
+    { status: "future_status" },
+    { conclusion: "future_result" },
+    { conclusion: [checkConclusion.success] },
+  ]) {
+    const f = await fixture();
+    Object.assign(f.step, bad);
+    const text = await f.show();
+    expect(text).toContain("Step unknown");
+    expect(text).not.toContain("Step passed");
+  }
 });

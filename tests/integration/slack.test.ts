@@ -4282,6 +4282,10 @@ if (process.env["GETTOMO_TEST_GITHUB_REVIEW"] === "1")
   slackTest(
     "GitHub review asks for evidence only when the owner selects a PR on the approved card",
     async ({ s, start, slash, posts, edits, click, until, acked }) => {
+      const { checkStatus, checkConclusion } = await import(
+        "../../plugins/github-review/src/github.ts"
+      );
+      const passed = { status: checkStatus.completed, conclusion: checkConclusion.success };
       const dir = join(s.dir, "review");
       mkdirSync(dir);
       const dist = join(import.meta.dir, "../../plugins/github-review/dist");
@@ -4296,7 +4300,7 @@ if (process.env["GETTOMO_TEST_GITHUB_REVIEW"] === "1")
           const pr={number:42,state:"open",title:"Sample",head,base,mergeable:true,merge_commit_sha:"c".repeat(40)};
           // Draft #42 sorts behind five other PRs despite arriving first from GitHub.
           const pulls=[{...pr,draft:true},...Array.from({length:5},(_,i)=>({...pr,number:50+i}))];
-          const pass={status:"completed",conclusion:"success"};
+          const pass=${JSON.stringify(passed)};
           const run={...pass,id:17,workflow_id:7,run_attempt:2,path:".github/workflows/ci.yml",event:"pull_request",
             run_started_at:"2026-12-10T12:20:00Z",
             repository:repo,head_sha:head.sha,created_at:"2026-12-10T12:00:00Z",pull_requests:[pr]};

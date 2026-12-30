@@ -50,13 +50,34 @@ function pin(value: unknown, repo: string): Head {
     throw Error("Invalid PR");
   return { number, head, base, branch };
 }
-const failures = new Set([
-  "failure",
-  "error",
-  "cancelled",
-  "timed_out",
-  "action_required",
-  "startup_failure",
+export const checkStatus = {
+  completed: "completed",
+  queued: "queued",
+  inProgress: "in_progress",
+  pending: "pending",
+  requested: "requested",
+  waiting: "waiting",
+} as const;
+export type CheckStatus = (typeof checkStatus)[keyof typeof checkStatus];
+export const checkConclusion = {
+  success: "success",
+  failure: "failure",
+  cancelled: "cancelled",
+  skipped: "skipped",
+  timedOut: "timed_out",
+  neutral: "neutral",
+  error: "error",
+  actionRequired: "action_required",
+  startupFailure: "startup_failure",
+} as const;
+export type CheckConclusion = (typeof checkConclusion)[keyof typeof checkConclusion];
+const failures = new Set<string>([
+  checkConclusion.failure,
+  checkConclusion.error,
+  checkConclusion.cancelled,
+  checkConclusion.timedOut,
+  checkConclusion.actionRequired,
+  checkConclusion.startupFailure,
 ]);
 function checks(runs: unknown, combined: unknown, sha: string, partial: boolean) {
   const r = record(runs),
@@ -66,13 +87,14 @@ function checks(runs: unknown, combined: unknown, sha: string, partial: boolean)
   // A verified failure is conclusive even if the other source is missing.
   // A pass needs both sources, complete and pinned to the same commit.
   if (
-    (c["sha"] === sha && (c["state"] === "failure" || c["state"] === "error")) ||
+    (c["sha"] === sha &&
+      (c["state"] === checkConclusion.failure || c["state"] === checkConclusion.error)) ||
     (Array.isArray(list) &&
       list.some((item) => {
         const run = record(item);
         return (
           run["head_sha"] === sha &&
-          run["status"] === "completed" &&
+          run["status"] === checkStatus.completed &&
           failures.has(String(run["conclusion"]))
         );
       }))
@@ -89,11 +111,13 @@ function checks(runs: unknown, combined: unknown, sha: string, partial: boolean)
   )
     return "CI unverified";
   const results = list.map((item) =>
-    record(item)["status"] === "completed" ? record(item)["conclusion"] : "pending",
+    record(item)["status"] === checkStatus.completed
+      ? record(item)["conclusion"]
+      : checkStatus.pending,
   );
   if (statuses.length) results.push(c["state"]);
   if (!results.length) return "No CI evidence";
-  return results.every((v) => v === "success") ? "CI passed" : "CI incomplete";
+  return results.every((v) => v === checkConclusion.success) ? "CI passed" : "CI incomplete";
 }
 function reviews(value: unknown, sha: string) {
   if (!Array.isArray(value) || value.length >= 100) return "Reviews unverified";
@@ -353,9 +377,6 @@ export async function review(
   return { repo, heads, pages, pageNumbers, limited };
 }
 
-const complete = "completed";
-const success = "success";
-const failure = "failure";
 const positive = (v: unknown): v is number =>
   typeof v === "number" && Number.isSafeInteger(v) && v > 0;
 function entries(value: unknown, field: string, markPartial?: () => void) {
@@ -368,19 +389,16 @@ function entries(value: unknown, field: string, markPartial?: () => void) {
   }
   return rows.map(record);
 }
-function outcome(row: Record<string, unknown>) {
-  if (row["status"] !== complete) return "pending";
-  switch (row["conclusion"]) {
-    case success:
-    case failure:
-    case "cancelled":
-    case "skipped":
-    case "timed_out":
-    case "neutral":
-      return row["conclusion"];
-    default:
-      return "unknown";
-  }
+const knownStatuses = Object.values(checkStatus);
+const conclusions = Object.values(checkConclusion);
+const unknownResult = "unknown";
+function outcome(
+  row: Record<string, unknown>,
+): CheckConclusion | typeof checkStatus.pending | typeof unknownResult {
+  const status = knownStatuses.find((value) => value === row["status"]);
+  if (!status) return unknownResult;
+  if (status !== checkStatus.completed) return checkStatus.pending;
+  return conclusions.find((value) => value === row["conclusion"]) ?? unknownResult;
 }
 // Only describe one run. Never combine workflows, jobs or attempts to infer a suite.
 function latest(value: unknown, repo: string, p: Head) {
@@ -507,17 +525,19 @@ function observations(
       const result = outcome(s),
         jobResult = outcome(j);
       const status =
-        result === failure
+        result === checkConclusion.failure
           ? "Step failed"
-          : result === success && jobResult === success && run.result === success
+          : result === checkConclusion.success &&
+              jobResult === checkConclusion.success &&
+              run.result === checkConclusion.success
             ? "Step passed"
-            : result === success
+            : result === checkConclusion.success
               ? "Step reported success"
               : "Step " + result;
       const url = `https://github.com/${repo}/actions/runs/${run.id}/job/${id}#step:${n}:1`;
       // Prioritize salient labels for display only. They cannot prove what ran.
       const priority =
-        result === failure
+        result === checkConclusion.failure
           ? 0
           : /\b(?:tests?|checks?|verify|slack|chromium|e2e)\b/i.test(label)
             ? 1
