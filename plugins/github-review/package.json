@@ -1,6 +1,6 @@
 {
   "name": "@gettomo/plugin-github-review",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Read-only public pull request reviews in your paired GetTomo Slack DM.",
   "license": "MIT",
   "repository": {

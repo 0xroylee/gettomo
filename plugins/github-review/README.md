@@ -4,20 +4,63 @@ Send `/tomo prs 0xroylee/gettomo` to the existing GetTomo bot in its owner DM. S
 
 ## Install
 
-Use Bun 1.4.4 or later, npm and GetTomo 0.5.1 or later. Plugins run with your local account permissions. Install only code you trust. Pair your Slack bot before enabling the plugin.
+Use Bun 1.4.4 or later, npm and GetTomo CLI 0.5.5 or later for GitHub Review 0.1.1. Plugins run with your local account permissions. Install only code you trust. Pair your Slack bot before enabling the plugin.
+
+If an older bridge is running, finish active work and run `gettomo bridge stop` in its project directory before upgrading the CLI. This briefly pauses all paired channels. Starting the bridge again without stopping it first can leave the older process running, which cannot load 0.1.1.
 
 ```sh
-npm install -g gettomo@latest
+npm install -g gettomo@0.5.5
 gettomo plugin install github-review
+gettomo plugin list
+```
+
+Check for `github-review 0.1.1` in the list. If your registry still serves 0.1.0, use the [release archive](#install-from-the-release-archive). Once 0.1.1 is installed, enable it in your paired home and start the bridge in your project.
+
+```sh
 gettomo plugin enable github-review --channels slack
 gettomo bridge start
 ```
 
-If an older bridge is running, stop it before starting the new CLI in the same project.
+## Upgrade an existing installation
+
+CLI 0.5.5 can still load GitHub Review 0.1.0. To upgrade, finish active reviews and use the same GetTomo home and project directory. Stop the old bridge before changing the CLI. This briefly pauses all paired chat channels.
+
+```sh
+gettomo bridge stop
+npm install -g gettomo@0.5.5
+gettomo plugin uninstall github-review
+gettomo plugin install github-review
+gettomo plugin list
+```
+
+Uninstall keeps plugin data. Check that the installed version is 0.1.1 before running `gettomo plugin enable github-review --channels slack` and `gettomo bridge start`. Leave the plugin disabled if you previously kept it disabled.
+
+To roll back, stop the bridge and uninstall 0.1.1 **before** reinstalling CLI 0.5.4. Install GitHub Review again with that CLI to select 0.1.0, then restore the previous enablement and restart the bridge.
+
+## Install from the release archive
+
+Use the [0.5.5 release](https://github.com/0xroylee/gettomo/releases/tag/v0.5.5) if npm does not yet serve GitHub Review 0.1.1. Follow the [bridge stop guidance](#install) before upgrading. Run these commands with the GitHub CLI, Node.js and GetTomo CLI 0.5.5 installed. If GitHub Review is already installed, run `gettomo plugin uninstall github-review` first. The commands compare the archive with its release checksum and leave the plugin disabled.
+
+```sh
+(
+  set -e
+  work=$(mktemp -d)
+  gh release download v0.5.5 --repo 0xroylee/gettomo --pattern 'gettomo-plugin-github-review-0.1.1.*' --dir "$work"
+  file="$work/gettomo-plugin-github-review-0.1.1"
+  node -e 'const fs = require("node:fs"), crypto = require("node:crypto"), file = process.argv[1]
+    const digest = crypto.createHash("sha256").update(fs.readFileSync(file + ".tgz")).digest("hex")
+    if (digest !== JSON.parse(fs.readFileSync(file + ".json", "utf8")).sha256) throw Error("Checksum mismatch")' "$file"
+  tar -xzf "$file.tgz" -C "$work"
+  gettomo plugin install github-review --from "$work/package"
+  gettomo plugin list
+)
+```
+
+Enable the plugin for your paired Slack account and start the bridge as shown in [Install](#install).
 
 ## Install from a checkout
 
-From the repository root with an existing paired Slack bot and an active GetTomo bridge, build the CLI and the separate plugin.
+With a paired Slack bot, stop any older bridge as described in [Install](#install). Build the CLI and the separate plugin from the repository root.
 
 ```sh
 bun run --filter @gettomo/cli build
@@ -26,7 +69,7 @@ bun apps/cli/dist/gettomo.js plugin install github-review
 bun apps/cli/dist/gettomo.js plugin enable github-review --channels slack
 ```
 
-Run the updated bridge from the same project directory as your existing daemon. The plugin uses the existing Slack listener. It adds no model calls, SDK dependencies, or credentials. To turn it off, use `gettomo plugin disable github-review`.
+From your project directory, run `bun /absolute/path/to/gettomo/apps/cli/dist/gettomo.js bridge start` with the path to your build. The plugin uses the existing Slack listener. It adds no model calls, SDK dependencies, or credentials. To turn it off, use `gettomo plugin disable github-review`.
 
 ## Reading the report
 
@@ -44,7 +87,7 @@ A summary such as **3 passed, 2 skipped** counts the check runs GitHub reported 
 
 ## Inspect test evidence
 
-Use the [checkout build](#install-from-a-checkout) for this feature. In the approved Slack report, choose the button for a PR, such as **Test evidence #42**. The worker reads GitHub Actions details only for the selected PR. **Back to review** returns to the cached list, and **End review** closes the review. Opening details does not extend the ten-minute grant.
+In the approved Slack report, choose the button for a PR, such as **Test evidence #42**. The worker reads GitHub Actions details only for the selected PR. **Back to review** returns to the cached list, and **End review** closes the review. Opening details does not extend the ten-minute grant.
 
 The card summarizes one recent pull request workflow run for the selected head. Follow the links to inspect the attempt, jobs and steps on GitHub. Other workflows may have different results. Read the step status and revision separately.
 
