@@ -1433,6 +1433,7 @@ describe("Slack CLI", () => {
         await until(() => acks.includes(retry) && posts.length === 4);
         expect(posts[0]?.["text"]).toContain("Alex");
         expect(postTimes.at(-1)! - started).toBeLessThan(200);
+        await stop();
         expect(db.query("SELECT state,prompt FROM messages WHERE stamp='199.1'").get()).toEqual({
           state: "damaged",
           prompt: "saved private prompt",
