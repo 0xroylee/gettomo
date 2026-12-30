@@ -44,11 +44,27 @@ gettomo inbox --all
 gettomo inbox --watch --json
 ```
 
-Live views show the active host's visible sessions, including ones you have not linked. Use `--all` to include other directories on that host. Search looks at titles, paths, models, teammate names, agent IDs, status, and the last five local task prompts. No transcript or memory file is fetched for search. The inbox lists pending permissions, failed work, delivery questions, and replies to collect. Answer permissions in Paseo.
+Live views show the active host's visible sessions, including ones you have not linked. Use `--all` to include other directories on that host. Search checks titles, paths, models, teammate names, agent IDs, status and the last five local task prompts. For eligible local conversations it also checks the original goal and latest objective, even if other turns have pushed them out of the five most recent prompts. No provider transcript or memory file is fetched for search.
 
-`--watch` keeps the command running in the foreground. It polls every five seconds, prints only changed snapshots, and stops on Ctrl+C or a connection error. With `--json` each line is a complete snapshot.
+The inbox lists pending permissions, failed work, delivery questions and replies to collect. Answer permissions in Paseo. `--watch` keeps the command running in the foreground. It polls every five seconds, prints only changed snapshots and stops on Ctrl+C or a connection error. With `--json` each line is a complete snapshot.
 
 To use a session you found, copy its agent ID into `gettomo link max --agent <id>`, then run `gettomo resume <task>` once to collect its current reply.
+
+### Recover an earlier topic
+
+After a series of replies like “continue” or “next”, use two distinctive words from the original request to find the session. These commands only inspect work.
+
+```sh
+gettomo sessions --live --json
+gettomo suggest "sapphire favicon"
+gettomo route max "sapphire favicon"
+```
+
+For an eligible local conversation, `sessions --live --json` includes an `episode` with the completed turn count, the first substantive goal and the latest substantive request. Each objective includes a task ID and a short prompt excerpt. The row’s `taskId` still points to the current turn. A summary appears after more than five completed owner turns, or sooner when a generic follow-up would hide the topic.
+
+GetTomo rebuilds the summary from verified prompts in the local task database after a restart. It makes no model call and stores no extra copy of your conversation. It does not use agent answers, private memory or project notes as topics. Imported, attached and adapter sessions do not contribute these historical matches.
+
+Recent matches take priority, even if the match is weak or the session is busy. When no recent topic matches, at least two distinct topic words must occur together in one historical objective. Generic follow-ups like “keep going” do not count toward that threshold. A stronger historical match that is still running blocks a send to a weaker one. Ties still require an explicit choice. Inspect `gettomo task <id>` for the full record, or [export a handoff](configuration.md#carry-context-to-a-new-session) to share selected evidence with another session.
 
 For a new request, let GetTomo decide whether to continue related work.
 
