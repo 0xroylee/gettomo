@@ -1,15 +1,65 @@
 import { expect, test } from "bun:test";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPromptDriver, run } from "../src/index.ts";
 
+const RealWebSocket = globalThis.WebSocket;
+const offlineContext = new AsyncLocalStorage<boolean>();
+const onlineWebSocketUrls = new Set<string>();
+const offlineWebSocketAttempts: string[] = [];
+
+class OfflineWebSocket extends EventTarget {
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  readonly url: string;
+  readonly protocol = "";
+  readonly extensions = "";
+  readyState = OfflineWebSocket.CONNECTING;
+  binaryType = "blob";
+  bufferedAmount = 0;
+
+  constructor(url: string | URL) {
+    super();
+    this.url = String(url);
+    queueMicrotask(() => {
+      if (this.readyState !== OfflineWebSocket.CONNECTING) return;
+      this.readyState = OfflineWebSocket.CLOSED;
+      this.dispatchEvent(new Event("error"));
+      this.dispatchEvent(new Event("close"));
+    });
+  }
+
+  send() {
+    throw new Error("Offline WebSocket fixture cannot send.");
+  }
+
+  close() {
+    this.readyState = OfflineWebSocket.CLOSED;
+  }
+}
+
+globalThis.WebSocket = new Proxy(RealWebSocket, {
+  construct(target, args) {
+    const url = String(args[0]);
+    if (offlineContext.getStore() === true && !onlineWebSocketUrls.has(url)) {
+      offlineWebSocketAttempts.push(url);
+      return new OfflineWebSocket(url);
+    }
+    return Reflect.construct(target, args);
+  },
+});
+
 function interactiveSetup(
   overrides: Record<string, string | undefined> = {},
   args: readonly string[] = ["setup"],
   initialConfig?: string,
 ) {
+  offlineWebSocketAttempts.length = 0;
   const root = mkdtempSync(join(tmpdir(), "gettomo-setup-runtime-"));
   const home = join(root, "home");
   const cwd = join(root, "project");
@@ -37,7 +87,6 @@ function interactiveSetup(
     PATH: "",
     NO_COLOR: "1",
     GETTOMO_HOME: home,
-    GETTOMO_PASEO_URL: "ws://127.0.0.1:9/ws",
     GETTOMO_CODEX_BIN: "/bin/sh",
     GETTOMO_CODEX_MODELS: "fixture-model",
     GETTOMO_CLAUDE_BIN: "/nonexistent/claude",
@@ -53,15 +102,17 @@ function interactiveSetup(
     },
     env,
   );
-  const result = run(args, {
-    env,
-    cwd,
-    entry: "/fixture",
-    prompts,
-    write: (text) => {
-      output += text;
-    },
-  });
+  const result = offlineContext.run(true, () =>
+    run(args, {
+      env,
+      cwd,
+      entry: "/fixture",
+      prompts,
+      write: (text) => {
+        output += text;
+      },
+    }),
+  );
   const screen = () => Bun.stripANSI(output);
   const waitFor = async (text: string) => {
     const deadline = Date.now() + 5000;
@@ -79,6 +130,7 @@ function interactiveSetup(
     waitFor,
     send,
     config,
+    offlineAttempts: () => [...offlineWebSocketAttempts],
     home,
     cleanup: () => rmSync(root, { recursive: true, force: true }),
   };
@@ -90,6 +142,7 @@ test("fresh setup with only Orca installed focuses Orca and one Enter creates th
     await s.waitFor("Enter selects");
     expect(s.screen()).toContain("› Orca");
     expect(s.screen()).toContain("Paseo [not found]");
+    expect(s.offlineAttempts()).toContain("ws://127.0.0.1:6767/ws");
     s.send("\r");
     await s.waitFor("Starter team model");
     s.send("\r");
@@ -132,6 +185,7 @@ test("setup with no detected runtime shows an install hint first and Enter cance
     expect(screen.indexOf("Install or start a runtime")).toBeLessThan(
       screen.indexOf("Paseo [not found]"),
     );
+    expect(s.offlineAttempts()).toContain("ws://127.0.0.1:6767/ws");
     s.send("\r");
     const result = await s.result;
     expect(result.exitCode).toBe(1);
@@ -242,9 +296,14 @@ function paseoFixture() {
       },
     },
   });
+  const url = `ws://127.0.0.1:${server.port}/ws`;
+  onlineWebSocketUrls.add(url);
   return {
-    url: `ws://127.0.0.1:${server.port}/ws`,
-    stop: () => server.stop(true),
+    url,
+    stop: () => {
+      onlineWebSocketUrls.delete(url);
+      server.stop(true);
+    },
   };
 }
 
@@ -327,9 +386,9 @@ test("saved missing runtime keeps base focus and config even when Orca is availa
 
 test("saved offline Paseo keeps base focus, paseoUrl, and no-team flow when Orca is available", async () => {
   const s = interactiveSetup(
-    { GETTOMO_ORCA_BIN: "/bin/sh", GETTOMO_PASEO_URL: undefined },
+    { GETTOMO_ORCA_BIN: "/bin/sh" },
     ["setup"],
-    "runtime: paseo\npaseoUrl: ws://127.0.0.1:9/ws\n",
+    "runtime: paseo\npaseoUrl: ws://offline.invalid/ws\n",
   );
   try {
     await s.waitFor("Enter selects");
@@ -338,7 +397,7 @@ test("saved offline Paseo keeps base focus, paseoUrl, and no-team flow when Orca
     const result = await s.result;
     expect(result.exitCode).toBe(0);
     expect(s.config()).toContain("runtime: paseo");
-    expect(s.config()).toContain("paseoUrl: ws://127.0.0.1:9/ws");
+    expect(s.config()).toContain("paseoUrl: ws://offline.invalid/ws");
     expect(s.screen()).toContain("No ready models found on Paseo");
     expect(result.stdout).toContain("Teams: none");
     expect(existsSync(join(s.home, "friends", "alex"))).toBe(false);
@@ -417,10 +476,10 @@ test("FRIENDS_RUNTIME keeps base focus and config when missing and Orca is avail
 });
 
 test("--paseo-url flag keeps base focus for an offline URL when Orca is available", async () => {
-  const s = interactiveSetup({ GETTOMO_ORCA_BIN: "/bin/sh", GETTOMO_PASEO_URL: undefined }, [
+  const s = interactiveSetup({ GETTOMO_ORCA_BIN: "/bin/sh" }, [
     "setup",
     "--paseo-url",
-    "ws://127.0.0.1:9/ws",
+    "ws://offline.invalid/ws",
   ]);
   try {
     await s.waitFor("Enter selects");
@@ -429,7 +488,7 @@ test("--paseo-url flag keeps base focus for an offline URL when Orca is availabl
     const result = await s.result;
     expect(result.exitCode).toBe(0);
     expect(s.config()).toContain("runtime: paseo");
-    expect(s.config()).toContain("paseoUrl: ws://127.0.0.1:9/ws");
+    expect(s.config()).toContain("paseoUrl: ws://offline.invalid/ws");
     expect(s.screen()).toContain("No ready models found on Paseo");
     expect(result.stdout).toContain("Teams: none");
   } finally {
@@ -480,11 +539,7 @@ test("FRIENDS_RUNTIME keeps base flow when no runtime is detected", async () => 
 });
 
 test("--paseo-url flag keeps base flow when no runtime is detected", async () => {
-  const s = interactiveSetup({ GETTOMO_PASEO_URL: undefined }, [
-    "setup",
-    "--paseo-url",
-    "ws://127.0.0.1:9/ws",
-  ]);
+  const s = interactiveSetup({}, ["setup", "--paseo-url", "ws://offline.invalid/ws"]);
   try {
     await s.waitFor("Enter selects");
     expect(s.screen()).toContain("› Paseo");
@@ -493,7 +548,7 @@ test("--paseo-url flag keeps base flow when no runtime is detected", async () =>
     const result = await s.result;
     expect(result.exitCode).toBe(0);
     expect(s.config()).toContain("runtime: paseo");
-    expect(s.config()).toContain("paseoUrl: ws://127.0.0.1:9/ws");
+    expect(s.config()).toContain("paseoUrl: ws://offline.invalid/ws");
     expect(result.stdout).toContain("Teams: none");
   } finally {
     s.cleanup();
@@ -556,6 +611,203 @@ test("saved missing Orca keeps base focus even when Paseo is reachable", async (
     expect(result.stdout).toContain("Teams: @engineering");
   } finally {
     paseo.stop();
+    s.cleanup();
+  }
+});
+
+test.each([
+  ["GETTOMO_PASEO_URL", "ws://offline.invalid/modern"],
+  ["FRIENDS_PASEO_URL", "ws://offline.invalid/legacy"],
+] as const)(
+  "%s keeps base Paseo focus, URL, exit code, and no team when only Orca is available",
+  async (variable, url) => {
+    const s = interactiveSetup({ GETTOMO_ORCA_BIN: "/bin/sh", [variable]: url });
+    try {
+      await s.waitFor("Enter selects");
+      expect(s.screen()).toContain("› Paseo");
+      expect(s.screen()).not.toContain("Install or start a runtime");
+      s.send("\r");
+      const result = await s.result;
+      expect(result.exitCode).toBe(0);
+      expect(s.config()).toContain("runtime: paseo");
+      expect(s.config()).toContain("paseoUrl: " + url);
+      expect(result.stdout).toContain("Teams: none");
+      expect(existsSync(join(s.home, "friends", "alex"))).toBe(false);
+      expect(existsSync(join(s.home, "groups", "engineering.yaml"))).toBe(false);
+      expect(s.offlineAttempts()).toContain(url);
+    } finally {
+      s.cleanup();
+    }
+  },
+);
+
+test.each([
+  ["GETTOMO_PASEO_URL", "ws://offline.invalid/modern-none"],
+  ["FRIENDS_PASEO_URL", "ws://offline.invalid/legacy-none"],
+] as const)(
+  "%s keeps base Paseo flow, URL, exit code, and no team when no runtime is detected",
+  async (variable, url) => {
+    const s = interactiveSetup({ [variable]: url });
+    try {
+      await s.waitFor("Enter selects");
+      expect(s.screen()).toContain("› Paseo");
+      expect(s.screen()).not.toContain("Install or start a runtime");
+      s.send("\r");
+      const result = await s.result;
+      expect(result.exitCode).toBe(0);
+      expect(s.config()).toContain("runtime: paseo");
+      expect(s.config()).toContain("paseoUrl: " + url);
+      expect(result.stdout).toContain("Teams: none");
+      expect(existsSync(join(s.home, "friends", "alex"))).toBe(false);
+      expect(existsSync(join(s.home, "groups", "engineering.yaml"))).toBe(false);
+      expect(s.offlineAttempts()).toContain(url);
+    } finally {
+      s.cleanup();
+    }
+  },
+);
+
+test("modern and legacy PASEO_URL values coexist with modern precedence", async () => {
+  const modern = "ws://offline.invalid/modern";
+  const legacy = "ws://offline.invalid/legacy";
+  const s = interactiveSetup({
+    GETTOMO_ORCA_BIN: "/bin/sh",
+    GETTOMO_PASEO_URL: modern,
+    FRIENDS_PASEO_URL: legacy,
+  });
+  try {
+    await s.waitFor("Enter selects");
+    expect(s.screen()).toContain("› Paseo");
+    s.send("\r");
+    const result = await s.result;
+    expect(result.exitCode).toBe(0);
+    expect(s.config()).toContain("runtime: paseo");
+    expect(s.config()).toContain("paseoUrl: " + modern);
+    expect(s.config()).not.toContain(legacy);
+    expect(result.stdout).toContain("Teams: none");
+    expect(s.offlineAttempts()).toContain(modern);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("PASEO_URL env does not override a higher-priority runtime preference", async () => {
+  const s = interactiveSetup({
+    GETTOMO_ORCA_BIN: "/bin/sh",
+    GETTOMO_RUNTIME: "orca",
+    GETTOMO_PASEO_URL: "ws://offline.invalid/custom",
+  });
+  try {
+    await s.waitFor("Enter selects");
+    expect(s.screen()).toContain("› Orca");
+    expect(s.screen()).not.toContain("› Paseo");
+    s.send("\r");
+    await s.waitFor("Starter team model");
+    s.send("\r");
+    const result = await s.result;
+    expect(result.exitCode).toBe(0);
+    expect(s.config()).toContain("runtime: orca");
+    expect(s.config()).not.toContain("paseoUrl");
+    expect(result.stdout).toContain("Teammates: alex, max");
+    expect(result.stdout).toContain("Teams: @engineering");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test.each([
+  ["GETTOMO_HERDR_SESSION", "fixture"],
+  ["FRIENDS_HERDR_SESSION", "fixture"],
+] as const)(
+  "%s environment alone keeps base Paseo focus when Orca is available",
+  async (variable, session) => {
+    const s = interactiveSetup({ GETTOMO_ORCA_BIN: "/bin/sh", [variable]: session });
+    try {
+      await s.waitFor("Enter selects");
+      expect(s.screen()).toContain("› Paseo");
+      s.send("\r");
+      const result = await s.result;
+      expect(result.exitCode).toBe(0);
+      expect(s.config()).toContain("runtime: paseo");
+      expect(result.stdout).toContain("Teams: none");
+      expect(existsSync(join(s.home, "groups", "engineering.yaml"))).toBe(false);
+    } finally {
+      s.cleanup();
+    }
+  },
+);
+
+test("--paseo-url flag outranks PASEO_URL env for saved URL and warning", async () => {
+  const envUrl = "ws://offline.invalid/env";
+  const flagUrl = "ws://offline.invalid/flag";
+  const s = interactiveSetup({ GETTOMO_ORCA_BIN: "/bin/sh", GETTOMO_PASEO_URL: envUrl }, [
+    "setup",
+    "--paseo-url",
+    flagUrl,
+  ]);
+  try {
+    await s.waitFor("Enter selects");
+    expect(s.screen()).toContain("› Paseo");
+    s.send("\r");
+    const result = await s.result;
+    expect(result.exitCode).toBe(0);
+    expect(s.config()).toContain("runtime: paseo");
+    expect(s.config()).toContain("paseoUrl: " + flagUrl);
+    expect(s.config()).not.toContain(envUrl);
+    expect(s.screen()).toContain("GETTOMO_PASEO_URL overrides the saved paseo url.");
+    expect(s.offlineAttempts()).toContain(flagUrl);
+    expect(s.offlineAttempts()).not.toContain(envUrl);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("PASEO_URL env overrides saved paseoUrl and is saved", async () => {
+  const envUrl = "ws://offline.invalid/env";
+  const savedUrl = "ws://offline.invalid/saved";
+  const s = interactiveSetup(
+    { GETTOMO_ORCA_BIN: "/bin/sh", GETTOMO_PASEO_URL: envUrl },
+    ["setup"],
+    `runtime: paseo\npaseoUrl: ${savedUrl}\n`,
+  );
+  try {
+    await s.waitFor("Enter selects");
+    expect(s.screen()).toContain("› Paseo");
+    s.send("\r");
+    const result = await s.result;
+    expect(result.exitCode).toBe(0);
+    expect(s.config()).toContain("runtime: paseo");
+    expect(s.config()).toContain("paseoUrl: " + envUrl);
+    expect(s.screen()).not.toContain("overrides the saved paseo url");
+    expect(s.offlineAttempts()).toContain(envUrl);
+    expect(s.offlineAttempts()).not.toContain(savedUrl);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("saved runtime preference outranks PASEO_URL env", async () => {
+  const s = interactiveSetup(
+    {
+      GETTOMO_ORCA_BIN: "/bin/sh",
+      GETTOMO_PASEO_URL: "ws://offline.invalid/custom",
+    },
+    ["setup"],
+    "runtime: rex\n",
+  );
+  try {
+    await s.waitFor("Enter selects");
+    expect(s.screen()).toContain("› Rex");
+    expect(s.screen()).not.toContain("› Paseo");
+    s.send("\r");
+    await s.waitFor("Starter team model");
+    s.send("\r");
+    const result = await s.result;
+    expect(result.exitCode).toBe(0);
+    expect(s.config()).toContain("runtime: rex");
+    expect(s.config()).not.toContain("paseoUrl");
+    expect(result.stdout).toContain("Teams: @engineering");
+  } finally {
     s.cleanup();
   }
 });

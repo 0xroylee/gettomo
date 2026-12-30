@@ -153,6 +153,7 @@ export async function setupHome(
       const hasPreference =
         saved !== null ||
         gettomoEnv(io.env, "RUNTIME") !== undefined ||
+        gettomoEnv(io.env, "PASEO_URL") !== undefined ||
         gettomoEnv(io.env, "HERDR_SESSION") !== undefined ||
         parsed.values.has("paseo-url") ||
         parsed.values.has("herdr-session");
