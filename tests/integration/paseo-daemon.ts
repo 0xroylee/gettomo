@@ -18,8 +18,43 @@ export function paseoDaemon(home: string) {
   // Hold the second write until the test has interrupted the active session.
   const gate = Promise.withResolvers<void>();
   let delayed: Promise<void> | undefined;
+  const provider = "codex";
+  const model = "test-model";
   const serverId = "paseo-fixture";
   const timestamp = new Date().toISOString();
+  function snapshot(call: (typeof calls)[number]) {
+    const turnId = "turn-" + call.id;
+    const active = !call.reply && !call.stopped && !call.failed;
+    const permission = active && call.prompt.includes("PERMISSION");
+    const agent = {
+      id: call.id,
+      cwd: call.cwd,
+      labels: call.labels,
+      provider,
+      model,
+      title: null,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      lastUserMessageAt: timestamp,
+      status: active ? "running" : "idle",
+      activeTurn: active ? { turnId, startedAt: timestamp } : null,
+      capabilities: {
+        supportsStreaming: false,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: false,
+        supportsMcpServers: false,
+        supportsReasoningStream: false,
+        supportsToolInvocations: true,
+      },
+      availableModes: [],
+      currentModeId: null,
+      persistence: null,
+      pendingPermissions: permission
+        ? [{ id: "permission", name: "edit", provider, kind: "tool" }]
+        : [],
+    };
+    return { agent, turnId, active, permission };
+  }
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -49,9 +84,21 @@ export function paseoDaemon(home: string) {
           });
         if (m.type === "get_providers_snapshot_request")
           return send("get_providers_snapshot_response", {
-            entries: [],
+            entries: [
+              {
+                provider,
+                enabled: true,
+                status: "ready",
+                models: [{ provider, id: model, label: "Test" }],
+              },
+            ],
             cwd: home,
             generatedAt: timestamp,
+          });
+        if (m.type === "fetch_agents_request")
+          return send("fetch_agents_response", {
+            entries: calls.map((call) => ({ agent: snapshot(call).agent, project: null })),
+            pageInfo: { nextCursor: null, prevCursor: null, hasMore: false },
           });
         if (m.type === "hosts.list.request")
           return send("hosts.list.response", {
@@ -81,37 +128,7 @@ export function paseoDaemon(home: string) {
           call.stopped = true;
           return send("status", { status: "agent_refreshed", agentId });
         }
-        const turnId = "turn-" + agentId;
-        const provider = "codex";
-        const active = !call.reply && !call.stopped && !call.failed;
-        const permission = active && call.prompt.includes("PERMISSION");
-        const agent = {
-          id: agentId,
-          cwd: call.cwd,
-          labels: call.labels,
-          provider,
-          model: "test-model",
-          title: null,
-          createdAt: timestamp,
-          updatedAt: timestamp,
-          lastUserMessageAt: timestamp,
-          status: active ? "running" : "idle",
-          activeTurn: active ? { turnId, startedAt: timestamp } : null,
-          capabilities: {
-            supportsStreaming: false,
-            supportsSessionPersistence: true,
-            supportsDynamicModes: false,
-            supportsMcpServers: false,
-            supportsReasoningStream: false,
-            supportsToolInvocations: true,
-          },
-          availableModes: [],
-          currentModeId: null,
-          persistence: null,
-          pendingPermissions: permission
-            ? [{ id: "permission", name: "edit", provider, kind: "tool" }]
-            : [],
-        };
+        const { agent, turnId, active, permission } = snapshot(call);
         switch (m.type) {
           case "agent.create.request":
             return send("agent.create.response", { agent, error: null });

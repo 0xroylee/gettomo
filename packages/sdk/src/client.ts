@@ -7,6 +7,7 @@ import type {
   AgentAvatar,
   AskParams,
   RunData,
+  RunSummary,
   CatalogGroup,
   CreateTomoClientOptions,
   EnsureBotParams,
@@ -154,6 +155,7 @@ const validatePositiveInt = (value: number, label: string, max?: number): void =
 };
 
 type RpcResults = {
+  [rpcMethod.runList]: readonly RunSummary[];
   [rpcMethod.runCreate]: RunData;
   [rpcMethod.runRetrieve]: RunData;
   [rpcMethod.runResume]: RunData;
@@ -236,6 +238,7 @@ interface RpcClient extends TomoClient {
   runCreate(
     params: RunWait & Pick<AskParams, "prompt" | "requestId" | "limit"> & { name: string },
   ): Promise<RunData>;
+  runList(): Promise<readonly RunSummary[]>;
   runRetrieve(id: number): Promise<RunData>;
   runResume(params: RunWait & { id: number }): Promise<RunData>;
   runCancel(id: number): Promise<RunData>;
@@ -644,6 +647,7 @@ export function spawnRpcClient(connection: ReturnType<typeof prepareRpcConnectio
       const timeoutMs = turnTimeout(params);
       return enqueue(rpcMethod.runCreate, { ...params, timeoutMs }, true, timeoutMs);
     },
+    runList: () => enqueue(rpcMethod.runList, {}, false, READ_RPC_TIMEOUT_MS),
     runRetrieve(id) {
       validatePositiveInt(id, "id");
       return enqueue(rpcMethod.runRetrieve, { id }, false, READ_RPC_TIMEOUT_MS);

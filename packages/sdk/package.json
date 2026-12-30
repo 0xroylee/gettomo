@@ -1,6 +1,6 @@
 {
   "name": "@gettomo/sdk",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": false,
   "license": "MIT",
   "description": "Zero-dependency TypeScript SDK and messenger helpers for driving GetTomo over stdio JSON-RPC.",

@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import {
@@ -366,6 +367,52 @@ test("provisioning preflights all agents, supports concurrent retries and refuse
   expect((await tomo.agents.retrieve("max")).avatar).toBe(":rocket:");
 });
 
+test("list recovers only SDK run summaries without advancing work", async () => {
+  const { sb, tomo, options } = fixture();
+  const engineering = await tomo.teams.create(team);
+  expect(sb.run(["run", "add", "@" + team.name, "CLI only"]).status).toBe(0);
+  expect(await tomo.runs.list()).toEqual([]);
+  const completed = await engineering.run("Private request");
+  const active = await engineering.run(goal, { wait: false, idempotencyKey: "pr42" });
+  const before = sb.state().messages;
+  const reopened = new GetTomo(options);
+  const summaries = await reopened.runs.list();
+  expect(summaries).toEqual([
+    {
+      id: completed.id,
+      team: team.name,
+      idempotencyKey: completed.idempotencyKey,
+      status: status.completed,
+    },
+    { id: active.id, team: team.name, idempotencyKey: "pr42", status: status.running },
+  ]);
+  expect(sb.state().messages).toEqual(before);
+  expect((await reopened.runs.retrieve(summaries[0]!.id)).result).toBe(completed.result);
+  expect((await reopened.runs.resume(summaries[1]!.id)).status).toBe(status.completed);
+
+  sb.setScenario({
+    ...scenario,
+    sessions: [{ id: before[0]!.agent_id, cwd: join(sb.dir, "away") }],
+  });
+  await expect(reopened.runs.retrieve(completed.id)).rejects.toMatchObject({ code: "conflict" });
+  expect((await reopened.runs.list()).map((run) => run.id)).toEqual([active.id]);
+});
+
+test("list fails closed on inconsistent conversations and unreadable queue rows", async () => {
+  const { sb, tomo } = fixture();
+  const engineering = await tomo.teams.create(team);
+  const first = await engineering.run("One");
+  const second = await engineering.run("Two");
+  using queue = new Database(join(sb.home, "runs.db"));
+  queue.run("UPDATE runs SET lead_task=? WHERE id=?", [first.tasks[0]!.id, second.id]);
+  await expect(tomo.runs.list()).rejects.toMatchObject({ code: "blocked" });
+  queue.run("UPDATE runs SET runtime=? WHERE id=?", [runtime.paseo, second.id]);
+  expect((await tomo.runs.list()).map((run) => run.id)).toEqual([first.id]);
+  queue.run("UPDATE runs SET state='invalid' WHERE id=?", [second.id]);
+  await expect(tomo.runs.list()).rejects.toMatchObject({ code: "blocked" });
+  expect(sb.state().messages).toHaveLength(2);
+});
+
 test("reconnect, lookup and replay a paused final report without resending tasks", async () => {
   const { sb, tomo, options } = fixture({ ...scenario, faults: { awaitSynthesis: "permission" } });
   const engineering = await tomo.teams.create(team);
@@ -373,12 +420,17 @@ test("reconnect, lookup and replay a paused final report without resending tasks
   const paused = await engineering.run(goal, { idempotencyKey: key });
   expect(paused).toMatchObject({ status: status.needsAttention, result: null });
   expect((await tomo.runs.retrieve(paused.id)).status).toBe(status.needsAttention);
+  expect(await new GetTomo(options).runs.list()).toEqual([
+    { id: paused.id, team: team.name, idempotencyKey: key, status: status.needsAttention },
+  ]);
   const other = join(sb.dir, "other");
   mkdirSync(other);
   const away = new GetTomo({ ...options, cwd: other });
+  expect(await away.runs.list()).toEqual([]);
   for (const call of [away.runs.retrieve, away.runs.resume, away.runs.cancel])
     await expect(call(paused.id)).rejects.toMatchObject({ code: "conflict" });
   sb.setScenario({ ...scenario, host: "another" });
+  expect(await new GetTomo(options).runs.list()).toEqual([]);
   await expect(new GetTomo(options).runs.resume(paused.id)).rejects.toMatchObject({
     code: "conflict",
   });
@@ -453,6 +505,7 @@ test("a lost start acknowledgement is reconciled without a second send", async (
   const pending = await saved.run(goal);
   expect(pending.status).toBe(status.uncertain);
   sb.setScenario({ ...scenario, awaitDelayMs: 700 });
+  expect(await tomo.runs.list()).toMatchObject([{ id: pending.id, status: status.uncertain }]);
   expect((await pending.resume({ wait: false, timeoutMs: 3000 })).status).toBe(status.running);
   expect(sb.state().messages).toHaveLength(1);
   sb.setScenario(scenario);

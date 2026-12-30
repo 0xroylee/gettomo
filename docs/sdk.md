@@ -7,7 +7,7 @@ Give a leader one goal. The leader can answer directly, delegate independent wor
 Use Node.js 20+ or Bun 1.4.4+. The local CLI needs Bun 1.4.4+ on PATH, including for Node apps. Start Paseo and sign in to a provider or [choose a terminal runtime](terminal-runtimes.md#choose-a-host). Open a trusted checkout with a `package.json`. No chat connection or prior teammate setup is required.
 
 ```sh
-npm install @gettomo/sdk@0.3.1 gettomo@0.5.5
+npm install @gettomo/sdk@0.3.2 gettomo@0.5.6
 ```
 
 Save this as `review.mjs` and run `node review.mjs` or `bun review.mjs`. Each turn uses provider quota. [Review runtime permissions](configuration.md#what-is-not-protected) before using a sensitive checkout.
@@ -109,6 +109,44 @@ console.log(latest.status, latest.result, latest.error);
 - Save the exact goal and key before submitting durable work. If the response is lost, repeat the original call with the same team, key, goal and limit. Use a new key for new work. Team keys are unique in the home and allow 1–117 letters, digits, periods, colons, underscores and hyphens, starting with a letter or digit.
 - A rejected call throws `TomoError`. Check its `code`. A rejected `agent.ask` or `team.run` also carries the chosen `idempotencyKey`, including when the SDK generated it. A returned run can also be blocked or failed. Check `run.status` and `run.error` before publishing its result.
 
+## Recover after an interruption
+
+With SDK 0.3.2 and CLI 0.5.6 or later, `tomo.runs.list()` returns an array of `RunSummary` records in ascending ID order. Each contains `id`, `team`, `idempotencyKey` and `status`. The call does not return prompts, results or task details. It never starts or resumes work. Older CLIs still support the previous SDK operations. Upgrade the CLI to use this method.
+
+The list uses the same visibility rules as `retrieve`. Reopen the same home, checkout, runtime and host. Runs outside that scope or with inaccessible sessions are omitted. An unreadable queue blocks the call. Reserve the `sdk:` request ID prefix for the SDK. A manually supplied CLI request ID with that prefix is indistinguishable from an SDK request in the shared queue.
+
+After creating the `release` team above, save this as `recover.mjs`. Run `node recover.mjs start` once. Exit the app, then run `node recover.mjs inspect` from the same directory. If the runtime requests permission, review it there. Run `node recover.mjs resume` when ready to continue.
+
+```js
+import GetTomo, { runStatus } from "@gettomo/sdk";
+
+const tomo = new GetTomo();
+const key = "release-notes-42";
+const mode = process.argv[2];
+if (mode === "start") {
+  const team = await tomo.teams.retrieve("release");
+  const run = await team.run("Review the release notes.", {
+    idempotencyKey: key, wait: false, limit: 2,
+  });
+  console.log(run.id, run.status);
+} else if (mode === "inspect" || mode === "resume") {
+  const match = (await tomo.runs.list()).find(r => r.idempotencyKey === key);
+  if (!match) throw new Error("No visible match. Check the home, checkout and host.");
+  const run = mode === "resume"
+    ? await tomo.runs.resume(match.id)
+    : await tomo.runs.retrieve(match.id);
+  if (run.status === runStatus.needsAttention) {
+    console.log("Review pending permissions in the runtime before resuming.");
+  } else {
+    console.log(run.id, run.status, run.result ?? run.error);
+  }
+} else {
+  throw new Error("Choose start, inspect or resume.");
+}
+```
+
+If the app exits before receiving an ID, repeat `start` with the original inputs and key. It reuses the existing run if one was recorded. For a different review, choose a new key and persist it before sending the request. Keep keys free of credentials and private prompt text.
+
 ## Migrate from SDK 0.2
 
 Upgrade both packages together. SDK 0.3 requires CLI 0.5.0 or later. Existing rosters, tasks and CLI commands remain available. Keep SDK 0.2 installed for applications still using its public factories until their imports and call sites are migrated.
@@ -132,7 +170,7 @@ For older team tasks use `gettomo resume <task-id>`. A task ID from the old clie
 From the GetTomo repository, run `bun run package:cli` and `bun run package:sdk`. In the consumer project, install both paths together.
 
 ```sh
-npm install /path/to/gettomo/dist/release/gettomo-0.5.5.tgz /path/to/gettomo/dist/release/gettomo-sdk-0.3.1.tgz
+npm install /path/to/gettomo/dist/release/gettomo-0.5.6.tgz /path/to/gettomo/dist/release/gettomo-sdk-0.3.2.tgz
 ```
 
 See [release verification](release.md#verify-and-install) for offline checks.

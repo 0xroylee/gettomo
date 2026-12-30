@@ -583,6 +583,7 @@ const TASK_ONLY_KEYS = new Set(["taskId"]);
 const EMPTY_KEYS = new Set<string>();
 const SDK_RPC = {
   info: "sdkInfo",
+  runList: "runList",
   runCreate: "runCreate",
   runRetrieve: "runRetrieve",
   runResume: "runResume",
@@ -873,7 +874,12 @@ const runCreateKeys = new Set(["name", "prompt", "requestId", "limit", "wait", "
 const runResumeKeys = new Set(["id", "wait", "timeoutMs"]);
 const runIdKeys = new Set(["id"]);
 
-const inspectRun = (run: GroupRun, hostPin: { current: string | undefined }, deadline: number) =>
+const inspectRun = (
+  run: GroupRun,
+  host: ReturnType<typeof requirePinnedHost>,
+  deadline: number,
+  sessionsSnapshot = inspectWorkspaceSessions,
+) =>
   Effect.gen(function* () {
     if (!run.requestId.startsWith("sdk:") || (yield* HostEnv).cwd !== run.cwd)
       return yield* failWith("conflict", "Session no longer visible in this workspace.");
@@ -887,16 +893,57 @@ const inspectRun = (run: GroupRun, hostPin: { current: string | undefined }, dea
         conversation.tasks.some((task) => task.host !== run.host))
     )
       return yield* failWith("blocked", "Run conversation is inconsistent.");
-    const { runtime, runtimeHost } = yield* boundedVisibility(requirePinnedHost(hostPin), deadline);
+    const { runtime, runtimeHost } = yield* boundedVisibility(host, deadline);
     if (runtime.name !== run.runtime || runtimeHost !== run.host)
       return yield* failWith("conflict", "Session no longer visible in this workspace.");
     if (conversation) {
       const sessions = new Map(conversation.tasks.map((task) => [task.agentId, task]));
-      const snapshot = yield* boundedVisibility(inspectWorkspaceSessions, deadline);
+      const snapshot = yield* boundedVisibility(sessionsSnapshot, deadline);
       for (const task of sessions.values())
         yield* spaceVisibility(task, task, deadline, false, snapshot);
     }
     return conversation?.tasks ?? [];
+  });
+
+const runSummary = (run: GroupRun, tasks: readonly Task[]) => {
+  const pending = tasks.some((task) => task.status === status.needsAttention);
+  const state =
+    run.state === runState.active
+      ? pending
+        ? status.needsAttention
+        : status.running
+      : run.state === runState.starting
+        ? status.dispatching
+        : run.state;
+  return {
+    id: run.id,
+    team: run.group,
+    idempotencyKey: run.requestId.slice(4),
+    status: state,
+  };
+};
+
+const listTeamRuns = (hostPin: { current: string | undefined }) =>
+  Effect.gen(function* () {
+    const deadline = Date.now() + DEFAULT_TIMEOUT_MS;
+    const pinned = yield* boundedVisibility(requirePinnedHost(hostPin), deadline);
+    const host = Effect.succeed(pinned);
+    const sessions = yield* Effect.cached(inspectWorkspaceSessions);
+    const summaries = [];
+    for (const entry of yield* Runs.listRuns) {
+      if (entry._tag === "UnreadableRun")
+        return yield* failWith("blocked", "Run queue is unreadable and was left unchanged.");
+      // Other runtimes and hosts may reference ledgers that are inaccessible here.
+      if (entry.run.runtime !== pinned.runtime.name || entry.run.host !== pinned.runtimeHost)
+        continue;
+      const inspected = yield* Effect.result(inspectRun(entry.run, host, deadline, sessions));
+      if (inspected._tag === "Failure") {
+        if (inspected.failure.code === "conflict") continue;
+        return yield* Effect.fail(inspected.failure);
+      }
+      summaries.push(runSummary(entry.run, inspected.success));
+    }
+    return summaries;
   });
 
 const teamRun = (
@@ -931,12 +978,13 @@ const teamRun = (
       yield* requirePinnedHost(hostPin);
       run = (yield* Runs.submitRun(request)).run;
     } else run = yield* queue.get(id!);
-    let tasks = yield* inspectRun(run, hostPin, deadline);
+    const host = requirePinnedHost(hostPin);
+    let tasks = yield* inspectRun(run, host, deadline);
     const reconcile = method === SDK_RPC.runResume && run.state === runState.uncertain;
     if (reconcile) yield* Runs.reconcileRun(run);
     if (method === SDK_RPC.runCancel) {
       run = (yield* Runs.cancelRun(run.id)).run;
-      tasks = yield* inspectRun(run, hostPin, deadline);
+      tasks = yield* inspectRun(run, host, deadline);
     } else if (
       method !== SDK_RPC.runRetrieve &&
       (reconcile || !Runs.TERMINAL.includes(run.state))
@@ -953,7 +1001,7 @@ const teamRun = (
         // After an unconfirmed send, retain the run handle even if the runtime went offline.
         // Return no session data until visibility can be established.
         tasks = yield* Effect.catchIf(
-          inspectRun(run, hostPin, deadline),
+          inspectRun(run, host, deadline),
           (error) => error.code === "unavailable" && run.state === runState.uncertain,
           () => Effect.succeed([]),
         );
@@ -966,23 +1014,13 @@ const teamRun = (
         yield* Effect.sleep(Duration.millis(Math.max(0, Math.min(100, deadline - Date.now()))));
       } while (Date.now() < deadline);
     }
-    const pending = tasks.some((task) => task.status === status.needsAttention);
-    const state =
-      run.state === runState.active
-        ? pending
-          ? status.needsAttention
-          : status.running
-        : run.state === runState.starting
-          ? status.dispatching
-          : run.state;
+    const summary = runSummary(run, tasks);
+    const state = summary.status;
     const final =
       tasks.find((task) => task.kind === "synthesis" && task.parentId === run.leadTask) ??
       tasks.find((task) => task.id === run.leadTask);
     return {
-      id: run.id,
-      team: run.group,
-      idempotencyKey: run.requestId.slice(4),
-      status: state,
+      ...summary,
       result: state === status.completed ? scrubReplyText(final?.result ?? null) : null,
       error:
         state === status.needsAttention
@@ -1040,6 +1078,9 @@ export const dispatchRpcMethod = (
   const params = rawParams ?? {};
 
   switch (method) {
+    case SDK_RPC.runList:
+      assertAllowedKeys(params, EMPTY_KEYS);
+      return listTeamRuns(hostPin);
     case SDK_RPC.runCreate:
     case SDK_RPC.runRetrieve:
     case SDK_RPC.runResume:
