@@ -10,6 +10,7 @@ import {
   Ledger,
   type NewTask,
   receiptStatuses,
+  SKILL_MESSAGE_PREFIX,
   sessionOriginReceipt,
   sessionTurnReceipt,
   type SessionLink,
@@ -933,6 +934,8 @@ export const makeSqliteLedger = (
             if (existing !== null) {
               const task = readTask(handle, existing.taskId);
               if (
+                existing.messageId.startsWith(SKILL_MESSAGE_PREFIX) !==
+                  input.messageId.startsWith(SKILL_MESSAGE_PREFIX) ||
                 task.prompt !== input.task.prompt ||
                 task.target !== input.task.target ||
                 task.sessionMode !== input.task.sessionMode ||

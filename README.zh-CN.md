@@ -111,6 +111,10 @@ SDK 调用本地 CLI，可以直接使用已保存的团队和成员。
 
 <a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>聊天桥接也会推进[排队的团队任务](docs/groups.md#queue-a-group-run)。在另一个项目目录运行 `npx gettomo@latest bridge start` 即可切换聊天所用的项目。`npx gettomo@latest daemon` 仍可作为别名使用。
 
+### 源码版的任务交接与成员技能
+
+[导出任务摘要](docs/configuration.md#carry-context-to-a-new-session)，核对后交给新会话。也可以[按需选择本地技能](docs/teammate-skills.md)，让成员排查问题、独立审查改动或核对交付证据。
+
 ### 可选插件
 
 安装后，按对应指南为已配对的机器人启用插件。插件默认关闭。
@@ -181,7 +185,7 @@ console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(B
 - [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0) — 本地运行环境、独立工作树编辑、团队队列和聊天桥接。
 - [ ] [**v0.6.0**](https://github.com/0xroylee/gettomo/milestone/4)。可复用的团队技能、按需加载的成员技能，以及用于对比模型并提出角色改进建议的 `gettomo bench`。[#52](https://github.com/0xroylee/gettomo/issues/52) · [#53](https://github.com/0xroylee/gettomo/issues/53)
 - [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5)。稳定 SDK、无界面入口与运行环境契约，并提供带版本号的 SQLite 迁移保障。[#54](https://github.com/0xroylee/gettomo/issues/54)
-- [ ] **后续计划。** 按 token 预算组装上下文、自动会话摘要、`MEMORY.md` 压缩，以及跨运行环境的精简交接包。[#51](https://github.com/0xroylee/gettomo/issues/51)
+- [ ] **后续计划。** 按 token 预算组装上下文、自动会话摘要和 `MEMORY.md` 压缩。[#51](https://github.com/0xroylee/gettomo/issues/51)
 
 ## <a name="thanks"></a>致谢
 

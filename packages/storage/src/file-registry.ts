@@ -27,6 +27,7 @@ import {
   type GroupConfig,
   type GroupEntry,
   isValidAvatar,
+  isSkillName,
   memoryHeader,
   nameProblem,
   parseTarget,
@@ -164,10 +165,16 @@ const parseFriendConfig = (text: string, name: string): FriendConfig => {
     throw new Damaged(`${label} has duplicate or invalid mapping keys`);
   }
   const data = parseYaml(text, label);
-  const allowed = ["name", "preset", "model", "description", "avatar", "createdAt"];
+  const allowed = ["name", "preset", "model", "description", "avatar", "createdAt", "skills"];
   if (Object.keys(data).some((key) => !allowed.includes(key))) {
     throw new Damaged(`${label} has an unknown key`);
   }
+  const skills = data["skills"];
+  if (
+    skills !== undefined &&
+    (!Array.isArray(skills) || !skills.every(isSkillName) || new Set(skills).size !== skills.length)
+  )
+    throw new Damaged("friend.yaml skills must be a list of unique lowercase skill names");
   const avatar = data["avatar"];
   if (avatar !== undefined && (typeof avatar !== "string" || !isValidAvatar(avatar))) {
     throw new Damaged(`${label} has an invalid avatar. ${AVATAR_FILE_REQUIREMENT}`);
@@ -194,6 +201,7 @@ const parseFriendConfig = (text: string, name: string): FriendConfig => {
     ...(requestedModel !== undefined ? { requestedModel } : {}),
     description,
     ...(avatar !== undefined ? { avatar } : {}),
+    ...(skills !== undefined ? { skills } : {}),
     createdAt: field(data, "createdAt", label),
   };
 };
@@ -237,6 +245,7 @@ const friendYaml = (config: FriendConfig): string =>
       model: config.model,
       description: config.description,
       ...(config.avatar !== undefined ? { avatar: config.avatar } : {}),
+      ...(config.skills !== undefined ? { skills: [...config.skills] } : {}),
       createdAt: config.createdAt,
     },
     null,
@@ -322,6 +331,35 @@ function withProfileLock(dir: string, reconcile: boolean, write: () => void) {
   }
 }
 
+function requirePrivate(path: string, mode: typeof PRIVATE_DIR_MODE | typeof PRIVATE_FILE_MODE) {
+  const stat = lstatSync(path);
+  if (
+    !(mode === PRIVATE_DIR_MODE ? stat.isDirectory() : stat.isFile() && stat.nlink === 1) ||
+    (process.platform !== "win32" &&
+      ((stat.mode & 0o7777) !== mode || stat.uid !== process.getuid?.()))
+  )
+    throw new Damaged("Expected a private file (0600) or directory (0700) without links");
+  return stat;
+}
+
+function loadSkill(home: string, name: string): string {
+  if (!isSkillName(name)) throw new Damaged("Invalid skill name");
+  const root = join(home, "skills");
+  const dir = join(root, name);
+  const path = join(dir, "SKILL.md");
+  for (const folder of [home, root, dir]) requirePrivate(folder, PRIVATE_DIR_MODE);
+  if (requirePrivate(path, PRIVATE_FILE_MODE).size > 64 * 1024)
+    throw new Damaged("Skill exceeds 64 KiB");
+  const source = readText(path, "SKILL.md").replaceAll("\r\n", "\n");
+  const parts = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*\n([\s\S]+)$/.exec(source);
+  if (!parts || !parts[2]!.trim() || source.includes("\0")) throw new Damaged("Invalid skill");
+  rejectDuplicateKeys(parts[1]!);
+  const data = parseYaml(parts[1]!, "SKILL.md");
+  if (field(data, "name", "SKILL.md") !== name || !field(data, "description", "SKILL.md").trim())
+    throw new Damaged("Invalid skill metadata");
+  return parts[2]!.trimEnd();
+}
+
 /** Friends and groups as editable files under one home directory. */
 export const makeFileRegistry = (home: string): RegistryShape => {
   const friendsDir = join(home, "friends");
@@ -334,6 +372,10 @@ export const makeFileRegistry = (home: string): RegistryShape => {
     if (!existsSync(p.dir)) return "missing";
     if (!statSync(p.dir).isDirectory()) throw new Damaged(`${p.dir} is not a directory`);
     const config = parseFriendConfig(readText(p.config, "friend.yaml"), name);
+    if (config.skills !== undefined) {
+      for (const dir of [home, friendsDir, p.dir]) requirePrivate(dir, PRIVATE_DIR_MODE);
+      requirePrivate(p.config, PRIVATE_FILE_MODE);
+    }
     const role = readText(p.role, "ROLE.md");
     const memory = existsSync(p.memory) ? readText(p.memory, "MEMORY.md") : memoryHeader(name);
     return { ...config, role, memory };
@@ -454,6 +496,16 @@ export const makeFileRegistry = (home: string): RegistryShape => {
         }
       }),
     readFriend,
+    readSkill: (name) =>
+      Effect.try({
+        try: () => loadSkill(home, name),
+        catch: () =>
+          new FriendsError({
+            code: "blocked",
+            message:
+              "Cannot load local skill. Check private directories (0700), SKILL.md (0600, up to 64 KiB), name, description and body.",
+          }),
+      }),
     createFriend: (profile) =>
       Effect.try({
         try: () => {

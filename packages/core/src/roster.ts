@@ -23,6 +23,7 @@ const configOf = (profile: FriendProfile): FriendConfig => ({
   requestedModel: profile.requestedModel,
   description: profile.description,
   ...(profile.avatar !== undefined ? { avatar: profile.avatar } : {}),
+  ...(profile.skills !== undefined ? { skills: profile.skills } : {}),
   createdAt: profile.createdAt,
 });
 

@@ -341,7 +341,7 @@ export const workCommands: Record<string, Command> = {
   },
   ask: {
     flags: {
-      values: ["request-id", "timeout", "limit"],
+      values: ["request-id", "timeout", "limit", "skill"],
       booleans: ["no-wait", "reuse", "edit", "stdin"],
     },
     help: "ask",
@@ -354,6 +354,7 @@ export const workCommands: Record<string, Command> = {
       return withSpinner(
         exec(
           Friends.ask({
+            skill: parsed.values.get("skill"),
             reuse: parsed.booleans.has("reuse"),
             edit: parsed.booleans.has("edit"),
             target,
@@ -380,11 +381,16 @@ export const workCommands: Record<string, Command> = {
     },
   },
   task: {
-    flags: {},
+    flags: { booleans: ["handoff"] },
     help: "task",
     run: (parsed, _io, exec, _reset, themes) => {
       const [id] = exactly(parsed, 1, "task <id>");
-      return exec(Friends.taskDetail(positiveId(id, "<id>"))).pipe(
+      const taskId = positiveId(id, "<id>");
+      if (parsed.booleans.has("handoff"))
+        return exec(Friends.taskHandoff(taskId)).pipe(
+          Effect.map((data) => ({ data, text: JSON.stringify(data) + "\n" })),
+        );
+      return exec(Friends.taskDetail(taskId)).pipe(
         Effect.map((detail) => ({ data: detail, text: formatTaskDetail(detail, themes.stdout) })),
       );
     },

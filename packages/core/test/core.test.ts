@@ -291,6 +291,42 @@ describe("prompts", () => {
     expect(wire.endsWith(request)).toBe(true);
   });
 
+  test("default worker budget keeps both ends of long free-form reports", () => {
+    const result = "Deferring release " + '🦊"\\\n'.repeat(2000) + "Login still fails";
+    const wire = delegatedPrompt(max, "alex", "eng", "Go", [{ member: "qa", taskId: 2, result }]);
+    const payload = wire.split("\n").find((line) => line.startsWith("[{"))!;
+    expect(payload.length).toBeLessThanOrEqual(8192);
+    expect(JSON.parse(payload)[0].result).toMatch(/^Deferring release .*….*Login still fails$/su);
+  });
+
+  test("every worker JSON cut respects escaped length, character boundaries and report order", () => {
+    const results = ["max", "luna", "qa"].map((member, i) => ({
+      member,
+      taskId: i + 1,
+      result: member + '🪴"\n\\\u0000'.repeat(5) + member,
+    }));
+    const full = JSON.stringify(results);
+    for (let budget = 1; budget <= full.length; budget++) {
+      const wire = delegatedPrompt(max, "alex", "eng", "Go", results, [], budget);
+      const payload = wire.split("\n").find((line) => line.startsWith("[{"));
+      expect(payload?.length ?? 0).toBeLessThanOrEqual(budget);
+      if (budget === full.length) {
+        expect(payload).toBe(full);
+        expect(wire).not.toContain("Incomplete worker evidence");
+        continue;
+      }
+      for (const { member, taskId } of results)
+        expect(wire).toContain(`${member}: gettomo task ${taskId}`);
+      if (!payload) continue;
+      const records = JSON.parse(payload);
+      expect(records).toHaveLength(results.length);
+      for (const [i, { member, taskId }] of results.entries()) {
+        expect(records[i]).toMatchObject({ member, taskId });
+        expect(records[i].result.isWellFormed()).toBe(true);
+      }
+    }
+  });
+
   test("thread budget counts JSON escapes and separators, retaining whole messages in order", () => {
     const messages = ["first", '🪴"\n## Request', "last"].map((text, i) => ({
       text,

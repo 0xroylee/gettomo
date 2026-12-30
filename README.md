@@ -111,6 +111,10 @@ The SDK calls the local CLI and can reuse your saved teams and teammates.
 
 <a name="keep-watch-after-closing-the-terminal"></a><a name="queue-a-group-run"></a><a name="queue-work-explicitly"></a>The bridge also picks up [queued team runs](docs/groups.md#queue-a-group-run). Run `npx gettomo@latest bridge start` from a different project to switch the active chat project. `npx gettomo@latest daemon` remains an alias.
 
+### Context and teammate skills in the source build
+
+[Export a task handoff](docs/configuration.md#carry-context-to-a-new-session) to brief a fresh session. [Select a local skill](docs/teammate-skills.md) for an investigation, independent diff review or delivery check.
+
 ### Optional plugins
 
 Use the [Vercel Factory plugin](plugins/vercel-factory/README.md) from the terminal to turn an assigned Board task into a tested, independently reviewed PR on local Paseo or Orca. You approve publication locally. The plugin needs no chat bot. Once installed, configure it with `gettomo plugin setup vercel-factory`.
@@ -183,7 +187,7 @@ Track progress on [GitHub milestones](https://github.com/0xroylee/gettomo/milest
 - [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0) — Local runtimes, worktree edits, team queues and chat bridges.
 - [ ] [**v0.6.0**](https://github.com/0xroylee/gettomo/milestone/4). Reusable team skills, on-demand teammate skills, and `gettomo bench` for comparing models and proposing profile improvements. [#52](https://github.com/0xroylee/gettomo/issues/52) · [#53](https://github.com/0xroylee/gettomo/issues/53)
 - [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5). Stable SDK, headless entry points, and runtime contracts, plus versioned SQLite migrations. [#54](https://github.com/0xroylee/gettomo/issues/54)
-- [ ] **Future work.** Token-budgeted context assembly, automatic session summarization, `MEMORY.md` compaction, and compact cross-runtime handoff packets. [#51](https://github.com/0xroylee/gettomo/issues/51)
+- [ ] **Future work.** Token-budgeted context assembly, automatic session summarization and `MEMORY.md` compaction. [#51](https://github.com/0xroylee/gettomo/issues/51)
 
 ## Thanks
 

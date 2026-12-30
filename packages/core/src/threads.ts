@@ -73,11 +73,11 @@ export interface ThreadView {
 }
 
 /** Reads a conversation's recorded turns and group work from the ledger only. No runtime call, no send. */
-export const readThread = (taskId: number) =>
+export const threadSnapshot = (taskId: number) =>
   Effect.gen(function* () {
     const ledger = yield* Ledger;
     const { root, tasks } = yield* ledger.conversation(taskId);
-    const { trunk, assignedWorker } = yield* recordedConversation({ root, tasks });
+    const { byId, trunk, assignedWorker } = yield* recordedConversation({ root, tasks });
     const turns: ThreadTurn[] = [];
     for (const turn of trunk.toSorted((a, b) => a.id - b.id)) {
       const groupTurn = isCoordinatorTurn(turn);
@@ -181,14 +181,18 @@ export const readThread = (taskId: number) =>
         updatedAt: turn.updatedAt,
       });
     }
-    return {
+    const thread = {
       rootId: root.id,
       target: root.target,
       host: root.host,
       agentIds: [...new Set(tasks.map((t) => t.agentId))],
       turns,
     } satisfies ThreadView;
+    return { thread, byId };
   });
+
+export const readThread = (taskId: number) =>
+  Effect.map(threadSnapshot(taskId), ({ thread }) => thread);
 
 export const listSessions = Effect.gen(function* () {
   const ledger = yield* Ledger;
