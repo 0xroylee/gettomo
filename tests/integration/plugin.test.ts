@@ -124,6 +124,18 @@ test("the installed factory runs once without chat pairing and refuses changed c
     args: ["--channel", "engineering", "--once"],
   });
   expect(s.run(["plugin", "enable", factory, "--channels", "slack"]).status).not.toBe(0);
+  const manifest = join(dir, "package.json");
+  const pkg = JSON.parse(readFileSync(manifest, "utf8"));
+  const install = ["plugin", "install", factory, "--from", dir];
+  const saved = join(root, "data", "saved");
+  writeFileSync(saved, "preserve");
+  writeFileSync(manifest, JSON.stringify({ ...pkg, version: "0.2.0" }));
+  expect(s.json(install)).toMatchObject({ version: "0.2.0" });
+  expect(readFileSync(saved, "utf8")).toBe("preserve");
+  writeFileSync(manifest, JSON.stringify({ ...pkg, version: "0.3.0" }));
+  expect(s.run(install).status).toBe(2);
+  expect(s.json(args)).toMatchObject({ status: "idle", runtime: runtime.orca });
+  writeFileSync(manifest, JSON.stringify(pkg));
   const file = join(root, "installed.json");
   const record = JSON.parse(readFileSync(file, "utf8"));
   // Earlier previews used named fields on stdin and a fixed worker path.

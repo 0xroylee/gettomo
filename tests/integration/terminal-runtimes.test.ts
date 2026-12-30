@@ -2220,6 +2220,201 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
     }
   }, 60000);
 
+  function landTaskA(f: ReturnType<typeof forge>, path = "unrelated.txt") {
+    const a = join(f.dir, "a");
+    git(f.dir, "clone", "-q", f.bare, a);
+    expect(git(a, "rev-parse", "HEAD")).toBe(git(f.repo, "rev-parse", "HEAD"));
+    writeFileSync(join(a, path), "Task A");
+    git(a, "add", path);
+    git(a, "commit", "-qm", "merge A");
+    git(a, "push", "-q", "origin", "main");
+    return a;
+  }
+
+  for (const host of Object.values(factoryRuntime)) {
+    test("Board factory refuses stale approval and refreshes checks and review on " +
+      host, async () => {
+      const { f, extra, server, board, task, command, once, config, dir } =
+        await boardFixture(host);
+      const daemon = host === factoryRuntime.paseo ? paseoDaemon(f.home) : undefined;
+      const calls = () => daemon?.calls ?? f.calls();
+      const invoke = daemon && paseoRunner(f, daemon, extra);
+      const run = async (args: string[], expected = 0, env: Record<string, string> = {}) => {
+        if (invoke) return (await invoke(args, expected, env)).result;
+        const r = f.run(args, { ...extra, ...env });
+        expect(r.exitCode, r.stdout.toString() + r.stderr.toString()).toBe(expected);
+        return JSON.parse(r.stdout.toString());
+      };
+      try {
+        const checks = join(f.dir, "checked");
+        config.checks.push('git rev-parse HEAD >> "$CHECKED"');
+        writeFileSync(join(dir, "config.json"), JSON.stringify(config));
+        const log = { CHECKED: checks };
+        const fix = task(daemon ? "WRITE fixed PERMISSION" : "WRITE fixed");
+        const resume = [...command, "--resume", fix.id];
+        if (daemon) {
+          expect((await run(once, 1)).error.message).toContain("needs-attention");
+          daemon.allow();
+          board("tasks", "unblock", fix.id);
+        }
+        const start = await run(daemon ? resume : once, 0, log);
+        expect(start.status).toBe("awaiting_approval");
+        expect(calls()).toHaveLength(2);
+        const builder = calls()[0]!.cwd;
+        const a = landTaskA(f);
+        const head = git(a, "rev-parse", "HEAD");
+        const held = board("read", fix.id).message.task;
+        const branches = f.branches();
+        const stale = [...resume, "--approve", start.approval];
+        const attempt = await run(stale, 1);
+        expect(board("read", fix.id).message.task).toEqual(held);
+        expect(attempt.error.message).toContain("--resume " + fix.id);
+        expect(Bun.spawnSync(["git", "cat-file", "-e", head], { cwd: f.repo }).exitCode).not.toBe(
+          0,
+        );
+        expect(f.branches()).toEqual(branches);
+        expect(f.prs()).toHaveLength(0);
+        expect(calls()).toHaveLength(2);
+
+        const next = await run(resume, 0, log);
+        expect(next.approval).not.toBe(start.approval);
+        expect(next.tree).not.toBe(start.tree);
+        expect(next.files).toEqual(start.files);
+        expect(git(f.repo, "rev-parse", next.commit + "^")).toBe(head);
+        expect(git(f.repo, "show", next.commit + ":unrelated.txt")).toBe("Task A");
+        expect(git(f.repo, "show", next.commit + ":a.txt")).toContain("WRITE fixed");
+        expect(readFileSync(checks, "utf8").trim().split("\n")).toEqual([
+          start.commit,
+          next.commit,
+        ]);
+        expect(calls()).toHaveLength(3);
+        expect(calls()[2]!.prompt).toContain("Review candidate " + next.tree);
+        expect(calls()[2]!.prompt).not.toContain("unrelated.txt");
+        expect((await run(resume)).approval).toBe(next.approval);
+        await run(stale, 1);
+        expect(f.branches()).toEqual(branches);
+        expect(f.prs()).toHaveLength(0);
+        await run([...resume, "--approve", next.approval], 1, {
+          ...log,
+          INTERRUPT_AFTER_CREATE: "1",
+        });
+        expect(f.prs()[0].headRefOid).toBe(next.commit);
+        const later = git(f.bare, "commit-tree", head + "^{tree}", "-p", head, "-m", "advance");
+        git(f.bare, "update-ref", "refs/heads/main", later);
+        for (let i = 0; i < 2; i++) expect((await run(resume)).url).toBe(f.prs()[0].url);
+        expect(f.prs()).toHaveLength(1);
+        expect(readFileSync(join(f.dir, "pushes"), "utf8")).toBe("1");
+        const thread = board("read", fix.id);
+        expect(thread.message.task.result).toBe(f.prs()[0].url);
+        expect(thread.replies.filter((m: any) => m.text.includes(f.prs()[0].url))).toHaveLength(1);
+        expect(calls()).toHaveLength(3);
+        expect(git(a, "status", "--porcelain")).toBe("");
+        expect(git(builder, "rev-parse", "HEAD")).toBe(git(f.repo, "rev-parse", "HEAD"));
+        expect(existsSync(join(builder, "unrelated.txt"))).toBe(false);
+        expect(readFileSync(join(builder, "a.txt"), "utf8")).toContain("WRITE fixed");
+        f.untouched();
+      } finally {
+        await daemon?.server.stop(true);
+        server.kill();
+        await server.exited;
+      }
+    }, 90000);
+  }
+
+  test("Board factory recovers a refreshed candidate after interrupted branch rollover", async () => {
+    const { f, extra, server, task, command, once, dir, config, board } = await boardFixture();
+    try {
+      config.checks.push('test "$INTERRUPT_RETRY" != 1');
+      writeFileSync(join(dir, "config.json"), JSON.stringify(config));
+      const fix = task("WRITE fixed");
+      const resume = [...command, "--resume", fix.id];
+      f.ok(once, extra);
+      landTaskA(f);
+      const fresh = f.ok(resume, extra);
+      const approve = [...resume, "--approve", fresh.approval];
+      expect(f.run(approve, { ...extra, FAIL_BEFORE_PUSH: "1" }).exitCode).not.toBe(0);
+      expect(f.run(resume, { ...extra, INTERRUPT_RETRY: "1" }).exitCode).not.toBe(0);
+      expect(f.branches()).toHaveLength(1);
+      expect(f.prs()).toHaveLength(0);
+      expect(board("read", fix.id).message.task.state).toBe("claimed");
+      const retry = f.ok(resume, extra);
+      expect(retry.tree).toBe(fresh.tree);
+      expect(retry.branch).not.toBe(fresh.branch);
+      expect(retry.approval).not.toBe(fresh.approval);
+      expect(f.run(approve, extra).exitCode).not.toBe(0);
+      expect(f.calls()).toHaveLength(4);
+      expect(f.branches()).toHaveLength(1);
+      expect(f.prs()).toHaveLength(0);
+      f.untouched();
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 90000);
+
+  test("Board factory stops refresh on changed edits, failed checks or rejected review", async () => {
+    const { f, extra, server, task, command, board, once, config, dir } = await boardFixture();
+    try {
+      const fix = task("WRITE fixed");
+      config.checks.push(
+        'if test -e unrelated.txt && test "$ALLOW_REFRESH" != 1; then echo AssertionError; exit 1; fi',
+      );
+      writeFileSync(join(dir, "config.json"), JSON.stringify(config));
+      const start = f.ok(once, extra);
+      landTaskA(f);
+      const resume = [...command, "--resume", fix.id];
+      const file = join(f.calls()[0].cwd, "a.txt");
+      writeFileSync(file, "WRITE changed");
+      const failed = (env: Record<string, string> = extra) => {
+        const result = f.run(resume, env);
+        expect(result.exitCode).toBe(1);
+        expect(board("read", fix.id).message.task.blocked.kind).toBe("needs_input");
+        return JSON.parse(result.stdout.toString()).error.message;
+      };
+      expect(failed()).toContain("original builder edits");
+      expect(readFileSync(file, "utf8")).toBe("WRITE changed");
+      writeFileSync(file, "WRITE fixed");
+      board("tasks", "unblock", fix.id);
+      expect(failed()).toContain("Required check failed");
+      expect(f.calls()).toHaveLength(2);
+      board("tasks", "unblock", fix.id);
+      expect(failed({ ...extra, REJECT_REVIEW: "1", ALLOW_REFRESH: "1" })).toContain(
+        "Independent review failed",
+      );
+      expect(f.calls()).toHaveLength(3);
+      expect(f.run([...resume, "--approve", start.approval], extra).exitCode).toBe(1);
+      expect(f.branches()).toHaveLength(1);
+      expect(f.prs()).toHaveLength(0);
+      f.untouched();
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 60000);
+
+  test("Board factory preserves both edits on refresh conflict", async () => {
+    const { f, extra, server, task, command, once } = await boardFixture();
+    try {
+      const fix = task("WRITE fixed");
+      const start = f.ok(once, extra);
+      const a = landTaskA(f, "a.txt");
+      const resume = [...command, "--resume", fix.id];
+      const result = f.run(resume, extra);
+      expect(result.exitCode).toBe(1);
+      expect(JSON.parse(result.stdout.toString()).error.message).toContain("a.txt");
+      expect(f.run([...resume, "--approve", start.approval], extra).exitCode).toBe(1);
+      expect(f.calls()).toHaveLength(2);
+      expect(readFileSync(join(f.calls()[0].cwd, "a.txt"), "utf8")).toBe("WRITE fixed");
+      expect(readFileSync(join(a, "a.txt"), "utf8")).toBe("Task A");
+      expect(f.branches()).toHaveLength(1);
+      expect(f.prs()).toHaveLength(0);
+      f.untouched();
+    } finally {
+      server.kill();
+      await server.exited;
+    }
+  }, 60000);
+
   test("Board factory delivers the reviewed change once across restarts", async () => {
     const { f, vb, extra, server, board, task, unrelated, dir, config, command, once } =
       await boardFixture();

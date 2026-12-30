@@ -14,6 +14,7 @@ import { problem } from "./terminal-host.ts";
 
 /** What the owner asked to publish. Every field that decides the result is in the approval code. */
 export interface DeliveryRequest {
+  readonly replay?: { onto: string; tree: string } | undefined;
   readonly expectedCommit?: string | undefined;
   /** The invoking worker can require a fresh lease before each GitHub write. */
   readonly beforeWrite?: (() => void) | undefined;
@@ -59,7 +60,7 @@ export interface DeliveryPreview {
   readonly base: string;
   /** The base branch head the preview saw. Publication refuses if it moved. */
   readonly baseHead: string;
-  /** The commit the session's worktree started from: the pull request's parent commit. */
+  /** The candidate parent, normally the commit the session started from. */
   readonly from: string;
   readonly branch: string;
   readonly worktree: string;
@@ -364,7 +365,7 @@ export function previewDelivery(request: DeliveryRequest): DeliveryPreview {
       "conflict",
       `${remote}/${base} moved while it was read. Try again. Nothing was published.`,
     );
-  const from = workspace.base;
+  let from = workspace.base;
   if (!run(env, source, [gitBin(env), "merge-base", "--is-ancestor", from, baseHead]).ok)
     throw problem(
       "conflict",
@@ -395,7 +396,29 @@ export function previewDelivery(request: DeliveryRequest): DeliveryPreview {
       excluded.push({ path: file, reason });
       git(env, path, ["reset", "--quiet", from, "--", file], index);
     }
-    const tree = trimmed(git(env, path, ["write-tree"], index));
+    let tree = trimmed(git(env, path, ["write-tree"], index));
+    if (request.replay) {
+      if (request.replay.onto !== baseHead || request.replay.tree !== tree)
+        throw problem("conflict", "Refresh stopped. The target or original edits changed.");
+      // Git's trivial three-way merge in a private index never calls a content
+      // merge driver. Any unmerged entry requires a human decision.
+      git(env, path, ["read-tree", "-i", "-m", from, tree, baseHead], index);
+      const conflicts = git(env, path, ["ls-files", "--unmerged", "-z"], index);
+      if (conflicts) {
+        const files = new Set(
+          conflicts
+            .split("\0")
+            .filter(Boolean)
+            .map((row) => row.slice(row.indexOf("\t") + 1)),
+        );
+        throw problem(
+          "conflict",
+          "Refresh conflict in " + JSON.stringify([...files]) + ". Original edits preserved.",
+        );
+      }
+      tree = trimmed(git(env, path, ["write-tree"], index));
+      from = baseHead;
+    }
     const changed = git(env, path, [
       "diff-tree",
       "-r",
@@ -432,6 +455,7 @@ export function previewDelivery(request: DeliveryRequest): DeliveryPreview {
       `Deliver gettomo task #${request.task.id}`;
     const checks = [...request.checks];
     const fields = {
+      ...(request.replay ? { replay: request.replay } : {}),
       task: request.task.id,
       agent: request.task.agentId,
       remote,
@@ -546,6 +570,26 @@ function checkedCommit(
       `Check "${failed.command}" failed with exit ${failed.exitCode}. Nothing more was published.\n${failed.output}`,
     );
   return checks;
+}
+
+/** Compare a local reviewed commit with the live destination without fetching. */
+export function deliveryTarget(
+  env: Environment,
+  source: string,
+  expected: { repo: string; base: string; commit: string; tree: string },
+) {
+  const { repo, base, commit, tree } = expected;
+  if (!SHA.test(commit) || !SHA.test(tree) || destination(env, source, "origin") !== repo)
+    throw problem("conflict", "Invalid delivery destination or commit.");
+  refName(env, source, base, "Base");
+  const [actual, from, ...other] = trimmed(
+    git(env, source, ["show", "-s", "--format=%T %P", commit]),
+  ).split(" ");
+  if (actual !== tree || !from || !SHA.test(from) || other.length)
+    throw problem("conflict", "The reviewed commit must match the tree and have one parent.");
+  const baseHead = remoteHead(env, source, "origin", base);
+  if (!baseHead) throw problem("not-found", "Cannot find the delivery base.");
+  return { from, baseHead };
 }
 
 /** Find an approved PR even if the base advanced or the editable session ended. */

@@ -128,7 +128,7 @@ npx gettomo@latest plugin install github-review
 在刚才的项目中安装 SDK 和 CLI，即可用代码让同一个团队审查发版风险。即使用 Node.js 20 或更高版本运行应用，也要确保 `PATH` 中有 Bun 1.4.4 或更高版本。
 
 ```sh
-bun add @gettomo/sdk@0.3.1 gettomo@0.5.3
+bun add @gettomo/sdk@0.3.1 gettomo@0.5.4
 ```
 
 将以下代码保存为 `review.mjs`，运行 `bun review.mjs` 或 `node review.mjs`。
@@ -151,7 +151,7 @@ console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(B
 也可以让编程助手引导你完成配置。在项目中打开 Claude Code、Codex、Cursor、Windsurf 或 Paseo，粘贴以下提示词。
 
 ```text
-请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.3/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。所有 CLI 命令都用 npx gettomo@latest 运行，跳过全局安装。
+请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.4/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。所有 CLI 命令都用 npx gettomo@latest 运行，跳过全局安装。
 ```
 
 ## <a name="how-it-works-and-data-boundaries"></a>工作方式与数据边界

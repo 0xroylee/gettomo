@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-30
+
+### Added
+
+- Limit private memory, project notes and earlier chat replies in new sessions with `promptContextChars` in `config.yaml`. Each section defaults to 8,192 characters. GetTomo keeps recent complete entries and points to the original source when it omits context.
+
+### Fixed
+
+- Factory 0.2.0 rejects stale approval codes before reclaiming a Board task. If another change lands before publication, run `gettomo plugin run vercel-factory --resume <task>` without approval. The worker reuses clean edits, reruns checks and requests fresh independent review. Inspect the new preview before approving it. Conflicts preserve the original edits.
+- If a PR may already exist, Factory checks for it first. An interrupted branch retry keeps the previous review and publication record until the replacement review succeeds.
+
+### Upgrade
+
+- Upgrade the CLI to 0.5.4 first, then run `gettomo plugin install vercel-factory` in your existing Factory home. Older CLIs stay on Factory 0.1.x. Before rolling back to CLI 0.5.3, remove `promptContextChars` if configured and restore the previous plugin and home backup.
+
 ## [0.5.3] - 2026-12-29
 
 ### Added

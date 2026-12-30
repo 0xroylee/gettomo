@@ -9,4 +9,14 @@ A developer installs the optional vercel-factory plugin and runs it locally on P
 
 Run the installed CLI against a trusted test repository on each runtime. Reproduce a failing test, fix it, and verify it passes. Restart before approval and after GitHub creates the PR. Require one implementation, one PR at the reviewed tree, one result, and an unchanged original checkout. No Caffeine or hosted Eve deployment is required.
 
+## Two tasks on the same base
+
+Start two isolated tasks from the same commit. While B awaits approval, land A on the target branch and restart the worker.
+
+1. Submit B’s original approval code before any publication attempt. Reject it without unblocking or claiming the Board task, changing refs or dispatching work.
+2. Resume B without an approval code. Reuse the original edits on the new base only when they apply cleanly. Run checks and independent review against that exact candidate. Require a new local approval. On conflict, preserve both checkouts and stop.
+3. After approval, interrupt delivery after GitHub creates the PR. Advance the base again and resume B. Reconcile the recorded publication before considering any refresh. Return the same PR and post one result to the original thread.
+
+Require one implementation per task and unchanged source checkouts. Run with both Paseo and Orca.
+
 T3 Code, automatic follow-up, and benchmark infrastructure are outside this release. Retire Caffeine only after both live trials and consumer migration.

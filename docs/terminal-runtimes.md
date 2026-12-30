@@ -95,6 +95,10 @@ gettomo deliver publish 12 --check "bun run check" --approve 3f9a0c1d2b4e5f60
 - untracked files Git ignores, which stay in the worktree
 - an approval code
 
+If the base moves after review, use `gettomo deliver target --repo <owner/repo> --base <branch> --commit <reviewed-commit> --tree <reviewed-tree> --json` to compare the reviewed parent (`from`) with the current remote head (`baseHead`) without fetching. The [Factory worker](../plugins/vercel-factory/README.md#resume-a-task) handles this check on resume.
+
+For a fresh candidate, pass `--onto <baseHead> --tree <original-tree>` to `preview`, `verify` and `publish`. The original tree pins the edits in the builder’s worktree. Git combines those edits with the new base in a temporary index and stops if the same file needs a content merge. Inspect and review the new candidate before using its new approval code. If publication may have started, check for the existing PR first.
+
 The approval code covers the content, the remote name, the resolved repository, the base and its head, the branch, the title, and the checks. `publish` recomputes everything and refuses with exit 5 if any of it changed, including a moved base branch. It then:
 
 1. refuses an existing branch with other content, an open pull request with another head, or any closed or merged pull request for the branch, before writing anything
