@@ -11,6 +11,7 @@ import {
   type NewTask,
   receiptStatuses,
   SKILL_MESSAGE_PREFIX,
+  sessionLinkOrigins,
   sessionOriginReceipt,
   sessionTurnReceipt,
   type SessionLink,
@@ -231,7 +232,7 @@ const toSession = (row: Row): SessionLink => ({
   friend: str(row, "friend"),
   model: str(row, "model"),
   taskId: optInt(row, "task_id"),
-  origin: oneOf(row, "origin", ["created", "linked"] as const),
+  origin: oneOf(row, "origin", sessionLinkOrigins),
   createdAt: str(row, "created_at"),
 });
 

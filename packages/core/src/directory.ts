@@ -5,8 +5,10 @@ import {
   isGroupTarget,
   isSdkSpaceScope,
   runtimeLabel,
+  sessionLinkOrigin,
   SKILL_MESSAGE_PREFIX,
   status as taskState,
+  taskKind,
   type Blocker,
   type DeliveryReceipt,
   type LiveSession,
@@ -79,7 +81,9 @@ const summarize = (ordered: readonly VerifiedTurn[]) => {
     ({ task, delivered }) =>
       delivered &&
       task.status === taskState.completed &&
-      (task.kind === "direct" || task.kind === "group" || task.kind === "followup"),
+      (task.kind === taskKind.direct ||
+        task.kind === taskKind.group ||
+        task.kind === taskKind.followup),
   );
   if (ordered.length <= recentLimit && completed.length < 2) return;
   const latest = completed.find(substantive);
@@ -204,7 +208,7 @@ const directory = (all: boolean, routing = false) =>
         localAsk &&
         verified &&
         verified.origin.id === root.id &&
-        link?.origin === "created" &&
+        link?.origin === sessionLinkOrigin.created &&
         // Rank the completed history of busy sessions so select can block a
         // stronger match instead of sending to an idle runner-up.
         (task?.status === taskState.completed || (routing && task && unsettled(task)))
