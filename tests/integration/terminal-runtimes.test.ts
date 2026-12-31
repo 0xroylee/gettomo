@@ -1019,12 +1019,13 @@ test("MCP previews local delivery without exposing paths, granting edit access o
     taskId: original.task.id,
     checks: [`touch "${marker}"`],
   });
-  const [, result, follow, publish] = mcp(
+  const [, list, result, follow, publish] = mcp(
     nested,
     f.env,
     [
       initialize,
       initialized,
+      { method: "tools/list" },
       preview,
       call("resume", { taskId: original.task.id, prompt: "WRITE followup", requestId: "edit" }),
       call("publishDelivery", { taskId: original.task.id }),
@@ -1032,6 +1033,9 @@ test("MCP previews local delivery without exposing paths, granting edit access o
     ["--runtime", "rex"],
   );
   expect(result.result.isError).not.toBe(true);
+  const tool = list.result.tools.find((t: { name: string }) => t.name === "previewDelivery");
+  for (const key of tool.outputSchema.required)
+    expect(result.result.structuredContent).toHaveProperty(key);
   const text = result.result.content[0].text;
   expect(JSON.parse(text)).toMatchObject({ repo: "acme/app", base: "main", files: 1, taskId: 1 });
   expect(text).not.toContain(f.dir);

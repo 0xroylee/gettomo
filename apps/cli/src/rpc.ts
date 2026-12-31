@@ -70,6 +70,7 @@ interface RpcErrorPayload {
     readonly code: ErrorCode;
     readonly exitCode: number;
     readonly reason?: RpcReason;
+    readonly taskId?: number;
   };
 }
 
@@ -117,13 +118,19 @@ export const errorResponse = (
   message: string,
   code: ErrorCode,
   reason?: RpcReason,
+  taskId?: number,
 ): RpcResponse => ({
   jsonrpc: "2.0",
   id,
   error: {
     code: rpcCode,
     message,
-    data: { code, exitCode: exitCodeFor(code), ...(reason ? { reason } : {}) },
+    data: {
+      code,
+      exitCode: exitCodeFor(code),
+      ...(reason ? { reason } : {}),
+      ...(taskId !== undefined ? { taskId } : {}),
+    },
   },
 });
 
@@ -548,9 +555,16 @@ const reportAgentIds = (report: TurnReport): ReadonlyArray<string> => [
   ...report.assignments.flatMap((a) => (a.child !== null ? [a.child.task.agentId] : [])),
 ];
 
+const unconfirmedTask = (taskId: number) =>
+  Effect.fail(new FriendsError({ code: "uncertain", taskId, message: "Delivery is unconfirmed." }));
+
 const reportFailure = (report: TurnReport) => {
   if (report.error !== null)
-    return new FriendsError({ code: report.error.code, message: report.error.message });
+    return new FriendsError({
+      code: report.error.code,
+      message: report.error.message,
+      ...(report.error.code === "uncertain" ? { taskId: report.task.id } : {}),
+    });
   if (
     report.task.status === "failed" &&
     (!isGroupTarget(report.task.target) || report.assignments.length === 0)
@@ -1263,6 +1277,16 @@ export const dispatchRpcMethod = (
           if (conv.root.host !== runtimeHost || conv.tasks.some((t) => t.host !== runtimeHost)) {
             return yield* failWith("conflict", `${runtimeLabel(runtime.name)} host mismatch.`);
           }
+          // An unlinked start may still be impossible to inspect. Only return its ID
+          // to the original workspace on an exact replay, without attempting a send.
+          if (
+            adapter.source === "mcp" &&
+            prior.status === "uncertain" &&
+            prior.taskId === conv.root.id &&
+            conv.root.prompt === prompt &&
+            (yield* provenance(scope, adapterId, false))
+          )
+            return yield* unconfirmedTask(prior.taskId);
           const convAgentIds = [...new Set(conv.tasks.map((t) => t.agentId))];
           preflightDirectory = yield* boundedVisibility(
             checkRpcVisibility(
@@ -1367,6 +1391,13 @@ export const dispatchRpcMethod = (
         }
         const convAgentIds = [...new Set(conv.tasks.map((t) => t.agentId))];
         const unconfirmed = base.status === "dispatching" || base.status === "uncertain";
+        if (
+          adapter.source === "mcp" &&
+          unconfirmed &&
+          prompt !== undefined &&
+          (yield* provenance(base.requestScope, base.requestId, false))
+        )
+          return yield* unconfirmedTask(base.id);
         const directory = yield* boundedVisibility(
           checkRpcVisibility(
             conv.root,
@@ -1585,6 +1616,7 @@ export async function executeRpc(
         safe.message,
         safe.code,
         outcome.failure.reason,
+        outcome.failure.taskId,
       );
     }
     if (

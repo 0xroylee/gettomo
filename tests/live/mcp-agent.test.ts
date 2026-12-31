@@ -63,8 +63,7 @@ function evaluate(sb: ReturnType<typeof sandbox>, prompt: string) {
       tools: calls.map((i) => ({
         name: i.tool,
         status: i.status,
-        reason:
-          i.result?.structured_content?.error?.code ?? i.result?.structuredContent?.error?.code,
+        reason: i.result?.content?.[0]?.text?.match(/^(\w[\w-]*): /)?.[1],
         fields: Object.keys(i.arguments ?? {}),
       })),
       usage: events.find((e) => e.type === "turn.completed")?.usage,

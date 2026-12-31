@@ -21,6 +21,7 @@ export type ErrorCode = typeof ErrorCode.Type;
 export class FriendsError extends Schema.TaggedError<FriendsError>()("FriendsError", {
   code: ErrorCode,
   message: Schema.String,
+  taskId: Schema.optional(Schema.Number),
   reason: Schema.optional(
     Schema.Literals(["no_match", "ambiguous", "route_blocked", "request_mismatch"]),
   ),

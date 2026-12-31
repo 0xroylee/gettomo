@@ -369,7 +369,7 @@ const remedies = {
   invalid_arguments: "Check the tool input schema and remove unsupported fields.",
   read_only: "MCP cannot edit. Ask the owner to start an editable task locally.",
   configuration: "Check the local GetTomo runtime and home configuration.",
-  uncertain: "Delivery is unconfirmed. Inspect sessions first. Never retry with a fresh ID.",
+  uncertain: "Delivery is unconfirmed. Never retry with a fresh ID.",
 } as const;
 
 export function runMcp(options: StdioOptions): Promise<void> {
@@ -433,7 +433,6 @@ export function runMcp(options: StdioOptions): Promise<void> {
     const failure = (code: string, message: string) =>
       ok({
         isError: true,
-        ...(structured ? { structuredContent: { error: { code, message } } } : {}),
         content: [{ type: "text", text: code + ": " + message }],
       });
     const reject = (code: keyof typeof remedies) => failure(code, remedies[code]);
@@ -454,7 +453,14 @@ export function runMcp(options: StdioOptions): Promise<void> {
     if ("error" in response) {
       const { code, reason } = response.error.data;
       if (reason) return reject(reason);
-      if (code === "uncertain") return reject(code);
+      if (code === "uncertain") {
+        const pendingId = response.error.data.taskId ?? args["taskId"];
+        if (typeof pendingId !== "number") return reject(code);
+        return failure(
+          code,
+          `Delivery is unconfirmed. Call collect with taskId ${pendingId} first. Never retry with a fresh ID.`,
+        );
+      }
       if (code === "usage" || code === "invalid")
         return failure("invalid_arguments", response.error.message);
       return failure(code, response.error.message);

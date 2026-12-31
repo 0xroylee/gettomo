@@ -296,7 +296,7 @@ test("MCP proposes observation only on a unique match, with separate safe failur
     [missing, mismatch, badId, editing, unknown].map((r) => {
       expect(r.result.isError).toBe(true);
       expect(r.result.content[0].text).not.toContain("private-value");
-      return r.result.structuredContent.error.code;
+      return errorText(r).split(":")[0];
     }),
   ).toEqual([
     "no_match",
@@ -352,9 +352,9 @@ test("MCP keeps the legacy text-only contract and distinguishes invalid targets 
     call("suggest", { prompt: ask.prompt }),
     call("route", ask),
   ]);
-  expect(bad.result.structuredContent.error.code).toBe("invalid_target");
+  expect(errorText(bad)).toStartWith("invalid_target: ");
   expect(value(suggestion)).toMatchObject({ decision: "ambiguous", next: null });
-  expect(tie.result.structuredContent.error.code).toBe("ambiguous");
+  expect(errorText(tie)).toStartWith("ambiguous: ");
   expect(sb.state().messages).toHaveLength(2);
 });
 
@@ -394,5 +394,119 @@ test("MCP preserves receipts when the full turn or answer cannot fit the stdio f
     const replay = value(sb.runMcp([call("collect", { taskId: receipt.taskId })])[0]);
     expect(replay.taskId).toBe(receipt.taskId);
   }
+  expect(sb.state().messages).toHaveLength(2);
+});
+
+function errorText({ result }: ReturnType<typeof mcp>[number]): string {
+  expect(result.isError).toBe(true);
+  expect(result).not.toHaveProperty("structuredContent");
+  expect(result.content[0].type).toBe("text");
+  expect(result.content[0].text).toMatch(/^\w+: .+/);
+  return result.content[0].text;
+}
+
+const revisions = { current: "2025-11-25", june: "2025-06-18", legacy: "2024-11-05" } as const;
+for (const protocolVersion of Object.values(revisions)) {
+  const hello = { ...initialize, params: { ...initialize.params, protocolVersion } };
+  test(`MCP errors are readable as text under ${protocolVersion}`, () => {
+    const sb = setup();
+    const [welcome, invalid, edit, missing] = mcp(sb.dir, sb.env({}), [
+      hello,
+      initialized,
+      call("ask", { ...ask, target: "Max!" }),
+      call("ask", { ...ask, edit: true }),
+      call("route", ask),
+    ]);
+    expect(welcome.result.protocolVersion).toBe(protocolVersion);
+    expect(errorText(invalid)).toMatch(/^invalid_target: .*catalog/);
+    expect(errorText(edit)).toStartWith("read_only: ");
+    expect(errorText(missing)).toStartWith("no_match: ");
+  });
+
+  if (protocolVersion === revisions.legacy) continue;
+  test(`MCP successes include advertised required keys under ${protocolVersion}`, () => {
+    const sb = setup();
+    const task = { taskId: 1 };
+    const calls = [
+      call("catalog"),
+      call("ask", ask),
+      call("sessions"),
+      call("runs"),
+      call("suggest", { prompt: ask.prompt }),
+      call("route", { ...ask, requestId: "route" }),
+      call("resume", { ...task, prompt: "Check lens", requestId: "follow" }),
+      call("collect", task),
+      call("readThread", task),
+    ];
+    const [, list, ...responses] = mcp(sb.dir, sb.env({}), [
+      hello,
+      initialized,
+      { method: "tools/list" },
+      ...calls,
+    ]);
+    for (const [index, request] of calls.entries()) {
+      const tool = list.result.tools.find((t: { name: string }) => t.name === request.params.name);
+      const data = value(responses[index]);
+      for (const key of tool.outputSchema.required) expect(data).toHaveProperty(key);
+    }
+  });
+}
+
+function uncertain(response: ReturnType<typeof mcp>[number], id: number) {
+  const text = errorText(response);
+  expect(text).toStartWith("uncertain: ");
+  expect(text).toContain(`collect with taskId ${id} first`);
+  expect(text).toContain("Never retry with a fresh ID");
+  expect(text).not.toMatch(/gettomo |sessions/i);
+}
+
+const fault = {
+  before: "uncertain-before",
+  after: "uncertain-after",
+  unavailable: "unavailable",
+} as const;
+for (const start of [fault.before, fault.after]) {
+  for (const inspect of [undefined, fault.unavailable]) {
+    test(`MCP reconciles ${start} with inspect ${inspect ?? "available"} across restarts`, () => {
+      const sb = setup();
+      sb.setScenario({
+        faults: { start, inspect },
+        replies: [{ match: ask.prompt, text: "Checked optics." }],
+      });
+      const send = call("ask", ask);
+      const [first] = sb.runMcp([send]);
+      const delivered = start === fault.after;
+      if (delivered && !inspect) {
+        expect(value(first).answer).toBe("Checked optics.");
+        return;
+      }
+      uncertain(first, 1);
+      const followUp = call("resume", { taskId: 1, prompt: "More", requestId: "follow" });
+      for (const response of sb.runMcp([send, followUp])) uncertain(response, 1);
+      sb.setScenario({});
+      const [retry, follow, collect] = sb.runMcp([send, followUp, call("collect", { taskId: 1 })]);
+      uncertain(retry, 1);
+      uncertain(follow, 1);
+      if (delivered)
+        expect(value(collect)).toMatchObject({ state: "completed", answer: "Checked optics." });
+      else {
+        uncertain(collect, 1);
+        expect(sb.json(["task", "1"]).task.status).toBe("uncertain");
+      }
+      expect(sb.state().agents).toHaveLength(Number(delivered));
+      expect(sb.state().messages).toHaveLength(Number(delivered));
+    });
+  }
+}
+
+test("MCP identifies the unconfirmed route task across restarts without resending", () => {
+  const sb = setup();
+  value(sb.runMcp([call("ask", ask)])[0]);
+  sb.setScenario({ faults: { send: fault.after } });
+  const route = call("route", { ...ask, requestId: "route" });
+  uncertain(sb.runMcp([route])[0], 2);
+  sb.setScenario({});
+  uncertain(sb.runMcp([route])[0], 2);
+  expect(sb.state().agents).toHaveLength(1);
   expect(sb.state().messages).toHaveLength(2);
 });
