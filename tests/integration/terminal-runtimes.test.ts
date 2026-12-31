@@ -570,6 +570,30 @@ function project(runtime: string, model = "codex/test-model") {
   return { ...s, raw: s.run, repo, ok, run, untouched, head: git(repo, "rev-parse", "HEAD") };
 }
 
+test("bench checks distinct worktrees from one commit and leaves the source untouched", () => {
+  const p = project(runtimeName.orca);
+  try {
+    p.ok(["create", "alex", "--model", "codex/test-model", "--preset", preset.engineer]);
+    const report = p.ok([
+      "bench",
+      "WRITE fixed",
+      "--friends",
+      "max,alex",
+      "--edit",
+      "--check",
+      "grep -q 'WRITE fixed' a.txt && test ! -e marker && touch marker",
+    ]);
+    expect(report.base).toBe(p.head);
+    expect(report.trials).toHaveLength(2);
+    for (const trial of report.trials)
+      expect(trial).toMatchObject({ outcome: "pass", changedFiles: 1 });
+    expect(new Set(p.calls().map((c) => c.cwd)).size).toBe(2);
+    p.untouched();
+  } finally {
+    rmSync(p.dir, { recursive: true, force: true });
+  }
+}, 30000);
+
 test("a local skill leaves edit access and worktree isolation to the ask flags", () => {
   const p = project(runtimeName.rex);
   appendFileSync(join(p.home, "friends", "max", "friend.yaml"), "\nskills: [verification]\n");

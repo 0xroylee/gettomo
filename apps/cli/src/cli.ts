@@ -43,6 +43,7 @@ import {
 import { runMcp } from "./mcp.ts";
 import { runRpc } from "./rpc.ts";
 import { rosterCommands } from "./commands-roster.ts";
+import { evaluationCommands } from "./commands-evaluation.ts";
 import { workCommands } from "./commands-work.ts";
 
 export type { CliExecute, CliIo, CliResult };
@@ -73,6 +74,7 @@ const commandTable: Record<string, Command> = {
   inbox: directoryCommand(true),
   ...rosterCommands,
   ...workCommands,
+  ...evaluationCommands,
 };
 
 const runCommand = async (
@@ -301,7 +303,13 @@ const runCommand = async (
           colorFlag,
         ))
       : undefined;
-    context = makeContext(parsed, io, undefined, first === "setup", first === "activity");
+    context = makeContext(
+      parsed,
+      io,
+      undefined,
+      first === "setup",
+      first === "activity" || first === "optimize",
+    );
     const exec = <A>(program: Effect.Effect<A, FriendsError, Services>) =>
       Effect.provide(program, context!.layer);
     if (serve) {

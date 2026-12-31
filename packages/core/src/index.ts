@@ -89,6 +89,7 @@ export type {
 } from "./service.ts";
 export * from "./views.ts";
 export * from "./activity.ts";
+export { proposeOptimizations } from "./optimization.ts";
 
 export {
   parseTarget,

@@ -203,6 +203,16 @@ export class Ledger extends Context.Service<
       /** Compare and update atomically. Return the current row if a concurrent caller advanced it. */
       expected?: Pick<Task, "status" | "agentId">,
     ) => Effect.Effect<Task, FriendsError>;
+    /** Read-only snapshot with tasks in ascending ID order. Prompt, answer and error bodies are redacted. */
+    readonly evaluationHistory: () => Effect.Effect<
+      {
+        readonly tasks: readonly TaskEntry[];
+        readonly receipts: readonly DeliveryReceipt[];
+        readonly retried: ReadonlySet<number>;
+        readonly sessions: readonly SessionLink[];
+      },
+      FriendsError
+    >;
     readonly listTasks: (scope?: string) => Effect.Effect<ReadonlyArray<TaskEntry>, FriendsError>;
     /** Latest task IDs, newest first, including unreadable rows. */
     readonly recentTasks: (limit: number) => Effect.Effect<ReadonlyArray<TaskEntry>, FriendsError>;

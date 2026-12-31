@@ -17,6 +17,7 @@ export {
   probeTerminalHost,
   type TerminalHostProbe,
 } from "./terminal-host.ts";
+export { sourceCheckout } from "./worktree.ts";
 export { makeAlmaRuntime } from "./alma-runtime.ts";
 export { makeTerminalRuntime } from "./terminal-runtime.ts";
 export { runTerminalWorker } from "./terminal-worker.ts";
