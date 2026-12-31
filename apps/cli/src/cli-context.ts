@@ -1,3 +1,4 @@
+import { makeCheckRunner } from "@gettomo/daemon";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { gettomoEnv, type Environment } from "@gettomo/platform";
@@ -13,6 +14,8 @@ import {
   PASEO_URL_REQUIREMENT,
   ProjectNotes,
   RunQueue,
+  MonitorStore,
+  CheckRunner,
   type TurnReport,
 } from "@gettomo/core";
 import {
@@ -27,6 +30,7 @@ import {
   makeFileRegistry,
   makeProjectNotes,
   makeRunQueue,
+  makeMonitorStore,
   makeSqliteLedger,
   readHomeConfigSync,
 } from "@gettomo/storage";
@@ -71,7 +75,15 @@ export interface CliIo {
   readonly openEditor?: (editor: string, path: string) => Promise<number>;
 }
 
-export type Services = FriendRegistry | Ledger | AgentRuntime | HostEnv | RunQueue | ProjectNotes;
+export type Services =
+  | FriendRegistry
+  | Ledger
+  | AgentRuntime
+  | HostEnv
+  | RunQueue
+  | MonitorStore
+  | CheckRunner
+  | ProjectNotes;
 
 export interface Context {
   readonly layer: Layer.Layer<Services>;
@@ -124,6 +136,8 @@ export const makeContext = (
       : io.env;
   const registry = makeFileRegistry(home);
   const ledger = makeSqliteLedger(join(home, "friends.db"), { readonly });
+  const monitors = makeMonitorStore(join(home, "monitors.db"), { readonly });
+  const checks = makeCheckRunner(home, io.env);
   const runs = makeRunQueue(join(home, "runs.db"), { readonly });
   const notes = makeProjectNotes(join(home, "projects.db"), io.env);
   let runtime: ReturnType<typeof makePaseoRuntime>;
@@ -170,6 +184,8 @@ export const makeContext = (
     Layer.succeed(FriendRegistry, registry),
     Layer.succeed(Ledger, ledger),
     Layer.succeed(RunQueue, runs),
+    Layer.succeed(MonitorStore, monitors),
+    Layer.succeed(CheckRunner, checks),
     Layer.succeed(ProjectNotes, notes),
     Layer.succeed(AgentRuntime, runtime),
     Layer.succeed(HostEnv, {
@@ -185,6 +201,8 @@ export const makeContext = (
     close: async () => {
       ledger.close();
       runs.close();
+      checks.cancelAll();
+      monitors.close();
       notes.close();
       await runtime.close();
     },

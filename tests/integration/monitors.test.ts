@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { beforeAll, test, expect } from "bun:test";
 import { mkdirSync, writeFileSync, symlinkSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -189,6 +190,9 @@ test("m-7 invalid requests and capacity never launch checks", () => {
   symlinkSync(join(s.dir, "bun"), join(s.folder, "escape"));
   writeFileSync(join(s.folder, "plain"), "");
   for (const [pattern, ...args] of [
+    [/title/, ...script, "--title", "x".repeat(121)],
+    [/argument/, ...script, "a".repeat(201)],
+    [/argument/, ...script, ...Array<string>(9).fill("arg")],
     [/interval/, ...script, "--interval", "29"],
     [/interval/, ...script, "--interval", "3601"],
     [/lifetime/, ...script, "--lifetime", "59"],
@@ -232,11 +236,14 @@ test("m-9 fixed gh vectors map runs, PR buckets, deployments and login failures"
   s.install(
     `const [cmd,op,id,flag,repo,json,fields]=args;
  if(process.env.GH_PROMPT_DISABLED!=="1")process.exit(4);
- if(cmd==="api")console.log(JSON.stringify([{state:["","queued","success","failure"][Number(op.split("/")[5])]}]));
+ if(cmd==="api"&&op==="/repos/a/b/deployments/"+op.split("/")[5]+"/statuses?per_page=1")console.log(JSON.stringify([{state:["","queued","success","failure"][Number(op.split("/")[5])]}]));
  else if(flag==="--repo"&&repo==="a/b"&&json==="--json"){
- if(op==="view"&&fields==="status,conclusion")console.log(JSON.stringify({status:id==="1"?"in_progress":"completed",conclusion:["","","success","cancelled"][id]}));
- else if(op==="checks"&&fields==="bucket"){
+ if(cmd==="run"&&op==="view"&&fields==="status,conclusion")console.log(JSON.stringify({status:id==="1"?"in_progress":"completed",conclusion:["","","success","cancelled"][id]}));
+ else if(cmd==="pr"&&op==="checks"&&fields==="bucket"){
  if(id==="6")process.exit(4);
+ if(id==="7"){console.error("no checks reported on the branch");process.exit(1)}
+ if(id==="4")process.exitCode=8;
+ if(id==="3")process.exitCode=1;
  console.log(JSON.stringify([[],[],["pass","skipping"],["fail"],["pending"],["cancel"]][id].map(bucket=>({bucket}))))}
  }`,
     join(s.dir, "gh"),
@@ -245,7 +252,7 @@ test("m-9 fixed gh vectors map runs, PR buckets, deployments and login failures"
   const rows = [];
   for (const kind of [recipe.run, recipe.deployment, recipe.pr]) {
     for (const [i, target] of (kind === recipe.pr
-      ? [...expected, state.watching, state.failed, state.watching]
+      ? [...expected, state.watching, state.failed, state.watching, state.watching]
       : expected
     ).entries()) {
       rows.push({ id: s.add(kind, "a/b", String(i + 1)).id, state: target });
@@ -257,8 +264,9 @@ test("m-9 fixed gh vectors map runs, PR buckets, deployments and login failures"
       s.json(["monitor", "list"]).every((r: { lastCheckedAt: string | null }) => r.lastCheckedAt),
     );
     expect(
-      s.json(["monitor", "list"]).sort((a: { id: number }, b: { id: number }) => a.id - b.id),
+      s.json(["monitor", "list"]).toSorted((a: { id: number }, b: { id: number }) => a.id - b.id),
     ).toMatchObject(rows);
+    for (const { id } of rows) if (id !== 12) expect(s.show(id).consecutiveErrors).toBe(0);
     expect(s.show(3).lastText).toContain("cancelled");
     expect(s.show(12)).toMatchObject({
       consecutiveErrors: 1,
@@ -277,4 +285,36 @@ test("m-9 missing gh is actionable", async () => {
   } finally {
     s.stop();
   }
+});
+
+test("m-5 interrupting a check leaves its schedule and error count untouched", async () => {
+  const s = fixture();
+  s.install('if(!n)await Bun.sleep(20000);report("succeeded")');
+  s.add(...script);
+  try {
+    s.start(10000);
+    await s.until(() => existsSync(s.marker));
+    s.stop();
+    expect(s.show()).toMatchObject({ lastCheckedAt: null, revision: 1, consecutiveErrors: 0 });
+    s.start();
+    await s.wait(1, { state: state.succeeded, revision: 2 });
+  } finally {
+    s.stop();
+  }
+});
+test("m-8 blocked monitor rows survive attempted reads and mutations byte for byte", () => {
+  const s = fixture();
+  s.install('report("pending")');
+  s.add(...script);
+  const path = join(s.home, "monitors.db");
+  const db = new Database(path);
+  db.run("UPDATE monitors SET body='corrupted data'");
+  db.close();
+  const before = readFileSync(path);
+  for (const args of [["show", "1"], ["list"], ["stop", "1"], ["add", ...script]]) {
+    const result = s.run(["monitor", ...args, "--json"]);
+    expect(result.status).toBe(4);
+    expect(result.stdout).not.toContain("corrupted data");
+  }
+  expect(readFileSync(path)).toEqual(before);
 });

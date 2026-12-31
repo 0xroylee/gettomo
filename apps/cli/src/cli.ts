@@ -1,3 +1,4 @@
+import { monitorCommand } from "./commands-monitor.ts";
 import { pluginCommand } from "./plugins.ts";
 import { descriptor as channels } from "@gettomo/channels";
 import { type AdapterDescriptor, FriendsError } from "@gettomo/core";
@@ -67,6 +68,7 @@ const commandTable: Record<string, Command> = {
   panel: panelCommand,
   rpc: rpcCommand,
   mcp: { ...rpcCommand, help: "mcp" },
+  monitor: monitorCommand,
   bridge: bridgeCommand("bridge"),
   daemon: bridgeCommand("daemon"),
   activity: activityCommand,
