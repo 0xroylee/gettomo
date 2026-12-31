@@ -447,10 +447,10 @@ const slackSandbox = () => {
     };
     return { reached: reached.promise, release: release.resolve };
   };
-  const close = async () => {
+  const close = async ({ deferCleanup = false } = {}) => {
     await stop();
     await server.stop(true);
-    removeTestDir(s.dir);
+    if (!deferCleanup) removeTestDir(s.dir);
   };
   return {
     s,
@@ -620,6 +620,7 @@ function expectPlain(message: Record<string, string> | undefined) {
 const slackTest = (
   title: string,
   check: (context: ReturnType<typeof slackSandbox>) => Promise<void>,
+  options?: { deferCleanup: boolean },
 ) => {
   test(title, async () => {
     const ctx = slackSandbox();
@@ -629,7 +630,7 @@ const slackTest = (
       );
       await check(ctx);
     } finally {
-      await ctx.close();
+      await ctx.close(options);
     }
   }, 45000);
 };
@@ -723,9 +724,10 @@ describe("Slack CLI", () => {
         ]);
       } finally {
         await daemon.server.stop(true);
-        removeTestDir(terminal.dir);
       }
     },
+    // Detached workers can still write to both the terminal directory and the Slack home.
+    { deferCleanup: true },
   );
 
   slackTest(
