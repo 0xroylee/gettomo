@@ -87,12 +87,44 @@ const slackSandbox = () => {
     { id: "C22", name: "notify", is_member: true },
   ];
   let send: ((text: string) => void) | undefined;
-  const server = Bun.serve({
+  // Share the loopback listener with the Discord owner DM in cross-network scenarios.
+  type DiscordPost = {
+    id: string;
+    content: string;
+    components?: { components: { label: string; custom_id: string }[] }[];
+  };
+  const discordPosts: DiscordPost[] = [];
+  let dispatch: ((event: string, data: object) => void) | undefined;
+  let discordSeq = 0;
+  let clicked: DiscordPost | undefined;
+  const server = Bun.serve<{ discord: boolean }>({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req, listener) {
-      if (listener.upgrade(req)) return;
       const path = new URL(req.url).pathname;
+      const discord = path.startsWith("/discord/");
+      if (listener.upgrade(req, { data: { discord } })) return;
+      if (discord) {
+        if (path.endsWith("/callback")) {
+          const { type, data } = (await req.json()) as {
+            type: number;
+            data: Omit<DiscordPost, "id">;
+          };
+          if (type === 7 && clicked) Object.assign(clicked, data);
+          return new Response(null, { status: 204 });
+        }
+        if (req.headers.get("authorization") !== "Bot fake.discord.token")
+          return new Response(null, { status: 401 });
+        if (path.endsWith("/@me")) return Response.json({ id: "123456", bot: true });
+        if (path.endsWith("/commands")) return Response.json([]);
+        if (path.endsWith("/users/@me/channels")) return Response.json({ id: "777", type: 1 });
+        if (path.endsWith("/channels/777/messages")) {
+          const id = String(500 + discordPosts.length);
+          discordPosts.push({ ...((await req.json()) as Omit<DiscordPost, "id">), id });
+          return Response.json({ id });
+        }
+        return new Response(null, { status: 404 });
+      }
       const method = path.split("/").pop();
       const appRequest = method === "apps.connections.open";
       const expected = appRequest ? "Bearer xapp-fake" : "Bearer xoxb-fake";
@@ -246,14 +278,27 @@ const slackSandbox = () => {
     },
     websocket: {
       open(ws) {
+        if (ws.data.discord) {
+          ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 1000 } }));
+          return;
+        }
         send = (text) => ws.send(text);
         ws.send(JSON.stringify({ type: "hello" }));
       },
-      close() {
-        send = undefined;
+      close(ws) {
+        if (ws.data.discord) dispatch = undefined;
+        else send = undefined;
       },
-      message(_ws, msg) {
+      message(ws, msg) {
         const ack = JSON.parse(String(msg));
+        if (ws.data.discord) {
+          if (ack.op === 1) ws.send(JSON.stringify({ op: 11 }));
+          if (ack.op === 2 && ack.d.token === "fake.discord.token") {
+            dispatch = (t, d) => ws.send(JSON.stringify({ op: 0, s: ++discordSeq, t, d }));
+            dispatch("READY", { session_id: "a", user: { id: "123456" } });
+          }
+          return;
+        }
         acks.push(ack.envelope_id);
         ackTimes.set(ack.envelope_id, performance.now());
         if (ack.payload) slashAcks.set(ack.envelope_id, ack.payload);
@@ -265,13 +310,20 @@ const slackSandbox = () => {
   const executable = join(s.dir, "gettomo.js");
   const bundle = readFileSync(bin, "utf8");
   expect(bundle).toContain("https://slack.com/api/");
-  writeFileSync(executable, bundle.replaceAll("https://slack.com/api/", server.url.href + "api/"));
+  writeFileSync(
+    executable,
+    bundle
+      .replaceAll("https://slack.com/api/", server.url.href + "api/")
+      .replaceAll("https://discord.com/api/v10", server.url.origin + "/discord")
+      .replaceAll("wss://gateway.discord.gg", "ws://127.0.0.1:" + server.port + "/discord/gateway"),
+  );
   const spawn = (...args: string[]) =>
     Bun.spawn([process.execPath, executable, ...args], {
       cwd: s.dir,
       env: s.env({
         SLACK_APP_TOKEN: "xapp-fake",
         SLACK_BOT_TOKEN: "xoxb-fake",
+        DISCORD_BOT_TOKEN: "fake.discord.token",
       }),
       stdout: "pipe",
       stderr: "pipe",
@@ -396,6 +448,36 @@ const slackSandbox = () => {
   return {
     s,
     slackMessage,
+    discordPosts,
+    discordDm: async (content: string, reply?: string) => {
+      await until(() => !!dispatch);
+      dispatch!("MESSAGE_CREATE", {
+        id: String(6000 + discordSeq),
+        channel_id: "777",
+        author: { id: "777" },
+        type: reply ? 19 : 0,
+        content,
+        mentions: [],
+        ...(reply ? { message_reference: { message_id: reply, channel_id: "777" } } : {}),
+      });
+    },
+    discordClick: (post: DiscordPost, label: string) => {
+      const button = post.components
+        ?.flatMap((row) => row.components)
+        .find((item) => item.label === label);
+      expect(button, label).toBeDefined();
+      clicked = post;
+      dispatch!("INTERACTION_CREATE", {
+        type: 3,
+        context: 1,
+        id: "7001",
+        token: "activity-7001",
+        channel_id: "777",
+        user: { id: "777" },
+        data: { component_type: 2, custom_id: button!.custom_id },
+        message: { id: post.id, author: { id: "123456", bot: true } },
+      });
+    },
     spawn,
     posts,
     command,
@@ -4067,8 +4149,21 @@ slackTest(
 );
 
 slackTest(
-  "Slack Activity share follows and unfollows in one home",
-  async ({ s, start, emit, click, posts, edits, until }) => {
+  "Slack Activity observes a Discord unfollow in the same home",
+  async ({
+    s,
+    start,
+    emit,
+    click,
+    posts,
+    edits,
+    until,
+    command,
+    discordDm,
+    discordPosts,
+    discordClick,
+  }) => {
+    await command("discord", "connect", "--owner", "777", "--dm", "max");
     const { task } = s.json(["ask", "max", "Inspect the shared Activity queue"]);
     await start();
     emit({ ts: "994.1", channel: "D11", text: "/tomo activity" });
@@ -4084,8 +4179,12 @@ slackTest(
     clickLatest("Follow #" + task.id);
     await until(() => edits.at(-1)?.["blocks"]?.includes("Unfollow #" + task.id) === true);
     expect(s.json(["activity"]).followedCount).toBe(1);
-    clickLatest("Unfollow #" + task.id);
-    await until(() => edits.at(-1)?.["blocks"]?.includes("Follow #" + task.id) === true);
+    await discordDm("/tomo activity");
+    await until(() => discordPosts.some((p) => p.content.includes("Watchlist (1)")));
+    const observed = discordPosts.find((p) => p.content.includes("Watchlist (1)"))!;
+    expect(observed.content).toContain("Recently finished (1)");
+    discordClick(observed, "Unfollow #" + task.id);
+    await until(() => observed.content.includes("Watchlist (0)"));
 
     expect(s.json(["activity"]).followedCount).toBe(0);
     clickLatest("Back to Activity");
@@ -4461,8 +4560,23 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
 
 if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
   slackTest(
-    "Team Manager morning report uses unlinked work and a single owner plan",
-    async ({ s, posts, rejectMarkdown, homes, edits, start, stop, until, emit, click }) => {
+    "Team Manager morning report shares one plan and deduplicates Slack and Discord claims",
+    async ({
+      s,
+      posts,
+      rejectMarkdown,
+      homes,
+      edits,
+      start,
+      stop,
+      until,
+      emit,
+      click,
+      command,
+      discordPosts,
+      discordDm,
+    }) => {
+      await command("discord", "connect", "--owner", "777", "--dm", "max");
       const pkg = join(import.meta.dir, "../../plugins/team-manager/dist");
       const dir = join(s.dir, "manager");
       mkdirSync(dir);
@@ -4520,13 +4634,20 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
         ],
       });
       s.json(["plugin", "install", "team-manager", "--from", dir]);
-      s.json(["plugin", "enable", "team-manager", "--channels", "slack"]);
+      s.json(["plugin", "enable", "team-manager", "--channels", "slack,discord"]);
       const baseline = join(s.home, "plugins", "team-manager", "data", "baseline.json");
       writeFileSync(baseline, JSON.stringify({ start: "2026-12-28" }), { mode: 0o600 });
       await start();
       const report = () =>
         posts.findIndex((p) => p["blocks"]?.includes("Production scope affects both projects."));
-      await until(() => report() >= 0);
+      await until(
+        () => report() >= 0 && discordPosts.some((p) => p.content.includes("Check signup")),
+      );
+      const discordReport = discordPosts.find((p) => p.content.includes("Check signup"))!;
+      expect(discordReport.content).toContain("3. Update SDK docs");
+      expect(discordReport.content).toContain("Release readiness unverified");
+      expect(discordReport.content).not.toContain("Ready for release review");
+      expect(discordReport.content).toContain("Unblocks launch");
       expect(s.json(["run", "list"])).toHaveLength(0);
       emit({
         channel: "D11",
@@ -4642,7 +4763,12 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
       expect(s.json(["run", "list"])).toHaveLength(2);
       const text = "Start 1 and 2. Defer 3 until next week.";
       emit({ channel: "D11", ts: "954.1", text, thread_ts: "900." + (report() + 1) });
-      await until(() => posts.some((p) => p["text"]?.includes("Already claimed 1")));
+      await discordDm(text, discordReport.id);
+      await until(
+        () =>
+          posts.some((p) => p["text"]?.includes("Already claimed 1")) &&
+          discordPosts.some((p) => p.content.includes("Already claimed 1")),
+      );
       await stop();
       const runs = s.json(["run", "list"]);
       expect(runs).toHaveLength(2);

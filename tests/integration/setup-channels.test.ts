@@ -222,7 +222,7 @@ for (const network of ["slack", "discord"] as const) {
   );
 }
 
-test("interactive 2-prompt setup creates the starter team, and channel setup auto-creates Slack and binds Discord", async () => {
+test("interactive 2-prompt setup creates the starter team, and Slack setup preserves Discord bindings", async () => {
   const s = sandbox();
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -371,7 +371,7 @@ test("interactive 2-prompt setup creates the starter team, and channel setup aut
       bindings: [],
     });
 
-    // 3. Discord setup bind discovered channels and default DM to @engineering on Enter.
+    // 3. Discord setup binds discovered channels and defaults DM to @engineering on Enter.
     const discordOut = await runInteractive("discord", "setup");
     expect(discordOut.stderr).toBe("");
     expect(discordOut.status).toBe(0);
@@ -429,9 +429,12 @@ test("interactive 2-prompt setup creates the starter team, and channel setup aut
     expect((await runInteractive("discord", "setup", "--dm", "off")).status).toBe(0);
     expect(discordStatus().dm).toBeNull();
 
-    expect(
-      s.json(["discord", "status"]).bindings.map((entry: { channel: string }) => entry.channel),
-    ).toEqual(["C666", "C777"]);
+    const { bindings } = discordStatus();
+    expect(bindings.map((entry: { channel: string }) => entry.channel)).toEqual(["C666", "C777"]);
+    const slackUpdate = await runInteractive("slack", "setup", "--dm", "max");
+    expect(slackUpdate.status, slackUpdate.stderr).toBe(0);
+    expect(s.json(["slack", "status"]).dm).toBe("max");
+    expect(discordStatus().bindings).toEqual(bindings);
   } finally {
     server.stop(true);
     rmSync(s.dir, { recursive: true, force: true });
