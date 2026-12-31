@@ -1,0 +1,56 @@
+# Monitor a deployment or check
+
+A monitor runs one deterministic check repeatedly until it gets a final result or reaches its deadline. The local [chat bridge](coordinator.md) runs checks independently of agent sessions, even when runtime scans fail. No model is involved. Use the CLI to see results. This engine sends no notifications.
+
+```sh
+gettomo monitor add github-run octo-org/app 123456 --title "Release" --interval 60 --lifetime 7200
+gettomo bridge start
+gettomo monitor list --json
+gettomo monitor show 1
+gettomo monitor stop 1
+```
+
+Use the number from the returned ID, such as `#m1`. Add saves immediately, even with the bridge stopped. The lifetime starts at creation. The first check is due immediately and each later interval starts when the previous check finishes. A restart resumes that schedule. An interrupted check can run again, so checks should be read-only and safe to repeat. A stop prevents further checks and discards any late result.
+
+All commands accept `--json`. On add, use `--task 42` to record the requesting task and `--request-id release-42` to retry the same request safely. Reusing an ID with different inputs fails. The JSON record includes the latest text and check time, consecutive errors, deadline, revision and timestamps. Each change advances the revision. A final result sets `endedAt` and freezes the record.
+
+## Choose a recipe
+
+Supply a GitHub repository as `owner/name` and a positive integer ID. Install GitHub CLI on the bridge PATH and authenticate it with access to that repository.
+
+| After `gettomo monitor add` | What the bridge reads |
+| --- | --- |
+| `github-run OWNER/REPO RUN` | `gh run view` with `--json status,conclusion`. Wait for completion. Only a success conclusion succeeds. |
+| `github-pr-checks OWNER/REPO PR` | `gh pr checks` with `--json bucket`. Wait for checks to appear and finish. Then any failure or cancellation fails the monitor. Passed and skipped checks count as success. |
+| `github-deployment OWNER/REPO DEPLOYMENT` | `gh api` retrieves the first [deployment status](https://docs.github.com/en/rest/deployments/statuses#list-deployment-statuses) with `per_page=1`. Missing, queued, pending and in-progress states wait. Success succeeds. Failure, error and inactive fail. |
+| `script NAME [ARG ...]` | Run the owner's executable in the GetTomo home. |
+
+## Install a script
+
+Create the `monitors` directory inside your GetTomo home. Save this example as `monitors/release`, make it executable with `chmod 700`, and run `gettomo monitor add script release`. It checks for a marker file next to the executable.
+
+```python
+#!/usr/bin/env python3
+import json
+from pathlib import Path
+
+ready = Path(__file__).with_name("release.ready").is_file()
+print(json.dumps({
+    "state": "succeeded" if ready else "pending",
+    "text": "Release ready" if ready else "Waiting for release.ready"
+}))
+```
+
+Exit zero and print one JSON object on the last nonempty stdout line. Use `pending`, `succeeded` or `failed` and a plain string `text`. Report a confirmed deployment failure with `failed` and exit zero. A nonzero script exit signals a problem running the check. Result text is data and is never executed.
+
+## Limits and trust
+
+- Set `--interval` to 30–3600 seconds (default 60) and `--lifetime` to 60–86400 seconds (default 7200). Up to 20 monitors may be watching. Two checks can run at once, one per monitor.
+- A check gets 30 seconds and 64 KiB combined stdout and stderr. Titles allow 120 characters. Results retain the first 500 characters.
+- Names match `^[a-z][a-z0-9-]{0,31}$`. Install regular executable files directly under `monitors`. Symlinks are refused. Pass up to eight literal arguments of up to 200 characters each, without NUL or a leading dash.
+- The bridge uses fixed argument vectors without a shell. Scripts receive only PATH, HOME, TMPDIR and LANG when set. GitHub CLI may additionally receive GH_CONFIG_DIR, XDG_CONFIG_HOME, GH_TOKEN and GITHUB_TOKEN. Prompts and update notices are disabled. Keep secrets out of arguments and output, which persist in `monitors.db`.
+- Scripts run with the bridge user's filesystem and network permissions. Only install trusted scripts, validate their inputs and protect the home and PATH from other writers.
+
+## Troubleshooting
+
+Check `gettomo bridge status` if `watching` persists without a check time. Inspect `gettomo monitor show 1 --json` for `lastText` and `consecutiveErrors`. Check executable permissions, the bridge PATH, GitHub login and repository access. Check the final JSON line and reduce output if needed. A valid result clears the count. Five consecutive errors produce `broken`. A missed deadline yields `expired` even if the bridge was offline. Create a new monitor after fixing a terminal problem. For a blocked store, preserve the database and verify its permissions (0600) and integrity before restoring a known good backup.
