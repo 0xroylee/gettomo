@@ -4,7 +4,12 @@ Use GetTomo to fix a bug on Paseo or Orca. A second teammate reviews the tested 
 
 ## Requirements
 
-Use Bun 1.4.4 or later, Node.js 24, Git, and a signed-in GitHub CLI. Start your local runtime and sign in to your coding provider. For Orca, register the project in Orca first. Use a trusted repository and trusted checks. A worktree separates edits, but agent tools and checks run with your local permissions.
+Use Bun 1.4.4 or later, Node.js 24, Git, and the GitHub CLI. Configure Git to push to the target repository and sign in to `gh` with an account that can open pull requests there. Use a trusted repository and trusted checks. A worktree separates edits, but agent tools and checks run with your local permissions.
+
+- **Paseo.** Start the local Paseo daemon and sign in to your coding provider. GetTomo defaults to `ws://127.0.0.1:6767/ws`. To use a different URL, pass it to `gettomo setup --runtime paseo --paseo-url <url>` with `localhost`, `127.0.0.1`, or `[::1]` as the host.
+- **Orca.** Start Orca, make sure its CLI is installed, and register the target checkout as a worktree in Orca. Install Codex or Claude Code and sign in to that CLI on the same machine.
+
+Run Factory directly from the terminal without chat pairing.
 
 For new local Paseo Codex builders, you can [save an edit permission mode](https://github.com/0xroylee/gettomo/blob/v0.5.4/docs/configuration.md#local-paseo-edit-permissions) in your private GetTomo home. The default leaves permissions to Paseo. Review and PR approval are separate.
 
@@ -50,15 +55,16 @@ To update a previous source installation, rebuild the CLI and plugin, then repea
    vb serve --no-inspect --no-open --dir "$HOME/.gettomo-board"
    ```
 
-2. In the original terminal, change to your target repository. The example uses Paseo. For Orca, replace `--runtime paseo` with `--runtime orca`. Start at the current tip of the remote base branch. Keep the GetTomo home outside the checkout.
+2. In the original terminal, change to the root of your target repository. Check out the base branch at the same commit as its counterpart on `origin`. Both fetch and push URLs for `origin` must resolve to the same GitHub repository. Keep the GetTomo home outside the checkout. The example uses Paseo. For Orca, replace `--runtime paseo` with `--runtime orca`.
 
    ```sh
+   unset BOARD_PROFILE
    export BOARD_URL=http://127.0.0.1:4100/api/board
    "$GETTOMO_CLI" setup --runtime paseo
    "$GETTOMO_CLI" list
    ```
 
-   Orca setup can save a roster while the launcher is missing. Check that the Orca CLI is installed and the checkout is registered in Orca before assigning a task.
+   Choose a model in setup and confirm that `list` shows two teammates. On a fresh home, setup creates `max` and `alex` after you pick a model. If setup reports `No ready models`, check your runtime and provider sign-in, then rerun setup. Orca setup can save a roster while the Orca launcher is missing. Confirm the launcher is installed and the target checkout is registered before assigning a task.
 
    ```sh
    vb tasks create engineering 'Fix the failing login regression test.' --for gettomo --json
@@ -72,7 +78,7 @@ To update a previous source installation, rebuild the CLI and plugin, then repea
    "$GETTOMO_CLI" plugin setup vercel-factory
    ```
 
-   Confirm the GitHub origin and base, Board owner ID, dedicated channel outside automatic Eve watchers, two different teammates and a trusted check command. Keep credentials out of the command. For hosted Board, unset `BOARD_URL` first and enter your team and optional Board name. The wizard reports local Paseo connectivity and Orca installation. Register the checkout in Orca yourself before using it.
+   The wizard reads the GitHub repository from `origin` and the base from your current branch. Confirm both and enter the Board owner ID, a dedicated channel outside automatic Eve watchers, two different teammates and a trusted check command. Checks run in a fresh worktree, so include any dependency setup they need. Keep credentials out of the command. For hosted Board, unset `BOARD_URL` first and enter your team and optional Board name. The wizard reports local Paseo connectivity and Orca CLI detection.
 
    The wizard verifies your Board identity and saves privately with mode `0600` only after confirmation. It never claims work, runs your checks or publishes. Cancel with Ctrl+C or decline the final prompt. On rerun, leave the check blank to keep all saved checks. Saved tasks depend on the original settings, so use another GetTomo home to change settings once tasks are bound.
 
@@ -131,7 +137,7 @@ To update a previous source installation, rebuild the CLI and plugin, then repea
 
 ## Resume a task
 
-Use the original checkout, host, GetTomo home, and Board account. Keep the task ID separate from the local teammate task numbers.
+Use the original checkout, host, GetTomo home, and Board account. If you opened a new terminal, export the same `GETTOMO_HOME` and, for a local Board, the same `BOARD_URL`. Keep the task ID separate from the local teammate task numbers.
 
 - For a lost preview, run `gettomo plugin run vercel-factory --resume 812` with the Board task ID.
 - For a permission pause, inspect the original builder in the runtime and answer its pending request there. Sending another prompt can replace the turn that GetTomo needs to collect. Run `vb tasks unblock 812` and then `gettomo plugin run vercel-factory --resume 812` with your Board ID. The worker collects the same local task.
