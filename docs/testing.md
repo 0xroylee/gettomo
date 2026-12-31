@@ -49,6 +49,8 @@ The command builds both release archives and installs them offline into `e2e/con
 
 The suite checks CLI request conflicts, background work on an SDK-created team, SDK delegation and CLI task readback, permission recovery, cancellation and lost acknowledgements. It counts messages at the runtime boundary to catch duplicate sends even if the task list looks correct. Find the local report in `e2e/.e2e/report.json`. The CI verify job runs these journeys on code changes.
 
+For a lost response, use the [CLI and SDK recovery audit](research/cli-sdk-recovery.md) to compare retry keys, task IDs and provider sends across clients.
+
 The [Slack browser test](../examples/slack-dogfood/README.md#browser-checks-with-e2ecom) uses the same runner with a separate Chromium configuration. Its live mode stays outside CI.
 
 ## SDK coverage
@@ -158,6 +160,8 @@ Each scenario uses a separate Paseo client to archive its agents before its work
 Run the sweep with the same `GETTOMO_LIVE_PASEO_URL` and from the same machine. Use `bun --no-env-file run test:live:sweep` to take sweep settings only from the current environment. Set `GETTOMO_LIVE_SWEEP=delete` to archive the eligible leftovers in Paseo. The default mode lists candidates without archiving anything. If `updatedAt` is missing or null, the sweep uses `createdAt`. A malformed `updatedAt` skips the item. When the sweep falls back to `createdAt`, that timestamp must be present and valid.
 
 ## Session management
+
+The [context and handoff evidence](research/context-handoff-evidence.md) separates scripted coverage from the live checks still needed for each runtime.
 
 The scripted CLI tests exercise discovery before linking, matching and ties, host and group changes, concurrent sends, and a watcher that observes a permission being cleared. For a live trial, set `GETTOMO_HOME` to a private test directory outside the checkout and use a dedicated working directory. Create two Friends and a group, then ask the lead to assign one read-only task. Record the worker ID. Preview a follow-up using distinctive words from the assignment, send it with a request ID and repeat the same request. Check that both commands point to the same task and the original worker session, and that the session count stays at two. Keep local prompts and provider output out of the repo.
 
