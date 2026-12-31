@@ -51,6 +51,14 @@ describe("gettomo CLI smoke", () => {
     expect(result.stdout).toContain("Usage: gettomo <command>");
   });
 
+  test("ask help explains the retry boundary between the CLI and SDK", () => {
+    const result = exec(binPath, ["ask", "--help"]);
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Repeat the original CLI command");
+    expect(result.stdout).toContain("SDK idempotencyKey");
+    expect(result.stdout).toContain("send a second request");
+  });
+
   test("the built executable prints the version", () => {
     expect(Bun.semver.order(manifest.version, "0.3.0")).toBeGreaterThanOrEqual(0);
     const result = exec(binPath, ["--version"]);

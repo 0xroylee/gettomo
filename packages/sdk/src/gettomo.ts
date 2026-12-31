@@ -35,6 +35,7 @@ export interface WaitOptions {
   readonly timeoutMs?: number;
 }
 export interface AskOptions extends WaitOptions {
+  /** Retry the same SDK call with this key and the original thread. CLI request IDs are separate. */
   readonly idempotencyKey?: string;
   readonly threadId?: string;
 }

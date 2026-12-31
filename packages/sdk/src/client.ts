@@ -233,6 +233,16 @@ const codeFromRpcNumber = (rpcCode: number): TomoErrorCode => {
   }
 };
 
+// Use only the method and structured failure fields. A missing history entry
+// must give the same guidance whether it is absent or outside the current scope.
+function recoveryHint(method: keyof RpcResults, code: TomoErrorCode, reason: unknown) {
+  if (method === rpcMethod.spaceAsk && code === "conflict" && reason === "request_mismatch")
+    return "This key was used for different work. Retry with the original inputs or use a new key for new work.";
+  if (code === "not-found" && (method === rpcMethod.spaceThread || method === rpcMethod.thread))
+    return "History unavailable. Use tomo.history(id) for CLI tasks or tomo.agents.history(id) for direct SDK turns. Check the home, checkout, runtime and host.";
+  return undefined;
+}
+
 type RunWait = Pick<AskParams, "wait" | "timeoutMs">;
 interface RpcClient extends TomoClient {
   runCreate(
@@ -486,7 +496,8 @@ export function spawnRpcClient(connection: ReturnType<typeof prepareRpcConnectio
         typeof errObj["message"] === "string" ? errObj["message"] : "RPC request failed.";
       const data = isRecord(errObj["data"]) ? errObj["data"] : undefined;
       const code = isTomoErrorCode(data?.["code"]) ? data["code"] : codeFromRpcNumber(rpcCode);
-      finished.reject(new TomoError(code, message, rpcCode));
+      const hint = recoveryHint(finished.method, code, data?.["reason"]);
+      finished.reject(new TomoError(code, hint ?? message, rpcCode));
     } else if ("result" in parsed) {
       finished.resolve(parsed["result"]);
     } else {

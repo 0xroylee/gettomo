@@ -128,7 +128,15 @@ Automatic reuse is opt-in on `ask`. Rank only local asks with the same target, l
 
 The read-only suggestion path shares session ranking and readiness checks with routing. It can consider a group lead when the user has not specified a worker group. It checks the same session origin and membership as a DM link. Only a task number, Friend name and generic explanation cross into the response. Never pass raw routing candidates to Slack.
 
-The session directory derives a bounded goal and recent objective from receipt-verified local asks in execution order. It skips generic continuations when picking objectives. SQLite validates the storage types of results and errors without materializing their text for discovery. The directory projection is scoped to discovery, routing previews and suggestions. Original task reads, dispatch and recovery still use complete records. The existing ledger remains the durable source of these summaries.
+### How session summaries survive a restart
+
+Keep the local task ledger as the single durable record for [session recovery](sessions.md#recover-an-earlier-topic). The directory rebuilds each eligible session’s `episode` from completed owner turns in verified delivery order. It counts the turns and keeps the task IDs and bounded prompt excerpts for the first and latest substantive objectives. Generic continuations count as turns but cannot replace an objective. A late receipt can change the ordering, so the next read uses the verified history again.
+
+For discovery, routing previews and suggestions, SQLite returns prompts and metadata and checks the storage types of results and errors without returning their text. This avoids loading full answers or fetching provider transcripts. Task inspection, dispatch and recovery still use complete records.
+
+Persisting the full episode would duplicate private prompt text and require invalidation whenever delivery order or session eligibility changes. Reconstruction avoids that migration and the risk of routing from stale summaries. Its cost grows with the local prompt and receipt history. Reconsider a rebuildable index if profiling shows that reading this history dominates discovery at the intended scale. Any index must preserve receipt ordering and visibility checks, and fall back to verified records when stale.
+
+### Session ranking
 
 Routing compares distinct topic words from the title and recent local prompts. With no recent match, two or more terms from the same historical objective can identify a candidate. It uses Friend descriptions only to break ties. Read the runtime status and local receipt state before sending. A higher-ranked busy session blocks a send instead of silently switching to a lower-ranked idle one. An explicit task number remains available when automatic matching is inappropriate.
 
