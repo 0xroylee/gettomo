@@ -5453,6 +5453,8 @@ slackTest("Slack monitors s-10 s-11 busy, unreadable and old entries", async (ct
   }
   await until(() => posts.some((p) => p["text"]?.includes("#m3")));
   using slack = monitorDb(ctx);
+  // The sandbox records the post before the bridge receives its acknowledgement.
+  await until(() => probeRow(slack, 3)?.return_state === "sent");
   expect(slack.query("SELECT id,return_state FROM monitor_deliveries ORDER BY id").all()).toEqual([
     { id: 2, return_state: "skipped" },
     { id: 3, return_state: "sent" },
