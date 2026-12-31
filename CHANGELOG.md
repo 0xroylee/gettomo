@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Official TypeScript MCP SDK 1.x clients previously could not read GetTomo tool errors. [Read the code and remedy](docs/mcp.md#read-a-result) in the first text block. Unconfirmed deliveries now include the task ID to use with `collect`.
+- MCP dispatch and collection now wait 45 seconds by default so the server can reply before common 60-second client timeouts. The RPC and GetTomo SDK defaults remain 60 seconds.
 - [Watch checks in Slack](docs/slack.md#monitors-in-slack) with one updating thread reply, a final result in the main conversation, and DM commands to list or stop monitors.
 - [Ask a team leader to watch a deployment or check](docs/monitors.md#ask-a-team-leader). Terminal and Slack answers include current outcomes. CLI JSON adds an optional `monitors` array to team turn reports. Leaders see active and recently ended monitors on each new coordinator prompt.
 - [Monitor GitHub runs, PR checks, deployments or owner scripts](docs/monitors.md) with the local bridge and inspect or stop checks with `gettomo monitor`.
