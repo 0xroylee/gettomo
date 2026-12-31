@@ -65,7 +65,7 @@ Each ordinary top-level prompt starts fresh. Replies follow the original teammat
 
 ## Monitors in Slack
 
-Send a new message in your paired owner DM while the bridge is running. For example, send `watch github-pr-checks acme/app 12` and keep working in another thread. Replies inside a thread and channel messages do not run these commands.
+Send a new message in your paired owner DM while the bridge is running. For example, send `watch github-pr-checks acme/app 12` and keep working in another thread. Monitor commands work only in a new top-level owner DM. Anywhere else the text is an ordinary prompt.
 
 | Command | Result |
 | --- | --- |
@@ -73,14 +73,18 @@ Send a new message in your paired owner DM while the bridge is running. For exam
 | `watch github-pr-checks OWNER/REPO PR` | Wait for a pull request’s checks. |
 | `watch github-deployment OWNER/REPO DEPLOYMENT` | Follow a deployment. |
 | `watch script NAME [ARG...]` | Run an [installed monitor script](monitors.md#install-a-script) with whitespace-separated arguments. |
-| `monitors` | List active monitors and those ended in the past 24 hours, newest first. Use `gettomo monitor list` for omitted entries. |
+| `monitors` | List active monitors and those ended in the past 24 hours, marked entries first and newest first within each group. Each result preview shows up to 120 characters. |
 | `stop monitor #m3` | Stop the monitor. You can also use `m3` or `3`. |
 
-Checks default to every 60 seconds for up to two hours. GetTomo can post one status reply under the command or a linked Slack turn, including follow-ups. It edits that reply when the state, result text or error count changes. The reply includes the deadline and the check time at the last update. Stopping a monitor requests a final status edit without a separate announcement.
+Checks default to every 60 seconds for up to two hours. GetTomo can post one status reply under the command or a linked Slack turn, including follow-ups. It edits that reply when the state, result text or error count changes. The reply includes the deadline and the check time at the last update. The status message is best effort and can lag or miss an update. Check the return message or `monitors` for the final result. Stopping a monitor requests a final status edit without a separate announcement.
 
-Only the verified owner DM or a channel with a publicly posted answer and result sharing enabled can receive monitor details. On success, failure, expiry or a broken check, GetTomo requests a broadcast reply in the linked thread. If the thread disappeared, it tries the same conversation at top level while access remains valid. If channel access or sharing is lost, the result goes to the owner DM instead. Monitors without an eligible thread, including those linked to ephemeral answers, get only a top-level delivery attempt in that DM. Results already more than 24 hours old at first discovery stay silent.
+Only the verified owner DM or a channel with a publicly posted answer and result sharing enabled can receive monitor details. GetTomo waits up to about 10 minutes for a linked turn to publish its answer and checks eligibility when creating the delivery record and before each request.
 
-Check `monitors` for recent results. A pending or uncertain return shows `(return unconfirmed)`. A definite failure to reach the owner DM shows `(return not delivered)`. Slack errors such as `not_authed` and `token_expired` leave the post ambiguous. GetTomo never repeats an ambiguous post, even after restart. A missing status reply can therefore stay missing. Retryable failures and uncertain edits wait at least 30 seconds before retry. Use `gettomo monitor show 3` locally if Slack is unavailable.
+On success, failure, expiry or a broken check, GetTomo requests a broadcast reply in the linked thread. If a DM thread disappeared, it tries the top level of the owner DM. It never posts a monitor result at the top level of a channel. If channel access or sharing is lost, or Slack refuses a channel post or edit for any reason except rate limiting, status updates stop and any pending return goes to the owner DM at top level. Monitors without an eligible thread, including those linked to ephemeral answers, get only a top-level delivery attempt in that DM. Results already more than 24 hours old at first discovery stay silent.
+
+A pending or uncertain return shows `(return unconfirmed)` in `monitors`. A definite failure to reach the owner DM shows `(return not delivered)`. If entries are omitted, the note counts them and says how many carry a marker when any do. Use `gettomo monitor list` for the full list and `gettomo monitor show 3` for full result text. Slack delivery markers appear only in Slack.
+
+A lost response or an owner DM post error such as `not_authed` or `token_expired` can leave a post ambiguous. GetTomo never repeats an ambiguous post, even after restart. Retryable failures and uncertain edits pause the whole monitor’s Slack delivery for at least 30 seconds. A due return takes priority after that wait. If Slack refuses a DM status edit for a reason other than rate limiting, edits stop.
 
 Disconnecting forgets thread destinations. Unsettled results can reach a newly paired owner, so keep secrets out of titles and output. A slow reply to an instant command such as `monitors` or `status #12` can hold later prompts in the queue. The cost of each background pass grows with the number of stored monitors.
 
