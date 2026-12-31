@@ -120,3 +120,37 @@ test("optimize scopes evidence, redacts content and leaves profiles and ledger u
     rmSync(s.dir, { recursive: true, force: true });
   }
 });
+
+test.each([
+  ["receipt status", "UPDATE receipts SET status=?"],
+  ["session origin", "UPDATE sessions SET origin=?"],
+  ["session runtime", "UPDATE sessions SET runtime=?"],
+])(
+  "optimize blocks damaged %s without disclosing its value or rewriting the ledger",
+  (_field, update) => {
+    const s = sandbox();
+    try {
+      s.setup();
+      s.json(["ask", "max", "inspect the checkout"]);
+      const path = join(s.home, "friends.db");
+      const marker = "private-corrupt-value";
+      {
+        using db = new Database(path);
+        db.run(update, [marker]);
+      }
+      const before = readFileSync(path);
+      for (const json of [false, true]) {
+        const result = s.run(json ? ["optimize", "--json"] : ["optimize"]);
+        expect(result.status).toBe(4);
+        expect(result.stderr).toContain("unreadable");
+        expect(result.stderr).not.toContain(marker);
+        expect(result.stdout).not.toContain(marker);
+        if (json) expect(JSON.parse(result.stdout).error.code).toBe("blocked");
+        else expect(result.stdout).toBe("");
+        expect(readFileSync(path)).toEqual(before);
+      }
+    } finally {
+      rmSync(s.dir, { recursive: true, force: true });
+    }
+  },
+);

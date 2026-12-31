@@ -464,6 +464,21 @@ const readSession = (row: Row): SessionLink => {
   }
 };
 
+// Decoder exceptions can include raw database values. Keep evaluation diagnostics content-free.
+const evaluationRow =
+  <T>(decode: (row: Row) => T) =>
+  (row: Row): T => {
+    try {
+      return decode(row);
+    } catch {
+      throw new FriendsError({
+        code: "blocked",
+        message:
+          "Task history contains an unreadable receipt or session. Repair the ledger before optimizing.",
+      });
+    }
+  };
+
 const readDecision = (row: Row): Decision => {
   try {
     return toDecision(row);
@@ -1240,7 +1255,7 @@ export const makeSqliteLedger = (
             receipts: handle
               .query<Row, []>(`SELECT ${directoryColumns.receipts} FROM receipts`)
               .all()
-              .map(toReceipt),
+              .map(evaluationRow(toReceipt)),
             // Only a durable replacement counts. Legacy ledgers predate retry_of_id.
             retried: new Set(
               handle
@@ -1260,7 +1275,10 @@ export const makeSqliteLedger = (
                 .all()
                 .map((row) => row.id),
             ),
-            sessions: handle.query<Row, []>("SELECT * FROM sessions").all().map(readSession),
+            sessions: handle
+              .query<Row, []>("SELECT * FROM sessions")
+              .all()
+              .map(evaluationRow(toSession)),
           }))
           .deferred(),
       ),
