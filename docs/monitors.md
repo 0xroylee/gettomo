@@ -16,6 +16,30 @@ GetTomo guarantees at most one check per monitor within a running bridge. If the
 
 All commands accept `--json`. On add, use `--task 42` to record the requesting task and `--request-id release-42` to retry the same request. Reusing a request ID fails if the normalized inputs differ. Two otherwise identical requests whose titles differ only after character 120 count as the same request. Manually changing the stored `request_id` can cause a retry to create another monitor. The JSON record includes the latest text and check time, consecutive errors, deadline, revision and timestamps. Each change advances the revision. A final result sets `endedAt` and freezes the record.
 
+## Ask a team leader
+
+In a DM that targets a team, try “Tell me when GitHub deployment 42 in octo-org/app finishes.” From the CLI, run `gettomo ask @engineering "Tell me when GitHub deployment 42 in octo-org/app finishes"`. Direct teammate requests cannot start monitors. If the number is missing, the leader should ask you or have a member find it first.
+
+The leader can answer “I’ll watch deployment 42.” and end the reply with this plan.
+
+````text
+```friends-assignments
+{"monitors":[{"recipe":"github-deployment","args":{"repo":"octo-org/app","deployment":42},"title":"Deploy"}]}
+```
+````
+
+GetTomo hides the plan in the displayed answer and adds a line for each request.
+
+```text
+I’ll watch deployment 42.
+
+Started #m1 Deploy (every 60s)
+```
+
+A refusal such as `Not started: At most 20 monitors can be watching` leaves other valid requests and assignments in place. Up to three monitors fit in one plan. The [same limits](#limits-and-trust) apply to CLI and leader requests. The optional `interval` and `lifetime` fields use seconds. Keep the bridge running to check progress and use `gettomo monitor show 1` to read the result. A monitor only reports status.
+
+The first leader prompt in each conversation includes a Board when there are monitors to show. It spans all teams in the same GetTomo home. It lists up to ten watching monitors and the three most recent endings within 24 hours, subject to the prompt context budget. Each line includes the ID, title, state, check or end age and up to 120 characters of untrusted result text. Follow-ups send only the new message, so the Board does not refresh in that conversation. A follow-up can still request monitors under its own task ID.
+
 ## Choose a recipe
 
 Supply a GitHub repository as `owner/name` and a positive integer ID. Install GitHub CLI on the bridge PATH and authenticate it with access to that repository.

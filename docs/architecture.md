@@ -76,6 +76,8 @@ The lead receives the roster and the request. Its private memory stays out of th
 }
 ```
 
+The same block accepts an optional `monitors` array of up to three [monitor requests](monitors.md#ask-a-team-leader). Each has a string `recipe`, an `args` object and optional `title`, `interval` and `lifetime`. With `monitors` present, omitting `assignments` means an empty worker plan. Invalid shapes reject the block. After validation, the leader task ID and position identify each request. Each start or refusal is recorded with the task result and included in any final synthesis answer.
+
 A member can take one assignment per turn. Groups and leads cannot be workers. Dependencies refer to names in the same plan. Validate the graph before any dispatch. A missing node, ambiguous duplicate, malformed list or cycle invalidates the graph. Each settlement runs up to four workers at once. Waiting for a prerequisite does not consume a slot. Workers have separate sessions in the same working directory.
 
 Keep assignment decisions authoritative on resume. A claim covers the conversation, worker, instructions and input task IDs. Repeated settlement uses the existing delivery receipt. A definitively failed send can be retried while membership still allows it. A dependent waits for completed prerequisites, and blocked branches do not stop independent work. Recheck membership and delivered receipts before passing results to another agent. Manual snapshots can be inspected locally but cannot stand in for verified worker output.
