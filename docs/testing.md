@@ -1,6 +1,8 @@
 # Testing
 
-Create test folders with `testDir(prefix)`. Import `gettomo-test-support` in workspaces or use a relative import of [tests/support/tmp.ts](../tests/support/tmp.ts) under `tests/`. Call `removeTestDir(dir)` only after all fixture processes have ended. Otherwise leave cleanup to the end of the run. A run stopped by `--bail` or a signal leaves its root until the next normal run. Set `GETTOMO_KEEP_TEST_DIRS=1` to keep folders and print the root when created.
+Create test folders with `testDir(prefix)`. Import `gettomo-test-support` in workspaces or use a relative import of [tests/support/tmp.ts](../tests/support/tmp.ts) under `tests/`. Call `removeTestDir(dir)` only after all fixture processes have ended. Otherwise leave cleanup to the end of the run. Set `GETTOMO_KEEP_TEST_DIRS=1` to print the root and preserve it across later runs. Remove retained roots manually after inspection.
+
+Normal runs mark their temporary roots with a GetTomo file tied to the root name, device and inode. If a signal or `--bail` interrupts cleanup, the next normal run sweeps only matching `gtt-<pid>-<suffix>` directories with a valid marker and a confirmed dead owner. Cleanup skips changed real paths, unmarked directories (including older runs) and retained roots.
 
 The regular test suites use `bun test` and run without credentials or access to external services. The live checks below require explicit setup.
 
