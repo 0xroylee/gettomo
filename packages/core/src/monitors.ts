@@ -90,19 +90,18 @@ const invalid = (message: string) => {
 export function validateMonitor(input: CreateMonitorInput, requestId: string): NewMonitor {
   const check = validateMonitorCheck(input.recipe, input.args);
   const { creator, interval = limits.interval, lifetime = limits.lifetime } = input;
-  const title =
+  const requestedTitle =
     input.title === undefined
       ? check.recipe === monitorRecipe.script
         ? check.args.name
-        : (check.recipe + " " + check.args.repo).slice(0, limits.title)
+        : check.recipe + " " + check.args.repo
       : input.title;
-  if (
-    typeof title !== "string" ||
-    !title.trim() ||
-    Array.from(title).length > limits.title ||
-    /\p{Cc}/u.test(title)
-  )
-    invalid("Use a nonempty title up to 120 characters");
+  const title =
+    typeof requestedTitle === "string"
+      ? Array.from(requestedTitle).slice(0, limits.title).join("")
+      : "";
+  if (!title.trim() || /\p{Cc}/u.test(title))
+    invalid("Use a nonempty title without control characters");
   if (!Object.values(monitorCreator).includes(creator)) invalid("Invalid monitor creator");
   if (typeof requestId !== "string" || !requestId.trim()) invalid("Expected a request ID");
   if (!Number.isInteger(interval) || interval < limits.minInterval || interval > limits.maxInterval)

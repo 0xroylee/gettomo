@@ -190,7 +190,6 @@ test("m-7 invalid requests and capacity never launch checks", () => {
   symlinkSync(join(s.dir, "bun"), join(s.folder, "escape"));
   writeFileSync(join(s.folder, "plain"), "");
   for (const [pattern, ...args] of [
-    [/title/, ...script, "--title", "x".repeat(121)],
     [/argument/, ...script, "a".repeat(201)],
     [/argument/, ...script, ...Array<string>(9).fill("arg")],
     [/interval/, ...script, "--interval", "29"],
@@ -696,3 +695,10 @@ for (const damaged of [-1, Number.MAX_SAFE_INTEGER]) {
     expect(s.run(["monitor", "add", ...script]).stderr).toContain("20");
   });
 }
+test("replan: add stores the first 120 characters of a 121-character title", () => {
+  const s = fixture();
+  s.install('report("pending")');
+  const prefix = "x".repeat(119) + "🚀";
+  expect(s.add(...script, "--title", prefix + "z").title).toBe(prefix);
+  expect(s.show().title).toBe(prefix);
+});

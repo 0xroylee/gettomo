@@ -68,7 +68,7 @@ function decode(row: Row): Monitor {
   )
     throw blocked();
   try {
-    validateMonitor(m, m.requestId);
+    if (validateMonitor(m, m.requestId).title !== m.title) throw blocked();
   } catch {
     throw blocked();
   }
