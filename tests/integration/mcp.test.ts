@@ -516,8 +516,14 @@ test("MCP identifies the unconfirmed route task across restarts without resendin
   expect(sb.state().messages).toHaveLength(2);
 });
 
-for (const keepFault of [false, true]) {
-  test(`MCP failed ask cannot claim a CLI task in another workspace (keepFault=${keepFault})`, () => {
+const genericUncertain = "uncertain: Delivery is unconfirmed. Never retry with a fresh ID.";
+
+for (const { start, keepFault } of [
+  { start: fault.after, keepFault: false },
+  { start: fault.after, keepFault: true },
+  { start: fault.before, keepFault: false },
+] as const) {
+  test(`MCP failed ask cannot claim a CLI task in another workspace (${start}, keepFault=${keepFault})`, () => {
     const sb = scriptedCli(bin, {});
     dirs.push(sb.dir);
     const other = join(sb.dir, "other");
@@ -530,7 +536,9 @@ for (const keepFault of [false, true]) {
     expect(
       sb.run(["create", "zed", "--preset", "engineer", "--model", "codex/gpt-6.2-sol"]).status,
     ).toBe(0);
-    sb.setScenario({ faults: { start: fault.after, inspect: fault.unavailable } });
+    sb.setScenario({
+      faults: { start, inspect: start === fault.after ? fault.unavailable : undefined },
+    });
     expect(sb.run(["ask", "zed", "cobalt", "--request-id", "mcp:ticket-1", "--json"]).status).toBe(
       5,
     );
@@ -541,6 +549,12 @@ for (const keepFault of [false, true]) {
       call("resume", { taskId: 1, prompt: "More", requestId: "follow" }),
       call("collect", { taskId: 1 }),
     );
+    if (start === fault.before) {
+      expect(errorText(replies[2])).toBe(genericUncertain);
+      expect(errorText(replies[0])).toBe(genericUncertain);
+      expect(errorText(replies[1])).toStartWith("conflict: ");
+      return;
+    }
     expect(replies.map(errorText)).toEqual(
       Array(3).fill(
         keepFault
@@ -548,5 +562,33 @@ for (const keepFault of [false, true]) {
           : "conflict: Session no longer visible in this workspace.",
       ),
     );
+  });
+}
+
+const sender = { cli: "cli", mcp: "mcp" } as const;
+for (const source of Object.values(sender)) {
+  test(`MCP names only its own unconfirmed follow-up across restarts (sender=${source})`, () => {
+    const sb = setup();
+    const cwd = join(sb.dir, "other");
+    mkdirSync(cwd);
+    const fromOther = (...messages: object[]) => sb.runMcp(messages, cwd);
+    expect(value(fromOther(call("ask", ask))[0])).toMatchObject({ taskId: 1, state: "completed" });
+    sb.setScenario({ faults: { send: fault.after } });
+    const follow = call("resume", { taskId: 1, prompt: "More", requestId: "follow" });
+    if (source === sender.cli) {
+      expect(sb.run(["resume", "1", "More", "--request-id", "mcp:follow", "--json"]).status).toBe(
+        5,
+      );
+    } else {
+      uncertain(fromOther(follow)[0], 2);
+    }
+    expect(sb.json(["task", "2"])).toMatchObject({ task: { parentId: 1, status: "uncertain" } });
+    sb.setScenario({});
+    const again = call("resume", { taskId: 2, prompt: "Again", requestId: "again" });
+    for (const response of fromOther(follow, again, call("collect", { taskId: 2 }))) {
+      if (source === sender.mcp) uncertain(response, 2);
+      else expect(errorText(response)).toBe(genericUncertain);
+    }
+    expect(sb.state().messages).toHaveLength(2);
   });
 }

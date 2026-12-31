@@ -38,7 +38,7 @@ Calls run in order. The default wait for `ask`, `route`, `resume` and `collect` 
 
 Check `isError` first. When it is true, read the first text block as `<code>: <message>`. Tool errors omit `structuredContent`.
 
-If the code is `uncertain`, save the task ID from the message and call `collect` with that ID before sending another prompt. For example, use `{"taskId":12}` for task 12. Collection checks delivery without resending the original prompt. If delivery remains unconfirmed, ask the owner to investigate locally. Never retry with a fresh request ID.
+An `uncertain` error names the task and tells you to call `collect` with its ID only when this MCP server recorded its own unconfirmed dispatch in the current working directory, and otherwise carries no task ID.
 
 For successful calls, read `structuredContent` or parse the first text block as JSON. A dispatch or collection includes the detailed report plus these fields.
 

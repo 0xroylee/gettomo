@@ -469,7 +469,7 @@ export function runMcp(options: StdioOptions): Promise<void> {
       const { code, reason } = response.error.data;
       if (reason) return reject(reason);
       if (code === "uncertain") {
-        const pendingId = response.error.data.taskId ?? args["taskId"];
+        const pendingId = response.error.data.taskId;
         if (typeof pendingId !== "number") return reject(code);
         return failure(
           code,
