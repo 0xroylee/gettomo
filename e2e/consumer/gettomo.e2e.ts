@@ -1,4 +1,3 @@
-import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import GetTomo, {
@@ -12,6 +11,7 @@ import GetTomo, {
 import { afterEach, expect, test } from "e2e";
 import { scriptedCli } from "../../tests/integration/scripted-cli.ts";
 import { goal, model, scenario, team } from "../../tests/integration/team-scenario.ts";
+import { removeTestDir } from "../../tests/support/tmp.ts";
 
 const bin = join(process.cwd(), "consumer/node_modules/.bin/gettomo");
 const taskKind = { group: "group" } as const;
@@ -39,7 +39,7 @@ function fixture() {
 }
 
 afterEach(() => {
-  for (const home of homes) rmSync(home, { recursive: true, force: true });
+  for (const home of homes) removeTestDir(home);
   homes.clear();
 });
 
