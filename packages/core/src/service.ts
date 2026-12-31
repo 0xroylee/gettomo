@@ -275,6 +275,7 @@ export const ask = (input: AskInput): TurnEffect =>
       const binding = yield* askBinding(input, lead, requestId);
       if ("existing" in binding) return yield* finishTurn(binding.existing, timed);
       const dispatched = yield* dispatch({
+        onClaimed: input.onClaimed,
         scope: input.queued ? runScope(name) : `ask:@${name}`,
         requestId,
         kind: binding.parentId === null ? "group" : "followup",
@@ -312,6 +313,7 @@ export const ask = (input: AskInput): TurnEffect =>
     const binding = yield* askBinding(input, friend, requestId);
     if ("existing" in binding) return yield* finishTurn(binding.existing, timed);
     const dispatched = yield* dispatch({
+      onClaimed: input.onClaimed,
       scope: input.threadAppend?.scope ?? `ask:${friend.name}`,
       requestId,
       kind: binding.parentId === null ? "direct" : "followup",
@@ -406,6 +408,7 @@ const resumeTurn = (input: ResumeInput, spaceCollect?: SpaceCollect): TurnEffect
     }
     const friend = yield* registry.readFriend(base.friend);
     const dispatched = yield* dispatch({
+      onClaimed: input.onClaimed,
       scope: input.threadAppend?.scope ?? resumeScope(base.id),
       requestId: input.requestId ?? host.newId(),
       kind: "followup",
@@ -501,6 +504,7 @@ export const route = (input: AskInput): TurnEffect =>
     }
     const friend = yield* registry.readFriend(base.friend);
     const result = yield* dispatch({
+      onClaimed: input.onClaimed,
       scope,
       requestId,
       kind: "followup",

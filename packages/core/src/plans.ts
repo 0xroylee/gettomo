@@ -243,6 +243,7 @@ const finalizeGroup = (turn: Task, reports: readonly AssignmentReport[], options
     if (checked._tag === "Failure") return yield* Effect.fail(checked.failure);
     const { lead, receipt, inputs } = checked.success;
     const final = yield* dispatch({
+      onClaimed: options.onClaimed,
       scope: "synthesis:" + turn.id,
       requestId: "final",
       kind: "synthesis",
@@ -736,6 +737,7 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
         const inputs = yield* verifiedResults(deps, group);
         const sent = yield* Effect.result(
           dispatch({
+            onClaimed: options.onClaimed,
             scope,
             requestId: assignmentRequestId(item, inputs),
             kind: "delegated",

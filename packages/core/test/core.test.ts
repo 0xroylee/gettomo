@@ -1,6 +1,7 @@
 import { monitorContext, settleMonitors, monitorLine } from "../src/leader-monitors.ts";
 import { monitorRecipe } from "../src/monitor-recipes.ts";
 import { describe, expect, test } from "bun:test";
+import { dispatch } from "../src/dispatch.ts";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import {
@@ -902,26 +903,107 @@ test("threadContextNotes frames prior chat replies as untrusted JSON before Requ
   expect(group.indexOf("## Thread context")).toBeLessThan(group.indexOf("## Request"));
 });
 
+const deliveryTask = (status: Task["status"]): Task => ({
+  id: 1,
+  kind: "direct",
+  target: "max",
+  friend: "max",
+  parentId: null,
+  prompt: "work",
+  status,
+  agentId: "agent",
+  host: "host",
+  sessionMode: "new",
+  requestScope: "ask:max",
+  requestId: "request",
+  result: null,
+  error: null,
+  createdAt: "now",
+  updatedAt: "now",
+});
+
+// CLI scheduling cannot deterministically put a competing claim between receipt and claim.
+test("dispatch observes only Claimed before start and isolates observer failures", async () => {
+  const task = deliveryTask("dispatching");
+  const receipt = {
+    requestScope: task.requestScope,
+    requestId: task.requestId,
+    taskId: task.id,
+    agentId: task.agentId,
+    messageId: "message",
+    attempts: 1,
+    status: "sending",
+    detail: null,
+    updatedAt: "now",
+  } as const;
+  const events: (Task | string)[] = [];
+  const claim = { fresh: "Claimed", prior: "Existing" } as const;
+  const run = (
+    _tag: (typeof claim)[keyof typeof claim],
+    onClaimed?: (task: Task) => Effect.Effect<void>,
+  ) =>
+    Effect.runPromise(
+      dispatch({
+        scope: task.requestScope,
+        requestId: task.requestId,
+        kind: task.kind,
+        target: task.target,
+        friend: friend(task.friend, ""),
+        parentId: null,
+        prompt: task.prompt,
+        wire: task.prompt,
+        access: "read-only",
+        session: { mode: "new" },
+        onClaimed,
+      }).pipe(
+        Effect.provideService(
+          HostEnv,
+          HostEnv.of({ cwd: "/job", now: () => "now", newId: () => "id" }),
+        ),
+        Effect.provideService(
+          Ledger,
+          Ledger.of({
+            ...({} as typeof Ledger.Service),
+            receipt: () => Effect.succeed(null),
+            claim: () => Effect.succeed({ _tag, task, receipt }),
+            settleReceipt: ({ status }) =>
+              Effect.succeed({ task, receipt: { ...receipt, status } }),
+            linkSession: (link) => Effect.succeed(link),
+            updateTask: () => Effect.succeed(deliveryTask("running")),
+          }),
+        ),
+        Effect.provideService(
+          AgentRuntime,
+          AgentRuntime.of({
+            ...({} as typeof AgentRuntime.Service),
+            name: "fake",
+            host: () => Effect.succeed(task.host),
+            start: () =>
+              Effect.sync(() => {
+                events.push("start");
+              }),
+          }),
+        ),
+      ),
+    );
+  const observe = (claimed: Task) =>
+    Effect.sync(() => {
+      events.push(claimed);
+    });
+  const baseline = await run(claim.fresh);
+  events.length = 0;
+  expect(await run(claim.fresh, observe)).toEqual(baseline);
+  expect(events).toEqual([task, "start"]);
+  events.length = 0;
+  await run(claim.prior, observe);
+  expect(events).toEqual([]);
+  expect(await run(claim.fresh, () => Effect.die("write failed"))).toEqual(baseline);
+  expect(events).toEqual(["start"]);
+});
+
 test("resume only enforces caller cwd when explicitly requested", async () => {
   for (const requireSameCwd of [false, true]) {
-    const task: Task = {
-      id: 1,
-      kind: "direct",
-      target: "max",
-      friend: "max",
-      parentId: null,
-      prompt: "work",
-      status: "uncertain",
-      agentId: "agent",
-      host: "host",
-      sessionMode: "new",
-      requestScope: "ask:max",
-      requestId: "request",
-      result: null,
-      error: null,
-      createdAt: "now",
-      updatedAt: "now",
-    };
+    const task = deliveryTask("uncertain");
     const writes: string[] = [];
     const ledger = Ledger.of({
       ...({} as (typeof Ledger)["Service"]),
