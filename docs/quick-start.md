@@ -4,7 +4,7 @@ Ask your [team](concepts.md) how to run the tests in a project you trust. You ca
 
 ## Install
 
-You need npm and [Bun](https://bun.sh) 1.4.4 or newer. If you already use Agent Friends, [stop the background daemon and back up your data](release.md#upgrade-and-roll-back) before upgrading.
+You need npm and [Bun](https://bun.sh) 1.4.4 or newer. Before upgrading, run `gettomo bridge stop` and [back up your data](release.md#upgrade-and-roll-back). After upgrading, run `gettomo bridge start` in the same project directory. For Agent Friends, follow the [legacy upgrade steps](release.md#upgrade-and-roll-back).
 
 The examples below use `gettomo`. You can type `npx gettomo@latest` in its place or install the command once.
 

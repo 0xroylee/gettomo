@@ -36,7 +36,7 @@ For scripts, export `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN`, then run `gettomo s
 )
 ```
 
-Invite the app to each channel you want to use. From the project directory, start the local chat bridge with `gettomo bridge start`. The `gettomo daemon` command also works as an alias. Restart an older GetTomo build with `gettomo bridge stop` followed by `gettomo bridge start`. The current build detects pairing changes automatically.
+Invite the app to each channel you want to use. From the project directory, start the local chat bridge with `gettomo bridge start`. The `gettomo daemon` command also works as an alias. Run `gettomo bridge stop` before upgrading and `gettomo bridge start` afterwards in the same directory. The current build detects pairing changes automatically.
 
 ```sh
 gettomo bridge start

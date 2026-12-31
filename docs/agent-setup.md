@@ -23,8 +23,8 @@ npm prefix -g
 ```
 
 3. If `gettomo` is already on `PATH`, run `gettomo --version` and `gettomo setup --help` without hiding `stderr`. When the active version is `0.3.1` or newer and `gettomo setup --help` exits `0`, reuse the installed binary and continue to Step 2 unless the user asked to upgrade.
-4. When `gettomo` is missing or older than `0.3.1`:
-   - If an older `gettomo` or `friends` installation exists, locate the active home directory, check `gettomo daemon status --json` when supported, ask permission before running `gettomo daemon stop`, and recommend backing up the home directory before upgrading.
+4. When `gettomo` is missing, older than `0.3.1`, or the user requested an upgrade:
+   - If an older `gettomo` or `friends` installation exists, locate the active home directory, check `gettomo daemon status --json` when supported, and recommend backing up the home directory. Before upgrading, ask permission to run `gettomo bridge stop` (see [older commands](release.md#upgrade-and-roll-back)). If the bridge was running, ask permission to restart it after upgrading with `gettomo bridge start` in the original project directory.
    - Ask the user for permission to install `gettomo@latest` globally, then run:
 
 ```bash

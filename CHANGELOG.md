@@ -9,7 +9,7 @@
 
 - **Breaking change in 0.7.0** — Telegram is no longer supported as a chat headquarters.
 
-**Upgrade note for paired Telegram owners** — Run `gettomo slack setup` to pair Slack, then start the bridge with `gettomo bridge start` in your trusted project directory. GetTomo ignores existing Telegram settings and leaves the local `telegram.db` and its sidecars in place. You can delete those files by hand when you no longer need them.
+**Upgrade note for paired Telegram owners** — Before upgrading, run `gettomo bridge stop` in the original project directory. Otherwise the old bridge keeps polling Telegram. After upgrading, run `gettomo slack setup` to pair Slack, then `gettomo bridge start` in the same directory. GetTomo ignores existing Telegram settings and leaves the local `telegram.db` and its sidecars in place. You can delete those files by hand when you no longer need them.
 
 ## [0.6.0] - 2026-12-30
 

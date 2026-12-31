@@ -45,13 +45,13 @@ Put `~/.local/bin` on your `PATH` and keep Bun available there or elsewhere on `
 
 ## Release CI/CD and publishing
 
-Update the version in `apps/cli/package.json` and add a matching version heading with release notes in `CHANGELOG.md`. From the repository root, run the offline check.
+Update the version in `apps/cli/package.json` and add a matching version heading with release notes in `CHANGELOG.md`. Before publishing, update the pinned `docs/agent-setup.md` links in the setup prompts in `README.md` and `README.zh-CN.md` to the new `v<version>` tag. From the repository root, run the offline check.
 
 ```sh
 bun scripts/release-notes.ts check
 ```
 
-Once both changes are on `develop`, tag the release commit `v<version>` and push that tag to `origin`. For example, for version `0.3.0` run `git tag v0.3.0 develop` and `git push origin v0.3.0`.
+Once these changes are on `develop`, tag the release commit `v<version>` and push that tag to `origin`. For example, for version `0.3.0` run `git tag v0.3.0 develop` and `git push origin v0.3.0`.
 
 The tag push triggers `.github/workflows/release-e2e.yml`. The `verify` job checks the tag and changelog, runs `bun run check`, packages and verifies both archives, and uploads the CLI release assets and a separate `verified-sdk` artifact while four parallel `integration` matrix shards run the full `tests/integration` suite through `scripts/integration-shards.ts`. `SHA256SUMS.txt` covers the `.tgz`, `.json`, and `release-notes.md` files. Both publishing jobs wait for `verify` and all `integration` shards, check the checksum file against the digest from `verify`, validate all listed files, and check the tarball against its separate digest.
 
@@ -81,9 +81,9 @@ For a prerelease, add `--tag next`.
 
 ## Upgrade and roll back
 
-1. In the original project directory, stop the daemon with `gettomo daemon stop`, or `friends daemon stop` when upgrading from 0.1.0.
+1. Before upgrading, run `gettomo bridge stop` in the original project directory. A running bridge keeps using the old code. On older versions use `gettomo daemon stop` or, for 0.1.0, `friends daemon stop`.
 2. Close other GetTomo processes and back up the whole data directory, including any SQLite journal, WAL and SHM files. GetTomo uses `--home`, then `GETTOMO_HOME`, then `FRIENDS_HOME`. With no override it reuses an existing `~/.agent-friends` or starts in `~/.gettomo`.
-3. Install the verified archive or run `npm install -g gettomo@latest`. Check `gettomo --version` and `gettomo tasks` before running `gettomo daemon start` in the same directory.
+3. Install the verified archive or run `npm install -g gettomo@latest`. Check `gettomo --version` and `gettomo tasks` before restarting the bridge with `gettomo bridge start` in the same directory.
 
 Before rolling back from 0.6.0 to an earlier CLI, stop the daemon and back up your home. Remove the optional `skills` key from each bound `friend.yaml` using `gettomo edit <name> --file config` while still on 0.6.0. An older CLI rejects profiles with that key. Installed skill documents can stay in the home. Reapply the saved bindings after upgrading again.
 
