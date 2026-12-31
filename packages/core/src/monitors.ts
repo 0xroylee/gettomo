@@ -63,6 +63,8 @@ export class MonitorStore extends Context.Service<
   MonitorStore,
   {
     add: (input: NewMonitor, now: string) => Result<Monitor>;
+    // Stores whose IDs restart after a reset identify the sequence with each snapshot.
+    snapshot?: () => Result<{ generation: string; entries: readonly MonitorEntry[] }>;
     list: (watchingOnly?: boolean) => Result<readonly MonitorEntry[]>;
     get: (id: number) => Result<Monitor>;
     stop: (id: number, now: string) => Result<Monitor>;
@@ -119,6 +121,23 @@ export function validateMonitor(input: CreateMonitorInput, requestId: string): N
     run: input.run == null ? null : monitorId(input.run, "run"),
   };
 }
+
+export const monitorRequestConflict = "Monitor request ID already used for different inputs";
+
+// Project both sides onto canonical creation fields, ignoring progress and delivery state.
+export function sameMonitorRequest(existing: Monitor, input: CreateMonitorInput): boolean {
+  if (existing.requestId !== input.requestId) return false;
+  try {
+    return (
+      JSON.stringify(validateMonitor(existing, existing.requestId)) ===
+      JSON.stringify(validateMonitor(input, input.requestId))
+    );
+  } catch (error) {
+    if (error instanceof FriendsError) return false;
+    throw error;
+  }
+}
+
 export const createMonitor = (input: CreateMonitorInput) =>
   Effect.gen(function* () {
     const host = yield* HostEnv;
@@ -129,6 +148,14 @@ export const createMonitor = (input: CreateMonitorInput) =>
           ? e
           : new FriendsError({ code: "invalid", message: "Invalid monitor" }),
     });
+    // Keep legacy CLI rows readable while preventing new claims on internal keys.
+    if (
+      next.creator === monitorCreator.cli &&
+      (next.requestId.startsWith("leader:") || next.requestId.startsWith("slack:"))
+    )
+      return yield* Effect.fail(
+        new FriendsError({ code: "invalid", message: "Monitor request ID prefix is reserved" }),
+      );
     yield* (yield* CheckRunner).validate(next);
     return yield* (yield* MonitorStore).add(next, host.now());
   });

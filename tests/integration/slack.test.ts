@@ -3721,7 +3721,7 @@ describe("Slack CLI", () => {
       await until(() => posts.some((p) => p["text"]?.includes("After upgrade answer")));
       await stop();
       using migrated = new Database(path, { readonly: true });
-      expect(migrated.query("PRAGMA user_version").get()).toEqual({ user_version: 8 });
+      expect(migrated.query("PRAGMA user_version").get()).toEqual({ user_version: 9 });
       expect(migrated.query(history).all()).toEqual(rows);
       expect(
         migrated.query("SELECT card_stamp,stop_requested FROM chat_turns WHERE message=1").get(),
@@ -5131,7 +5131,7 @@ for (const spaces of [false, true])
         );
       else db.exec("DROP TABLE IF EXISTS space_briefings");
       await command("slack", "briefing", "off");
-      expect(version()).toEqual({ user_version: 8 });
+      expect(version()).toEqual({ user_version: 9 });
       expect(original).toEqual(version());
       expect(db.query("SELECT task FROM messages WHERE stamp='900.999'").get()).toEqual({
         task: 1,
@@ -5767,11 +5767,25 @@ slackTest("Slack monitors C1 public native answer supplies the actual thread", a
   ctx.slash("/tomo", "review public");
   await ctx.until(() => ctx.posts.some((p) => p["text"]?.includes("Private result")));
   const stamp = "900." + (1 + ctx.posts.findIndex((p) => p["text"]?.includes("Private result")));
+  using db = monitorDb(ctx);
+  await ctx.until(() => !!db.query("SELECT 1 FROM messages WHERE task=1 AND anchor=?").get(stamp));
+  await ctx.stop();
+  // Upgrade a v8 store after publishing the native answer but before linking a monitor.
+  db.exec(`DROP TABLE monitor_deliveries;
+    CREATE TABLE monitor_deliveries(
+      id INTEGER PRIMARY KEY, pairing TEXT, channel TEXT, thread TEXT, revision TEXT,
+      status_state TEXT, status_stamp TEXT, shown TEXT, return_state TEXT,
+      return_stamp TEXT, retry_at INTEGER
+    ) STRICT;
+    PRAGMA user_version=8`);
+  await ctx.start();
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 9 });
   addProbe(ctx, 1);
-  await ctx.until(() => ctx.posts.some((p) => p["reply_broadcast"]));
-  expect(ctx.posts.filter((p) => p["text"]?.includes("#m1")).map((p) => p["thread_ts"])).toEqual([
-    stamp,
-    stamp,
+  const replies = () => ctx.posts.filter((p) => p["text"]?.startsWith("#m1 "));
+  await ctx.until(() => replies().length === 2);
+  expect(replies().map((p) => [p["channel"], p["thread_ts"], p["reply_broadcast"]])).toEqual([
+    ["C11", stamp, undefined],
+    ["C11", stamp, undefined],
   ]);
 });
 slackTest("Slack monitors C1 ambiguous public answer leaves the result private", async (ctx) => {
@@ -5889,7 +5903,7 @@ for (const fault of [
       .filter((p) => p["channel"] === "C11" && p["text"]?.startsWith("#m"));
     const refusedReturn = fault !== "edit" && fault !== "status";
     expect(channel.map((p) => !!p["thread_ts"])).toEqual(refusedReturn ? [true, true] : [true]);
-    if (refusedReturn) expect(String(channel[1]?.["reply_broadcast"])).toBe("true");
+    for (const attempt of channel) expect(attempt["reply_broadcast"]).toBeUndefined();
     expect(ctx.edits.slice(before).filter((p) => p["text"]?.startsWith("#m"))).toHaveLength(
       Number(refusedReturn),
     );
@@ -6005,7 +6019,12 @@ for (const destination of ["C11", dm])
           if (kind === "return") ctx.ambiguous("#m1", reason);
           finishProbe(ctx);
           await ctx.until(() =>
-            ctx.posts.some((p) => p["reply_broadcast"] && p["text"]?.includes("PRIVATE")),
+            ctx.posts.some(
+              (p) =>
+                p["text"]?.startsWith("#m1 ") &&
+                p["text"].includes("PRIVATE") &&
+                !p["text"].includes("\n"),
+            ),
           );
           await Bun.sleep(2300);
           const checkPosts = () => {
@@ -6014,7 +6033,7 @@ for (const destination of ["C11", dm])
               .filter((p) => p["text"]?.startsWith("#m1 ") && p["thread_ts"] !== "990.1");
             expect(attempts.map((p) => [p["channel"], !!p["reply_broadcast"]])).toEqual([
               [destination, false],
-              [destination, true],
+              [destination, destination === dm],
             ]);
           };
           checkPosts();
@@ -6353,6 +6372,56 @@ for (const state of [monitorState.succeeded, monitorState.failed]) {
     },
   );
 }
+
+slackTest(
+  "Slack monitors keep legacy receipts and deliver reused IDs after store resets",
+  async (ctx) => {
+    const { s, start, stop, posts, until, emit } = ctx;
+    monitorFixture(ctx);
+    const path = join(s.home, "monitors.db");
+    const returns = () => posts.filter((p) => !p["thread_ts"] && p["text"]?.startsWith("#m1 "));
+    expect(addProbe(ctx).id).toBe(1);
+    await start();
+    using db = monitorDb(ctx);
+    await until(() => probeRow(db)?.return_state === "sent");
+    await stop();
+    expect(returns()).toHaveLength(1);
+
+    // Reproduce a version 1 monitor store with an early version 8 Slack receipt.
+    {
+      using engine = new Database(path);
+      engine.exec("DROP TABLE monitor_generation; PRAGMA user_version=1");
+    }
+    db.exec(`CREATE TABLE old_receipts AS SELECT id,pairing,channel,thread,revision,
+    status_state,status_stamp,shown,return_state,return_stamp FROM monitor_deliveries;
+    DROP TABLE monitor_deliveries;
+    ALTER TABLE old_receipts RENAME TO monitor_deliveries;
+    PRAGMA user_version=8`);
+    expect(addProbe(ctx).id).toBe(2);
+    await start();
+    await until(() => probeRow(db, 2)?.return_state === "sent");
+    await stop();
+    expect(returns()).toHaveLength(1);
+
+    unlinkSync(path);
+    expect(addProbe(ctx).id).toBe(1);
+    await start();
+    await until(() => returns().length === 2);
+    await stop();
+
+    unlinkSync(path);
+    expect(addProbe(ctx).id).toBe(1);
+    ctx.openGate.missing = true;
+    await start();
+    await until(
+      () => !!db.query("SELECT 1 FROM monitor_deliveries WHERE id=1 AND return_state='gone'").get(),
+    );
+    ctx.openGate.missing = false;
+    emit({ channel: dm, ts: "995.1", text: "monitors" });
+    await until(() => posts.some((p) => p["text"]?.includes("return not delivered")));
+    expect(returns()).toHaveLength(2);
+  },
+);
 
 const monitorClose = { stop: "stop", timeout: "timeout", failure: "tick failure" } as const;
 for (const path of Object.values(monitorClose)) {

@@ -198,6 +198,8 @@ test("m-7 invalid requests and capacity never launch checks", () => {
   symlinkSync(join(s.dir, "bun"), join(s.folder, "escape"));
   writeFileSync(join(s.folder, "plain"), "");
   for (const [pattern, ...args] of [
+    [/reserved/, ...script, "--request-id", "leader:42:1"],
+    [/reserved/, ...script, "--request-id", "slack:1:C123:123.456"],
     [/argument/, ...script, "a".repeat(201)],
     [/argument/, ...script, ...Array<string>(9).fill("arg")],
     [/interval/, ...script, "--interval", "29"],
@@ -919,6 +921,34 @@ function team(text = block(), final = "Finished.", extra = {}) {
   return { ...s, replies };
 }
 
+test("leader replay compares the normalized title and defaults", () => {
+  const title = "x".repeat(120);
+  const s = team(block({ monitors: [{ ...probe, title: title + "!" }] }));
+  const expected = [{ ...existing, title }];
+  expect(s.json(askTeam).monitors).toEqual(expected);
+  expect(s.json(["resume", "1"]).monitors).toEqual(expected);
+  expect(s.json(["monitor", "list"])).toHaveLength(1);
+});
+test("a legacy CLI key cannot impersonate a leader request, even with identical inputs", () => {
+  const s = team();
+  s.add(...script, "--task", "1", "--title", "Deploy", "--request-id", "legacy");
+  using db = new Database(join(s.home, "monitors.db"));
+  const original = JSON.parse(
+    db.query<{ body: string }, []>("SELECT body FROM monitors").get()!.body,
+  );
+  const requestId = "leader:1:1";
+  const body = JSON.stringify({ ...original, requestId });
+  db.run("UPDATE monitors SET request_id=?,body=?,digest=?", [
+    requestId,
+    body,
+    new Bun.CryptoHasher("sha256").update(body).digest("hex"),
+  ]);
+  const conflict = refusedMonitor("Monitor request ID already used for different inputs");
+  expect(s.json(askTeam).monitors).toEqual([conflict]);
+  expect(s.json(["resume", "1"]).monitors).toEqual([conflict]);
+  expect(s.show()).toMatchObject({ ...original, requestId });
+  expect(s.json(["monitor", "list"])).toHaveLength(1);
+});
 test("l-1 l-3 l-9 l-10 l-11 leader monitor survives settlement, bridge and follow-up", async () => {
   const s = fixture();
   s.setup();

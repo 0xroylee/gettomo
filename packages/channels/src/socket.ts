@@ -742,7 +742,7 @@ export class SlackSocket extends SlackAdapter implements Transport {
     const { postMessage: send } = this.webClient.chat;
     const result = options.stamp
       ? await this.webClient.chat.update({ ...payload, ts: options.stamp })
-      : options.thread && options.broadcast
+      : options.thread && options.broadcast && channel.startsWith("D")
         ? await send({ ...payload, thread_ts: options.thread, reply_broadcast: true })
         : await send(options.thread ? { ...payload, thread_ts: options.thread } : payload);
     return result.channel === channel && result.ts && slackStampPattern.test(result.ts)

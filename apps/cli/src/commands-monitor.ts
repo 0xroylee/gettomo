@@ -2,7 +2,7 @@ import { Effect } from "effect";
 import {
   createMonitor,
   monitorCreator,
-  monitorRecipe,
+  parseMonitorCheck,
   MonitorStore,
   HostEnv,
   type MonitorEntry,
@@ -26,7 +26,7 @@ export const monitorCommand: Command = {
   help: "monitor",
   flags: { values: flags },
   run: (parsed, _io, exec, reset) => {
-    const [action, name, first, ...rest] = parsed.positionals;
+    const [action, name, ...args] = parsed.positionals;
     const values = parsed.values;
     if (action !== "add" && flags.some((f) => values.has(f)))
       throw new UsageError("Monitor options apply to add only");
@@ -34,7 +34,7 @@ export const monitorCommand: Command = {
       return exec(MonitorStore.use((s) => s.list())).pipe(
         Effect.map((data) => ({ data, text: data.map(format).join("") || "No monitors.\n" })),
       );
-    if ((action === "show" || action === "stop") && first === undefined) {
+    if ((action === "show" || action === "stop") && !args.length) {
       const id = integer(name?.replace(/^#?m/, ""), "Monitor ID");
       return exec(
         Effect.gen(function* () {
@@ -49,24 +49,8 @@ export const monitorCommand: Command = {
     }
     if (action !== "add" || !name)
       throw new UsageError("Run gettomo monitor --help for recipes and actions");
-    let args: unknown;
-    if (name === monitorRecipe.script) args = { name: first, args: rest };
-    else {
-      const key =
-        name === monitorRecipe.run
-          ? "run"
-          : name === monitorRecipe.prChecks
-            ? "pr"
-            : name === monitorRecipe.deployment
-              ? "deployment"
-              : undefined;
-      if (!key) throw new UsageError("Unknown monitor recipe");
-      if (rest.length !== 1) throw new UsageError("Expected repo and a positive integer ID");
-      args = { repo: first, [key]: integer(rest[0], key) };
-    }
     const program = createMonitor({
-      recipe: name,
-      args,
+      ...parseMonitorCheck(name, args),
       creator: monitorCreator.cli,
       ...(values.has("title") ? { title: values.get("title")! } : {}),
       ...(values.has("interval") ? { interval: integer(values.get("interval"), "interval") } : {}),

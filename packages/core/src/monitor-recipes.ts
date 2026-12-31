@@ -41,6 +41,34 @@ export function monitorId(value: unknown, label: string): number {
     invalid(label + " must be a positive integer");
   return value;
 }
+/** CLI positionals and Slack watch commands use the same recipe arguments. */
+export function parseMonitorCheck(
+  recipe: string,
+  [first, ...rest]: readonly string[],
+): MonitorCheck {
+  if (recipe === monitorRecipe.script)
+    return validateMonitorCheck(recipe, { name: first, args: rest });
+  const field =
+    recipe === monitorRecipe.run
+      ? "run"
+      : recipe === monitorRecipe.prChecks
+        ? "pr"
+        : recipe === monitorRecipe.deployment
+          ? "deployment"
+          : undefined;
+  if (!field) throw new FriendsError({ code: "usage", message: "Unknown monitor recipe" });
+  const [id] = rest;
+  if (
+    rest.length !== 1 ||
+    !id ||
+    !/^\d+$/.test(id) ||
+    !Number.isSafeInteger(Number(id)) ||
+    Number(id) < 1
+  )
+    throw new FriendsError({ code: "usage", message: "Expected repo and a positive integer ID" });
+  return validateMonitorCheck(recipe, { repo: first, [field]: Number(id) });
+}
+
 export function validateMonitorCheck(recipe: string, args: unknown): MonitorCheck {
   if (!Object.values<string>(monitorRecipe).includes(recipe)) invalid("Unknown monitor recipe");
   if (!record(args)) invalid("Expected recipe arguments");

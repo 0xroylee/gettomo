@@ -14,7 +14,7 @@ Use the number from the returned ID, such as `#m1`. Within one store, monitor ID
 
 GetTomo guarantees at most one check per monitor within a running bridge. If the bridge is abruptly killed, GetTomo does not stop a check left behind or enforce its timeout. That check may overlap one rerun after restart. Checks must therefore be read-only and safe to repeat.
 
-All commands accept `--json`. On add, use `--task 42` to record the requesting task and `--request-id release-42` to retry the same request. Reusing a request ID fails if the normalized inputs differ. Two otherwise identical requests whose titles differ only after character 120 count as the same request. Manually changing the stored `request_id` can cause a retry to create another monitor. The JSON record includes the latest text and check time, consecutive errors, deadline, revision and timestamps. Each change advances the revision. A final result sets `endedAt` and freezes the record.
+All commands accept `--json`. On add, use `--task 42` to record the requesting task and `--request-id release-42` to retry the same request. Choose your own key outside the reserved `leader:` and `slack:` prefixes. Reusing a request ID fails if the normalized inputs differ. Two otherwise identical requests whose titles differ only after character 120 count as the same request. Manually changing the stored `request_id` can cause a retry to create another monitor. The JSON record includes the latest text and check time, consecutive errors, deadline, revision and timestamps. Each change advances the revision. A final result sets `endedAt` and freezes the record.
 
 ## Ask a team leader
 
@@ -102,5 +102,7 @@ Check `gettomo bridge status` if `watching` persists without a check time. Inspe
 A damaged row appears in `monitor list --json` with `_tag` set to `UnreadableMonitor`, the ID read from storage and a problem description. A damaged ID outside the safe integer range may be approximate in JSON. Healthy rows continue to advance. A damaged row marked `watching` still counts toward the limit. A row with an unreadable state can leave a slot open when you add a monitor. If that slot fills, restoring the row to `watching` can bring the total above 20.
 
 The checksum covers the record text as returned by SQLite. Changes to the underlying bytes that decode to the same text can go undetected. The checksum helps detect accidental damage and offers no protection against deliberate edits.
+
+Slack tracks each delivery by monitor ID and the identity of the monitor database. A new database can start again at `#m1` without inheriting delivery receipts from the previous database. Older databases share one legacy identity. Restore their Slack and monitor files from the same backup. Always stop the bridge before replacing either file.
 
 The store keeps the last issued ID separately. If that counter is missing or damaged, new allocations return `blocked`. When the 20-monitor limit also applies, GetTomo reports `conflict` first and issues no ID. Existing monitors can continue. To clear a damaged row, stop the bridge, back up `monitors.db`, then remove the affected row or remove the file to discard all monitors and start a separate ID sequence. For a blocked store, verify its permissions (0600) and integrity before restoring a known good backup.

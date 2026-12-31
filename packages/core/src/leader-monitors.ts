@@ -9,6 +9,8 @@ import {
   MonitorStore,
   createMonitor,
   monitorCreator,
+  monitorRequestConflict,
+  sameMonitorRequest,
   type CreateMonitorInput,
 } from "./monitors.ts";
 import { HostEnv } from "./ports.ts";
@@ -67,8 +69,13 @@ export function monitorLine(entry: MonitorRequestOutcome) {
   return `#m${entry.id} ${singleLine(entry.title)} — ${entry.state}${interval}`;
 }
 
-const byRequest = (rows: readonly MonitorEntry[], requestId: string) =>
-  rows.find((row): row is Monitor => "state" in row && row.requestId === requestId);
+function byRequest(rows: readonly MonitorEntry[], input: CreateMonitorInput) {
+  const match = rows.find(
+    (row): row is Monitor => "state" in row && row.requestId === input.requestId,
+  );
+  if (!match) return undefined;
+  return sameMonitorRequest(match, input) ? existing(match) : notStarted(monitorRequestConflict);
+}
 
 const busyBudgetMs = 2000;
 
@@ -84,36 +91,36 @@ export const settleMonitors = (
     const { store, runner } = available;
     const attempts = yield* Effect.forEach(requests, (request, index) =>
       Effect.gen(function* () {
-        const requestId = `leader:${taskId}:${index + 1}`;
-        const lookup = Effect.map(store.list(), (rows) => byRequest(rows, requestId));
-        const create = createMonitor({
+        const input = {
           ...request,
           creator: monitorCreator.leader,
           task: taskId,
           run: null,
-          requestId,
-        }).pipe(
+          requestId: `leader:${taskId}:${index + 1}`,
+        };
+        const lookup = Effect.map(store.list(), (rows) => byRequest(rows, input));
+        const create = createMonitor(input).pipe(
           Effect.provideService(MonitorStore, store),
           Effect.provideService(CheckRunner, runner),
         );
         const attempt = Effect.gen(function* () {
           const prior = yield* lookup;
-          if (prior) return existing(prior);
+          if (prior) return prior;
           if (rejection) return notStarted(rejection);
           return existing(yield* create);
         });
         const result = yield* Effect.result(retryBusy(attempt));
         const outcome =
           result._tag === "Success" ? result.success : notStarted(result.failure.message);
-        return { requestId, outcome };
+        return { input, outcome };
       }),
     );
     // Other collectors may have created earlier requests while we handled later ones.
     const snapshot = yield* Effect.result(store.list());
-    return attempts.map(({ requestId, outcome }) => {
+    return attempts.map(({ input, outcome }) => {
       if (snapshot._tag === "Failure") return outcome;
-      const monitor = byRequest(snapshot.success, requestId);
-      if (monitor) return existing(monitor);
+      const latest = byRequest(snapshot.success, input);
+      if (latest) return latest;
       return outcome.kind === monitorRequestOutcome.notStarted
         ? outcome
         : notStarted("monitor is no longer available");

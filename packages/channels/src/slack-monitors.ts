@@ -3,11 +3,12 @@ import {
   FriendsError,
   Ledger,
   monitorCreator,
-  monitorRecipe,
+  parseMonitorCheck,
   monitorState,
   MonitorStore,
   type Monitor,
 } from "@gettomo/core";
+import { Effect } from "effect";
 import { socket, type Execute } from "./config.ts";
 import type { Store, Pairing, Message } from "./state.ts";
 import type { Transport } from "./socket.ts";
@@ -45,22 +46,28 @@ const summary = (m: Monitor, result = m.lastText) =>
 const status = (m: Monitor) =>
   summary(m) +
   `\nEvery ${m.interval}s · deadline ${m.deadline}\nLast check ${m.lastCheckedAt ?? "pending"} · errors ${m.consecutiveErrors}`;
-const list = (execute: Execute) => execute(MonitorStore.use((store) => store.list()));
+const list = (execute: Execute) =>
+  execute(
+    MonitorStore.use((store) =>
+      store.snapshot
+        ? store.snapshot()
+        : Effect.map(store.list(), (entries) => ({ generation: "", entries })),
+    ),
+  );
 const watchKey = (p: Pairing, channel: string, stamp: string) =>
   ["slack", p.id, channel, stamp].join(":");
 
 async function listing(s: Store, execute: Execute) {
-  const entries = (await list(execute))
-    .filter((m): m is Monitor => "state" in m && recent(m))
-    .toReversed();
+  const { generation, entries: all } = await list(execute);
+  const entries = all.filter((m): m is Monitor => "state" in m && recent(m)).toReversed();
   if (!entries.length) return "No monitors.";
   const marked: { m: Monitor; marker: string }[] = [];
   const ordinary: typeof marked = [];
-  const lookup = s.db.query<Pick<Row, "return_state">, [number]>(
-    "SELECT return_state FROM monitor_deliveries WHERE id=?",
+  const lookup = s.db.query<Pick<Row, "return_state">, [number, string]>(
+    "SELECT return_state FROM monitor_deliveries WHERE id=? AND generation=?",
   );
   for (const m of entries) {
-    const result = lookup.get(m.id)?.return_state;
+    const result = lookup.get(m.id, generation)?.return_state;
     const marker =
       !m.endedAt ||
       m.state === monitorState.stopped ||
@@ -102,22 +109,10 @@ export async function runMonitorCommand(s: Store, p: Pairing, m: Message, execut
       await execute(MonitorStore.use((store) => store.stop(id, new Date().toISOString())));
       return `Stopped #m${id}.`;
     }
-    const [recipe = "", first, second, ...rest] = m.prompt.split(/\s+/);
-    const field =
-      recipe === monitorRecipe.run
-        ? "run"
-        : recipe === monitorRecipe.deployment
-          ? "deployment"
-          : "pr";
-    if (recipe !== monitorRecipe.script && (rest.length || !second || !/^\d+$/.test(second)))
-      return "Not started: expected OWNER/REPO and a positive integer.";
+    const [recipe = "", ...args] = m.prompt.split(/\s+/);
     await execute(
       createMonitor({
-        recipe,
-        args:
-          recipe === monitorRecipe.script
-            ? { name: first, args: second === undefined ? [] : [second, ...rest] }
-            : { repo: first, [field]: Number(second) },
+        ...parseMonitorCheck(recipe, args),
         creator: monitorCreator.chat,
         requestId: watchKey(p, m.channel, m.stamp),
       }),
@@ -248,17 +243,18 @@ async function deliver(
   client: Transport,
   m: Monitor,
   row: Row,
+  generation: string,
   valid: () => boolean,
   ownerDm: () => Promise<string>,
 ) {
   if (!client.monitorText || !valid()) return;
-  const ids: [number, string] = [m.id, p.id];
+  const ids: [number, string, string] = [m.id, generation, p.id];
   const due = !!m.endedAt && m.state !== monitorState.stopped && row.return_state === null;
   const shown = JSON.stringify([m.state, m.lastText, m.consecutiveErrors]);
   let waiting = false;
   const retry = () => {
     waiting = true;
-    s.db.run("UPDATE monitor_deliveries SET retry_at=? WHERE id=? AND pairing=?", [
+    s.db.run("UPDATE monitor_deliveries SET retry_at=? WHERE id=? AND generation=? AND pairing=?", [
       Date.now() + retryDelay,
       ...ids,
     ]);
@@ -268,7 +264,7 @@ async function deliver(
     row.channel = p.owner;
     row.revision = p.id;
     s.db.run(
-      "UPDATE monitor_deliveries SET channel=?,revision=?,thread=NULL,status_state='gone',retry_at=NULL WHERE id=? AND pairing=?",
+      "UPDATE monitor_deliveries SET channel=?,revision=?,thread=NULL,status_state='gone',retry_at=NULL WHERE id=? AND generation=? AND pairing=?",
       [p.owner, p.id, ...ids],
     );
   };
@@ -285,7 +281,7 @@ async function deliver(
   const missingThread = () => {
     row.thread = null;
     s.db.run(
-      "UPDATE monitor_deliveries SET thread=NULL,status_state='gone',retry_at=NULL WHERE id=? AND pairing=?",
+      "UPDATE monitor_deliveries SET thread=NULL,status_state='gone',retry_at=NULL WHERE id=? AND generation=? AND pairing=?",
       ids,
     );
   };
@@ -302,7 +298,7 @@ async function deliver(
         if (row.thread) fallback();
         if (due)
           s.db.run(
-            "UPDATE monitor_deliveries SET return_state='gone' WHERE id=? AND pairing=? AND return_state IS NULL",
+            "UPDATE monitor_deliveries SET return_state='gone' WHERE id=? AND generation=? AND pairing=? AND return_state IS NULL",
             ids,
           );
       } else retry();
@@ -312,10 +308,10 @@ async function deliver(
     if (channel !== row.channel) {
       if (row.thread) fallback();
       row.channel = channel;
-      s.db.run("UPDATE monitor_deliveries SET channel=? WHERE id=? AND pairing=?", [
-        channel,
-        ...ids,
-      ]);
+      s.db.run(
+        "UPDATE monitor_deliveries SET channel=? WHERE id=? AND generation=? AND pairing=?",
+        [channel, ...ids],
+      );
     }
   }
 
@@ -324,7 +320,7 @@ async function deliver(
     if (!client.monitorText || !permitted()) return;
     if (
       !s.db.run(
-        `UPDATE monitor_deliveries SET ${kind}_state='posting' WHERE id=? AND pairing=? AND ${kind}_state IS NULL`,
+        `UPDATE monitor_deliveries SET ${kind}_state='posting' WHERE id=? AND generation=? AND pairing=? AND ${kind}_state IS NULL`,
         ids,
       ).changes
     )
@@ -373,7 +369,7 @@ async function deliver(
       }
     }
     s.db.run(
-      `UPDATE monitor_deliveries SET ${kind}_state=?,${kind}_stamp=?,shown=coalesce(?,shown) WHERE id=? AND pairing=? AND ${kind}_state='posting'`,
+      `UPDATE monitor_deliveries SET ${kind}_state=?,${kind}_stamp=?,shown=coalesce(?,shown) WHERE id=? AND generation=? AND pairing=? AND ${kind}_state='posting'`,
       [state, stamp ?? null, !result && stamp ? shown : null, ...ids],
     );
   }
@@ -391,16 +387,16 @@ async function deliver(
   ) {
     // A crash can lose the acknowledgement even if Slack applied the edit.
     // Forget the previous display before sending, including for A -> B -> A.
-    s.db.run("UPDATE monitor_deliveries SET shown=NULL,retry_at=? WHERE id=? AND pairing=?", [
-      Date.now() + retryDelay,
-      ...ids,
-    ]);
+    s.db.run(
+      "UPDATE monitor_deliveries SET shown=NULL,retry_at=? WHERE id=? AND generation=? AND pairing=?",
+      [Date.now() + retryDelay, ...ids],
+    );
     try {
       if (await client.monitorText(row.channel, status(m), permitted, { stamp: row.status_stamp }))
-        s.db.run("UPDATE monitor_deliveries SET shown=?,retry_at=NULL WHERE id=? AND pairing=?", [
-          shown,
-          ...ids,
-        ]);
+        s.db.run(
+          "UPDATE monitor_deliveries SET shown=?,retry_at=NULL WHERE id=? AND generation=? AND pairing=?",
+          [shown, ...ids],
+        );
       else retry();
     } catch (error) {
       if (
@@ -414,7 +410,7 @@ async function deliver(
       if (slackReason(error) === "thread_not_found") missingThread();
       else if (refusedEdit(error))
         s.db.run(
-          "UPDATE monitor_deliveries SET status_state='gone',retry_at=NULL WHERE id=? AND pairing=?",
+          "UPDATE monitor_deliveries SET status_state='gone',retry_at=NULL WHERE id=? AND generation=? AND pairing=?",
           ids,
         );
       else retry();
@@ -442,13 +438,13 @@ async function pass(
     );
   };
   if (!valid() || !client.monitorOwnerDm) return;
+  const { generation, entries } = await list(execute);
   // Single flight means a posting claim here outlived the request that owned it.
   for (const kind of Object.values(phase))
     s.db.run(
-      `UPDATE monitor_deliveries SET ${kind}_state='ambiguous' WHERE pairing=? AND ${kind}_state='posting'`,
-      [p.id],
+      `UPDATE monitor_deliveries SET ${kind}_state='ambiguous' WHERE generation=? AND pairing=? AND ${kind}_state='posting'`,
+      [generation, p.id],
     );
-  const entries = await list(execute);
   let dm: Promise<string> | undefined;
   const resolveOwner = client.monitorOwnerDm.bind(client);
   const ownerDm = () => (dm ??= resolveOwner(p.owner));
@@ -457,12 +453,16 @@ async function pass(
     if (!("state" in m)) continue;
     if (!connected()) return;
     try {
-      let row = s.db.query<Row, [number]>("SELECT * FROM monitor_deliveries WHERE id=?").get(m.id);
+      let row = s.db
+        .query<Row, [number, string]>(
+          "SELECT * FROM monitor_deliveries WHERE id=? AND generation=?",
+        )
+        .get(m.id, generation);
       if (!row) {
         if (!recent(m)) {
           s.db.run(
-            "INSERT OR IGNORE INTO monitor_deliveries(id,return_state) VALUES(?,'skipped')",
-            [m.id],
+            "INSERT OR IGNORE INTO monitor_deliveries(id,generation,return_state) VALUES(?,?,'skipped')",
+            [m.id, generation],
           );
           continue;
         }
@@ -471,10 +471,17 @@ async function pass(
         row = s.db
           .query<
             Row,
-            [number, string, string | null, string, string]
-          >(`INSERT INTO monitor_deliveries(id,pairing,channel,thread,revision)
-          SELECT ?,id,?,?,? FROM pairing WHERE id=? ON CONFLICT DO NOTHING RETURNING *`)
-          .get(m.id, link?.channel ?? p.owner, link?.root ?? null, link?.revision ?? p.id, p.id);
+            [number, string, string, string | null, string, string]
+          >(`INSERT INTO monitor_deliveries(id,generation,pairing,channel,thread,revision)
+          SELECT ?,?,id,?,?,? FROM pairing WHERE id=? ON CONFLICT DO NOTHING RETURNING *`)
+          .get(
+            m.id,
+            generation,
+            link?.channel ?? p.owner,
+            link?.root ?? null,
+            link?.revision ?? p.id,
+            p.id,
+          );
       }
       if (!row?.channel || row.return_state === delivery.gone || (row.retry_at ?? 0) > Date.now())
         continue;
@@ -483,7 +490,7 @@ async function pass(
         (row.return_state !== null || !m.endedAt || m.state === monitorState.stopped)
       )
         continue;
-      await deliver(s, p, client, m, row, valid, ownerDm);
+      await deliver(s, p, client, m, row, generation, valid, ownerDm);
     } catch {
       /* One failed destination must not starve later monitors. */
     }

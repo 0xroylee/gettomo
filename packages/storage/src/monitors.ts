@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { Effect } from "effect";
 import {
@@ -7,6 +7,8 @@ import {
   monitorState,
   monitorLimits,
   validateMonitor,
+  sameMonitorRequest,
+  monitorRequestConflict,
   type Monitor,
   type MonitorEntry,
   type MonitorStore,
@@ -26,6 +28,11 @@ const index = "CREATE INDEX active_monitors ON monitors(state)";
 const sequenceTable = `CREATE TABLE monitor_sequence (
  singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
  last_id INTEGER NOT NULL CHECK(last_id >= 0),
+ digest TEXT NOT NULL
+) STRICT`;
+const generationTable = `CREATE TABLE monitor_generation (
+ singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+ generation TEXT NOT NULL,
  digest TEXT NOT NULL
 ) STRICT`;
 const blocked = () =>
@@ -124,6 +131,16 @@ function get(db: Database, id: number) {
   return decode(row);
 }
 
+function entries(db: Database, watchingOnly = false) {
+  return (
+    watchingOnly
+      ? db
+          .query<Row, [string]>("SELECT * FROM monitors WHERE state=? ORDER BY id")
+          .all(monitorState.watching)
+      : db.query<Row, []>("SELECT * FROM monitors ORDER BY id").all()
+  ).map(entry);
+}
+
 export function makeMonitorStore(
   path: string,
   { readonly = false, bridge = false } = {},
@@ -131,6 +148,8 @@ export function makeMonitorStore(
   // Discovery runs on the bridge loop. Skip a busy store on this tick and retry on the next.
   const busyTimeoutMs = bridge ? 20 : 5000;
   let handle: Database | undefined;
+  // Version 1 IDs belong to the same legacy sequence as pre-upgrade Slack receipts.
+  let generation = "";
   function open() {
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (stat && (!stat.isFile() || (stat.mode & 0o777) !== 0o600)) throw blocked();
@@ -150,10 +169,26 @@ export function makeMonitorStore(
           )
           .all();
         if (!version && !schema.length) {
-          db.exec([table, index, sequenceTable, "PRAGMA user_version=1"].join("; "));
+          generation = randomUUID();
+          db.exec(
+            [table, index, sequenceTable, generationTable, "PRAGMA user_version=2"].join("; "),
+          );
+          db.run("INSERT INTO monitor_generation VALUES (1,?,?)", [generation, digest(generation)]);
           db.run("INSERT INTO monitor_sequence VALUES (1,0,?)", [digest("0")]);
-        } else if (
-          version !== 1 ||
+          return;
+        }
+        if (version === 2) {
+          if (schema.pop()?.sql !== generationTable) throw blocked();
+          const row = db
+            .query<{ generation: string; digest: string }, []>(
+              "SELECT generation,digest FROM monitor_generation WHERE singleton=1",
+            )
+            .get();
+          if (!row?.generation || digest(row.generation) !== row.digest) throw blocked();
+          generation = row.generation;
+        } else if (version === 1) generation = "";
+        else throw blocked();
+        if (
           schema[0]?.sql !== table ||
           schema[1]?.sql !== index ||
           // A missing sequence blocks allocation, but existing monitors can still run.
@@ -232,15 +267,8 @@ export function makeMonitorStore(
       handle = undefined;
     },
     get: (id) => use((db) => get(db, id)),
-    list: (watchingOnly) =>
-      use((db) =>
-        (watchingOnly
-          ? db
-              .query<Row, [string]>("SELECT * FROM monitors WHERE state=? ORDER BY id")
-              .all(monitorState.watching)
-          : db.query<Row, []>("SELECT * FROM monitors ORDER BY id").all()
-        ).map(entry),
-      ),
+    snapshot: () => use((db) => ({ generation, entries: entries(db) })),
+    list: (watchingOnly) => use((db) => entries(db, watchingOnly)),
     add: (input, now) =>
       use((db) => {
         const next = validateMonitor(input, input.requestId);
@@ -249,12 +277,10 @@ export function makeMonitorStore(
           .get(next.requestId);
         if (prior) {
           const existing = decode(prior);
-          if (
-            JSON.stringify(validateMonitor(existing, existing.requestId)) !== JSON.stringify(next)
-          )
+          if (!sameMonitorRequest(existing, next))
             throw new FriendsError({
               code: "conflict",
-              message: "Monitor request ID already used for different inputs",
+              message: monitorRequestConflict,
             });
           return existing;
         }

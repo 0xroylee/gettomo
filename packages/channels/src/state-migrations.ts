@@ -47,7 +47,7 @@ const slackIngressStamp = /^(?:\d{1,16}\.\d{1,9}|native:[a-f0-9]{64})$/;
 const slackChannel = /^[DCG][A-Z0-9]+$/;
 const counter = (value: number) => Number.isSafeInteger(value) && value >= 0;
 const positiveId = (value: number) => counter(value) && value > 0;
-const validSlackMigrationAnchor = (
+const validLinkOnlyAnchor = (
   command: string | null,
   dm: boolean,
   target: string,
@@ -55,7 +55,6 @@ const validSlackMigrationAnchor = (
 ) => {
   if (anchor === null) return true;
   if (!dm || !command) return false;
-  if (command.startsWith("native-prompt:")) return slackStamp.test(anchor);
   const ref = taskLinkReference(command);
   if (!ref) return false;
   try {
@@ -118,15 +117,17 @@ function validateBaseTables(
   }
 }
 
-const validLinkOnlyAnchor = (
+const validSlackMigrationAnchor = (
   command: string | null,
   dm: boolean,
   target: string,
   anchor: string | null,
+  root: string,
 ) =>
-  anchor === null ||
-  (!command?.startsWith("native-prompt:") &&
-    validSlackMigrationAnchor(command, dm, target, anchor));
+  // Public native prompts use the posted answer's timestamp as the thread anchor.
+  anchor !== null && command?.startsWith("native-prompt:")
+    ? (dm || root.startsWith("native:")) && slackStamp.test(anchor)
+    : validLinkOnlyAnchor(command, dm, target, anchor);
 
 function validNetworkPairing(network: Network, p: Pairing, version: number): boolean {
   if (network === "slack") {
@@ -271,6 +272,20 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
       ? ([["discord_intents", ["message", "envelope", "prompt"]]] as const)
       : []),
   ]);
+  if (network === "slack" && version === 8)
+    expectedTables.set("monitor_deliveries", [
+      "id",
+      "pairing",
+      "channel",
+      "thread",
+      "revision",
+      "status_state",
+      "status_stamp",
+      "shown",
+      "return_state",
+      "return_stamp",
+      "retry_at",
+    ]);
   const optionalTables =
     network === "slack"
       ? new Map<string, readonly string[]>([
@@ -443,7 +458,7 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
         (command === "channel-address" || command === "channel-override")) ||
       (!validStoredCommand(command, dm, network) &&
         !/^view:(whats-going-on|daily-review|team|tasks|help)$/.test(command ?? "")) ||
-      !validAnchor(command, dm, row.target, anchor) ||
+      !validAnchor(command, dm, row.target, anchor, row.root) ||
       !counter(row.due) ||
       !allowedStates.includes(row.state) ||
       (row.task !== null && !positiveId(row.task)) ||
@@ -603,7 +618,7 @@ CREATE TABLE chat_turns(
 ) STRICT;
 CREATE INDEX chat_cards ON chat_turns(card_stamp) WHERE card_stamp IS NOT NULL;`;
 
-export const latestChannelVersion = (network: Network) => (network === "discord" ? 13 : 8);
+export const latestChannelVersion = (network: Network) => (network === "discord" ? 13 : 9);
 
 // Install only on first use, after migration. Previous CLIs accept the current
 // version and write pairing.briefing even for "off". Honor those writes too.
@@ -631,7 +646,18 @@ export function migrateChannelStore(db: Database, network: Network) {
       db.exec(schema);
     else if (!version || version < 1 || version > latest)
       throw new Error("Unknown " + network + " store");
-    else if (version < latest) validateChannelMigrationState(db, network, version);
+    else if (version < latest) {
+      // Early version 8 stores predate the persistent retry delay.
+      if (
+        network === "slack" &&
+        version === 8 &&
+        !db
+          .query("SELECT 1 FROM pragma_table_info('monitor_deliveries') WHERE name='retry_at'")
+          .get()
+      )
+        db.exec("ALTER TABLE monitor_deliveries ADD COLUMN retry_at INTEGER");
+      validateChannelMigrationState(db, network, version);
+    }
     if (version === 0 || version === 1)
       db.exec(`
         CREATE TABLE retired(team TEXT NOT NULL, channel TEXT NOT NULL, stamp TEXT NOT NULL,
@@ -686,23 +712,23 @@ export function migrateChannelStore(db: Database, network: Network) {
         ALTER TABLE chat_turns ADD COLUMN card_channel TEXT;
         CREATE INDEX chat_cards ON chat_turns(card_stamp) WHERE card_stamp IS NOT NULL;
         PRAGMA user_version=7;`);
-    if (network === "slack" && version < 8)
+    if (network === "slack" && version < 9) {
+      if (version === 8) db.exec("ALTER TABLE monitor_deliveries RENAME TO legacy_deliveries");
       db.exec(`
       CREATE TABLE monitor_deliveries(
-        id INTEGER PRIMARY KEY, pairing TEXT, channel TEXT, thread TEXT, revision TEXT,
+        id INTEGER NOT NULL, pairing TEXT, channel TEXT, thread TEXT, revision TEXT,
         status_state TEXT CHECK(status_state IN ('posting','sent','ambiguous','gone')),
         status_stamp TEXT, shown TEXT,
         return_state TEXT CHECK(return_state IN ('posting','sent','ambiguous','gone','skipped','closed')),
-        return_stamp TEXT, retry_at INTEGER
+        return_stamp TEXT, retry_at INTEGER, generation TEXT NOT NULL,
+        PRIMARY KEY(id,generation)
       ) STRICT;
-      PRAGMA user_version=8;`);
-    // Early version 8 stores predate the persistent retry delay.
-    if (
-      network === "slack" &&
-      version === 8 &&
-      !db.query("SELECT 1 FROM pragma_table_info('monitor_deliveries') WHERE name='retry_at'").get()
-    )
-      db.exec("ALTER TABLE monitor_deliveries ADD COLUMN retry_at INTEGER");
+      PRAGMA user_version=9;`);
+      // Pre-upgrade monitor stores and receipts share the legacy generation.
+      if (version === 8)
+        db.exec(`INSERT INTO monitor_deliveries SELECT *,'' FROM legacy_deliveries;
+          DROP TABLE legacy_deliveries;`);
+    }
     if (network !== "slack")
       db.exec(`
         CREATE TABLE IF NOT EXISTS replies(pairing TEXT,channel TEXT,stamp TEXT,root TEXT,PRIMARY KEY(pairing,channel,stamp)) STRICT;

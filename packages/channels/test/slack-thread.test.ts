@@ -151,7 +151,7 @@ test("SlackSocket.threadReplies keeps the newest human messages across pages and
   expect(await socket.threadReplies("C11", "99.1", "105.1", "U1", "UBOT")).toEqual([]);
 });
 
-test("slack.db v1..v6 -> v8 migration rolls back with zero byte changes when pre-v7 schema is damaged", () => {
+test("slack.db v1..v6 -> v9 migration rolls back with zero byte changes when pre-v7 schema is damaged", () => {
   const cases: Array<{ name: string; corrupt: (db: Database) => void }> = [
     {
       name: "invalid binding share in v5",
@@ -278,7 +278,7 @@ test("slack.db v1..v6 -> v8 migration rolls back with zero byte changes when pre
   }
 });
 
-test("Slack migrates valid v1 through v6 pairing, binding, turn and thread rows to v8", () => {
+test("Slack migrates valid v1 through v6 pairing, binding, turn and thread rows to v9", () => {
   for (const version of [1, 2, 3, 4, 5, 6]) {
     const dir = testDir("gettomo-slack-valid-migration-");
     try {
@@ -370,11 +370,11 @@ test("Slack migrates valid v1 through v6 pairing, binding, turn and thread rows 
       old.close();
       const before = readFileSync(path);
       using inspected = openStore(dir, "slack", true).db;
-      expect(inspected.query("PRAGMA user_version").get()).toEqual({ user_version: 8 });
+      expect(inspected.query("PRAGMA user_version").get()).toEqual({ user_version: 9 });
       expect(readFileSync(path)).toEqual(before);
       const migrated = openStore(dir, "slack");
       try {
-        expect(migrated.db.query("PRAGMA user_version").get()).toEqual({ user_version: 8 });
+        expect(migrated.db.query("PRAGMA user_version").get()).toEqual({ user_version: 9 });
         expect(migrated.db.query("SELECT previous,prompt FROM messages WHERE id=2").get()).toEqual({
           previous: 1,
           prompt: "follow up",

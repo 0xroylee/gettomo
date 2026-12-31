@@ -400,6 +400,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "       gettomo monitor add script <name> [args...]",
     "       gettomo monitor list | show <id> | stop <id>",
     "Add options: --title TEXT --task ID --request-id ID --interval 30..3600 --lifetime 60..86400",
+    "Choose a request ID without the reserved leader: or slack: prefix.",
     "Times in seconds (defaults 60 and 7200). Checks run while the bridge is running.",
   ],
   bridge: bridgeHelp("bridge", "Alias: gettomo daemon."),

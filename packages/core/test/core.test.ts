@@ -1071,7 +1071,11 @@ describe("F1 monitor report snapshot", () => {
     rejection?: string,
   ) =>
     Effect.runPromise(
-      settleMonitors(7, [request, request, request], rejection).pipe(
+      settleMonitors(
+        7,
+        [1, 2, 3].map((id) => ({ ...request, title: "Deploy " + id })),
+        rejection,
+      ).pipe(
         Effect.provideService(HostEnv, { now: () => now, cwd: "/", newId: () => "" }),
         Effect.provideService(CheckRunner, {
           validate: () => Effect.void,
@@ -1124,6 +1128,26 @@ describe("F1 monitor report snapshot", () => {
       ]);
       expect(adds).toEqual(["leader:7:1", "leader:7:3"]);
       expect(finalReads).toBe(1);
+    });
+  for (const late of [false, true])
+    test("reject a different task, creator or check, late collision = " + late, async () => {
+      let reads = 0;
+      const mismatched: Monitor[] = [
+        { ...row(1), task: 8 },
+        { ...row(2), creator: monitorCreator.cli },
+        { ...row(3), recipe: monitorRecipe.script, args: { name: "probe", args: ["other"] } },
+      ];
+      const outcomes = await collect(
+        () => {
+          const final = ++reads === 4;
+          if (final && !late) return Effect.fail(busy);
+          return Effect.succeed(!late || final ? mismatched : [row(1), row(2), row(3)]);
+        },
+        () => Effect.die("unexpected creation"),
+      );
+      expect(outcomes.map(monitorLine)).toEqual(
+        Array(3).fill("Not started: Monitor request ID already used for different inputs"),
+      );
     });
   test("cancelled pass reports late arrivals and refuses only missing requests", async () => {
     let reads = 0;
