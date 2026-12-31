@@ -1,4 +1,5 @@
 import { Effect, Option, Result, Semaphore } from "effect";
+import { monitorSuffix, settleMonitors, appendMonitorLines } from "./leader-monitors.ts";
 import { delivered } from "./directory.ts";
 import { FriendsError, failWith } from "./errors.ts";
 import {
@@ -609,6 +610,8 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
           "Collect editable workers from the leader's original directory.",
         );
     }
+    const lead =
+      !cancelled && parsed.monitors ? yield* settleMonitors(turn, parsed.monitors) : turn;
     // A stored decision is authoritative: settling the turn again reports the same outcome.
     const stored = yield* recordedDecisions(turn.id);
     const plan = yield* resolvePlan(
@@ -791,12 +794,21 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
     const synthesize = !cancelled && (!!parsed.synthesize || options.synthesize === true);
     if (!synthesize || !reports.length || !reports.every(succeeded))
       return {
+        lead,
         assignments: reports,
         problem: null,
         synthesisRequested: synthesize && reports.length > 0,
       };
-    const synthesis = yield* finalizeGroup(turn, reports, options);
-    return { assignments: reports, problem: null, synthesis, synthesisRequested: true };
+    const lines = parsed.monitors ? monitorSuffix(lead.result ?? "") : "";
+    const original = lines ? { ...turn, result: lead.result!.slice(0, -lines.length) } : turn;
+    const synthesis = yield* finalizeGroup(original, reports, options);
+    return {
+      lead,
+      assignments: reports,
+      problem: null,
+      synthesis: { ...synthesis, task: yield* appendMonitorLines(synthesis.task, lines) },
+      synthesisRequested: true,
+    };
   });
 
 export const finishTurn = (dispatched: DispatchResult, options: WaitOptions) =>
@@ -815,7 +827,7 @@ export const finishTurn = (dispatched: DispatchResult, options: WaitOptions) =>
       const settled = yield* settleAssignments(task, timed);
       return {
         ...report,
-        task,
+        task: "lead" in settled ? settled.lead : task,
         ...("synthesis" in settled ? { synthesis: settled.synthesis } : {}),
         ...("synthesisRequested" in settled
           ? { synthesisRequested: settled.synthesisRequested }

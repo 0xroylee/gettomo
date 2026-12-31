@@ -1,4 +1,5 @@
 import type { FriendProfile, GroupConfig, ProjectNote } from "./model.ts";
+import { isMonitorRequest, maxRequests, type MonitorRequest } from "./leader-monitors.ts";
 import { tokens } from "./topics.ts";
 
 // Each optional payload gets its own allowance. Instructions and retrieval hints stay outside it.
@@ -185,6 +186,7 @@ export const coordinatorPrompt = (
   threadContext: readonly ThreadContextMessage[] = [],
   budget = DEFAULT_CONTEXT_CHARS,
   editWorkers = false,
+  monitors: readonly string[] = [],
 ): string =>
   [
     // The lead's memory stays out: its reply becomes instructions sent to other members,
@@ -217,6 +219,7 @@ export const coordinatorPrompt = (
       : []),
     "For dependent work, list prerequisite member names in dependsOn. Only use members assigned in this block.",
     "Each dependent receives the results of its prerequisites. Never create a dependency cycle.",
+    ...monitors,
     ...projectNotes(notes, budget, request),
     ...threadContextNotes(threadContext, budget),
     "",
@@ -377,6 +380,7 @@ export type AssignmentParse =
   | {
       readonly _tag: "Found";
       readonly assignments: ReadonlyArray<Assignment>;
+      readonly monitors?: readonly MonitorRequest[];
       readonly synthesize?: true;
     };
 
@@ -404,10 +408,22 @@ export const parseAssignments = (reply: string): AssignmentParse => {
   } catch {
     return { _tag: "Malformed", reason: "assignment block is not valid JSON" };
   }
+  const monitors =
+    typeof data === "object" && data !== null && "monitors" in data ? data.monitors : undefined;
+  if (
+    monitors !== undefined &&
+    (!Array.isArray(monitors) || monitors.length > maxRequests || !monitors.every(isMonitorRequest))
+  )
+    return {
+      _tag: "Malformed",
+      reason: `monitors must be an array of at most ${maxRequests} objects with a string recipe, object args and optional string title and numeric interval and lifetime`,
+    };
   const list =
     typeof data === "object" && data !== null && "assignments" in data
       ? (data as { assignments: unknown }).assignments
-      : undefined;
+      : monitors === undefined
+        ? undefined
+        : [];
   if (!Array.isArray(list)) {
     return { _tag: "Malformed", reason: 'assignment block needs an "assignments" array' };
   }
@@ -463,6 +479,7 @@ export const parseAssignments = (reply: string): AssignmentParse => {
   return {
     _tag: "Found",
     assignments,
+    ...(monitors ? { monitors } : {}),
     ...(synthesize === true || hasDependencies ? { synthesize: true as const } : {}),
   };
 };

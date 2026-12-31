@@ -1,3 +1,4 @@
+import { runtimeReply } from "./leader-monitors.ts";
 import { sessionRuntime } from "./model.ts";
 import { Duration, Effect, Option } from "effect";
 import { FriendsError, failWith, type ErrorCode } from "./errors.ts";
@@ -21,7 +22,7 @@ import {
   Ledger,
   ProjectNotes,
 } from "./ports.ts";
-import { type Assignment, MAX_LIMIT } from "./prompts.ts";
+import { ASSIGNMENT_FENCE, type Assignment, MAX_LIMIT } from "./prompts.ts";
 
 const unverifiedTurn: ErrorCode = "uncertain";
 
@@ -534,7 +535,16 @@ export const awaitTask = (
       case "completed":
         return yield* ledger.updateTask(
           task.id,
-          { status: "completed", result: outcome.text, error: null },
+          {
+            status: "completed",
+            result:
+              isGroupTarget(task.target) &&
+              outcome.text.includes(ASSIGNMENT_FENCE) &&
+              task.kind !== taskKind.synthesis
+                ? runtimeReply(outcome.text)
+                : outcome.text,
+            error: null,
+          },
           host.now(),
           task,
         );

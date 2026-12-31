@@ -1,3 +1,5 @@
+import { monitorContext, requestLines } from "../src/leader-monitors.ts";
+import { monitorRecipe } from "../src/monitor-recipes.ts";
 import { describe, expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
 import {
@@ -983,4 +985,34 @@ test("resume only enforces caller cwd when explicitly requested", async () => {
       expect(writes).toEqual(["receipt", "session", "task"]);
     }
   }
+});
+
+test("l-8 without monitor services the original leader prompt and per-request refusals are stable", async () => {
+  const [context, lines] = await Effect.runPromise(
+    Effect.all([
+      monitorContext(8192),
+      requestLines(
+        1,
+        Array.from({ length: 2 }, () => ({
+          recipe: monitorRecipe.script,
+          args: { name: "probe", args: [] },
+        })),
+      ),
+    ]).pipe(Effect.provideService(HostEnv, { cwd: "/", now: () => "", newId: () => "" })),
+  );
+  const prompt = coordinatorPrompt(
+    { ...friend("alex", ""), role: "Lead" },
+    { name: "eng", lead: "alex", members: ["alex"], createdAt: "" },
+    [],
+    "Go",
+    [],
+    4,
+    [],
+    8192,
+    false,
+    context,
+  );
+  // Same input at 67d2369, before monitor support.
+  expect(Bun.hash(prompt)).toBe(826637246618018299n);
+  expect(lines).toEqual(Array(2).fill("Not started: monitors are not available here"));
 });

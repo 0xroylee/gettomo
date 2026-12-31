@@ -1,3 +1,4 @@
+import { monitorContext } from "./leader-monitors.ts";
 import { sessionRuntime } from "./model.ts";
 import { Effect } from "effect";
 import { planRoute, routingMembers } from "./directory.ts";
@@ -18,6 +19,7 @@ import {
 import { AgentRuntime, FriendRegistry, HostEnv, Ledger } from "./ports.ts";
 import {
   DEFAULT_LIMIT,
+  DEFAULT_CONTEXT_CHARS,
   type ThreadContextMessage,
   coordinatorPrompt,
   directPrompt,
@@ -284,6 +286,7 @@ export const ask = (input: AskInput) =>
           input.threadContext,
           budget,
           input.editWorkers,
+          yield* monitorContext(budget ?? DEFAULT_CONTEXT_CHARS),
         ),
         access: "read-only",
         ...binding,
