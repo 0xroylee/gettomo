@@ -28,17 +28,27 @@ The leader can answer “I’ll watch deployment 42.” and end the reply with t
 ```
 ````
 
-GetTomo hides the plan in the displayed answer and adds a line for each request.
+Use plain text without backticks in titles. Up to three monitors fit in one plan. The optional `interval` and `lifetime` fields use seconds. The [same limits](#limits-and-trust) apply to CLI and leader requests.
+
+### Read the answer
+
+The terminal displays the plan as usual and prints one outcome per request. Slack hides the plan and keeps the outcomes in the final answer footer in a DM or a channel that shares results. Long answers can be cut short without losing these lines. Discord keeps its existing answer and shows no monitor lines.
 
 ```text
 I’ll watch deployment 42.
 
-Started #m1 Deploy (every 60s)
+#m1 Deploy — watching (every 60s)
 ```
 
-A refusal such as `Not started: At most 20 monitors can be watching` leaves other valid requests and assignments in place. Up to three monitors fit in one plan. The [same limits](#limits-and-trust) apply to CLI and leader requests. The optional `interval` and `lifetime` fields use seconds. Keep the bridge running to check progress and use `gettomo monitor show 1` to read the result. A monitor only reports status.
+The interval appears only while watching. Run `gettomo resume 1` with the leader task number to see current outcomes, for example `#m1 Deploy — succeeded`. Use `gettomo monitor show 1` with the monitor number to inspect the check. Keep the bridge running to poll. A monitor only reports status.
 
-The first leader prompt in each conversation includes a Board when there are monitors to show. It spans all teams in the same GetTomo home. It lists up to ten watching monitors and the three most recent endings within 24 hours, subject to the prompt context budget. Each line includes the ID, title, state, check or end age and up to 120 characters of untrusted result text. Follow-ups send only the new message, so the Board does not refresh in that conversation. A follow-up can still request monitors under its own task ID.
+A refusal such as `Not started: At most 20 monitors can be watching` leaves the other requests and assignments in place. Each time GetTomo collects the turn, it first looks for the monitor by the leader task and the request’s position. It reports an existing monitor even after cancellation or expiry of the creation window. If no monitor exists, collection can retry a refused request while the accepted leader reply is less than 15 minutes old and neither the turn nor its run has been cancelled. Cancellation during creation stops the new monitor. Cancelling later leaves earlier monitors alone. Use `gettomo monitor stop 1` to stop one explicitly.
+
+The CLI’s `--json` turn report carries a `monitors` array in request order. An `existing` entry has `id`, `title`, `interval` and `state`. A `not-started` entry has a `reason`. GetTomo derives these entries from the store and keeps the original replies intact.
+
+### What other conversations see
+
+GetTomo rebuilds the Board for every coordinator prompt, including `ask @engineering "..." --reuse`. It spans all teams in the same GetTomo home and lists up to ten watching monitors and the three most recent endings within 24 hours, subject to the prompt context budget. Each line includes the ID, title, state, check or end age and up to 120 characters of untrusted result text. An empty Board is omitted. `resume 1 "another question"` sends only the new message. That follow-up can request monitors under its own task ID.
 
 ## Choose a recipe
 
