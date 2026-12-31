@@ -54,7 +54,8 @@ export function boundedProcess(
       if (performance.now() - startedAt >= options.timeoutMs) error = "Check timed out";
       clearTimeout(timer);
       options.signal.removeEventListener("abort", abort);
-      const decoder = new TextDecoder("utf-8", { fatal: true });
+      // Preserve a leading BOM for the result parser to validate like any other character.
+      const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
       try {
         resolve({
           stdout: decoder.decode(Buffer.concat(stdout)),

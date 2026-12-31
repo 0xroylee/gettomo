@@ -122,7 +122,9 @@ function parseOutput(recipe: MonitorRecipe, stdout: string): CheckResult {
   let data: unknown;
   try {
     data = JSON.parse(
-      recipe === monitorRecipe.script ? (stdout.trimEnd().split("\n").at(-1) ?? "") : stdout,
+      recipe === monitorRecipe.script
+        ? (stdout.split(/\r?\n/).findLast((line) => line.length > 0) ?? "")
+        : stdout,
     );
   } catch {
     return malformed;

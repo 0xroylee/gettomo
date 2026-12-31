@@ -820,3 +820,25 @@ test("K2 a long interval still expires at the deadline after a pending check", a
     s.stop();
   }
 });
+test("K3 only LF and CRLF terminate script result lines", async () => {
+  const s = fixture();
+  s.install(`const json=JSON.stringify({state:"succeeded",text:"ok"});
+ const lines=[json+"\\f\\n","noise\\r\\n"+json+" \\t\\r\\n\\r\\n","\\ufeff"+json+"\\n",json+"\\n  \\n"];
+ process.stdout.write(lines[Number(args[0])])`);
+  for (let i = 0; i < 4; i++) s.add(...script, String(i));
+  try {
+    s.start(1500, 10000);
+    await s.until(() =>
+      s.json(["monitor", "list"]).every((m: { revision: number }) => m.revision === 2),
+    );
+    const error = { state: state.watching, consecutiveErrors: 1 };
+    expect(s.json(["monitor", "list"])).toMatchObject([
+      error,
+      { state: state.succeeded, lastText: "ok" },
+      error,
+      error,
+    ]);
+  } finally {
+    s.stop();
+  }
+});
