@@ -782,3 +782,41 @@ test("K1 a missing or damaged ID sequence blocks allocation but existing checks 
     s.stop();
   }
 });
+test("K2 an unreadable state and refused write cannot clear the launch gate", async () => {
+  const s = fixture();
+  s.install('while(!existsSync(file+".release"))await Bun.sleep(20);report("pending")');
+  s.add(...script, "--interval", "3600");
+  const db = new Database(join(s.home, "monitors.db"));
+  try {
+    expect(s.run(["bridge", "start", "--interval", "1"]).status).toBe(0);
+    await s.until(() => existsSync(s.marker));
+    db.run("UPDATE monitors SET state='unreadable'");
+    const scan = () => s.json(["bridge", "status"]).lastScan;
+    const previous = scan();
+    await s.until(() => scan() !== previous);
+    writeFileSync(s.marker + ".release", "");
+    await Bun.sleep(700);
+    db.run("UPDATE monitors SET state=?", [state.watching]);
+    await Bun.sleep(1000);
+    expect(readFileSync(s.marker, "utf8").trim().split("\n")).toHaveLength(1);
+    expect(s.show().revision).toBe(1);
+    expect(s.json(["bridge", "status"]).running).toBe(true);
+  } finally {
+    db.close();
+    s.stop();
+  }
+});
+
+test("K2 a long interval still expires at the deadline after a pending check", async () => {
+  const s = fixture();
+  s.install('report("pending")');
+  s.add(...script, "--interval", "3600", "--lifetime", "60");
+  try {
+    expect(s.run(["bridge", "start"], { GETTOMO_TEST_MONITOR_LIFETIME_MS: "2000" }).status).toBe(0);
+    await s.wait(1, { state: state.watching, lastText: "ok" });
+    await s.wait(1, { state: state.expired, revision: 3 });
+    expect(readFileSync(s.marker, "utf8").trim().split("\n")).toHaveLength(1);
+  } finally {
+    s.stop();
+  }
+});

@@ -11,11 +11,9 @@ import {
   type MonitorStore,
   CheckRunner,
   monitorLimits,
-  monitorSchedule,
+  dueMonitors,
   prepareMonitor,
   checkMonitor,
-  monitorOutcome,
-  monitorState,
   type MonitorTiming,
   Runs,
   type SessionSummary,
@@ -121,22 +119,25 @@ export async function runCoordinator(
   };
   const inFlight = new Map<number, Promise<void>>();
   const notBefore = new Map<number, number>();
+  // Discovery can temporarily omit damaged rows. Only time may reopen a launch gate.
+  function deferUntil(id: number, until: number) {
+    notBefore.set(id, Math.max(notBefore.get(id) ?? 0, until));
+  }
   async function advanceMonitor(id: number) {
     const prepared = await execute(prepareMonitor(id, timing)).catch(() => {
-      notBefore.set(id, Date.now() + 1000);
+      deferUntil(id, Date.now() + 1000);
       return null;
     });
     if (!prepared || stopping()) return;
     // Gate the launch itself. A rejected write must never open a second launch window.
-    notBefore.set(id, Math.min(prepared.deadlineMs, Date.now() + prepared.intervalMs));
-    const outcome = await execute(checkMonitor(prepared));
-    if (outcome._tag === monitorOutcome.stored && outcome.monitor.state !== monitorState.watching)
-      notBefore.delete(id);
+    deferUntil(id, Math.min(prepared.deadlineMs, Date.now() + prepared.intervalMs));
+    await execute(checkMonitor(prepared));
   }
   async function advanceMonitors() {
     if (inFlight.size >= monitorLimits.parallel) return;
-    const { due, watching } = await execute(monitorSchedule(timing));
-    for (const id of notBefore.keys()) if (!watching.has(id)) notBefore.delete(id);
+    const now = Date.now();
+    for (const [id, until] of notBefore) if (until <= now) notBefore.delete(id);
+    const due = await execute(dueMonitors(timing));
     for (const { id } of due) {
       if (stopping() || inFlight.size >= monitorLimits.parallel) break;
       if (inFlight.has(id) || (notBefore.get(id) ?? 0) > Date.now()) continue;
