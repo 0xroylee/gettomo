@@ -160,7 +160,10 @@ const stateOf = (report: TurnReport): { state: RunState; note: string | null } =
   if (!report.assignments.length) {
     const plan = planMarkup(lead);
     if (plan._tag === "Malformed") return { state: "failed", note: plan.reason };
-    if (plan._tag === "Found" && plan.assignments.length > 0)
+    if (
+      plan._tag === "Found" &&
+      (plan.assignments.length > 0 || (plan.monitors?.length && !report.monitors))
+    )
       return { state: "active", note: null };
   }
   if (report.synthesis) {

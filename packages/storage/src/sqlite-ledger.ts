@@ -1240,12 +1240,8 @@ export const makeSqliteLedger = (
         }
         sets.push("updated_at = ?");
         values.push(now, id);
-        let guard = expected ? " AND status=? AND agent_id=?" : "";
+        const guard = expected ? " AND status=? AND agent_id=?" : "";
         if (expected) values.push(expected.status, expected.agentId);
-        if (expected?.expectedResult !== undefined) {
-          guard += " AND result IS ?";
-          values.push(expected.expectedResult);
-        }
         handle.query(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?${guard}`).run(...values);
         return readTask(handle, id);
       }),

@@ -1,4 +1,4 @@
-import { monitorContext, requestLines } from "../src/leader-monitors.ts";
+import { monitorContext, settleMonitors, monitorLine } from "../src/leader-monitors.ts";
 import { monitorRecipe } from "../src/monitor-recipes.ts";
 import { describe, expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
@@ -991,12 +991,13 @@ test("l-8 without monitor services the original leader prompt and per-request re
   const [context, lines] = await Effect.runPromise(
     Effect.all([
       monitorContext(8192),
-      requestLines(
-        1,
+      settleMonitors(
+        { id: 1, updatedAt: "" },
         Array.from({ length: 2 }, () => ({
           recipe: monitorRecipe.script,
           args: { name: "probe", args: [] },
         })),
+        Effect.succeed(false),
       ),
     ]).pipe(Effect.provideService(HostEnv, { cwd: "/", now: () => "", newId: () => "" })),
   );
@@ -1014,5 +1015,7 @@ test("l-8 without monitor services the original leader prompt and per-request re
   );
   // Same input at 67d2369, before monitor support.
   expect(Bun.hash(prompt)).toBe(826637246618018299n);
-  expect(lines).toEqual(Array(2).fill("Not started: monitors are not available here"));
+  expect(lines.map(monitorLine)).toEqual(
+    Array(2).fill("Not started: monitors are not available here"),
+  );
 });

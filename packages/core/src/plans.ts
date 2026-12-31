@@ -1,5 +1,5 @@
 import { Effect, Option, Result, Semaphore } from "effect";
-import { monitorSuffix, settleMonitors, appendMonitorLines } from "./leader-monitors.ts";
+import { settleMonitors, type MonitorOutcome } from "./leader-monitors.ts";
 import { delivered } from "./directory.ts";
 import { FriendsError, failWith } from "./errors.ts";
 import {
@@ -8,6 +8,8 @@ import {
   sessionAccess,
   sessionLinkOrigin,
   taskKind,
+  runState,
+  status,
   type Decision,
   type GroupConfig,
   type GroupRun,
@@ -44,7 +46,7 @@ import {
   promptContextChars,
   requireHost,
   textHash,
-  type TurnReport,
+  type TurnReport as DispatchReport,
   type WaitOptions,
 } from "./dispatch.ts";
 import { checkName } from "./roster.ts";
@@ -610,8 +612,6 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
           "Collect editable workers from the leader's original directory.",
         );
     }
-    const lead =
-      !cancelled && parsed.monitors ? yield* settleMonitors(turn, parsed.monitors) : turn;
     // A stored decision is authoritative: settling the turn again reports the same outcome.
     const stored = yield* recordedDecisions(turn.id);
     const plan = yield* resolvePlan(
@@ -794,24 +794,50 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
     const synthesize = !cancelled && (!!parsed.synthesize || options.synthesize === true);
     if (!synthesize || !reports.length || !reports.every(succeeded))
       return {
-        lead,
         assignments: reports,
         problem: null,
         synthesisRequested: synthesize && reports.length > 0,
       };
-    const lines = parsed.monitors ? monitorSuffix(lead.result ?? "") : "";
-    const original = lines ? { ...turn, result: lead.result!.slice(0, -lines.length) } : turn;
-    const synthesis = yield* finalizeGroup(original, reports, options);
-    return {
-      lead,
-      assignments: reports,
-      problem: null,
-      synthesis: { ...synthesis, task: yield* appendMonitorLines(synthesis.task, lines) },
-      synthesisRequested: true,
-    };
+    const synthesis = yield* finalizeGroup(turn, reports, options);
+    return { assignments: reports, problem: null, synthesis, synthesisRequested: true };
   });
 
-export const finishTurn = (dispatched: DispatchResult, options: WaitOptions) =>
+export interface TurnReport extends DispatchReport {
+  readonly monitors?: readonly MonitorOutcome[];
+}
+
+const monitorReport = (lead: Task, stopRequested?: () => boolean) =>
+  Effect.gen(function* () {
+    const plan = planMarkup(lead);
+    if (lead.status !== status.completed || plan._tag === "None" || !plan.monitors?.length)
+      return {};
+    const ledger = yield* Ledger;
+    const { root } = yield* ledger.conversation(lead.id);
+    const cancelled = Effect.gen(function* () {
+      if (stopRequested?.() || (yield* owningRun(root))?.state === runState.cancelled) return true;
+      const decisions = yield* ledger.decisions(lead.id);
+      return decisions.some((d) => d.reason === CANCELLED) || !!stopRequested?.();
+    });
+    const monitors = yield* settleMonitors(
+      lead,
+      plan.monitors,
+      cancelled,
+      plan._tag === "Malformed" ? "plan rejected" : undefined,
+    );
+    return { monitors };
+  });
+
+/** A stopped chat can redisplay existing monitors but must never start new ones. */
+export const stoppedTurnReport = (report: TurnReport) =>
+  Effect.map(
+    monitorReport(report.task, () => true),
+    (outcomes) => ({ ...report, ...outcomes }),
+  );
+
+export const finishTurn = (
+  dispatched: DispatchResult,
+  options: WaitOptions & { readonly stopRequested?: () => boolean },
+) =>
   Effect.gen(function* () {
     const report = options.editWorkers ? { ...dispatched, editWorkers: true as const } : dispatched;
     if (dispatched.error !== null) {
@@ -827,13 +853,24 @@ export const finishTurn = (dispatched: DispatchResult, options: WaitOptions) =>
       const settled = yield* settleAssignments(task, timed);
       return {
         ...report,
-        task: "lead" in settled ? settled.lead : task,
+        task,
         ...("synthesis" in settled ? { synthesis: settled.synthesis } : {}),
         ...("synthesisRequested" in settled
           ? { synthesisRequested: settled.synthesisRequested }
           : {}),
         assignments: settled.assignments,
         assignmentProblem: settled.problem,
+        ...(yield* monitorReport(task, options.stopRequested)),
+      } satisfies TurnReport;
+    }
+    if (task.kind === taskKind.synthesis && task.parentId !== null) {
+      const lead = yield* (yield* Ledger).getTask(task.parentId);
+      return {
+        ...report,
+        task,
+        assignments: [],
+        assignmentProblem: null,
+        ...(yield* monitorReport(lead, options.stopRequested)),
       } satisfies TurnReport;
     }
     return { ...report, task, assignments: [], assignmentProblem: null } satisfies TurnReport;

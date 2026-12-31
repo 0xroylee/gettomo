@@ -11,8 +11,7 @@ import {
   type RunEntry,
   type RunView,
   runtimeLabel,
-  parseAssignments,
-  stripAssignmentBlocks,
+  monitorLine,
   type SessionLink,
   type SessionSummary,
   type Task,
@@ -245,17 +244,8 @@ const statusLine = (task: Task): string => {
   return `Task #${task.id} → ${who}: ${task.status}`;
 };
 
-function visibleReply(task: Task, raw: string) {
-  if (!task.target.startsWith("@") || !raw.includes("monitors")) return raw;
-  const plan = parseAssignments(raw);
-  return (plan._tag === "Found" && plan.monitors) ||
-    (plan._tag === "Malformed" && plan.reason.includes("monitors"))
-    ? stripAssignmentBlocks(raw)
-    : raw;
-}
 const taskBody = (task: Task, suffix = ""): Array<string> => {
-  if (task.status === "completed" && task.result !== null)
-    return [indent(visibleReply(task, task.result).trim())];
+  if (task.status === "completed" && task.result !== null) return [indent(task.result.trim())];
   if (task.status === "running") {
     return [`    No reply yet. Run 'gettomo resume ${task.id}${suffix}' to wait again.`];
   }
@@ -325,7 +315,7 @@ const richTaskOutcome = (
   suffix = "",
 ): Array<string> => {
   if (task.status === "completed" && task.result !== null) {
-    const clean = sanitizeTerminalText(visibleReply(task, task.result)).trim();
+    const clean = sanitizeTerminalText(task.result).trim();
     return clean ? [indent(clean, replyIndent)] : [];
   }
   if (task.status === "running") {
@@ -380,6 +370,7 @@ const richWorkspaceRow = (w: Workspace, taskId: number, theme: Theme): string =>
 };
 
 export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): string => {
+  const monitors = (report.monitors ?? []).map((entry) => sanitizeTerminalText(monitorLine(entry)));
   const suffix = report.editWorkers ? " --edit-workers" : "";
   if (!theme.rich) {
     if (report.synthesisRequested) {
@@ -399,6 +390,7 @@ export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): strin
             : [
                 `No final report yet. Check the assignments and run 'gettomo resume ${report.task.id}${suffix}' to continue.`,
               ]),
+          ...monitors,
         ].join("\n") + "\n"
       );
     }
@@ -409,6 +401,7 @@ export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): strin
         : []),
       ...(report.workspace ? workspaceLines(report.workspace, report.task.id) : []),
       ...taskBody(report.task, suffix),
+      ...monitors,
     ];
     if (report.assignmentProblem !== null) {
       lines.push("", `Assignments ignored: ${report.assignmentProblem}`);
@@ -443,6 +436,7 @@ export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): strin
                 theme,
               ),
             ]),
+        ...monitors,
       ].join("\n") + "\n"
     );
   }
@@ -459,6 +453,7 @@ export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): strin
       : []),
     ...(report.workspace ? [richWorkspaceRow(report.workspace, report.task.id, theme)] : []),
     ...richTaskOutcome(report.task, theme, "  ", suffix),
+    ...monitors,
   ];
   if (report.assignmentProblem !== null) {
     lines.push(
@@ -495,8 +490,7 @@ export const formatTaskDetail = (
       `  Created:  ${task.createdAt}`,
     ];
     if (task.kind !== "attached") lines.push("", "Prompt:", indent(task.prompt));
-    if (task.result !== null)
-      lines.push("", "Reply:", indent(visibleReply(task, task.result).trim()));
+    if (task.result !== null) lines.push("", "Reply:", indent(task.result.trim()));
     if (task.error !== null) lines.push("", "Problem:", indent(task.error));
     if (detail.decisions.length > 0) {
       lines.push("", "Decisions:");
@@ -543,7 +537,7 @@ export const formatTaskDetail = (
     lines.push("", theme.paint("dim", "Prompt:"), indent(sanitizeTerminalText(task.prompt), "  "));
   }
   if (task.result !== null) {
-    const cleanReply = sanitizeTerminalText(visibleReply(task, task.result)).trim();
+    const cleanReply = sanitizeTerminalText(task.result).trim();
     lines.push("", theme.paint("dim", "Reply:"), ...(cleanReply ? [indent(cleanReply, "  ")] : []));
   }
   if (task.error !== null) {

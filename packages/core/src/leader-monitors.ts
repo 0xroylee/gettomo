@@ -1,6 +1,7 @@
 import { monitorRecipe, monitorLimits as limits, type MonitorRecipe } from "./monitor-recipes.ts";
-import { Effect, Option } from "effect";
-import { type Task, status } from "./model.ts";
+import { Clock, Effect, Option } from "effect";
+import type { FriendsError } from "./errors.ts";
+import { type Task } from "./model.ts";
 import {
   monitorState,
   type Monitor,
@@ -11,7 +12,7 @@ import {
   monitorCreator,
   type CreateMonitorInput,
 } from "./monitors.ts";
-import { HostEnv, Ledger } from "./ports.ts";
+import { HostEnv } from "./ports.ts";
 
 export type MonitorRequest = Pick<
   CreateMonitorInput,
@@ -40,58 +41,104 @@ const services = Effect.gen(function* () {
     : null;
 });
 
-const singleLine = (value: string) =>
-  value.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ").replaceAll("`", "′");
+const singleLine = (value: string) => value.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ");
+const boardText = (value: string) => singleLine(value).replaceAll("`", "′");
 
-export const requestLines = (task: number, requests: readonly MonitorRequest[]) =>
+export const monitorOutcome = { existing: "existing", notStarted: "not-started" } as const;
+export type MonitorOutcome =
+  | ({ readonly kind: typeof monitorOutcome.existing } & Readonly<
+      Pick<Monitor, "id" | "title" | "interval" | "state">
+    >)
+  | { readonly kind: typeof monitorOutcome.notStarted; readonly reason: string };
+
+const existing = ({ id, title, interval, state }: Monitor): MonitorOutcome => ({
+  kind: monitorOutcome.existing,
+  id,
+  title,
+  interval,
+  state,
+});
+const notStarted = (reason: string): MonitorOutcome => ({
+  kind: monitorOutcome.notStarted,
+  reason: singleLine(reason),
+});
+export function monitorLine(entry: MonitorOutcome) {
+  if (entry.kind === monitorOutcome.notStarted) return "Not started: " + entry.reason;
+  const interval = entry.state === monitorState.watching ? ` (every ${entry.interval}s)` : "";
+  return `#m${entry.id} ${singleLine(entry.title)} — ${entry.state}${interval}`;
+}
+
+const busyBudgetMs = 2000;
+const creationWindowMs = 15 * 60 * 1000;
+
+// Re-read on every pass, including retries. A refusal is never a durable decision.
+export const settleMonitors = (
+  turn: Pick<Task, "id" | "updatedAt">,
+  requests: readonly MonitorRequest[],
+  cancelled: Effect.Effect<boolean, FriendsError>,
+  rejection?: string,
+) =>
   Effect.gen(function* () {
     const available = yield* services;
+    const host = yield* HostEnv;
+    if (!available) return requests.map(() => notStarted("monitors are not available here"));
+    const { store, runner } = available;
     return yield* Effect.forEach(requests, (request, index) =>
       Effect.gen(function* () {
-        if (!available) return "Not started: monitors are not available here";
-        const result = yield* Effect.result(
-          createMonitor({
-            ...request,
-            creator: monitorCreator.leader,
-            task,
-            run: null,
-            requestId: `leader:${task}:${index + 1}`,
-          }).pipe(
-            Effect.provideService(MonitorStore, available.store),
-            Effect.provideService(CheckRunner, available.runner),
-          ),
+        const requestId = `leader:${turn.id}:${index + 1}`;
+        const lookup = Effect.map(store.list(), (rows) =>
+          rows.find((row): row is Monitor => "state" in row && row.requestId === requestId),
         );
-        if (result._tag === "Failure") return "Not started: " + singleLine(result.failure.message);
-        const m = result.success;
-        return `Started #m${m.id} ${singleLine(m.title)} (every ${m.interval}s)`;
+        const create = createMonitor({
+          ...request,
+          creator: monitorCreator.leader,
+          task: turn.id,
+          run: null,
+          requestId,
+        }).pipe(
+          Effect.provideService(MonitorStore, store),
+          Effect.provideService(CheckRunner, runner),
+        );
+        const attempt = Effect.gen(function* () {
+          const prior = yield* lookup;
+          if (prior) return existing(prior);
+          if (rejection) return notStarted(rejection);
+          if (yield* cancelled) return notStarted("turn cancelled");
+          const elapsed = Date.parse(host.now()) - Date.parse(turn.updatedAt);
+          if (!Number.isFinite(elapsed) || elapsed >= creationWindowMs)
+            return notStarted("leader reply is at least 15 minutes old");
+          const monitor = yield* create;
+          if ((yield* cancelled) && monitor.state === monitorState.watching) {
+            // A stop can race a terminal check. Always report the resulting stored state.
+            const stopped = yield* Effect.result(retryBusy(store.stop(monitor.id, host.now())));
+            if (stopped._tag === "Success") return existing(stopped.success);
+            return existing(yield* store.get(monitor.id));
+          }
+          return existing(monitor);
+        });
+        const result = yield* Effect.result(retryBusy(attempt));
+        if (result._tag === "Success") return result.success;
+        // Another collector may have won while we were validating the script or waiting for a lock.
+        const last = yield* Effect.result(lookup);
+        return last._tag === "Success" && last.success
+          ? existing(last.success)
+          : notStarted(result.failure.message);
       }),
     );
   });
 
-// Reserve this suffix for settlement. Keep the exact wire reply for runtime tail verification.
-const suffix = /\n\n(?:(?:Started #m\d+ .+ \(every \d+s\)|Not started: [^\n]+)(?:\n|$)){1,3}$/u;
-export const monitorSuffix = (reply: string) => reply.match(suffix)?.[0] ?? "";
-export const runtimeReply = (reply: string) => (monitorSuffix(reply) ? reply + "\n\n" : reply);
-
-// Discord checks the displayed answer against the ledger, including a final synthesis.
-// Compare the previous result so concurrent collectors return the same saved answer.
-export const appendMonitorLines = (task: Task, lines: string) =>
-  Effect.gen(function* () {
-    if (!lines || task.status !== status.completed || task.result?.endsWith(lines)) return task;
-    return yield* (yield* Ledger).updateTask(
-      task.id,
-      { result: (task.result ?? "") + lines },
-      (yield* HostEnv).now(),
-      { status: task.status, agentId: task.agentId, expectedResult: task.result },
-    );
+function retryBusy<A, R>(operation: Effect.Effect<A, FriendsError, R>) {
+  return Effect.gen(function* () {
+    const deadline = (yield* Clock.currentTimeMillis) + busyBudgetMs;
+    for (;;) {
+      const result = yield* Effect.result(operation);
+      if (result._tag === "Success") return result.success;
+      const left = deadline - (yield* Clock.currentTimeMillis);
+      if (result.failure.code !== "storage" || left <= 0) return yield* Effect.fail(result.failure);
+      yield* Effect.sleep(Math.min(75, left));
+    }
   });
-
-export const settleMonitors = (turn: Task, requests: readonly MonitorRequest[]) =>
-  Effect.gen(function* () {
-    if (!requests.length || monitorSuffix(turn.result ?? "")) return turn;
-    const lines = yield* requestLines(turn.id, requests);
-    return yield* appendMonitorLines(turn, "\n\n" + lines.join("\n"));
-  });
+}
 
 const shapes: Record<MonitorRecipe, string> = {
   [monitorRecipe.run]: "{repo:string, run:number}",
@@ -105,6 +152,7 @@ const instructions = [
   "Request a monitor only when the owner asks to be told when something outside the team finishes or changes. A monitor only reports and does no work.",
   "Never invent a run, pull request or deployment number. Ask the owner or have a member find it first.",
   'In the same block, add a top-level "monitors" array alongside or instead of "assignments". Each entry is {recipe:string, args:object, title?:string, interval?:seconds, lifetime?:seconds}.',
+  "Use plain text without backticks for titles.",
   ...Object.values(monitorRecipe).map((recipe) => `- ${recipe} args ${shapes[recipe]}`),
   `Limits: ${maxRequests} per block, ${limits.active} watching, title ≤${limits.title} characters, interval ${limits.minInterval}–${limits.maxInterval}s (default ${limits.interval}), lifetime ${limits.minLifetime}–${limits.maxLifetime}s (default ${limits.lifetime}).`,
 ];
@@ -125,10 +173,10 @@ function boardLine(m: Monitor, now: number) {
     : m.lastCheckedAt
       ? "checked " + age(m.lastCheckedAt, now)
       : "not checked yet";
-  const text = Array.from(singleLine(m.lastText ?? ""))
+  const text = Array.from(boardText(m.lastText ?? ""))
     .slice(0, 120)
     .join("");
-  return `#m${m.id} ${JSON.stringify(singleLine(m.title))} ${m.state} (${when}) result=${JSON.stringify(text)}`;
+  return `#m${m.id} ${JSON.stringify(boardText(m.title))} ${m.state} (${when}) result=${JSON.stringify(text)}`;
 }
 const note = (count: number) => (count ? `\n${count} watching omitted` : "");
 function monitorBoard(entries: readonly MonitorEntry[], now: number, budget: number) {

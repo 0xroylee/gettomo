@@ -376,7 +376,11 @@ const CAPABILITY = /^[a-z][a-z0-9-]{0,31}$/;
 
 export type AssignmentParse =
   | { readonly _tag: "None" }
-  | { readonly _tag: "Malformed"; readonly reason: string }
+  | {
+      readonly _tag: "Malformed";
+      readonly reason: string;
+      readonly monitors?: readonly MonitorRequest[];
+    }
   | {
       readonly _tag: "Found";
       readonly assignments: ReadonlyArray<Assignment>;
@@ -418,10 +422,18 @@ export const parseAssignments = (reply: string): AssignmentParse => {
       _tag: "Malformed",
       reason: `monitors must be an array of at most ${maxRequests} objects with a string recipe, object args and optional string title and numeric interval and lifetime`,
     };
+  const parsed = parseWorkerPlan(data, monitors !== undefined);
+  return monitors?.length ? { ...parsed, monitors } : parsed;
+};
+
+function parseWorkerPlan(
+  data: unknown,
+  hasMonitors: boolean,
+): Exclude<AssignmentParse, { _tag: "None" }> {
   const list =
     typeof data === "object" && data !== null && "assignments" in data
       ? (data as { assignments: unknown }).assignments
-      : monitors === undefined
+      : !hasMonitors
         ? undefined
         : [];
   if (!Array.isArray(list)) {
@@ -479,10 +491,9 @@ export const parseAssignments = (reply: string): AssignmentParse => {
   return {
     _tag: "Found",
     assignments,
-    ...(monitors ? { monitors } : {}),
     ...(synthesize === true || hasDependencies ? { synthesize: true as const } : {}),
   };
-};
+}
 
 // Validate the entire graph before any sibling is allowed to run.
 function dependencyProblem(assignments: readonly Assignment[]): string | null {
