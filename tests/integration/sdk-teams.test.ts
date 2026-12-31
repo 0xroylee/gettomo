@@ -45,6 +45,58 @@ test("discovers the local CLI and lists only ready models", async () => {
   expect(await tomo.models.list()).toMatchObject([{ id: model, isDefault: true }]);
 });
 
+test("direct retries keep their client scope and reject changed inputs without another send", async () => {
+  const { sb, tomo, options } = fixture({});
+  sb.setup();
+  const idempotencyKey = "retry-42";
+  const prompt = "Check login";
+  const cliAsk = ["ask", "max", prompt, "--request-id", idempotencyKey];
+  const cliId = sb.json(cliAsk).task.id;
+  expect(sb.json(cliAsk).task.id).toBe(cliId);
+  const max = await tomo.agents.retrieve("max");
+  const turn = await max.ask(prompt, { idempotencyKey });
+  expect(turn.id).not.toBe(cliId);
+  const reopened = new GetTomo(options);
+  const again = await reopened.agents.retrieve("max");
+  expect((await again.ask(prompt, { idempotencyKey })).id).toBe(turn.id);
+  await expect(again.ask("private changed input", { idempotencyKey })).rejects.toMatchObject({
+    code: "conflict",
+    exitCode: 5,
+    rpcCode: -32005,
+    idempotencyKey,
+    message:
+      "This key was used for different work. Retry with the original inputs or use a new key for new work.",
+  });
+  // A different teammate on a bound thread is a separate conflict, even with a fresh key.
+  const alex = await reopened.agents.retrieve("alex");
+  await expect(
+    alex.ask(prompt, { threadId: idempotencyKey, idempotencyKey: "another-key" }),
+  ).rejects.toMatchObject({ code: "conflict", message: expect.not.stringContaining("new key") });
+  expect(sb.state().messages).toHaveLength(2);
+});
+
+test("history hints keep out-of-scope and missing turns indistinguishable", async () => {
+  const { sb, tomo } = fixture({});
+  sb.setup();
+  const cliId = sb.json(["ask", "max", "Check login"]).task.id;
+  const max = await tomo.agents.retrieve("max");
+  const turn = await max.ask("Check signup");
+  expect((await tomo.history(cliId)).rootId).toBe(cliId);
+  expect((await tomo.agents.history(turn.id)).rootId).toBe(turn.id);
+  const missing = turn.id + 1;
+  const expected = {
+    code: "not-found",
+    exitCode: 3,
+    rpcCode: -32003,
+    message:
+      "History unavailable. Use tomo.history(id) for CLI tasks or tomo.agents.history(id) for direct SDK turns. Check the home, checkout, runtime and host.",
+  };
+  await expect(tomo.agents.history(cliId)).rejects.toMatchObject(expected);
+  await expect(tomo.agents.history(missing)).rejects.toMatchObject(expected);
+  await expect(tomo.history(missing)).rejects.toMatchObject(expected);
+  expect(sb.state().messages).toHaveLength(2);
+});
+
 test("a team defined in code delivers one synthesized answer and persists in the CLI", async () => {
   const { tomo, sb } = fixture();
   const engineering = await tomo.teams.create(team);

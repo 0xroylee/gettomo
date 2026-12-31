@@ -45,6 +45,10 @@ const engineering = await tomo.teams.retrieve("engineering");
 const review = await engineering.run("Check the release notes.");
 ```
 
+For a direct turn, save an `idempotencyKey` before calling `max.ask(prompt, { idempotencyKey })`. If the response is lost, repeat the same SDK call with the original inputs, including any `threadId`. Switching to CLI `ask --request-id` with the same key can send a second request.
+
+Once you have the ID, read the turn with `tomo.agents.history(reply.id)` and collect a pending reply with `tomo.agents.resume(reply.id)`. For a task started in the CLI, read it with `tomo.history(taskId)` and collect it with `gettomo resume <taskId>`.
+
 ## Set a reply avatar
 
 With CLI 0.5.2 or later and SDK 0.3.1 or later, pass `avatar` when calling `tomo.agents.create`. Use an HTTPS image, a Slack emoji such as `:rocket:`, or a Winkfold choice. Omit the field to keep a shared profile’s current avatar. Import `avatar` from `@gettomo/sdk` and pass `avatar.off` to reset it. Apps that post their own replies control how the avatar appears.
