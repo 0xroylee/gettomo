@@ -10,7 +10,7 @@ gettomo monitor show 1
 gettomo monitor stop 1
 ```
 
-Use the number from the returned ID, such as `#m1`. Add saves immediately, even with the bridge stopped. The lifetime starts at creation. The first check is due immediately and each later interval starts when the previous check finishes. If a result cannot be saved, the bridge keeps the wait until the next check in memory only. A restart resumes the stored schedule and may check again sooner. Stopping a monitor prevents further checks and discards any late result.
+Use the number from the returned ID, such as `#m1`. Add saves immediately, even with the bridge stopped. The lifetime starts at creation. The first check is due immediately. If a pre-launch read fails, the bridge retries in about a second. After a saved result, the interval runs from check completion. If the result cannot be saved, the bridge waits at least one interval from launch and keeps that rule in memory only. A restart resumes the stored schedule and may check again sooner. Stopping a monitor prevents further checks and discards any late result.
 
 GetTomo guarantees at most one check per monitor within a running bridge. If the bridge is abruptly killed, GetTomo does not stop a check left behind or enforce its timeout. That check may overlap one rerun after restart. Checks must therefore be read-only and safe to repeat.
 
@@ -48,7 +48,7 @@ Exit zero and print one JSON object on the last nonempty stdout line. Use `pendi
 ## Limits and trust
 
 - Set `--interval` to 30–3600 seconds (default 60) and `--lifetime` to 60–86400 seconds (default 7200). Up to 20 monitors may be watching. A running bridge can execute two checks at once.
-- While the bridge runs, it treats a check that reaches 30 seconds of elapsed time as a timeout, even if the timer callback runs late. Combined stdout and stderr must fit within 64 KiB. Titles allow 120 characters. Results retain the first 500 characters.
+- The bridge measures elapsed time when it observes the process end, so a scheduling delay can make a check that finishes just under 30 seconds count as a timeout and trigger a retry at the next interval if the monitor is still watching. Combined stdout and stderr must fit within 64 KiB. GetTomo stores the first 120 characters of each title, including `--title` values, and the first 500 characters of each result.
 - Names match `^[a-z][a-z0-9-]{0,31}$`. Install regular executable files directly under `monitors`. The bridge checks the file type, path and executable permission before each check and rejects symlinks. Pass up to eight literal arguments of up to 200 characters each, without NUL or a leading dash.
 - The bridge uses fixed argument vectors without a shell. Scripts receive only PATH, HOME, TMPDIR and LANG when set. GitHub CLI may additionally receive GH_CONFIG_DIR, XDG_CONFIG_HOME, GH_TOKEN and GITHUB_TOKEN. Prompts and update notices are disabled. Keep secrets out of arguments and output, which persist in `monitors.db`.
 - Treat `<home>/monitors/` as a trusted, owner-controlled directory. Anyone who can write there can run code as the owner. The file checks cannot prevent replacement between validation and launch. Scripts run with the bridge user's filesystem and network permissions. Only install trusted scripts, validate their inputs and protect the home and PATH from other writers.
