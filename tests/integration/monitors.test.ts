@@ -1103,15 +1103,10 @@ test("v-2 concurrent busy collectors retry by request identity", async () => {
   using db = new Database(join(s.home, "monitors.db"));
   db.run("BEGIN IMMEDIATE");
   const a = s.runAsync(["resume", "1"]);
-  await Bun.sleep(1750);
   const b = s.runAsync(["resume", "1"]);
-  const first = await a;
+  await Bun.sleep(450);
   db.run("ROLLBACK");
-  expect(first.stdout).toContain("Not started: Monitor store busy");
-  expect((await b).stdout).toContain(started);
-  db.run("BEGIN IMMEDIATE");
-  expect(s.run(["resume", "1"]).stdout).toContain(started);
-  db.run("ROLLBACK");
+  for (const result of await Promise.all([a, b])) expect(result.stdout).toContain(started);
   expect(s.json(["monitor", "list"])).toHaveLength(1);
 });
 test("v-2 concurrent normal collectors agree for identical requests at different positions", async () => {
@@ -1123,42 +1118,99 @@ test("v-2 concurrent normal collectors agree for identical requests at different
   expect(s.json(["monitor", "list"])).toHaveLength(3);
   expect(r.synthesis.task.result).toBe("Finished.");
 });
-const cut = { before: "before", during: "during", after: "after" } as const;
-for (const when of Object.values(cut))
-  test("v-3 run cancellation " + when + " creation", async () => {
-    const s = team(block(), "Finished.", { faults: { await: "timeout" } });
-    s.json(["run", "add", "@engineering", "login redirect"]);
-    expect(s.json(["run", "step", "1"]).run.leadTask).toBe(1);
-    s.setScenario({ replies: s.replies });
-    using db = new Database(join(s.home, "monitors.db"));
-    using ledger = new Database(join(s.home, "friends.db"));
-    ledger.run("PRAGMA busy_timeout=1500");
-    const cancel = () => expect(s.json(["run", "cancel", "1"]).run.state).toBe("cancelled");
-    if (when === cut.before) cancel();
-    if (when === cut.during) db.run("BEGIN IMMEDIATE");
-    const pending = s.runAsync(["resume", "1"]);
-    if (when === cut.during) {
-      await s.until(
-        () => !!ledger.query("SELECT id FROM tasks WHERE id=1 AND status='completed'").get(),
-      );
-      await Bun.sleep(180);
-      cancel();
-      db.run("ROLLBACK");
-    }
-    const result = await pending;
-    if (when === cut.after) cancel();
-    const later = s.json(["resume", "1"]);
-    expect(later.task.result).toBe(block());
-    if (when === cut.before) {
-      expect(later.monitors[0].reason).toContain("cancelled");
-      expect(s.json(["monitor", "list"])).toHaveLength(0);
-    } else {
-      const expected = when === cut.during ? state.stopped : state.watching;
-      expect(result.stdout).toContain("#m1 Deploy — " + expected);
-      expect(later.monitors).toEqual([{ ...existing, state: expected }]);
-      expect(s.show().state).toBe(expected);
-    }
+// Instrument a disposable copy of the built CLI to control the clock and the
+// instant between lookup and creation without adding test hooks to core.
+function collectWith(s: ReturnType<typeof team>, before: string, after: string) {
+  const copy = join(s.dir, "collector.js");
+  const code = readFileSync(bin, "utf8");
+  expect(code.split(before).length).toBe(2);
+  writeFileSync(copy, code.replace(before, after));
+  return Bun.spawn([process.execPath, copy, "resume", "1", "--json"], {
+    cwd: s.dir,
+    env: s.env({}),
+    stdout: "pipe",
+    stderr: "inherit",
   });
+}
+function pendingRun(text = block()) {
+  const s = team(text, "Finished.", { faults: { await: "timeout" } });
+  s.json(["run", "add", "@engineering", "login redirect"]);
+  expect(s.json(["run", "step", "1"]).run.leadTask).toBe(1);
+  s.setScenario({ replies: s.replies });
+  return s;
+}
+for (const cancel of [false, true]) {
+  test(
+    "A1 collectors agree across a stale lookup, intervening run cancellation = " + cancel,
+    async () => {
+      const s = pendingRun();
+      const lookup = "const prior = yield* lookup;";
+      const child = collectWith(
+        s,
+        lookup,
+        lookup +
+          `
+      import.meta.require("node:fs").writeFileSync("ready","ok");
+      while(!import.meta.require("node:fs").existsSync("continue")) Bun.sleepSync(10);
+    `,
+      );
+      try {
+        await s.until(() => existsSync(join(s.dir, "ready")));
+        const first = s.json(["resume", "1"]);
+        expect(first.monitors).toEqual([existing]);
+        if (cancel) expect(s.json(["run", "cancel", "1"]).run.state).toBe("cancelled");
+        writeFileSync(join(s.dir, "continue"), "");
+        const second = await new Response(child.stdout).json();
+        expect(await child.exited).toBe(0);
+        expect(second).toMatchObject({ monitors: first.monitors });
+        expect(s.json(["monitor", "list"])).toHaveLength(1);
+        expect(s.show().state).toBe(state.watching);
+      } finally {
+        writeFileSync(join(s.dir, "continue"), "");
+        await child.exited;
+      }
+    },
+  );
+}
+test("A1 a cancelled pass reports existing requests and skips missing ones", () => {
+  const s = pendingRun(
+    block({ monitors: [probe, { ...probe, args: { name: "later", args: [] } }] }),
+  );
+  expect(s.json(["resume", "1"]).monitors[0]).toEqual(existing);
+  expect(s.json(["run", "cancel", "1"]).run.state).toBe("cancelled");
+  s.install("", join(s.folder, "later"));
+  expect(s.json(["resume", "1"]).monitors).toEqual([
+    existing,
+    refusedMonitor("the run was cancelled"),
+  ]);
+  expect(s.json(["monitor", "list"])).toHaveLength(1);
+});
+test("A1 cancelling one member leaves monitor creation enabled", () => {
+  const s = team(
+    block({
+      ...mixed,
+      assignments: [
+        ...mixed.assignments,
+        { member: "qa", instructions: "second", dependsOn: ["max"] },
+      ],
+      monitors: [{ ...probe, args: { name: "later", args: [] } }],
+    }),
+    "Finished.",
+    { faults: { awaitWorker: "timeout" } },
+  );
+  s.json(["create", "qa", "--preset", "engineer", "--model", "codex/gpt-6.2-sol"]);
+  s.json(["group", "create", "team", "--lead", "alex", "--members", "alex,max,qa"]);
+  s.setScenario({
+    replies: [{ match: "## Group @team", text: s.replies[0]!.text }, ...s.replies.slice(1)],
+    faults: { awaitWorker: "timeout" },
+  });
+  s.json(["run", "add", "@team", "watch"]);
+  s.json(["run", "step", "1"]);
+  expect(s.json(["run", "cancel", "1", "qa"]).run.state).toBe("active");
+  s.install("", join(s.folder, "later"));
+  s.setScenario({ replies: s.replies });
+  expect(s.json(["resume", "1"]).monitors).toEqual([existing]);
+});
 test("v-4 queued monitor-only plan retries settlement after a collection deadline", async () => {
   const s = team(block(), "Finished.", { awaitDelayMs: 45 });
   const rpc = createRpcClient({ cwd: s.dir, env: s.env({}), command: [process.execPath, bin] });
@@ -1202,17 +1254,21 @@ test("v-5 v-7 rejected graph keeps output, rejected member allows monitors, esca
   expect(out).toContain(started);
   expect(out).toContain("rejected alex");
 });
-test("v-6 a refused request expires 15 minutes after completion", () => {
+test("A1 a missing script can start on collection a day later", async () => {
   const s = team(block({ monitors: [{ ...probe, args: { name: "later", args: [] } }] }));
-  const lead = s.json(askTeam).task;
-  using db = new Database(join(s.home, "friends.db"));
-  db.run("UPDATE tasks SET updated_at=? WHERE id=?", [
-    new Date(Date.now() - 901000).toISOString(),
-    lead.id,
-  ]);
+  const first = s.json(askTeam);
+  expect(first.monitors[0].kind).toBe(kind.notStarted);
   s.install("", join(s.folder, "later"));
-  expect(s.json(["resume", "1"]).monitors[0].reason).toContain("15 minutes");
-  expect(s.json(["monitor", "list"])).toEqual([]);
+  const child = collectWith(
+    s,
+    "now: () => new Date().toISOString()",
+    "now: () => new Date(Date.now()+86400000).toISOString()",
+  );
+  expect(await new Response(child.stdout).json()).toMatchObject({ monitors: [existing] });
+  expect(await child.exited).toBe(0);
+  expect(Date.parse(s.show().createdAt) - Date.parse(first.task.updatedAt)).toBeGreaterThan(
+    86399000,
+  );
 });
 
 test("v-2 restart before display finds the created monitor", async () => {
