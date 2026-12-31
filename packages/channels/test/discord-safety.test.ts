@@ -301,6 +301,13 @@ function discordFixture(home: string) {
         createdAt: "",
       }),
   } satisfies Partial<typeof FriendRegistry.Service>;
+  const unavailable = () =>
+    Effect.fail(
+      new FriendsError({
+        code: "blocked",
+        message: "Monitor writes and checks are unavailable in this fixture.",
+      }),
+    );
   const execute: Execute = (program) =>
     Effect.runPromise(
       program.pipe(
@@ -309,8 +316,18 @@ function discordFixture(home: string) {
         Effect.provideService(FriendRegistry, registry as unknown as typeof FriendRegistry.Service),
         Effect.provideService(HostEnv, { cwd: home, now: () => "", newId: () => "test-id" }),
         Effect.provideService(RunQueue, {} as typeof RunQueue.Service),
-        Effect.provideService(MonitorStore, {} as typeof MonitorStore.Service),
-        Effect.provideService(CheckRunner, {} as typeof CheckRunner.Service),
+        Effect.provideService(MonitorStore, {
+          list: () => Effect.succeed([]),
+          get: unavailable,
+          add: unavailable,
+          stop: unavailable,
+          update: unavailable,
+        }),
+        Effect.provideService(CheckRunner, {
+          validate: unavailable,
+          run: () => Effect.succeed(null),
+          cancelAll: () => {},
+        }),
       ),
     );
   const seedCompleted = (
