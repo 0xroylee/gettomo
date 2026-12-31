@@ -126,11 +126,10 @@ function get(db: Database, id: number) {
 
 export function makeMonitorStore(
   path: string,
-  { readonly = false, bridge = false, settlement = false } = {},
+  { readonly = false, bridge = false } = {},
 ): (typeof MonitorStore)["Service"] & { close: () => void } {
   // Discovery runs on the bridge loop. Skip a busy store on this tick and retry on the next.
-  // Leader settlement owns a bounded retry loop and rechecks cancellation between attempts.
-  const busyTimeoutMs = bridge ? 20 : settlement ? 450 : 5000;
+  const busyTimeoutMs = bridge ? 20 : 5000;
   let handle: Database | undefined;
   function open() {
     const stat = lstatSync(path, { throwIfNoEntry: false });
@@ -141,7 +140,7 @@ export function makeMonitorStore(
     const db = openExistingDatabase(path);
     try {
       db.run("PRAGMA busy_timeout=" + busyTimeoutMs);
-      const verify = db.transaction(() => {
+      db.transaction(() => {
         const version = db
           .query<{ user_version: number }, []>("PRAGMA user_version")
           .get()?.user_version;
@@ -161,15 +160,7 @@ export function makeMonitorStore(
           (schema.length !== 2 && (schema.length !== 3 || schema[2]?.sql !== sequenceTable))
         )
           throw blocked();
-      });
-      // An initialized store can be inspected under a concurrent writer's reserved lock.
-      // Initial creation always takes the immediate transaction above the schema check.
-      if (
-        settlement &&
-        db.query<{ user_version: number }, []>("PRAGMA user_version").get()?.user_version
-      )
-        verify.deferred();
-      else verify.immediate();
+      }).immediate();
       handle = db;
       return db;
     } catch (e) {

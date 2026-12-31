@@ -124,7 +124,6 @@ export const makeContext = (
   initialSetup = false,
   readonly = false,
   bridge = false,
-  settlement = false,
 ): Context => {
   const home = dataHome(parsed, io);
   const homeConfig = readHomeConfigSync(home);
@@ -138,7 +137,7 @@ export const makeContext = (
       : io.env;
   const registry = makeFileRegistry(home);
   const ledger = makeSqliteLedger(join(home, "friends.db"), { readonly });
-  const monitors = makeMonitorStore(join(home, "monitors.db"), { readonly, bridge, settlement });
+  const monitors = makeMonitorStore(join(home, "monitors.db"), { readonly, bridge });
   const checks = makeCheckRunner(home, io.env);
   const runs = makeRunQueue(join(home, "runs.db"), { readonly });
   const notes = makeProjectNotes(join(home, "projects.db"), io.env);
