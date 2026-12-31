@@ -14,6 +14,7 @@ import {
 } from "./model.ts";
 import { AgentRuntime, FriendRegistry, HostEnv, Ledger } from "./ports.ts";
 import { isPresetId, presets } from "./presets.ts";
+import { isMemoryDate } from "./memory.ts";
 import { memoryEntries, memoryHeader } from "./prompts.ts";
 
 const configOf = (profile: FriendProfile): FriendConfig => ({
@@ -323,6 +324,24 @@ export const remember = (name: string, text: string) =>
     const line = `${host.now().slice(0, 10)}: ${entry}`;
     yield* registry.appendMemory(name, line);
     return { friend: name, entry: line, path: registry.paths(name).memory };
+  });
+
+export const compactMemory = (name: string, before: string | null, approval: string | undefined) =>
+  Effect.gen(function* () {
+    yield* checkName("friend", name);
+    if (before !== null && !isMemoryDate(before))
+      return yield* failWith("usage", "--before requires a valid YYYY-MM-DD date");
+    if (approval !== undefined && !approval.trim())
+      return yield* failWith("usage", "--approve requires a nonempty preview code");
+    const registry = yield* FriendRegistry;
+    const result = yield* registry.compactMemory(name, before, approval);
+    return {
+      friend: name,
+      path: registry.paths(name).memory,
+      home: registry.home,
+      before,
+      ...result,
+    };
   });
 
 export const readMemory = (name: string) =>

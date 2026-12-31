@@ -57,6 +57,7 @@ export {
   listGroups,
   listModels,
   readMemory,
+  compactMemory,
   remember,
   replaceRole,
   setFriend,

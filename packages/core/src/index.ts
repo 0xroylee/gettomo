@@ -99,3 +99,4 @@ export {
   resolveChannelTarget,
 } from "./target.ts";
 export { isCollectableLead } from "./recorded-plan.ts";
+export { isMemoryDate, planMemoryCompaction, removalReason } from "./memory.ts";

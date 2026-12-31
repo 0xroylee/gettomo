@@ -4,11 +4,14 @@ import { FriendRegistry, Friends, FriendsError, Notes } from "@gettomo/core";
 import { Effect } from "effect";
 import { UsageError } from "./args.ts";
 import { resolveAvatarValue } from "./avatar.ts";
-import { formatFriends, formatGroups, formatModels } from "./format.ts";
+import { formatFriends, formatGroups, formatModels, shellQuote } from "./format.ts";
+import { inline as inlineText } from "./theme.ts";
 import { NAME } from "./help.ts";
-import { type Command, exactly, positiveId, readRoleFile } from "./cli-context.ts";
+import { type Command, dataHome, exactly, positiveId, readRoleFile } from "./cli-context.ts";
 
 const where = (project: { label: string }) => `Project ${project.label}`;
+
+const memoryAction = { compact: "compact" } as const;
 
 export const rosterCommands: Record<string, Command> = {
   init: {
@@ -185,7 +188,7 @@ export const rosterCommands: Record<string, Command> = {
           const open = io.openEditor;
           return Effect.tryPromise({
             try: () =>
-              which === "config"
+              which === "config" || which === "memory"
                 ? editProfileFile(paths.dir, () => open(editor, path))
                 : open(editor, path),
             catch: (error) =>
@@ -251,9 +254,52 @@ export const rosterCommands: Record<string, Command> = {
     },
   },
   memory: {
-    flags: {},
+    flags: { values: ["before", "approve"], booleans: ["dry-run"] },
     help: "memory",
-    run: (parsed, _io, exec) => {
+    run: (parsed, io, exec) => {
+      const [action, name] = parsed.positionals;
+      const before = parsed.values.get("before") ?? null;
+      const approval = parsed.values.get("approve");
+      const dryRun = parsed.booleans.has("dry-run");
+      if (
+        action === memoryAction.compact &&
+        name !== undefined &&
+        parsed.positionals.length === 2
+      ) {
+        if (dryRun && approval !== undefined)
+          throw new UsageError("Use --dry-run or --approve separately");
+        const directory = dataHome(parsed, io);
+        if (inlineText(directory) !== directory)
+          throw new UsageError("Cannot display the data directory safely in an approval command.");
+        return exec(Friends.compactMemory(name, before, approval)).pipe(
+          Effect.map(({ home, ...result }) => {
+            const { removals, approvalCode, applied } = result;
+            const cutoff = before === null ? "" : ` --before ${before}`;
+            const command =
+              approvalCode === null
+                ? null
+                : `${NAME} memory compact ${name}${cutoff} --home ${shellQuote(home)} --approve ${approvalCode}`;
+            const lines = removals.map(
+              ({ line, entry, reason }) => `  Line ${line} (${reason}): ${JSON.stringify(entry)}`,
+            );
+            return {
+              data: { ...result, command },
+              text:
+                [
+                  removals.length === 0
+                    ? `No memory entries to remove for ${name}.`
+                    : `${applied ? "Removed" : "Would remove"} ${removals.length} memory ${removals.length === 1 ? "entry" : "entries"} for ${name}:`,
+                  ...lines,
+                  ...(command ? [`To apply: ${command}`] : []),
+                ].join("\n") + "\n",
+            };
+          }),
+        );
+      }
+      if (before !== null || approval !== undefined || dryRun)
+        throw new UsageError(
+          `usage: ${NAME} memory compact <name> [--before YYYY-MM-DD] [--dry-run | --approve <code>]`,
+        );
       const [friend] = exactly(parsed, 1, "memory <name>");
       return exec(Friends.readMemory(friend as string)).pipe(
         Effect.map((result) => ({

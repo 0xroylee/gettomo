@@ -85,6 +85,30 @@ New data directories are created with mode 0700 and teammate, team, and database
 - On the default Paseo runtime, sessions work in your project with the file and tool access their provider and mode allow. For other runtimes, see [terminal permissions](terminal-runtimes.md#models-and-permissions). The CLI adds no filesystem sandbox, and file modes protect the data directory only from other local users.
 - `GETTOMO_RUNTIME=scripted` selects a local scripted runtime that never contacts an agent. It exists for tests and is used only when selected explicitly.
 
+## Clean up teammate memory
+
+Run these commands locally to see what GetTomo would remove from Max’s `MEMORY.md`. Both previews leave the file unchanged. The output includes private memory, so review it in a private terminal.
+
+```sh
+gettomo memory compact max
+gettomo memory compact max --before 2026-01-01 --dry-run
+```
+
+The first preview finds exact repeats among dated entries written by `gettomo remember`. GetTomo compares the text after the date, including case, and keeps the last occurrence in file order. The second preview also removes entries dated **before** January 1, 2026. An entry on January 1 stays unless it is a duplicate. Omit `--before` to keep entries of any age.
+
+Check the line numbers, reasons and text. The preview quotes each entry so you can distinguish tabs, spaces and literal backslashes. To apply the changes, run the command printed with the preview. It includes `--approve` and a code tied to that teammate, the current version of the file and the cutoff. For example, after reviewing the second preview, use its code in the same GetTomo home.
+
+```sh
+gettomo memory compact max --before 2026-01-01 --approve <code>
+gettomo memory max
+```
+
+If you change the cutoff, edit the file or restore it from a backup, preview again. Close any open memory editor before applying. GetTomo coordinates its own writers, but an external editor can bypass its lock. If the file is unreadable, contains unsafe terminal controls in a dated entry or uses unsupported Markdown such as multiline notes, inspect it manually before retrying.
+
+For scripts, add `--json`. A preview with changes returns `removals`, `approvalCode` and `command`. If there is nothing to remove, the last two fields are null. A successful write returns `applied: true`.
+
+A teammate named `compact` still works. Use `gettomo memory compact` to read their entries and `gettomo memory compact compact` to preview cleanup.
+
 ## Share project notes
 
 Notes give every teammate the same project context, for example which database the tests use.
