@@ -27,6 +27,8 @@ import {
   type LiveSession,
   type ProviderInfo,
   type PaseoCodexEditMode,
+  type PaseoEditModes,
+  parseModelRef,
   sessionAccess,
   type TurnOutcome,
   type TurnRef,
@@ -54,6 +56,7 @@ export interface PaseoRuntimeOptions {
   readonly env?: Environment;
   readonly readonly?: boolean;
   readonly codexEditMode?: PaseoCodexEditMode | undefined;
+  readonly editModes?: PaseoEditModes | undefined;
   readonly connectTimeoutMs?: number;
   readonly providersTimeoutMs?: number;
   readonly createClient?: typeof createPaseoClient;
@@ -159,6 +162,21 @@ const readFailure = (action: string) => (error: unknown) =>
   });
 
 const workspace = ({ path, base, source }: WorktreeRecord) => ({ path, base, source });
+
+// The owner must select a mode explicitly. Lookup failures happen before any send,
+// so they must not turn into uncertain deliveries or silently fall back to a default.
+async function offersEditMode(client: PaseoClient, provider: string, cwd: string, modeId: string) {
+  try {
+    const catalog = await client.providers.listModes(provider, { cwd });
+    return (
+      catalog.error == null &&
+      catalog.provider === provider &&
+      catalog.modes?.some((mode) => mode.id === modeId)
+    );
+  } catch {
+    return false;
+  }
+}
 
 /** Runtime adapter for a Paseo daemon, through the public `@getpaseo/client` SDK. */
 export const makePaseoRuntime = (
@@ -453,13 +471,25 @@ export const makePaseoRuntime = (
         const edit = request.access === sessionAccess.edit;
         const lease = edit && env?.["GETTOMO_EDIT_LEASE"];
         if (lease && !editLeaseActive(lease)) throw problem("rejected", "Edit lease expired.");
-        const modeId =
-          edit && request.model.startsWith("codex/") ? options.codexEditMode : undefined;
+        const cwd = edit ? prepare(request.agentId, request.cwd) : request.cwd;
+        const provider = edit && editing ? parseModelRef(request.model)?.provider : undefined;
+        let modeId: string | undefined = provider === "codex" ? options.codexEditMode : undefined;
+        if (provider && options.editModes && Object.hasOwn(options.editModes, provider)) {
+          modeId = options.editModes[provider];
+          if (!modeId || !(await offersEditMode(client, provider, cwd, modeId)))
+            throw problem(
+              "unavailable",
+              "Paseo could not confirm the configured edit mode. Check paseoEditModes in config.yaml.",
+            );
+          if (lease && !editLeaseActive(lease)) throw problem("rejected", "Edit lease expired.");
+          // The mode lookup yielded control. Recheck ownership before sending the prompt.
+          treeFor(request.agentId, cwd, true);
+        }
         const handle = await client.agents.create({
           agentId: request.agentId,
           idempotencyKey: request.idempotencyKey,
           clientMessageId: request.idempotencyKey,
-          cwd: edit ? prepare(request.agentId, request.cwd) : request.cwd,
+          cwd,
           config: { provider: request.model, ...(modeId ? { modeId } : {}) },
           title: request.title,
           prompt: request.prompt,

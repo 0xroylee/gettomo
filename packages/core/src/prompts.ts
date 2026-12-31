@@ -184,6 +184,7 @@ export const coordinatorPrompt = (
   limit = DEFAULT_LIMIT,
   threadContext: readonly ThreadContextMessage[] = [],
   budget = DEFAULT_CONTEXT_CHARS,
+  editWorkers = false,
 ): string =>
   [
     // The lead's memory stays out: its reply becomes instructions sent to other members,
@@ -209,6 +210,11 @@ export const coordinatorPrompt = (
     "The gettomo CLI delivers assignments; do not contact members any other way.",
     "Keep synthesize true. After all assignments succeed you will receive the results for a final answer.",
     `Up to ${limit} independent assignments run at the same time. Give them separate responsibilities and avoid overlapping writes.`,
+    ...(editWorkers
+      ? [
+          "Stay read-only. Each assigned member may edit in its own isolated Git worktree. Dependent members receive reports only. Ask each worker to describe its changes.",
+        ]
+      : []),
     "For dependent work, list prerequisite member names in dependsOn. Only use members assigned in this block.",
     "Each dependent receives the results of its prerequisites. Never create a dependency cycle.",
     ...projectNotes(notes, budget, request),

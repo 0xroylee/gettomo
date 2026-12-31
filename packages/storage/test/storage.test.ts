@@ -658,6 +658,57 @@ test("home defaults round-trip with private mode and only the active runtime's s
   }
 });
 
+test("provider edit modes round-trip only on Paseo and require private settings", async () => {
+  const home = temp();
+  try {
+    const paseoEditModes = {
+      claude: "bypassPermissions",
+      copilot: "allow-all",
+      "custom.agent": "work",
+    };
+    const config = { runtime: runtimeName.paseo, paseoEditModes };
+    const path = await run(writeHomeConfig(home, config));
+    expect(await run(readHomeConfig(home))).toEqual(config);
+    const original = readFileSync(path);
+    chmodSync(path, 0o644);
+    expect(await code(readHomeConfig(home))).toBe("blocked");
+    expect(await code(writeHomeConfig(home, { runtime: runtimeName.rex }))).toBe("blocked");
+    expect(readFileSync(path)).toEqual(original);
+    chmodSync(path, 0o600);
+    const legacy = { ...config, paseoCodexEditMode: paseoCodexEditMode.review };
+    await run(writeHomeConfig(home, legacy));
+    expect(await run(readHomeConfig(home))).toEqual(legacy);
+    await run(writeHomeConfig(home, { ...legacy, runtime: runtimeName.orca }));
+    expect(await run(readHomeConfig(home))).toEqual({ runtime: runtimeName.orca });
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test.each([
+  "runtime: orca\npaseoEditModes: {claude: bypassPermissions}",
+  "runtime: paseo\npaseoEditModes: {}",
+  "runtime: paseo\npaseoEditModes: [full]",
+  "runtime: paseo\npaseoEditModes: {claude: false}",
+  "runtime: paseo\npaseoEditModes: {claude: 'invalid mode'}",
+  "runtime: paseo\npaseoEditModes: {'claude/model': full}",
+  "runtime: paseo\npaseoEditModes: {constructor: full}",
+  "runtime: paseo\npaseoEditModes: {codex: full-access}\npaseoCodexEditMode: auto-review",
+  "runtime: paseo\npaseoEditModes: {claude: auto, claude: bypassPermissions}",
+  'runtime: paseo\n"paseoEditModes":\n  claude: auto\n  "cla\\u0075de": bypassPermissions',
+])("invalid private provider settings block reads and writes (%p)", async (source) => {
+  const home = temp();
+  try {
+    const path = homeConfigPath(home);
+    writeFileSync(path, source, { mode: 0o600 });
+    expect(await code(readHomeConfig(home))).toBe("blocked");
+    expect(await code(writeHomeConfig(home, { runtime: runtimeName.paseo }))).toBe("blocked");
+    expect(readFileSync(path, "utf8")).toBe(source);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test.each([
   "",
   "null",

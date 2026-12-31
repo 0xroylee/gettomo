@@ -1,4 +1,4 @@
-import { sandbox } from "./cli-sandbox.ts";
+import { COORDINATOR_REPLY, sandbox } from "./cli-sandbox.ts";
 import { beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
@@ -1362,9 +1362,9 @@ function paseoRunner(
   };
 }
 
-function localPaseoFixture() {
+function localPaseoFixture(reply?: Parameters<typeof paseoDaemon>[1]) {
   const f = project(factoryRuntime.orca);
-  const daemon = paseoDaemon(f.home);
+  const daemon = paseoDaemon(f.home, reply);
   const run = paseoRunner(f, daemon, { GETTOMO_RUNTIME: factoryRuntime.paseo });
   async function close() {
     await daemon.server.stop(true);
@@ -1398,6 +1398,98 @@ test("Paseo Codex edit mode is opt-in and only reaches new local editable sessio
     expect((await ask("max", false)).modeId).toBeUndefined();
     expect((await ask("other", true)).modeId).toBeUndefined();
     expect(daemon.calls).toHaveLength(6);
+    f.untouched();
+  } finally {
+    await close();
+  }
+}, 30000);
+
+test("Paseo only applies advertised provider modes to opted-in edits", async () => {
+  const { f, daemon, run, close } = localPaseoFixture();
+  try {
+    f.ok(["create", "other", "--model", "claude/sonnet", "--preset", preset.engineer]);
+    const path = join(f.home, "config.yaml");
+    const modes = { codex: editMode.full, claude: "bypassPermissions" };
+    const configure = (claude: string) =>
+      writeFileSync(
+        path,
+        Bun.YAML.stringify({ runtime: factoryRuntime.paseo, paseoEditModes: { ...modes, claude } }),
+        { mode: 0o600 },
+      );
+    configure(modes.claude);
+    await run(["setup", "--yes"]);
+    expect(Bun.YAML.parse(readFileSync(path, "utf8"))).toMatchObject({ paseoEditModes: modes });
+    const ask = ["ask", "other", "inspect", "--no-wait"];
+    await run(ask);
+    expect(daemon.calls[0]!.modeId).toBeUndefined();
+    await run([...ask, "--edit"]);
+    expect(daemon.calls[1]).toMatchObject({ provider: "claude", modeId: modes.claude });
+    expect(daemon.modeDirectories).toEqual([daemon.calls[1]!.cwd]);
+    configure("unknown-mode");
+    await run([...ask, "--edit"], 6);
+    expect(daemon.calls).toHaveLength(2);
+    f.untouched();
+  } finally {
+    await close();
+  }
+}, 30000);
+
+test("Paseo editable team workers require the original owner opt-in on collection and replay", async () => {
+  const { f, daemon, run, close } = localPaseoFixture((prompt, cwd, editable) => {
+    if (prompt.includes("## Group @engineering")) return COORDINATOR_REPLY;
+    if (editable) writeFileSync(join(cwd, "a.txt"), "worker change");
+    return "done";
+  });
+  try {
+    f.ok(["create", "alex", "--model", "codex/test-model", "--preset", preset.manager]);
+    f.ok(["group", "create", "engineering", "--lead", "alex", "--members", "alex,max"]);
+    writeFileSync(
+      join(f.home, "config.yaml"),
+      `runtime: paseo\npaseoEditModes:\n  codex: ${editMode.full}\n  claude: bypassPermissions\n`,
+      { mode: 0o600 },
+    );
+    const ask = ["ask", "@engineering", "fix login", "--request-id", "team-edit"];
+    const lead = (await run([...ask, "--edit-workers", "--no-wait"])).result.task;
+    const collect = ["resume", String(lead.id)];
+    const inbox = (await run(["inbox"])).result;
+    expect(inbox[0].action).toContain(`gettomo resume ${lead.id} --edit-workers`);
+    await run(collect, 5);
+    await run(ask, 5);
+    const other = join(f.dir, "second-project");
+    git(f.dir, "clone", "-q", f.repo, other);
+    const elsewhere = paseoRunner({ ...f, repo: other }, daemon, {
+      GETTOMO_RUNTIME: factoryRuntime.paseo,
+    });
+    await elsewhere([...collect, "--edit-workers"], 5);
+    expect(daemon.calls).toHaveLength(1);
+    expect(daemon.calls[0]!.modeId).toBeUndefined();
+    expect(daemon.calls[0]!.cwd).toBe(f.repo);
+
+    const report = (await run([...collect, "--edit-workers"])).result;
+    expect(report.assignments[0].child.task.status).toBe(taskStatus.completed);
+    const worker = daemon.calls[1]!;
+    expect(worker.modeId).toBe(editMode.full);
+    expect(worker.labels["gettomo.edit"]).toBe("true");
+    expect(worker.cwd).not.toBe(f.repo);
+    expect(readFileSync(join(worker.cwd, "a.txt"), "utf8")).toBe("worker change");
+    await run([...collect, "--edit-workers"]);
+    expect(daemon.calls).toHaveLength(2);
+
+    const ordinary = (await run(["ask", "@engineering", "inspect", "--no-wait"])).result.task;
+    await run(["resume", String(ordinary.id), "--edit-workers"], 5);
+    await run(["resume", String(ordinary.id)]);
+    expect(daemon.calls).toHaveLength(4);
+    expect(daemon.calls[3]!.modeId).toBeUndefined();
+    expect(daemon.calls[3]!.cwd).toBe(f.repo);
+
+    f.ok(["set", "max", "model", "claude/sonnet"]);
+    const fresh = (await run(["ask", "@engineering", "fix a second issue", "--edit-workers"]))
+      .result;
+    expect(fresh.assignments[0].child.task.status).toBe(taskStatus.completed);
+    expect(daemon.calls[4]!.modeId).toBeUndefined();
+    expect(daemon.calls[5]).toMatchObject({ provider: "claude", modeId: "bypassPermissions" });
+    expect(daemon.calls[5]!.cwd).not.toBe(worker.cwd);
+    expect(daemon.modeDirectories).toEqual([worker.cwd, daemon.calls[5]!.cwd]);
     f.untouched();
   } finally {
     await close();

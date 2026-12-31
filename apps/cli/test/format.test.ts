@@ -215,6 +215,20 @@ describe("formatTurn, formatTaskDetail, formatRun, and formatDirectory", () => {
       synthesisRequested: true,
       error: null,
     };
+    for (const theme of [plainTheme, tcTheme]) {
+      const editable = { ...pendingSynthesis, editWorkers: true as const };
+      const waiting = {
+        ...editable,
+        synthesisRequested: false,
+        task: { ...lead, status: "running" as const, result: null },
+      };
+      const text = Bun.stripANSI(formatTurn(waiting, theme));
+      expect(text).toContain("gettomo resume 1 --edit-workers'");
+      expect(text).toContain("gettomo resume 2'");
+      expect(Bun.stripANSI(formatTurn(editable, theme))).toContain(
+        "gettomo resume 1 --edit-workers'",
+      );
+    }
     expect(Bun.stripANSI(formatTurn(pendingSynthesis, tcTheme))).toContain(
       "  ⎿  No final report yet. Check the assignments and run 'gettomo resume 1' to continue.",
     );

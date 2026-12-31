@@ -342,7 +342,7 @@ export const workCommands: Record<string, Command> = {
   ask: {
     flags: {
       values: ["request-id", "timeout", "limit", "skill"],
-      booleans: ["no-wait", "reuse", "edit", "stdin"],
+      booleans: ["no-wait", "reuse", "edit", "edit-workers", "stdin"],
     },
     help: "ask",
     run: (parsed, io, exec, _reset, themes) => {
@@ -357,6 +357,7 @@ export const workCommands: Record<string, Command> = {
             skill: parsed.values.get("skill"),
             reuse: parsed.booleans.has("reuse"),
             edit: parsed.booleans.has("edit"),
+            editWorkers: parsed.booleans.has("edit-workers"),
             target,
             prompt: words.join(" "),
             requestId: parsed.values.get("request-id"),
@@ -469,7 +470,10 @@ export const workCommands: Record<string, Command> = {
     },
   },
   resume: {
-    flags: { values: ["request-id", "timeout", "limit"], booleans: ["no-wait", "edit", "stdin"] },
+    flags: {
+      values: ["request-id", "timeout", "limit"],
+      booleans: ["no-wait", "edit", "edit-workers", "stdin"],
+    },
     help: "resume",
     run: (parsed, io, exec, _reset, themes) => {
       const [id, ...words] = parsed.positionals;
@@ -481,6 +485,7 @@ export const workCommands: Record<string, Command> = {
             taskId,
             prompt: words.length === 0 ? undefined : words.join(" "),
             edit: parsed.booleans.has("edit"),
+            editWorkers: parsed.booleans.has("edit-workers"),
             requestId: parsed.values.get("request-id"),
             ...options,
           }),
