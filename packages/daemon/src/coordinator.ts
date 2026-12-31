@@ -8,6 +8,12 @@ import {
   HostEnv,
   type Ledger,
   type RunQueue,
+  type MonitorStore,
+  CheckRunner,
+  monitorLimits,
+  dueMonitors,
+  stepMonitor,
+  type MonitorTiming,
   Runs,
   type SessionSummary,
   type Blocker,
@@ -16,7 +22,8 @@ import {
 } from "@gettomo/core";
 import { acquire, canonicalCwd, validCwd, type State } from "./state.ts";
 
-type Services = AgentRuntime | HostEnv | FriendRegistry | Ledger | RunQueue;
+type Services =
+  AgentRuntime | HostEnv | FriendRegistry | Ledger | RunQueue | MonitorStore | CheckRunner;
 export type Execute = <A>(effect: Effect.Effect<A, FriendsError, Services>) => Promise<A>;
 
 export type StartChannels = (
@@ -68,10 +75,12 @@ export async function runCoordinator(
   reset: () => Promise<void>,
   intervalMs: number,
   startChannels?: StartChannels,
+  timing: MonitorTiming = {},
 ) {
   const { db } = state;
   const cwd = canonicalCwd((await execute(HostEnv.use(Effect.succeed))).cwd);
   if (!validCwd(cwd)) throw new Error("invalid bridge project directory");
+  const checks = await execute(CheckRunner.use(Effect.succeed));
   const instance = crypto.randomUUID();
   const release = db
     .transaction(() => {
@@ -107,6 +116,25 @@ export async function runCoordinator(
     unsubscribe = undefined;
     await reset();
   };
+  const inFlight = new Map<number, Promise<void>>();
+  async function advanceMonitors() {
+    if (inFlight.size >= monitorLimits.parallel) return;
+    const due = await execute(dueMonitors(timing));
+    for (const { id } of due) {
+      if (stopping() || inFlight.size >= monitorLimits.parallel) break;
+      if (inFlight.has(id)) continue;
+      // CAS conflicts (including stop) and storage failures leave the next poll authoritative.
+      const job = execute(stepMonitor(id, timing))
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .finally(() => {
+          inFlight.delete(id);
+        });
+      inFlight.set(id, job);
+    }
+  }
   let closeChannels: (() => Promise<void>) | undefined;
   try {
     closeChannels = startChannels?.(
@@ -121,6 +149,7 @@ export async function runCoordinator(
     let nextRuns = 0;
     const label = runtimeLabel((await execute(AgentRuntime.use(Effect.succeed))).name);
     while (!stopping()) {
+      await advanceMonitors().catch(() => undefined);
       const control = state.control();
       const now = Date.now();
       if (now >= nextScan || (retries === 0 && (dirty || control.checked === null))) {
@@ -169,6 +198,8 @@ export async function runCoordinator(
     process.off("SIGTERM", stop);
     let released = false;
     try {
+      checks.cancelAll();
+      await Promise.all(inFlight.values());
       await closeChannels?.().catch(() => undefined);
       await disconnect();
       db.transaction(() => {
