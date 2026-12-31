@@ -1,7 +1,8 @@
+import { monitorContext } from "./leader-monitors.ts";
 import { sessionRuntime } from "./model.ts";
 import { Effect } from "effect";
 import { planRoute, routingMembers } from "./directory.ts";
-import { failWith } from "./errors.ts";
+import { type FriendsError, failWith } from "./errors.ts";
 import {
   type FriendConfig,
   type FriendPaths,
@@ -18,6 +19,7 @@ import {
 import { AgentRuntime, FriendRegistry, HostEnv, Ledger } from "./ports.ts";
 import {
   DEFAULT_LIMIT,
+  DEFAULT_CONTEXT_CHARS,
   type ThreadContextMessage,
   coordinatorPrompt,
   directPrompt,
@@ -41,7 +43,7 @@ import {
   type WaitOptions,
   withWorkspace,
 } from "./dispatch.ts";
-import { finishTurn, runScope } from "./plans.ts";
+import { finishTurn, runScope, type TurnReport } from "./plans.ts";
 import { checkName } from "./roster.ts";
 
 export { latestAttempt, retryRequestId } from "./recorded-plan.ts";
@@ -77,10 +79,10 @@ export {
   type DispatchResult,
   isCancelledAssignment,
   notesForWork,
-  type TurnReport,
   type WaitOptions,
 } from "./dispatch.ts";
 export {
+  type TurnReport,
   cancelPlan,
   capableMembers,
   type PlanSlot,
@@ -113,6 +115,12 @@ interface ThreadAppend {
   readonly host: string;
   readonly head: number | null;
 }
+
+type TurnEffect = Effect.Effect<
+  TurnReport,
+  FriendsError,
+  AgentRuntime | FriendRegistry | HostEnv | Ledger
+>;
 
 export interface AskInput extends WaitOptions {
   readonly threadAppend?: ThreadAppend;
@@ -200,7 +208,7 @@ const askBinding = (input: AskInput, friend: FriendConfig, requestId: string) =>
   });
 
 /** Sends a prompt to a friend, or to a group's coordinator, under a scoped request ID. */
-export const ask = (input: AskInput) =>
+export const ask = (input: AskInput): TurnEffect =>
   Effect.gen(function* () {
     const timed = input;
     const registry = yield* FriendRegistry;
@@ -284,6 +292,7 @@ export const ask = (input: AskInput) =>
           input.threadContext,
           budget,
           input.editWorkers,
+          yield* monitorContext(budget ?? DEFAULT_CONTEXT_CHARS),
         ),
         access: "read-only",
         ...binding,
@@ -339,7 +348,7 @@ export interface ResumeInput extends WaitOptions {
  * Without a prompt: confirm delivery, wait for the reply and settle assignments.
  * With a prompt: continue the task's linked session with a follow-up task.
  */
-const resumeTurn = (input: ResumeInput, spaceCollect?: SpaceCollect) =>
+const resumeTurn = (input: ResumeInput, spaceCollect?: SpaceCollect): TurnEffect =>
   Effect.gen(function* () {
     const timed = input;
     const ledger = yield* Ledger;
@@ -423,7 +432,7 @@ export const resumeSpaceTurn = (
 ) => resumeTurn(input, { ...binding, wait: input.wait, deadlineMs: input.deadlineMs });
 
 /** Pin retries to their original task, even if newer sessions now rank higher. */
-export const route = (input: AskInput) =>
+export const route = (input: AskInput): TurnEffect =>
   Effect.gen(function* () {
     if (!input.prompt.trim()) return yield* failWith("usage", "the prompt is empty");
     if (input.edit || input.editWorkers)

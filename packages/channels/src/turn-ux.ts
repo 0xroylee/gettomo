@@ -1,12 +1,14 @@
 import {
   chatName,
+  monitorLine,
+  taskOrigin,
   isCancelledAssignment,
   stripAssignmentBlocks,
   type ThreadContextMessage,
   type TurnReport,
 } from "@gettomo/core";
 import { defaultEmojiResolver, type WellKnownEmoji } from "chat";
-import { formatChat } from "./format.ts";
+import { formatChat, splitChat } from "./format.ts";
 
 export type TurnNetwork = "slack" | "discord";
 export type TurnPhase = "running" | "attention" | "done" | "stopped" | "blocked";
@@ -248,5 +250,44 @@ export function sharedTurnAnswer(report: TurnReport): string {
     .map((t) => (t.result ? stripAssignmentBlocks(t.result) : ""))
     .filter(Boolean)
     .join("\n\n");
-  return answer || "[" + primary.friend + "] #" + primary.id + " completed";
+  return withMonitorFooter(
+    report,
+    answer,
+    answer ? "" : "[" + primary.friend + "] #" + primary.id + " completed",
+  );
+}
+
+const paragraphs = (...parts: string[]) => parts.filter(Boolean).join("\n\n");
+
+// This is raw answer text. The bridge escapes angle brackets and ampersands
+// once, after the footer is attached. Disable markup and automatic links here.
+export function withMonitorFooter(report: TurnReport, answer: string, replyFooter = "", count = 1) {
+  if (!report.monitors?.length || taskOrigin(report.task.requestId) !== "slack")
+    return paragraphs(answer, replyFooter);
+  const lines = report.monitors
+    .map((entry) =>
+      monitorLine(entry)
+        .replace(/[*_~`@]/gu, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0))
+        .replaceAll("://", "：//")
+        .replace(/\.(?=[a-z0-9])/giu, "．"),
+    )
+    .join("\n");
+  const footer = paragraphs(lines, replyFooter);
+  // Match the bridge's one channel post or three DM posts. Measure the
+  // formatted result because escaping and link conversion can expand it.
+  const limit = 3500;
+  const hint = "… Full output locally: gettomo task " + (report.synthesis?.task ?? report.task).id;
+  const fits = (text: string) =>
+    splitChat(formatChat(text, "slack"), limit, count + 1).length <= count;
+  const full = paragraphs(answer, footer);
+  if (fits(full)) return full;
+  const tail = paragraphs(hint, footer);
+  let budget = limit * count - formatChat(tail, "slack").length - 2;
+  while (budget > 0) {
+    const clipped = splitChat(answer, budget, 1, "")[0]?.trimEnd() ?? "";
+    const result = paragraphs(clipped, tail);
+    if (fits(result)) return result;
+    budget = Math.floor(budget * 0.8);
+  }
+  return tail;
 }

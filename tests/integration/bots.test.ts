@@ -18,9 +18,10 @@ beforeAll(async () => {
   expect(await build.exited).toBe(0);
 });
 type Data = Record<string, any>;
-const plan = (label: string) =>
+const plan = (label: string, monitors?: unknown[]) =>
   "PRIVATE-LEAD-PLAN\n```friends-assignments\n" +
   JSON.stringify({
+    monitors,
     assignments: [
       { member: "max", instructions: "first step " + label },
       { member: "qa", instructions: "check prerequisite " + label, dependsOn: ["max"] },
@@ -1430,6 +1431,21 @@ for (const network of ["discord"] as const) {
         await until(() => stateOf(126) === "done");
         expect(textIn("126")).toContain("FIRST-FINAL-FRAGMENT");
         expect(textIn("126")).not.toContain("LAST-FINAL-FRAGMENT");
+
+        // Discord verifies the unmodified tasks and never includes Slack monitor lines.
+        await setScenario({
+          replies: [
+            ...rules.slice(0, 2),
+            { match: "monitor evidence", text: plan("monitor", [{ recipe: "unknown", args: {} }]) },
+            ...rules.slice(2),
+          ],
+        });
+        event(981, "446", "<@123456> monitor evidence");
+        await until(() => stateOf(981) === "done");
+        expect(textIn("981")).toContain("FINAL-TEAM-ANSWER");
+        expect(textIn("981")).not.toMatch(
+          /friends-assignments|Not started:|Unknown monitor recipe/,
+        );
 
         const gate = scenario + ".hold-start";
         writeFileSync(gate, "");

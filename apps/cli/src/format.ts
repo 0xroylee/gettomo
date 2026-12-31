@@ -11,6 +11,7 @@ import {
   type RunEntry,
   type RunView,
   runtimeLabel,
+  monitorLine,
   type SessionLink,
   type SessionSummary,
   type Task,
@@ -369,6 +370,7 @@ const richWorkspaceRow = (w: Workspace, taskId: number, theme: Theme): string =>
 };
 
 export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): string => {
+  const monitors = (report.monitors ?? []).map((entry) => sanitizeTerminalText(monitorLine(entry)));
   const suffix = report.editWorkers ? " --edit-workers" : "";
   if (!theme.rich) {
     if (report.synthesisRequested) {
@@ -388,6 +390,7 @@ export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): strin
             : [
                 `No final report yet. Check the assignments and run 'gettomo resume ${report.task.id}${suffix}' to continue.`,
               ]),
+          ...monitors,
         ].join("\n") + "\n"
       );
     }
@@ -398,6 +401,7 @@ export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): strin
         : []),
       ...(report.workspace ? workspaceLines(report.workspace, report.task.id) : []),
       ...taskBody(report.task, suffix),
+      ...monitors,
     ];
     if (report.assignmentProblem !== null) {
       lines.push("", `Assignments ignored: ${report.assignmentProblem}`);
@@ -432,6 +436,7 @@ export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): strin
                 theme,
               ),
             ]),
+        ...monitors,
       ].join("\n") + "\n"
     );
   }
@@ -448,6 +453,7 @@ export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): strin
       : []),
     ...(report.workspace ? [richWorkspaceRow(report.workspace, report.task.id, theme)] : []),
     ...richTaskOutcome(report.task, theme, "  ", suffix),
+    ...monitors,
   ];
   if (report.assignmentProblem !== null) {
     lines.push(

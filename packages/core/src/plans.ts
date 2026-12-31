@@ -1,4 +1,5 @@
 import { Effect, Option, Result, Semaphore } from "effect";
+import { settleMonitors, type MonitorRequestOutcome } from "./leader-monitors.ts";
 import { delivered } from "./directory.ts";
 import { FriendsError, failWith } from "./errors.ts";
 import {
@@ -7,6 +8,8 @@ import {
   sessionAccess,
   sessionLinkOrigin,
   taskKind,
+  runState,
+  status,
   type Decision,
   type GroupConfig,
   type GroupRun,
@@ -43,7 +46,7 @@ import {
   promptContextChars,
   requireHost,
   textHash,
-  type TurnReport,
+  type TurnReport as DispatchReport,
   type WaitOptions,
 } from "./dispatch.ts";
 import { checkName } from "./roster.ts";
@@ -562,8 +565,9 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
     const ledger = yield* Ledger;
     const host = yield* HostEnv;
     const parsed = planMarkup(turn);
-    if (parsed._tag === "None") return { assignments: [], problem: null };
-    if (parsed._tag === "Malformed") return { assignments: [], problem: parsed.reason };
+    if (parsed._tag === "None") return { assignments: [], problem: null, cancelled: false };
+    if (parsed._tag === "Malformed")
+      return { assignments: [], problem: parsed.reason, cancelled: false };
     // Integrity guard: every task, receipt, session link and decision of the conversation
     // must be readable before any member is contacted.
     const { root } = yield* ledger.conversation(turn.id);
@@ -792,11 +796,35 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
     if (!synthesize || !reports.length || !reports.every(succeeded))
       return {
         assignments: reports,
+        cancelled,
         problem: null,
         synthesisRequested: synthesize && reports.length > 0,
       };
     const synthesis = yield* finalizeGroup(turn, reports, options);
-    return { assignments: reports, problem: null, synthesis, synthesisRequested: true };
+    return { assignments: reports, cancelled, problem: null, synthesis, synthesisRequested: true };
+  });
+
+export interface TurnReport extends DispatchReport {
+  readonly monitors?: readonly MonitorRequestOutcome[];
+}
+
+const monitorReport = (lead: Task, cancelled?: boolean) =>
+  Effect.gen(function* () {
+    const plan = planMarkup(lead);
+    if (lead.status !== status.completed || plan._tag === "None" || !plan.monitors?.length)
+      return {};
+    // Direct synthesis collection has no assignment pass to supply the run snapshot.
+    if (cancelled === undefined) {
+      const { root } = yield* (yield* Ledger).conversation(lead.id);
+      cancelled = (yield* owningRun(root))?.state === runState.cancelled;
+    }
+    const rejection =
+      plan._tag === "Malformed"
+        ? "the plan was rejected"
+        : cancelled
+          ? "the run was cancelled"
+          : undefined;
+    return { monitors: yield* settleMonitors(lead.id, plan.monitors, rejection) };
   });
 
 export const finishTurn = (dispatched: DispatchResult, options: WaitOptions) =>
@@ -822,6 +850,17 @@ export const finishTurn = (dispatched: DispatchResult, options: WaitOptions) =>
           : {}),
         assignments: settled.assignments,
         assignmentProblem: settled.problem,
+        ...(yield* monitorReport(task, settled.cancelled)),
+      } satisfies TurnReport;
+    }
+    if (task.kind === taskKind.synthesis && task.parentId !== null) {
+      const lead = yield* (yield* Ledger).getTask(task.parentId);
+      return {
+        ...report,
+        task,
+        assignments: [],
+        assignmentProblem: null,
+        ...(yield* monitorReport(lead)),
       } satisfies TurnReport;
     }
     return { ...report, task, assignments: [], assignmentProblem: null } satisfies TurnReport;

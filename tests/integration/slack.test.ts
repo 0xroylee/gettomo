@@ -13,9 +13,10 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { sessionAccess } from "../../packages/core/src/index.ts";
+import { sessionAccess, monitorRecipe } from "../../packages/core/src/index.ts";
 import { paseoDaemon } from "./paseo-daemon.ts";
 import { setup as terminalSetup } from "./terminal-sandbox.ts";
+import { promptReport } from "../../packages/channels/src/commands.ts";
 import { openStore } from "../../packages/channels/src/state.ts";
 import { cliScenarios, trackScenario } from "../../packages/channels/test/channel-test-plan.ts";
 import { sdkSpacePrefix } from "../../packages/platform/src/index.ts";
@@ -28,7 +29,7 @@ beforeEach(coverage.executed);
 beforeAll(buildCli);
 afterAll(() => expect(coverage.problems(coverage.scope())).toEqual([]));
 
-const slackSandbox = () => {
+const slackSandbox = (refusal?: string) => {
   const s = sandbox({
     replies: [
       { match: "## Group @engineering", text: COORDINATOR_REPLY },
@@ -342,7 +343,9 @@ const slackSandbox = () => {
   // Redirect only a disposable copy of the production bundle. The installed
   // CLI never takes an API URL from the environment or command line.
   const executable = join(s.dir, "gettomo.js");
-  const bundle = readFileSync(bin, "utf8");
+  let bundle = readFileSync(bin, "utf8");
+  // Engine errors are fixed strings. Exercise an untrusted adapter error in this disposable bundle only.
+  if (refusal) bundle = bundle.replaceAll('"Unknown monitor recipe"', JSON.stringify(refusal));
   expect(bundle).toContain("https://slack.com/api/");
   writeFileSync(
     executable,
@@ -683,11 +686,12 @@ const slackTest = (
   title: string,
   check: (context: ReturnType<typeof slackSandbox>) => Promise<void>,
   timeout = 45000,
+  refusal?: string,
 ) => {
   test(
     title,
     async () => {
-      const ctx = slackSandbox();
+      const ctx = slackSandbox(refusal);
       try {
         expect((await ctx.command("slack", "connect", "--owner", "U1", "--dm", "alex")).team).toBe(
           "T1",
@@ -6029,3 +6033,220 @@ for (const destination of ["C11", dm])
           checkPosts();
         },
       );
+
+slackTest(
+  "v-8 Slack keeps plain monitor outcomes after a long DM and channel answer",
+  async ({ s, command, start, emit, posts, until }) => {
+    const title = "Deploy <!channel> <@U123> <https://example.com|x> `code` *bold*";
+    const recipe = monitorRecipe.script;
+    mkdirSync(join(s.home, "monitors"), { recursive: true });
+    writeFileSync(
+      join(s.home, "monitors/probe"),
+      "#!" + process.execPath + "\nconsole.log(JSON.stringify({state:'pending',text:'waiting'}))",
+      { mode: 0o700 },
+    );
+    const text = [
+      "x".repeat(12000),
+      "```friends-assignments",
+      JSON.stringify({
+        monitors: [
+          { recipe, args: { name: "probe", args: [] }, title },
+          { recipe: "unknown", args: {} },
+        ],
+      }),
+      "```",
+    ].join("\n");
+    s.setScenario({ replies: [{ match: "## Group @engineering", text }] });
+    await command("slack", "bind", "C11", "@engineering", "--share-results");
+    await start();
+    for (const [index, channel] of ["D11", "C11"].entries()) {
+      emit({
+        channel,
+        text: index === 0 ? "@engineering: watch" : "<@UBOT> watch",
+        ts: "808." + index,
+      });
+      const answer = () =>
+        posts.find((p) => p["channel"] === channel && p["text"]?.includes("Full output locally"))?.[
+          "text"
+        ];
+      await until(() => !!answer());
+      const output = answer()!;
+      expect(output.length).toBeLessThanOrEqual(3500);
+      expect(output).toContain("#m" + (index + 1) + " Deploy");
+      expect(output).toContain("— watching (every 60s)");
+      expect(output).toContain("Not started: Unknown monitor recipe");
+      expect(output.match(/&lt;!channel&gt;/g)).toHaveLength(2);
+      expect(output.match(/— watching/g)).toHaveLength(1);
+      expect(output).not.toMatch(/<!channel>|<@U123>|<https?:|`code`|\*bold\*/);
+      expect(output).not.toContain("friends-assignments");
+    }
+  },
+  undefined,
+  "Unknown monitor recipe <!channel> <@U123> <https://example.com|x> `code` *bold*",
+);
+for (const installed of [true, false])
+  slackTest(
+    "A3 Slack Stop omits outcomes and preserves requests, initially installed = " + installed,
+    async ({ s, start, emit, posts, edits, until, clickStop, command, stop }) => {
+      await command("slack", "bind", "C11", "@engineering", "--share-results");
+      mkdirSync(join(s.home, "monitors"), { recursive: true });
+      const install = () =>
+        writeFileSync(
+          join(s.home, "monitors/probe"),
+          "#!" +
+            process.execPath +
+            "\nconsole.log(JSON.stringify({state:'pending',text:'waiting'}))",
+          { mode: 0o700 },
+        );
+      if (installed) install();
+      const text = [
+        "Watching.",
+        "```friends-assignments",
+        JSON.stringify({
+          monitors: [
+            { recipe: monitorRecipe.script, args: { name: "probe", args: [] }, title: "Deploy" },
+          ],
+          synthesize: true,
+          assignments: [{ member: "max", instructions: "check" }],
+        }),
+        "```",
+      ].join("\n");
+      s.setScenario({
+        replies: [
+          { match: "## Group @engineering", text },
+          { match: "", text: "Worker." },
+        ],
+        faults: { awaitWorker: "timeout" },
+      });
+      await start();
+      emit({ ts: "700.1", text: "<@UBOT> review" });
+      const card = () =>
+        posts.find((p) => p["blocks"]?.includes("friends_stop") && p["text"]?.includes("Max"));
+      await until(() => !!card());
+      clickStop(card()!);
+      const stopped = () => edits.find((e) => e["text"]?.includes("Stopped by owner"));
+      await until(() => !!stopped());
+      expect(stopped()!["text"]).not.toContain("#m1");
+      expect(stopped()!["text"]).not.toContain("Not started:");
+      await stop();
+      if (!installed) {
+        expect(s.json(["monitor", "list"])).toEqual([]);
+        install();
+      }
+      expect(s.json(["resume", "1"]).monitors[0].state).toBe("watching");
+      expect(s.json(["monitor", "list"])).toHaveLength(1);
+      expect(s.json(["task", "1"]).task.result).toBe(text);
+    },
+  );
+
+slackTest(
+  "F2 custom team commands keep Slack monitor outcomes between the answer and status",
+  async ({ s, start, command, emit, slash, posts, until, ephemeral }) => {
+    writeFileSync(
+      join(s.home, "commands.yaml"),
+      "review: {description: Review, target: '@engineering', prompt: 'Check $ARGUMENTS'}\n",
+      { mode: 0o600 },
+    );
+    mkdirSync(join(s.home, "monitors"), { recursive: true });
+    writeFileSync(
+      join(s.home, "monitors/probe"),
+      "#!" + process.execPath + "\nconsole.log(JSON.stringify({state:'pending',text:'waiting'}))",
+      { mode: 0o700 },
+    );
+    const text = [
+      "Watching.",
+      "```friends-assignments",
+      JSON.stringify({
+        monitors: [
+          {
+            recipe: monitorRecipe.script,
+            args: { name: "probe", args: [] },
+            title: "Deploy <!channel> `x`",
+          },
+          { recipe: "unknown", args: {} },
+        ],
+      }),
+      "```",
+    ].join("\n");
+    const scenario = (reply: string) =>
+      s.setScenario({ replies: [{ match: "## Group @engineering", text: reply }] });
+    scenario(text);
+    await command("slack", "bind", "C11", "@engineering", "--share-results");
+    await start();
+    const answer = (id: number) =>
+      posts.find((p) => p["text"]?.includes("[alex] #" + id + " completed"))?.["text"];
+    for (const id of [1, 2]) {
+      if (id === 1) slash("/tomo", "review deploy");
+      else emit({ text: "<@UBOT> /review deploy", ts: "811.2" });
+      await until(() => !!answer(id));
+      expect(answer(id)).toBe(
+        "Watching.\n\n#m" +
+          id +
+          " Deploy &lt;!channel&gt; ｀x｀ — watching (every 60s)\nNot started: Unknown monitor recipe\n\n[alex] #" +
+          id +
+          " completed",
+      );
+    }
+    // Slack routes private commands to the owner with details. Exercise the
+    // status-only branch on the same CLI report without posting it.
+    const report = s.json(["resume", "1"]);
+    expect(promptReport(report, false)).toBe("[alex] #1 completed");
+    expect(promptReport({ ...report, assignmentProblem: "blocked" }, true)).toBe(
+      "[alex] #1 blocked",
+    );
+    scenario("Looks good.");
+    slash("/tomo", "review plain");
+    await until(() => !!answer(3));
+    expect(answer(3)).toBe("Looks good.\n\n[alex] #3 completed");
+    scenario(text);
+    await command("slack", "bind", "C11", "@engineering");
+    const before = posts.length;
+    slash("/tomo", "review private");
+    await until(() => ephemeral.some((p) => p["text"]?.includes("[alex] #4 completed")));
+    expect(posts.slice(before)).toEqual([]);
+  },
+);
+
+const monitorLines = "#m1 Deploy — watching (every 60s)\nNot started: Unknown monitor recipe";
+const completion = "[alex] #1 completed";
+for (const [name, answer, watch, expected] of [
+  ["plan only", "", true, monitorLines + "\n\n" + completion],
+  ["assignments only", "", false, completion],
+  ["visible answer", "Watching.", true, "Watching.\n\n" + monitorLines],
+] as const) {
+  slackTest(
+    "Slack shared team answer order — " + name,
+    async ({ s, command, start, emit, posts, until }) => {
+      mkdirSync(join(s.home, "monitors"), { recursive: true });
+      writeFileSync(
+        join(s.home, "monitors/probe"),
+        "#!" + process.execPath + "\nconsole.log(JSON.stringify({state:'pending',text:'waiting'}))",
+        { mode: 0o700 },
+      );
+      const monitors = watch
+        ? [
+            { recipe: monitorRecipe.script, args: { name: "probe", args: [] }, title: "Deploy" },
+            { recipe: "unknown", args: {} },
+          ]
+        : undefined;
+      const text = [
+        answer,
+        "```friends-assignments",
+        JSON.stringify({ assignments: [], monitors }),
+        "```",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      s.setScenario({ replies: [{ match: "## Group @engineering", text }] });
+      await command("slack", "bind", "C11", "@engineering", "--share-results");
+      await start();
+      emit({ text: "<@UBOT> watch", ts: "816.1" });
+      const replies = () =>
+        posts
+          .filter((p) => p["thread_ts"] === "816.1" && !p["text"]?.startsWith("Team @engineering"))
+          .map((p) => p["text"]);
+      await until(() => replies().length > 0);
+      expect(replies()).toEqual([expected]);
+    },
+  );
+}

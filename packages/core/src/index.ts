@@ -104,3 +104,8 @@ export { isMemoryDate, planMemoryCompaction, removalReason } from "./memory.ts";
 
 export * from "./monitor-recipes.ts";
 export * from "./monitors.ts";
+export {
+  type MonitorRequestOutcome,
+  monitorRequestOutcome,
+  monitorLine,
+} from "./leader-monitors.ts";
