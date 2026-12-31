@@ -18,7 +18,7 @@ All commands accept `--json`. On add, use `--task 42` to record the requesting t
 
 ## In Slack
 
-[Start, list and stop monitors in the owner DM](slack.md#monitors-in-slack). Discord support is pending. Monitors started elsewhere still run and appear in `gettomo monitor list`. With Slack paired, results without a linked Slack thread are announced in the owner DM.
+[Start, list and stop monitors in the owner DM](slack.md#monitors-in-slack). Discord support is pending. Monitors started elsewhere still run and appear in `gettomo monitor list`. With Slack paired, GetTomo attempts to send recent final results without an eligible Slack thread to the owner DM. Stopped monitors have no return message. Check the CLI if Slack delivery is missing or unconfirmed.
 
 ## Choose a recipe
 
