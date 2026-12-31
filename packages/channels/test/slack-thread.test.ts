@@ -278,14 +278,20 @@ test("slack.db v1..v6 -> v9 migration rolls back with zero byte changes when pre
   }
 });
 
-test("Slack migrates valid v1 through v6 pairing, binding, turn and thread rows to v9", () => {
-  for (const version of [1, 2, 3, 4, 5, 6]) {
+test("Slack migrates valid v1 through v8 pairing, binding, turn and thread rows to v9", () => {
+  for (const version of [1, 2, 3, 4, 5, 6, 7, 8]) {
     const dir = testDir("gettomo-slack-valid-migration-");
     try {
       openStore(dir, "slack").close();
       const path = join(dir, "slack.db");
       const old = new Database(path);
-      old.exec("DROP TABLE monitor_deliveries; DROP TABLE chat_turns;");
+      if (version < 8) old.exec("DROP TABLE monitor_deliveries");
+      else
+        old.exec(`CREATE TABLE legacy AS SELECT id,pairing,channel,thread,revision,status_state,
+          status_stamp,shown,return_state,return_stamp,retry_at FROM monitor_deliveries;
+        DROP TABLE monitor_deliveries;
+        ALTER TABLE legacy RENAME TO monitor_deliveries`);
+      if (version < 7) old.exec("DROP TABLE chat_turns");
       if (version === 6) {
         old.exec(`
           CREATE TABLE slack_turns(
@@ -358,6 +364,14 @@ test("Slack migrates valid v1 through v6 pairing, binding, turn and thread rows 
           [pair, "D11", nativeStamp, nativeStamp, "max", pair, ""],
         );
       }
+      if (version >= 7) {
+        // A command removed before drain posts a DM answer without a task.
+        const root = "native:" + "b".repeat(64);
+        old.run(
+          "INSERT INTO messages(id,pairing,channel,stamp,root,target,revision,prompt,state,command,anchor) VALUES(7,?,'D11',?,?,'',?,'','info','native:review','900.4')",
+          [pair, root, root, pair],
+        );
+      }
       if (version === 6) {
         old.run(
           "INSERT INTO messages(id,pairing,channel,stamp,root,target,revision,prompt,state,command) VALUES(6,?,?,?,?,?,?,?,'queued','channel-override')",
@@ -379,6 +393,14 @@ test("Slack migrates valid v1 through v6 pairing, binding, turn and thread rows 
           previous: 1,
           prompt: "follow up",
         });
+        if (version >= 7)
+          expect(
+            migrated.db.query("SELECT command,state,anchor FROM messages WHERE id=7").get(),
+          ).toEqual({
+            command: "native:review",
+            state: "info",
+            anchor: "900.4",
+          });
         if (version === 6) {
           expect(migrated.turn(6)).toMatchObject({
             message: 6,

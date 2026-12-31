@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { nameProblem } from "@gettomo/core";
-import { taskLinkReference, validStoredCommand } from "./commands.ts";
+import { pendingSlash, promptSlash, taskLinkReference, validStoredCommand } from "./commands.ts";
 import {
   type Binding,
   type ChatTurn,
@@ -124,9 +124,11 @@ const validSlackMigrationAnchor = (
   anchor: string | null,
   root: string,
 ) =>
-  // Public native prompts use the posted answer's timestamp as the thread anchor.
-  anchor !== null && command?.startsWith("native-prompt:")
-    ? (dm || root.startsWith("native:")) && slackStamp.test(anchor)
+  // A DM can post an informational reply before a native command resolves to a prompt.
+  // Public anchors are written only for completed prompt answers.
+  anchor !== null &&
+  (promptSlash(command)?.[1] === "native" || (dm && pendingSlash(command)?.[1] === "native"))
+    ? root.startsWith("native:") && slackStamp.test(anchor)
     : validLinkOnlyAnchor(command, dm, target, anchor);
 
 function validNetworkPairing(network: Network, p: Pairing, version: number): boolean {
