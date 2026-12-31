@@ -32,7 +32,7 @@ Use plain text without backticks in titles. Up to three monitors fit in one plan
 
 ### Read the answer
 
-The terminal displays the plan as usual and prints one outcome per request. Slack hides the plan and keeps the outcomes in the final answer footer in a DM or a channel that shares results. Long answers can be cut short without losing these lines. Discord keeps its existing answer and shows no monitor lines.
+The terminal displays the plan as usual and prints one outcome per request. Slack hides the plan and keeps the outcomes in the final answer footer in a DM or a channel that shares results. Long answers can be cut short without losing these lines. A stopped turn’s Slack card omits monitor outcomes. You can still see them with `gettomo monitor list`. Discord keeps its existing answer and shows no monitor lines.
 
 ```text
 I’ll watch deployment 42.
@@ -42,7 +42,9 @@ I’ll watch deployment 42.
 
 The interval appears only while watching. Run `gettomo resume 1` with the leader task number to see current outcomes, for example `#m1 Deploy — succeeded`. Use `gettomo monitor show 1` with the monitor number to inspect the check. Keep the bridge running to poll. A monitor only reports status.
 
-A refusal such as `Not started: At most 20 monitors can be watching` leaves the other requests and assignments in place. Each time GetTomo collects the turn, it first looks for the monitor by the leader task and the request’s position. It reports an existing monitor even after cancellation or expiry of the creation window. If no monitor exists, collection can retry a refused request while the accepted leader reply is less than 15 minutes old and neither the turn nor its run has been cancelled. Cancellation during creation stops the new monitor. Cancelling later leaves earlier monitors alone. Use `gettomo monitor stop 1` to stop one explicitly.
+A refusal such as `Not started: At most 20 monitors can be watching` leaves the other requests and assignments in place. Each time GetTomo collects the turn, it looks up each request by the leader task and its position in the plan. If the monitor exists, GetTomo reports its current state. Otherwise it tries to start it if the plan was accepted and no run cancellation was in effect when collection began. There is no time limit on retries. For example, install a missing script and collect the turn again, even a day later.
+
+Cancelling an entire run prevents new monitors only on collections that start after cancellation. It leaves existing monitors running. Slack’s Stop button and `gettomo run cancel <id> <member>` leave monitor requests alone. To end a monitor, use `gettomo monitor stop 1` or `stop monitor 1` in Slack.
 
 The CLI’s `--json` turn report carries a `monitors` array in request order. An `existing` entry has `id`, `title`, `interval` and `state`. A `not-started` entry has a `reason`. GetTomo derives these entries from the store and keeps the original replies intact.
 
