@@ -197,7 +197,11 @@ const phase = { status: "status", result: "return" } as const;
 type Phase = (typeof phase)[keyof typeof phase];
 function slackReason(error: unknown) {
   const e = error as { code?: string; data?: { error?: string } } | null;
-  return e?.code === "slack_webapi_platform_error" ? e.data?.error : undefined;
+  return e?.code === "slack_webapi_platform_error" ? (e.data?.error ?? "") : undefined;
+}
+function refused(error: unknown) {
+  const reason = slackReason(error);
+  return reason !== undefined && reason !== "ratelimited" && reason !== "rate_limited";
 }
 function gone(error: unknown) {
   return (
@@ -219,11 +223,14 @@ async function deliver(
   const ids: [number, string] = [m.id, p.id];
   const due = !!m.endedAt && m.state !== monitorState.stopped && row.return_state === null;
   const shown = JSON.stringify([m.state, m.lastText, m.consecutiveErrors]);
-  const retry = () =>
+  let waiting = false;
+  const retry = () => {
+    waiting = true;
     s.db.run("UPDATE monitor_deliveries SET retry_at=? WHERE id=? AND pairing=?", [
       Date.now() + retryDelay,
       ...ids,
     ]);
+  };
   const fallback = () => {
     row.thread = null;
     row.channel = p.owner;
@@ -240,13 +247,12 @@ async function deliver(
     const msg = taskMessage(s, p, m.task);
     const link = msg && visibleLink(s, p, msg);
     return (
-      link?.channel === row.channel &&
-      link.revision === row.revision &&
-      (!row.thread || link.root === row.thread)
+      link?.channel === row.channel && link.revision === row.revision && link.root === row.thread
     );
   };
   const lostChannel = (error: unknown) =>
-    !row.channel.startsWith("D") && (gone(error) || error instanceof DeliveryPrecheckError);
+    !row.channel.startsWith("D") &&
+    (refused(error) || gone(error) || error instanceof DeliveryPrecheckError);
   const missingThread = () => {
     row.thread = null;
     s.db.run(
@@ -306,7 +312,12 @@ async function deliver(
           row.thread ? { thread: row.thread, broadcast: result } : {},
         );
       } catch (error) {
-        if (!row.thread || slackReason(error) !== "thread_not_found") throw error;
+        if (
+          !row.channel.startsWith("D") ||
+          !row.thread ||
+          slackReason(error) !== "thread_not_found"
+        )
+          throw error;
         missingThread();
         if (!result) return;
         stamp = await client.monitorText(row.channel, text, permitted, {});
@@ -327,6 +338,7 @@ async function deliver(
         }
       } else if (
         notPosted(error) ||
+        slackReason(error) === "rate_limited" ||
         ["missing_scope", "invalid_auth", "no_permission", "token_revoked"].includes(
           slackReason(error) ?? "",
         )
@@ -340,6 +352,8 @@ async function deliver(
       [state, stamp ?? null, !result && stamp ? shown : null, ...ids],
     );
   }
+  // After one wait, send a due return before retrying a failing status.
+  if (due && row.retry_at !== null) return post(phase.result);
   if (row.thread && row.status_state === null) {
     await post(phase.status);
     if (row.channel === p.owner) return;
@@ -369,7 +383,7 @@ async function deliver(
         return;
       }
       if (slackReason(error) === "thread_not_found") missingThread();
-      else if (slackReason(error) === "message_not_found")
+      else if (refused(error))
         s.db.run(
           "UPDATE monitor_deliveries SET status_state='gone',retry_at=NULL WHERE id=? AND pairing=?",
           ids,
@@ -377,7 +391,7 @@ async function deliver(
       else retry();
     }
   }
-  if (due) await post(phase.result);
+  if (due && !waiting) await post(phase.result);
 }
 
 async function pass(

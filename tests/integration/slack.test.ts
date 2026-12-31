@@ -73,6 +73,7 @@ const slackSandbox = () => {
   let beforeReplies: (() => Promise<void>) | undefined;
   // Post faults: refuse the next N posts with ok:false, or hold the response of matching posts.
   const postErrors: string[] = [];
+  const monitorFault = { edit: "", times: [] as number[] };
   let refusePosts = 0;
   let remainingFailedUpdates = 0;
   let missingUpdate = false;
@@ -246,6 +247,12 @@ const slackSandbox = () => {
           }
           if (method === "chat.update") {
             edits.push(item);
+            if (monitorFault.edit && item.text.startsWith("#m")) {
+              monitorFault.times.push(performance.now());
+              if (monitorFault.edit === "http429")
+                return new Response(null, { status: 429, headers: { "Retry-After": "1" } });
+              return Response.json({ ok: false, error: monitorFault.edit });
+            }
             if (rateLimitTerminalUpdate && item.blocks === "[]" && item.channel === "C11") {
               rateLimitTerminalUpdate = false;
               return new Response(null, { status: 429, headers: { "Retry-After": "1" } });
@@ -476,6 +483,7 @@ const slackSandbox = () => {
   return {
     s,
     postErrors,
+    monitorFault,
     openGate,
     monitorEnv,
     slackMessage,
@@ -5826,3 +5834,84 @@ slackTest(
     expect(probeRow(db)).toMatchObject({ channel: dm, thread: null });
   },
 );
+
+for (const fault of ["thread_not_found", "no_permission", "edit", "status"] as const)
+  slackTest("Slack monitors E1 channel refusal " + fault, async (ctx) => {
+    monitorFixture(ctx);
+    await ctx.command("slack", "bind", "C11", "alex", "--share-results");
+    await ctx.start();
+    ctx.emit({});
+    await ctx.until(() => ctx.posts.some((p) => settled(p, 1)));
+    if (fault === "status") ctx.postErrors.push("missing_scope");
+    ctx.s.json(["monitor", "add", "script", "probe", "--task", "1"]);
+    using db = monitorDb(ctx);
+    if (fault === "status") await ctx.until(() => probeRow(db)?.status_state === "gone");
+    else {
+      await ctx.until(() => !!probeRow(db)?.shown?.includes("checking"));
+      if (fault === "edit") {
+        ctx.monitorFault.edit = "unknown_refusal";
+        monitorFixture(ctx)('console.log(JSON.stringify({state:"pending",text:"changed"}))');
+        await ctx.until(() => probeRow(db)?.status_state === "gone");
+      } else ctx.postErrors.push(fault);
+    }
+    const before = ctx.edits.length;
+    finishProbe(ctx);
+    await ctx.until(() => probeRow(db)?.return_state === "sent");
+    await Bun.sleep(1200);
+    const channel = ctx.writeAttempts
+      .map((a) => a.payload)
+      .filter((p) => p["channel"] === "C11" && p["text"]?.startsWith("#m"));
+    const refusedReturn = fault !== "edit" && fault !== "status";
+    expect(channel.map((p) => !!p["thread_ts"])).toEqual(refusedReturn ? [true, true] : [true]);
+    if (refusedReturn) expect(String(channel[1]?.["reply_broadcast"])).toBe("true");
+    expect(ctx.edits.slice(before).filter((p) => p["text"]?.startsWith("#m"))).toHaveLength(
+      Number(refusedReturn),
+    );
+    expect(
+      ctx.posts
+        .filter((p) => p["text"]?.startsWith("#m") && !p["text"].includes("\n"))
+        .map((p) => [p["channel"], p["thread_ts"], p["reply_broadcast"]]),
+    ).toEqual([[dm, undefined, undefined]]);
+  });
+
+slackTest(
+  "Slack monitors E2a E2b repeated edit 429 waits once before the return",
+  async (ctx) => {
+    monitorFixture(ctx);
+    await ctx.start();
+    ctx.emit(watchScript("pending"));
+    using db = monitorDb(ctx);
+    await ctx.until(() => !!probeRow(db)?.shown?.includes("checking"));
+    ctx.monitorFault.edit = "http429";
+    finishProbe(ctx);
+    await ctx.until(() => ctx.monitorFault.times.length === 1);
+    const first = ctx.monitorFault.times[0]!;
+    await Bun.sleep(1400);
+    expect(ctx.writeAttempts).toHaveLength(1);
+    await Bun.sleep(27300);
+    expect(ctx.writeAttempts).toHaveLength(1);
+    expect(ctx.monitorFault.times).toHaveLength(1);
+    await ctx.until(() => probeRow(db)?.return_state === "sent");
+    expect(ctx.postTimes[1]! - first).toBeGreaterThanOrEqual(30000);
+    expect(ctx.posts[1]?.["text"]).toContain("PRIVATE");
+    await ctx.until(() => ctx.monitorFault.times.length === 2);
+    expect(ctx.monitorFault.times[1]! - first).toBeGreaterThanOrEqual(30000);
+    expect(ctx.writeAttempts).toHaveLength(2);
+  },
+  60000,
+);
+
+slackTest("Slack monitors E2c owner DM refuses an edit permanently", async (ctx) => {
+  monitorFixture(ctx);
+  await ctx.start();
+  ctx.emit(watchScript("pending"));
+  using db = monitorDb(ctx);
+  await ctx.until(() => !!probeRow(db)?.shown?.includes("checking"));
+  ctx.monitorFault.edit = "no_permission";
+  monitorFixture(ctx)('console.log(JSON.stringify({state:"pending",text:"changed"}))');
+  await ctx.until(() => probeRow(db)?.status_state === "gone");
+  finishProbe(ctx);
+  await ctx.until(() => probeRow(db)?.return_state === "sent");
+  expect(ctx.monitorFault.times).toHaveLength(1);
+  expect(String(ctx.posts[1]?.["reply_broadcast"])).toBe("true");
+});
