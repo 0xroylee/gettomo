@@ -525,3 +525,50 @@ test("C2 exhausted writes defer the next launch and keep scans moving", async ()
     s.stop();
   }
 });
+
+for (const lock of ["IMMEDIATE", "EXCLUSIVE"] as const) {
+  test("R1 scans and queued runs continue under " + lock + " monitor lock", async () => {
+    const s = fixture();
+    s.setup();
+    s.install('report(existsSync(file+".ready")?"succeeded":"pending")');
+    s.add(...script);
+    const db = new Database(join(s.home, "monitors.db"));
+    try {
+      const startup = lock === "IMMEDIATE";
+      if (!startup) {
+        s.start();
+        await s.wait(1, { lastText: "ok" });
+      }
+      const status = () => s.json(["bridge", "status"]).lastScan as number | null;
+      let last = startup ? null : status();
+      db.run("BEGIN " + lock);
+      const began = Date.now();
+      if (startup) s.start();
+      const run = s.json(["run", "add", "@engineering", "Review login"]).run;
+      const queued = Date.parse(run.createdAt);
+      let advanced = 0,
+        longest = 0;
+      while (Date.now() - began < 10000) {
+        const scan = status();
+        if (scan !== null && scan !== last) {
+          longest = Math.max(longest, scan - (last ?? began));
+          last = scan;
+        }
+        if (!advanced && s.json(["run", "show", String(run.id)]).run.state !== "queued")
+          advanced = Date.now() - queued;
+        await Bun.sleep(75);
+      }
+      longest = Math.max(longest, Date.now() - (last ?? began));
+      db.run("COMMIT");
+      console.log(`R1 ${lock} longest scan gap ${longest} ms, run advanced within ${advanced} ms`);
+      writeFileSync(s.marker + ".ready", "");
+      await s.wait(1, { state: state.succeeded });
+      expect(longest).toBeLessThan(2500);
+      expect(advanced).toBeGreaterThan(0);
+      expect(advanced).toBeLessThan(3500);
+    } finally {
+      db.close();
+      s.stop();
+    }
+  });
+}

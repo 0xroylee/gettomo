@@ -311,6 +311,7 @@ const runCommand = async (
       undefined,
       first === "setup",
       first === "activity" || first === "optimize",
+      first === "bridge" || first === "daemon",
     );
     const exec = <A>(program: Effect.Effect<A, FriendsError, Services>) =>
       Effect.provide(program, context!.layer);

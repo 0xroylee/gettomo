@@ -14,7 +14,7 @@ import {
 } from "@gettomo/core";
 import { createPrivateDatabaseFile, openExistingDatabase, isSqliteBusy } from "@gettomo/platform";
 
-const busyTimeoutMs = 5000;
+const writeRetryBudgetMs = 5000;
 const table = `CREATE TABLE monitors (
  id INTEGER PRIMARY KEY,
  request_id TEXT NOT NULL UNIQUE,
@@ -94,8 +94,10 @@ function get(db: Database, id: number) {
 
 export function makeMonitorStore(
   path: string,
-  { readonly = false } = {},
+  { readonly = false, bridge = false } = {},
 ): (typeof MonitorStore)["Service"] & { close: () => void } {
+  // Discovery runs on the bridge loop. Skip a busy store on this tick and retry on the next.
+  const busyTimeoutMs = bridge ? 20 : 5000;
   let handle: Database | undefined;
   function open() {
     const stat = lstatSync(path, { throwIfNoEntry: false });
@@ -263,7 +265,7 @@ export function makeMonitorStore(
       Effect.gen(function* () {
         // Retry only the same compare-and-set, keeping the original result and check time.
         const write = change(id, now, progress, expected);
-        let remaining = busyTimeoutMs;
+        let remaining = writeRetryBudgetMs;
         for (let delay = 50; remaining > 0; delay = Math.min(delay * 2, 1000)) {
           const attempt = yield* Effect.result(write);
           if (attempt._tag === "Success") return attempt.success;
