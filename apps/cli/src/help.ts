@@ -35,6 +35,7 @@ export const mainHelp = (version: string): string =>
     "  skill install <name>                   Install one bundled skill without granting access",
     "  remember <name> <text>                 Add an entry to the teammate's memory",
     "  memory <name>                          Show the teammate's memory entries",
+    "  memory compact <name>                  Preview duplicate or dated entries for removal",
     "  notes add|list|show|update|remove      Shared notes for this project (context only)",
     "",
     "Teams:",
@@ -198,7 +199,14 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "at the start of its own direct or delegated tasks, never in a team leader's prompt and",
     "never to another teammate. Model replies are not confidential and agents are not sandboxed.",
   ],
-  memory: [`Usage: ${NAME} memory <name>`, "", "Prints the teammate's memory entries."],
+  memory: [
+    `Usage: ${NAME} memory <name>`,
+    `       ${NAME} memory compact <name> [--before YYYY-MM-DD] [--dry-run | --approve <code>] [--json]`,
+    "",
+    "Print memory or preview removals. Only --before removes entries older than the given date.",
+    "Compact keeps the last remaining dated entry for each exact, case-sensitive text.",
+    "Preview is the default. Run the printed --approve command to apply that preview.",
+  ],
   group: [
     `Usage: ${NAME} group create <name> --lead <teammate> --members <a,b,...>`,
     `       ${NAME} group list`,

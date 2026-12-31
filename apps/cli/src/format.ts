@@ -269,7 +269,7 @@ const workspaceLines = (w: Workspace, task: number) => [
   `  Review:   git -C ${shellQuote(w.path)} status && git -C ${shellQuote(w.path)} diff`,
   `  Continue: gettomo resume ${task} "<prompt>" --edit`,
 ];
-const shellQuote = (value: string) =>
+export const shellQuote = (value: string) =>
   /^[\w@%+=:,./-]+$/u.test(value) ? value : "'" + value.replaceAll("'", "'\\''") + "'";
 
 const dot = (status: string, theme: Theme): string => {

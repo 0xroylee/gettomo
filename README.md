@@ -187,7 +187,8 @@ Track progress on [GitHub milestones](https://github.com/0xroylee/gettomo/milest
 - [x] [**v0.4.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.4.0) — [SDK 0.2 Spaces and workflows](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md), [MCP tools](docs/mcp.md) and Slack briefings.
 - [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0) — Local runtimes, worktree edits, team queues and chat bridges.
 - [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5). Stable SDK, headless entry points, and runtime contracts, plus versioned SQLite migrations. [#54](https://github.com/0xroylee/gettomo/issues/54)
-- [ ] **Future work.** Token-budgeted context assembly, automatic session summarization and `MEMORY.md` compaction. [#51](https://github.com/0xroylee/gettomo/issues/51)
+- [x] **Local memory cleanup** (unreleased). [Preview duplicates and remove old entries](docs/configuration.md#clean-up-teammate-memory) with explicit approval.
+- [ ] **Context and session recovery.** Track prompt budgets, context selection and session summaries in [#51](https://github.com/0xroylee/gettomo/issues/51).
 
 ## Thanks
 

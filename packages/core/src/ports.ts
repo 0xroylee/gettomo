@@ -1,4 +1,5 @@
 import { Context, type Effect, type Layer } from "effect";
+import type { MemoryCompaction } from "./memory.ts";
 import type { FriendsError } from "./errors.ts";
 import type {
   CommandEntry,
@@ -55,6 +56,11 @@ export class FriendRegistry extends Context.Service<
       expected?: FriendConfig & { readonly role?: string },
     ) => Effect.Effect<void, FriendsError>;
     readonly writeRole: (name: string, role: string) => Effect.Effect<void, FriendsError>;
+    readonly compactMemory: (
+      name: string,
+      before: string | null,
+      approval: string | undefined,
+    ) => Effect.Effect<MemoryCompaction, FriendsError>;
     readonly appendMemory: (name: string, line: string) => Effect.Effect<void, FriendsError>;
     readonly listGroups: () => Effect.Effect<ReadonlyArray<GroupEntry>, FriendsError>;
     readonly readGroup: (name: string) => Effect.Effect<GroupConfig, FriendsError>;

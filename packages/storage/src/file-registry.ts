@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
@@ -30,6 +31,7 @@ import {
   isValidAvatar,
   isSkillName,
   memoryHeader,
+  planMemoryCompaction,
   nameProblem,
   parseTarget,
   parseModelRef,
@@ -299,7 +301,7 @@ function profileLock(dir: string) {
 }
 
 // A shared lock allows ordinary CLI writes (IMMEDIATE), but excludes SDK
-// avatar reconciliation (EXCLUSIVE) while a foreground editor is active.
+// avatar reconciliation and memory compaction (EXCLUSIVE) while a foreground editor is active.
 export async function editProfileFile(dir: string, edit: () => Promise<number>) {
   const lock = profileLock(dir);
   try {
@@ -312,16 +314,16 @@ export async function editProfileFile(dir: string, edit: () => Promise<number>) 
   }
 }
 
-function withProfileLock(dir: string, reconcile: boolean, write: () => void) {
+function withProfileLock<T>(dir: string, exclusive: boolean, write: () => T): T {
   const lock = profileLock(dir);
   try {
-    lock.run(reconcile ? "PRAGMA busy_timeout=100" : "PRAGMA busy_timeout=5000");
-    lock.run(reconcile ? "BEGIN EXCLUSIVE" : "BEGIN IMMEDIATE");
-    // Only friend.yaml changes. Closing rolls back the empty transaction
+    lock.run(exclusive ? "PRAGMA busy_timeout=100" : "PRAGMA busy_timeout=5000");
+    lock.run(exclusive ? "BEGIN EXCLUSIVE" : "BEGIN IMMEDIATE");
+    // Only profile files change. Closing rolls back the empty transaction
     // without upgrading an ordinary CLI write to an exclusive lock at commit.
-    write();
+    return write();
   } catch (error) {
-    if (reconcile && isSqliteBusy(error))
+    if (exclusive && isSqliteBusy(error))
       throw new FriendsError({
         code: "conflict",
         message: "The teammate is being edited. Retry after editing.",
@@ -424,7 +426,7 @@ export const makeFileRegistry = (home: string): RegistryShape => {
   const paths = (name: string): FriendPaths => profilePaths(join(friendsDir, name));
   const groupPath = (name: string) => join(groupsDir, `${name}.yaml`);
 
-  const loadFriend = (name: string): FriendProfile | "missing" => {
+  const loadFriend = (name: string, memorySource?: string): FriendProfile | "missing" => {
     const p = paths(name);
     if (!existsSync(p.dir)) return "missing";
     if (!statSync(p.dir).isDirectory()) throw new Damaged(`${p.dir} is not a directory`);
@@ -434,7 +436,8 @@ export const makeFileRegistry = (home: string): RegistryShape => {
       requirePrivate(p.config, PRIVATE_FILE_MODE);
     }
     const role = readText(p.role, "ROLE.md");
-    const memory = existsSync(p.memory) ? readText(p.memory, "MEMORY.md") : memoryHeader(name);
+    const memory =
+      memorySource ?? (existsSync(p.memory) ? readText(p.memory, "MEMORY.md") : memoryHeader(name));
     return { ...config, role, memory };
   };
 
@@ -632,20 +635,81 @@ export const makeFileRegistry = (home: string): RegistryShape => {
         try: () => writePrivateFileAtomic(paths(name).role, role),
         catch: (error) => storageError(`update the role of "${name}"`, error),
       }),
-    appendMemory: (name, line) =>
+    compactMemory: (name, before, approval) =>
       Effect.try({
         try: () => {
-          const path = paths(name).memory;
-          if (!existsSync(path)) {
-            writeFileSync(path, `${memoryHeader(name)}- ${line}\n`, privateFile);
-            return;
-          }
-          const current = readFileSync(path, "utf8");
-          appendFileSync(
-            path,
-            `${current.endsWith("\n") || current === "" ? "" : "\n"}- ${line}\n`,
-          );
+          const p = paths(name);
+          const checkProfile = () => {
+            checkHomeParent(dirname(home));
+            if (!lstatSync(p.dir, { throwIfNoEntry: false }))
+              throw new FriendsError({ code: "not-found", message: `No friend named "${name}".` });
+            for (const dir of [home, friendsDir, p.dir]) requirePrivate(dir, PRIVATE_DIR_MODE);
+            requirePrivate(p.memory, PRIVATE_FILE_MODE);
+          };
+          // A later remember can recreate the exact same bytes after compaction.
+          const generation = () => {
+            const { dev, ino, ctimeNs, mtimeNs } = lstatSync(p.memory, { bigint: true });
+            return `${dev}:${ino}:${ctimeNs}:${mtimeNs}`;
+          };
+          const snapshot = () => {
+            checkProfile();
+            const version = generation();
+            const bytes = readFileSync(p.memory);
+            const source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+            if (loadFriend(name, source) === "missing") throw new Damaged("Missing profile");
+            const { text, removals } = planMemoryCompaction(source, before);
+            const code =
+              removals.length === 0
+                ? null
+                : createHash("sha256")
+                    .update(JSON.stringify([name, p.memory, version, before, removals]))
+                    .update(bytes)
+                    .digest("hex");
+            if (
+              (approval !== undefined &&
+                (approval !== code || !readFileSync(p.memory).equals(bytes))) ||
+              generation() !== version
+            )
+              throw new FriendsError({
+                code: "conflict",
+                message: "Memory or approval changed. Preview memory compact again.",
+              });
+            if (approval !== undefined) writePrivateFileAtomic(p.memory, text);
+            return {
+              removals,
+              approvalCode: approval === undefined ? code : null,
+              applied: approval !== undefined,
+            };
+          };
+          if (approval === undefined) return snapshot();
+          checkProfile();
+          return withProfileLock(p.dir, true, snapshot);
         },
+        catch: (error) =>
+          error instanceof FriendsError
+            ? error
+            : blocked(
+                "friend",
+                name,
+                "cannot compact MEMORY.md",
+                "Check the profile, private permissions, links and UTF-8 encoding.",
+              ),
+      }),
+    appendMemory: (name, line) =>
+      Effect.try({
+        try: () =>
+          withProfileLock(paths(name).dir, false, () => {
+            const path = paths(name).memory;
+            if (!existsSync(path)) {
+              writeFileSync(path, `${memoryHeader(name)}- ${line}\n`, privateFile);
+              return;
+            }
+            const current = readFileSync(path, "utf8");
+            appendFileSync(
+              path,
+              `${current.endsWith("\n") || current === "" ? "" : "\n"}- ${line}\n`,
+            );
+          }),
         catch: (error) => storageError(`update the memory of "${name}"`, error),
       }),
     listGroups: () =>
