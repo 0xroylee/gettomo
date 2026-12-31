@@ -1,5 +1,6 @@
+import { testDir, removeTestDir } from "gettomo-test-support";
 import { afterAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import {
@@ -17,7 +18,7 @@ import {
 } from "./paseo-live-support.ts";
 import { paseoLiveSweep, runPaseoLiveSweep } from "./paseo-live-sweep.ts";
 
-const sandbox = mkdtempSync(join(realpathSync(tmpdir()), "gettomo-offline-"));
+const sandbox = testDir("gettomo-offline-");
 const tmpRoot = join(sandbox, "tmp");
 const tempAlias = join(sandbox, "alias");
 mkdirSync(tmpRoot);
@@ -33,7 +34,7 @@ symlinkSync(tmpRoot, join(sibling, "temp-root"));
 symlinkSync(repo, join(dir, "escape"));
 symlinkSync(join(tmpRoot, "missing"), join(dir, "dangling"));
 symlinkSync(sibling, join(dir, "other-run"));
-afterAll(() => rmSync(sandbox, { recursive: true, force: true }));
+afterAll(() => removeTestDir(sandbox));
 
 test("run names hash the run and scenario with a space separator", () => {
   expect(liveRunPrefix("hello", "world")).toBe("gettomo-live-b94d27b9934d-");

@@ -1,8 +1,8 @@
+import { testDir, removeTestDir } from "gettomo-test-support";
 import { afterAll, describe, expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { AgentRuntime, Friends, FriendsError, HostEnv, Ledger, status } from "@gettomo/core";
 import { Effect } from "effect";
 import { makePaseoRuntime } from "@gettomo/runtimes";
@@ -16,11 +16,11 @@ import { panel } from "../src/panel.ts";
 const tempDirs: string[] = [];
 
 afterAll(() => {
-  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+  for (const dir of tempDirs) removeTestDir(dir);
 });
 
 const makeSandbox = (scenario: Record<string, unknown> = {}) => {
-  const root = mkdtempSync(join(tmpdir(), "gettomo-rpc-unit-"));
+  const root = testDir("gettomo-rpc-unit-");
   tempDirs.push(root);
   const home = join(root, "home");
   const workspaceA = join(root, "ws-a");

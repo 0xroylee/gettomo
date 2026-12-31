@@ -1,3 +1,4 @@
+import { testDir, removeTestDir } from "gettomo-test-support";
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -6,14 +7,12 @@ import {
   existsSync,
   unlinkSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   statSync,
   symlinkSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AgentRuntime,
@@ -42,7 +41,7 @@ import {
   SCHEMA_VERSION,
 } from "../src/index.ts";
 
-const temp = () => mkdtempSync(join(tmpdir(), "friends-storage-"));
+const temp = () => testDir("friends-storage-");
 const run = <A>(effect: Effect.Effect<A, FriendsError>) => Effect.runPromise(effect);
 const code = <A>(effect: Effect.Effect<A, FriendsError>) =>
   Effect.runPromise(Effect.flip(effect)).then((error) => error.code);
@@ -654,7 +653,7 @@ test("home defaults round-trip with private mode and only the active runtime's s
     expect(readFileSync(path, "utf8")).not.toMatch(/^avatarStyle:/m);
     expect(await run(readHomeConfig(home))).toEqual({ runtime: "rex" });
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
@@ -681,7 +680,7 @@ test("provider edit modes round-trip only on Paseo and require private settings"
     await run(writeHomeConfig(home, { ...legacy, runtime: runtimeName.orca }));
     expect(await run(readHomeConfig(home))).toEqual({ runtime: runtimeName.orca });
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
@@ -705,7 +704,7 @@ test.each([
     expect(await code(writeHomeConfig(home, { runtime: runtimeName.paseo }))).toBe("blocked");
     expect(readFileSync(path, "utf8")).toBe(source);
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
@@ -756,7 +755,7 @@ test.each([
     expect(await code(writeHomeConfig(home, { runtime: "rex" }))).toBe("blocked");
     expect(readFileSync(path)).toEqual(original);
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
@@ -773,7 +772,7 @@ test("config path refuses directories and symlinks", async () => {
     expect(await code(writeHomeConfig(home, { runtime: "paseo" }))).toBe("blocked");
     expect(readFileSync(target, "utf8")).toBe("runtime: rex\n");
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
@@ -791,7 +790,7 @@ test("flow defaults accept comments containing commas outside quoted keys and va
     writeFileSync(path, "{runtime: scripted, runtime: rex} # comment, generated\n");
     expect(await code(readHomeConfig(home))).toBe("blocked");
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
@@ -847,7 +846,7 @@ test("command settings merge with starters and reject damaged files", async () =
     symlinkSync(join(home, "missing"), path);
     expect((await read())[0]?._tag).toBe("UnreadableCommand");
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 

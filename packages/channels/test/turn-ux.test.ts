@@ -1,7 +1,7 @@
+import { testDir, removeTestDir } from "gettomo-test-support";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_EMOJI_MAP, type WellKnownEmoji } from "chat";
 import {
@@ -195,7 +195,7 @@ test("renderChecklist respects detailed=false summary mode while running and exp
 test("discord.db v1..v12 -> v13 migrate valid stores and preserve bytes on damaged stores", () => {
   // 2. Discord valid v12 -> v13 + damaged intent hash rollback
   {
-    const dir = mkdtempSync(join(tmpdir(), "gettomo-dc-mig-"));
+    const dir = testDir("gettomo-dc-mig-");
     try {
       const s = openStore(dir, "discord");
       const pair = crypto.randomUUID();
@@ -241,7 +241,7 @@ test("discord.db v1..v12 -> v13 migrate valid stores and preserve bytes on damag
       expect(() => openStore(dir, "discord", true)).toThrow();
       expect(readFileSync(dbPath)).toEqual(corruptBytes);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeTestDir(dir);
     }
   }
 });

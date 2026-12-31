@@ -1,6 +1,5 @@
+import { testDir, removeTestDir } from "gettomo-test-support";
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   AgentRuntime,
@@ -29,7 +28,7 @@ const unreadable: Execute = async () => {
 };
 
 async function withDiscord(use: (fixture: ReturnType<typeof discordFixture>) => Promise<void>) {
-  const home = mkdtempSync(join(tmpdir(), "gettomo-discord-"));
+  const home = testDir("gettomo-discord-");
   try {
     const fixture = discordFixture(home);
     try {
@@ -38,7 +37,7 @@ async function withDiscord(use: (fixture: ReturnType<typeof discordFixture>) => 
       fixture.store.close();
     }
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 }
 

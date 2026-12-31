@@ -11,5 +11,8 @@
     "build": "bun build ./src/index.ts --outdir dist --target=bun --packages=external",
     "typecheck": "tsc -p tsconfig.json",
     "test": "bun test ./test"
+  },
+  "devDependencies": {
+    "gettomo-test-support": "link:../../tests/support"
   }
 }

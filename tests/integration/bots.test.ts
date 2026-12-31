@@ -1,9 +1,9 @@
+import { testDir, removeTestDir } from "../support/tmp.ts";
 import { demoPlugin } from "./plugin-fixture.ts";
 import { expect, test, beforeAll } from "bun:test";
 import { Database } from "bun:sqlite";
 import { join } from "node:path";
-import { existsSync, mkdtempSync, unlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, unlinkSync, writeFileSync } from "node:fs";
 
 import {
   cliScenarios,
@@ -32,7 +32,7 @@ const botScenario = { activity: "activity", full: "full", nativeNew: "native-new
 for (const network of ["discord"] as const) {
   const exercise = (kind: (typeof botScenario)[keyof typeof botScenario]) => async () => {
     const coverage = trackScenario(cliScenarios[network]);
-    const dir = mkdtempSync(join(tmpdir(), "friends-bot-"));
+    const dir = testDir("friends-bot-");
     const scenario = join(dir, "scenario.json");
     const longAnswer = "Agent result @everyone " + "work ".repeat(800) + "🚀 end";
     await Bun.write(
@@ -2762,7 +2762,8 @@ for (const network of ["discord"] as const) {
       }
     } finally {
       await stop();
-      server.stop(true);
+      await server.stop(true);
+      removeTestDir(dir);
     }
     expect(coverage.problems("full")).toEqual([]);
   };

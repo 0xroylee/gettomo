@@ -1,3 +1,4 @@
+import { removeTestDir } from "../support/tmp.ts";
 import { Database } from "bun:sqlite";
 import { beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -18,7 +19,7 @@ test("setup guards non-TTY, JSON, and damaged config before changing it", () => 
     expect(s.json(["setup", "--yes", "--runtime", "rex"], 4).error.code).toBe("blocked");
     expect(readFileSync(config)).toEqual(damaged);
   } finally {
-    rmSync(s.dir, { recursive: true, force: true });
+    removeTestDir(s.dir);
   }
 });
 
@@ -52,7 +53,7 @@ test("Orca setup warns about a missing launcher while saving the offline roster"
     expect(installed.status).toBe(0);
     expect(JSON.parse(installed.stdout).warnings).toEqual([]);
   } finally {
-    rmSync(s.dir, { recursive: true, force: true });
+    removeTestDir(s.dir);
   }
 });
 
@@ -92,7 +93,7 @@ test("README quick start shows the starter team, delegated task and final report
     expect(tasks.stdout).toMatch(/#2\s+delegated\s+max\s+max/);
     expect(s.json(["task", "1"]).task).toMatchObject({ kind: taskKind.group, friend: "alex" });
   } finally {
-    rmSync(s.dir, { recursive: true, force: true });
+    removeTestDir(s.dir);
   }
 });
 
@@ -156,7 +157,7 @@ test("setup bootstraps Rex, keeps existing memory and starts the daemon only on 
     });
   } finally {
     expect(invoke(["daemon", "stop"]).exitCode).toBe(0);
-    rmSync(s.dir, { recursive: true, force: true });
+    removeTestDir(s.dir);
   }
 });
 
@@ -175,7 +176,7 @@ test.each(["runs.db", "projects.db", "slack.db", "discord.db"])(
       expect(existsSync(join(s.home, "config.yaml"))).toBe(false);
       expect(existsSync(join(s.home, "friends", "alex", "friend.yaml"))).toBe(false);
     } finally {
-      rmSync(s.dir, { recursive: true, force: true });
+      removeTestDir(s.dir);
     }
   },
 );
@@ -213,7 +214,7 @@ test("setup blocks damaged run and project note rows even outside their original
     corrupt(notesPath, "UPDATE notes SET text='edited without updating integrity'");
     expect(existsSync(join(s.home, "config.yaml"))).toBe(false);
   } finally {
-    rmSync(s.dir, { recursive: true, force: true });
+    removeTestDir(s.dir);
   }
 });
 
@@ -235,7 +236,7 @@ test("an invalid model leaves the saved config and its selected runtime untouche
     expect(result.stderr).toContain("has no model");
     expect(readFileSync(config)).toEqual(original);
   } finally {
-    rmSync(s.dir, { recursive: true, force: true });
+    removeTestDir(s.dir);
   }
 });
 
@@ -256,7 +257,7 @@ test.each(["friends/alex/friend.yaml", "groups/engineering.yaml"])(
       }
       expect(existsSync(join(s.home, "config.yaml"))).toBe(false);
     } finally {
-      rmSync(s.dir, { recursive: true, force: true });
+      removeTestDir(s.dir);
     }
   },
 );
@@ -276,7 +277,7 @@ test("a damaged coordinator database blocks setup before rewriting saved default
     expect(readFileSync(config)).toEqual(originalConfig);
     expect(readFileSync(coordinator)).toEqual(originalDb);
   } finally {
-    rmSync(s.dir, { recursive: true, force: true });
+    removeTestDir(s.dir);
   }
 });
 
@@ -303,7 +304,7 @@ test("damaged command settings block setup and stay intact", () => {
       }
     }
   } finally {
-    rmSync(s.dir, { recursive: true, force: true });
+    removeTestDir(s.dir);
   }
 });
 

@@ -1,7 +1,7 @@
+import { testDir, removeTestDir } from "gettomo-test-support";
 import { test, expect } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
+import { writeFileSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { openState } from "../src/state.ts";
 import { Database } from "bun:sqlite";
 import { Effect } from "effect";
@@ -34,20 +34,20 @@ const seedLegacy = (db: Database, version: 1 | 2) => {
 };
 
 test("an unreadable database is preserved", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "coordinator-test-"));
+  const dir = testDir("coordinator-test-");
   const path = join(dir, "coordinator.db");
   try {
     writeFileSync(path, "unreadable");
     await expect(commandFor(dir)("status")).rejects.toMatchObject({ code: "blocked" });
     expect(readFileSync(path, "utf8")).toBe("unreadable");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
 test("daemon upgrades older v1 and v2 control tables and preserves unreadable cwd bytes", async () => {
   for (const version of [1, 2] as const) {
-    const home = mkdtempSync(join(tmpdir(), "coordinator-cwd-"));
+    const home = testDir("coordinator-cwd-");
     const file = join(home, "coordinator.db");
     const run = commandFor(home);
     try {
@@ -73,7 +73,7 @@ test("daemon upgrades older v1 and v2 control tables and preserves unreadable cw
       await expect(run("status")).rejects.toMatchObject({ code: "blocked" });
       expect(readFileSync(file)).toEqual(damaged);
     } finally {
-      rmSync(home, { recursive: true, force: true });
+      removeTestDir(home);
     }
   }
 });
@@ -112,7 +112,7 @@ test.each([
   [3, "UPDATE control SET instance='active', pid=123, cwd='/project' || char(27) || '[2J'"],
   [3, "UPDATE control SET instance='active', pid=123, cwd='/project' || char(133)"],
 ] as const)("daemon v%i refuses %s without changing bytes", async (version, corrupt) => {
-  const home = mkdtempSync(join(tmpdir(), "coordinator-corrupt-"));
+  const home = testDir("coordinator-corrupt-");
   const file = join(home, "coordinator.db");
   try {
     const run = commandFor(home);
@@ -128,13 +128,13 @@ test.each([
     await expect(run("status")).rejects.toMatchObject({ code: "blocked" });
     expect(readFileSync(file)).toEqual(before);
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
 // Hold the database open across a mutation because a single CLI invocation cannot trigger this sequence.
 test("control reads refuse damage introduced after opening the database", () => {
-  const home = mkdtempSync(join(tmpdir(), "coordinator-control-"));
+  const home = testDir("coordinator-control-");
   const state = openState(home);
   try {
     state.db.run("UPDATE control SET stopped=2");
@@ -150,12 +150,12 @@ test("control reads refuse damage introduced after opening the database", () => 
     expect(() => state.control()).toThrow("expected one coordinator control row");
   } finally {
     state.close();
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
 test("status probes a held daemon lock without waiting for its owner", async () => {
-  const home = mkdtempSync(join(tmpdir(), "coordinator-probe-"));
+  const home = testDir("coordinator-probe-");
   const run = commandFor(home);
   await run("status");
   const db = new Database(join(home, "coordinator.db"));
@@ -170,6 +170,6 @@ test("status probes a held daemon lock without waiting for its owner", async () 
   } finally {
     lock.close();
     db.close();
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });

@@ -1,22 +1,21 @@
+import { testDir } from "gettomo-test-support";
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import {
   chmodSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FriendsError } from "@gettomo/core";
 import { Effect } from "effect";
 import { makeProjectNotes } from "../src/project-notes.ts";
 
-const temp = () => realpathSync(mkdtempSync(join(tmpdir(), "friends-notes-")));
+const temp = () => testDir("friends-notes-");
 const run = <A>(effect: Effect.Effect<A, FriendsError>) => Effect.runPromise(effect);
 const code = <A>(effect: Effect.Effect<A, FriendsError>) =>
   Effect.runPromise(Effect.flip(effect)).then((error) => error.code);

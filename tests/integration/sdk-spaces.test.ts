@@ -1,6 +1,7 @@
+import { removeTestDir } from "../support/tmp.ts";
 import { Database } from "bun:sqlite";
 import { afterEach, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 // Regression coverage for CLI 0.4 clients against the preserved Space wire methods.
 import { type CreateTomoClientOptions } from "../../packages/sdk/src/types.ts";
@@ -52,7 +53,7 @@ afterEach(async () => {
   try {
     await Promise.all(spaces.splice(0).map((client) => client.close()));
   } finally {
-    for (const sb of sandboxes.splice(0)) rmSync(sb.dir, { recursive: true, force: true });
+    for (const sb of sandboxes.splice(0)) removeTestDir(sb.dir);
   }
 });
 

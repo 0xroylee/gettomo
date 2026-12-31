@@ -1,15 +1,7 @@
+import { testDir, removeTestDir } from "gettomo-test-support";
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import {
-  existsSync,
-  unlinkSync,
-  chmodSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, unlinkSync, chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runtimeName, type FriendsError } from "@gettomo/core";
 import { DaemonRpcError } from "@getpaseo/client";
@@ -27,7 +19,7 @@ import { openTerminalStore } from "../src/terminal-store.ts";
 import { guardEdit } from "../src/worktree.ts";
 
 test("an edit finishing between lease polls cannot return a late success", async () => {
-  const root = mkdtempSync(join(tmpdir(), "tomo-lease-"));
+  const root = testDir("tomo-lease-");
   const lease = join(root, "lease");
   try {
     writeFileSync(lease, new Date(Date.now() + 30000).toISOString());
@@ -37,7 +29,7 @@ test("an edit finishing between lease polls cannot return a late success", async
     turn.resolve("progress");
     expect(await guarded).toBeUndefined();
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    removeTestDir(root);
   }
 });
 
@@ -556,7 +548,7 @@ describe("paseo runtime", () => {
 });
 
 const scenario = (value: unknown) => {
-  const path = join(mkdtempSync(join(tmpdir(), "friends-scripted-")), "scenario.json");
+  const path = join(testDir("friends-scripted-"), "scenario.json");
   writeFileSync(path, JSON.stringify(value));
   return path;
 };
@@ -651,7 +643,7 @@ test("Paseo refuses credentials, queries and fragments before calling the SDK", 
 });
 
 test("read-only terminal activity accepts intact v1 and v2 stores without migration", async () => {
-  const home = mkdtempSync(join(tmpdir(), "activity-terminal-"));
+  const home = testDir("activity-terminal-");
   const file = join(home, "herdr.db");
   const runtime = makeTerminalRuntime({ kind: "herdr", home, entry: "", env: {}, readonly: true });
   try {
@@ -678,12 +670,12 @@ test("read-only terminal activity accepts intact v1 and v2 stores without migrat
     expect(readFileSync(file)).toEqual(legacy);
   } finally {
     await runtime.close();
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
 test("bridge scans and inbox reads can wait at the same scripted host gate", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "gettomo-host-gate-"));
+  const dir = testDir("gettomo-host-gate-");
   const scenarioPath = join(dir, "scenario.json");
   const hold = scenarioPath + ".hold-host";
   const runtime = makeScriptedRuntime(scenarioPath);
@@ -699,12 +691,12 @@ test("bridge scans and inbox reads can wait at the same scripted host gate", asy
     expect(await readers).toEqual(["scripted-host", "scripted-host"]);
   } finally {
     await runtime.close();
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
 test("read-only scripted Activity waits at a host gate without writing a ready marker", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "gettomo-readonly-host-"));
+  const dir = testDir("gettomo-readonly-host-");
   const scenarioPath = join(dir, "scenario.json");
   const hold = scenarioPath + ".hold-host";
   const ready = scenarioPath + ".host-ready";
@@ -725,12 +717,12 @@ test("read-only scripted Activity waits at a host gate without writing a ready m
     expect(existsSync(scenarioPath + ".state.db")).toBe(false);
   } finally {
     await runtime.close();
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
 test("Paseo edits in a verified worktree across restarts and refuses changed access", async () => {
-  const root = mkdtempSync(join(tmpdir(), "tomo-paseo-edit-"));
+  const root = testDir("tomo-paseo-edit-");
   const cwd = join(root, "project");
   const home = join(root, "home");
   const id = crypto.randomUUID();
@@ -888,6 +880,6 @@ test("Paseo edits in a verified worktree across restarts and refuses changed acc
     }
   } finally {
     await runtime.close();
-    rmSync(root, { recursive: true, force: true });
+    removeTestDir(root);
   }
 });

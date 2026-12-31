@@ -1,14 +1,6 @@
+import { testDir, removeTestDir } from "gettomo-test-support";
 import { describe, expect, test } from "bun:test";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import packageJson from "../package.json" with { type: "json" };
 import { commands } from "../src/help.ts";
@@ -172,7 +164,7 @@ describe("cli", () => {
     expect(unknownFlagNever.stderr).not.toContain("\x1b[");
     expect(unknownFlagNever.stderr).toStartWith("gettomo: unknown option: --unknown\n");
 
-    const home = mkdtempSync(join(tmpdir(), "gettomo-color-err-"));
+    const home = testDir("gettomo-color-err-");
     try {
       writeFileSync(join(home, "config.yaml"), "runtime: [");
       const ttyBlocked = await run(["setup", "--yes"], {
@@ -193,7 +185,7 @@ describe("cli", () => {
       expect(neverBlocked.exitCode).toBe(4);
       expect(neverBlocked.stderr).not.toContain("\x1b[");
     } finally {
-      rmSync(home, { recursive: true, force: true });
+      removeTestDir(home);
     }
 
     // Headless panel --json sanitizes invalid --color values with zero ANSI escapes
@@ -212,7 +204,7 @@ describe("cli", () => {
   });
 
   test("stderr wait spinner runs only on motion-capable stderr TTY and always clears on success or failure", async () => {
-    const home = mkdtempSync(join(tmpdir(), "gettomo-spinner-"));
+    const home = testDir("gettomo-spinner-");
     const scenario = join(home, "scenario.json");
     writeFileSync(
       scenario,
@@ -299,13 +291,13 @@ describe("cli", () => {
       });
       expect(silentChunks).toEqual([]);
     } finally {
-      rmSync(home, { recursive: true, force: true });
+      removeTestDir(home);
     }
   });
 });
 
 test("setup resolves runtime and Herdr session with flags, environment aliases, and saved defaults", async () => {
-  const home = mkdtempSync(join(tmpdir(), "gettomo-precedence-"));
+  const home = testDir("gettomo-precedence-");
   const path = join(home, "config.yaml");
   const env = { GETTOMO_HOME: home, GETTOMO_CODEX_BIN: "/bin/sh", GETTOMO_CODEX_MODELS: "fixture" };
   const setup = async (flags: string[], variables: Record<string, string> = {}) => {
@@ -339,7 +331,7 @@ test("setup resolves runtime and Herdr session with flags, environment aliases, 
     });
     expect(explicitUrl.exitCode).toBe(2);
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
@@ -360,7 +352,7 @@ test("Paseo URL precedence includes flag, modern and legacy env, saved config an
 });
 
 test("every damaged config shape is an exit-4 guard even with a runtime flag", async () => {
-  const home = mkdtempSync(join(tmpdir(), "gettomo-damaged-"));
+  const home = testDir("gettomo-damaged-");
   const path = join(home, "config.yaml");
   const io = { cwd: home, env: { GETTOMO_HOME: home }, entry: "/fixture" };
   const check = async () => {
@@ -398,7 +390,7 @@ test("every damaged config shape is an exit-4 guard even with a runtime flag", a
     await check();
     expect(readFileSync(target, "utf8")).toBe("runtime: rex");
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
@@ -413,7 +405,7 @@ test.each(
     ["list", "-y"],
   ].map((args) => [args] as const),
 )("rejects setup flags outside their supported commands (%p)", async (args) => {
-  const home = mkdtempSync(join(tmpdir(), "gettomo-setup-flags-"));
+  const home = testDir("gettomo-setup-flags-");
   try {
     const result = await run(args, {
       cwd: home,
@@ -431,7 +423,7 @@ test.each(
     if (args[1] === "setup" && args.includes("--bind"))
       expect(result.stderr).toContain("--bind requires <channel>=<target>");
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
@@ -442,7 +434,7 @@ test("panel sanitizes both context and command failures", async () => {
     "Local data is unreadable and was left unchanged.",
   );
   expect(blocked.stdout + blocked.stderr).not.toContain("/dev/null");
-  const home = mkdtempSync(join(tmpdir(), "gettomo-panel-sanitized-"));
+  const home = testDir("gettomo-panel-sanitized-");
   try {
     writeFileSync(join(home, "friends.db"), "damaged");
     const scenario = join(home, "scenario.json");
@@ -458,12 +450,12 @@ test("panel sanitizes both context and command failures", async () => {
     });
     expect(result.stdout + result.stderr).not.toContain(home);
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
 test("Paseo flags and environment refuse secret-bearing URLs without exposing the values", async () => {
-  const home = mkdtempSync(join(tmpdir(), "gettomo-paseo-url-"));
+  const home = testDir("gettomo-paseo-url-");
   try {
     for (const suffix of [
       "private-url-user:private-url-pass@127.0.0.1",
@@ -484,12 +476,12 @@ test("Paseo flags and environment refuse secret-bearing URLs without exposing th
       }
     }
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
 test("interactive setup can select Paseo over a saved terminal runtime with a URL flag", async () => {
-  const home = mkdtempSync(join(tmpdir(), "gettomo-switch-paseo-"));
+  const home = testDir("gettomo-switch-paseo-");
   const selectLabels: string[] = [];
   const prompts: PromptDriver = {
     async select(label, options) {
@@ -538,12 +530,12 @@ test("interactive setup can select Paseo over a saved terminal runtime with a UR
     expect(guided.stdout).not.toContain("gettomo ask");
     expect(readFileSync(path, "utf8")).toContain("runtime: paseo");
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
 test("interactive setup offers optional Winkfold avatars for new friends and team style switching", async () => {
-  const home = mkdtempSync(join(tmpdir(), "gettomo-avatar-setup-"));
+  const home = testDir("gettomo-avatar-setup-");
   const env = {
     GETTOMO_HOME: home,
     GETTOMO_RUNTIME: "rex",
@@ -649,7 +641,7 @@ test("interactive setup offers optional Winkfold avatars for new friends and tea
     expect(JSON.parse(reset.stdout).config.avatarStyle).toBe("builtin");
     expect(readFileSync(join(home, "config.yaml"), "utf8")).not.toContain("avatarStyle:");
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
@@ -658,7 +650,7 @@ const unexpectedSetupSideEffect = () => {
 };
 
 test("interactive Slack setup orders all three app methods and limits clipboard and browser use", async () => {
-  const home = mkdtempSync(join(tmpdir(), "gettomo-slack-manifest-flow-"));
+  const home = testDir("gettomo-slack-manifest-flow-");
   const scenario = join(home, "scenario.json");
   writeFileSync(scenario, "{}");
   try {
@@ -834,12 +826,12 @@ test("interactive Slack setup orders all three app methods and limits clipboard 
       expect(screen).toContain("3. OAuth & Permissions");
     }
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });
 
 test("Activity uses a read-only terminal runtime on an uninitialized home", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "activity-cli-"));
+  const dir = testDir("activity-cli-");
   try {
     const home = join(dir, "absent");
     const io = { env: { HOME: dir }, cwd: dir };
@@ -870,12 +862,12 @@ test("Activity uses a read-only terminal runtime on an uninitialized home", asyn
     });
     expect(existsSync(home)).toBe(false);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
 test("Activity redacts argument, runtime and storage failures, including watch startup", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "activity-cli-"));
+  const dir = testDir("activity-cli-");
   try {
     const home = join(dir, "redaction-home");
     const scenario = join(dir, "redaction-provider.json");
@@ -914,6 +906,6 @@ test("Activity redacts argument, runtime and storage failures, including watch s
       expect(blocked.stdout + blocked.stderr).not.toContain("friends.db");
     }
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });

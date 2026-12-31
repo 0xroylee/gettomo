@@ -1,7 +1,7 @@
+import { testDir, removeTestDir } from "gettomo-test-support";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   compareSlackStamp,
@@ -258,7 +258,7 @@ test("slack.db v1..v6 -> v8 migration rolls back with zero byte changes when pre
     },
   ];
   for (const entry of cases) {
-    const dir = mkdtempSync(join(tmpdir(), "gettomo-slack-mig-"));
+    const dir = testDir("gettomo-slack-mig-");
     try {
       const store = openStore(dir, "slack");
       store.close();
@@ -273,14 +273,14 @@ test("slack.db v1..v6 -> v8 migration rolls back with zero byte changes when pre
       expect(() => openStore(dir, "slack", true)).toThrow();
       expect(readFileSync(dbPath)).toEqual(before);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeTestDir(dir);
     }
   }
 });
 
 test("Slack migrates valid v1 through v6 pairing, binding, turn and thread rows to v8", () => {
   for (const version of [1, 2, 3, 4, 5, 6]) {
-    const dir = mkdtempSync(join(tmpdir(), "gettomo-slack-valid-migration-"));
+    const dir = testDir("gettomo-slack-valid-migration-");
     try {
       openStore(dir, "slack").close();
       const path = join(dir, "slack.db");
@@ -392,7 +392,7 @@ test("Slack migrates valid v1 through v6 pairing, binding, turn and thread rows 
         migrated.close();
       }
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeTestDir(dir);
     }
   }
 });

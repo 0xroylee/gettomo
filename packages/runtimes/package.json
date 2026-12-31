@@ -17,5 +17,8 @@
     "@gettomo/core": "workspace:*",
     "@gettomo/platform": "workspace:*",
     "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "gettomo-test-support": "link:../../tests/support"
   }
 }
