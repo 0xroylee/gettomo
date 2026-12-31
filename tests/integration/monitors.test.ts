@@ -1,0 +1,280 @@
+import { beforeAll, test, expect } from "bun:test";
+import { mkdirSync, writeFileSync, symlinkSync, existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { sandbox, buildCli, COORDINATOR_REPLY } from "./cli-sandbox.ts";
+
+beforeAll(buildCli);
+const state = {
+  watching: "watching",
+  succeeded: "succeeded",
+  failed: "failed",
+  expired: "expired",
+  broken: "broken",
+  stopped: "stopped",
+} as const;
+const recipe = {
+  script: "script",
+  run: "github-run",
+  pr: "github-pr-checks",
+  deployment: "github-deployment",
+} as const;
+const script = [recipe.script, "probe"];
+const fixture = () => {
+  const s = sandbox({ replies: [{ match: "", text: COORDINATOR_REPLY }] });
+  const folder = join(s.home, "monitors");
+  mkdirSync(folder, { recursive: true });
+  const marker = join(s.dir, "calls");
+  const install = (body: string, path = join(folder, "probe")) =>
+    writeFileSync(
+      path,
+      `#!${process.execPath}
+import {appendFileSync,existsSync,readFileSync} from "node:fs";
+const file=${JSON.stringify(marker)};
+const args=process.argv.slice(2);
+const n=existsSync(file)?readFileSync(file,"utf8").trim().split("\\n").length:0;
+appendFileSync(file,JSON.stringify(args)+"\\n");
+const report=(state,text="ok")=>console.log(JSON.stringify({state,text}));
+${body}`,
+      { mode: 0o700 },
+    );
+  symlinkSync(process.execPath, join(s.dir, "bun"));
+  const add = (...args: string[]) => s.json(["monitor", "add", ...args]);
+  const show = (id = 1) => s.json(["monitor", "show", String(id)]);
+  const start = (timeout = 1500, interval = 600) => {
+    const result = s.run(["bridge", "start", "--interval", "1"], {
+      PATH: s.dir,
+      SLACK_BOT_TOKEN: "secret",
+      GETTOMO_TEST_MONITOR_INTERVAL_MS: String(interval),
+      GETTOMO_TEST_MONITOR_TIMEOUT_MS: String(timeout),
+    });
+    if (result.status !== 0) throw Error(result.stderr);
+  };
+  const until = async (predicate: () => boolean) => {
+    const end = Date.now() + 13000;
+    while (!predicate()) {
+      if (Date.now() > end) throw Error(JSON.stringify(s.json(["monitor", "list"])));
+      await Bun.sleep(65);
+    }
+  };
+  const wait = async (id: number, expected: Record<string, unknown>) => {
+    await until(() => {
+      const row = show(id);
+      return Object.entries(expected).every(([k, v]) => row[k] === v);
+    });
+    return show(id);
+  };
+  return {
+    ...s,
+    add,
+    show,
+    start,
+    until,
+    wait,
+    install,
+    folder,
+    marker,
+    stop: () => s.json(["bridge", "stop"]),
+  };
+};
+
+test("m-1 m-5 m-10 pending, isolated environment, restart and durable success", async () => {
+  const s = fixture();
+  s.install(
+    'console.log("noise"); report(n?"succeeded":"pending",process.env.SLACK_BOT_TOKEN?"leaked":args[0]);console.log()',
+  );
+  const args = [
+    ...script,
+    "literal $HOME",
+    "--request-id",
+    "one",
+    "--title",
+    "Deploy",
+    "--task",
+    "4",
+  ];
+  expect(s.add(...args)).toMatchObject({
+    id: 1,
+    title: "Deploy",
+    task: 4,
+    state: state.watching,
+    bridgeRunning: false,
+  });
+  expect(s.add(...args).id).toBe(1);
+  try {
+    s.start(1500, 1500);
+    const first = await s.wait(1, { lastText: "literal $HOME", state: state.watching });
+    expect(first.lastCheckedAt).toBeTruthy();
+    s.stop();
+    s.start();
+    const final = await s.wait(1, { state: state.succeeded });
+    expect(final.endedAt).toBeTruthy();
+    expect(final.revision).toBe(first.revision + 1);
+    s.stop();
+    s.start();
+    await Bun.sleep(1700);
+    expect(s.json(["monitor", "list"])).toEqual([final]);
+    expect(readFileSync(s.marker, "utf8").trim().split("\n")).toHaveLength(2);
+    expect(s.run(["monitor", "show", "#m1"]).stdout).toContain("literal $HOME");
+  } finally {
+    s.stop();
+  }
+});
+test("m-2 explicit failure is terminal and text is capped", async () => {
+  const s = fixture();
+  s.install('report("failed","x".repeat(800))');
+  s.add(...script);
+  try {
+    s.start();
+    await s.wait(1, { state: state.failed, lastText: "x".repeat(500), consecutiveErrors: 0 });
+  } finally {
+    s.stop();
+  }
+});
+test("m-3 exit, JSON, overflow, timeout, reset and five consecutive check errors", async () => {
+  const s = fixture();
+  s.install(`if(n===0)process.exit(9);
+ else if(n===1)console.log("invalid");
+ else if(n===2)console.log("x".repeat(65537));
+ else if(n===3)await Bun.sleep(20000);
+ else if(n===4)report("pending");
+ else report("invalid");`);
+  s.add(...script);
+  try {
+    s.start(450);
+    for (const [i, pattern] of [/9/, /JSON/i, /output/i, /time/i].entries()) {
+      const row = await s.wait(1, { state: state.watching, consecutiveErrors: i + 1 });
+      expect(row.lastText).toMatch(pattern);
+    }
+    await s.wait(1, { lastText: "ok", consecutiveErrors: 0 });
+    await s.wait(1, { state: state.broken, consecutiveErrors: 5 });
+  } finally {
+    s.stop();
+  }
+});
+test("m-4 a hung check leaves another slot and the run queue live", async () => {
+  const s = fixture();
+  s.setup();
+  s.install('if(args[0]==="slow")await Bun.sleep(20000);report("succeeded")');
+  s.add(...script, "slow");
+  try {
+    s.start(8500);
+    await s.until(() => existsSync(s.marker));
+    s.add(...script, "fast");
+    s.json(["run", "add", "@engineering", "Review login"]);
+    await s.wait(2, { state: state.succeeded });
+    await s.until(() => s.json(["run", "show", "1"]).run.state !== "queued");
+    expect(s.show().lastCheckedAt).toBeNull();
+    expect(readFileSync(s.marker, "utf8").trim().split("\n")).toHaveLength(2);
+    await s.wait(1, { consecutiveErrors: 1 });
+  } finally {
+    s.stop();
+  }
+});
+test("m-6 deadline before first poll skips process launch", async () => {
+  const s = fixture();
+  s.install('report("succeeded")');
+  s.add(...script, "--lifetime", "60");
+  try {
+    const result = s.run(["bridge", "start"], { GETTOMO_TEST_MONITOR_LIFETIME_MS: "1" });
+    expect(result.status).toBe(0);
+    await s.wait(1, { state: state.expired });
+    expect(existsSync(s.marker)).toBe(false);
+  } finally {
+    s.stop();
+  }
+});
+test("m-7 invalid requests and capacity never launch checks", () => {
+  const s = fixture();
+  s.install('report("pending")');
+  symlinkSync(join(s.dir, "bun"), join(s.folder, "escape"));
+  writeFileSync(join(s.folder, "plain"), "");
+  for (const [pattern, ...args] of [
+    [/interval/, ...script, "--interval", "29"],
+    [/interval/, ...script, "--interval", "3601"],
+    [/lifetime/, ...script, "--lifetime", "59"],
+    [/lifetime/, ...script, "--lifetime", "86401"],
+    [/repo/, recipe.run, "bad", "1"],
+    [/positive/, recipe.run, "a/b", "0"],
+    [/positive/, recipe.pr, "a/b", "1.5"],
+    [/repo/, recipe.run, "--", "-a/b", "1"],
+    [/argument/, ...script, "--", "-x"],
+    [/name/, recipe.script, "../probe"],
+    ...["escape", "plain", "missing"].map((name) => [/executable/, recipe.script, name] as const),
+    [/recipe/, "unknown"],
+  ] as const) {
+    const r = s.run(["monitor", "add", ...args]);
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(pattern);
+  }
+  for (let i = 0; i < 20; i++) s.add(...script);
+  expect(s.run(["monitor", "add", ...script]).stderr).toContain("20");
+  expect(existsSync(s.marker)).toBe(false);
+});
+test("m-8 stop wins against an in-flight result and is final", async () => {
+  const s = fixture();
+  s.install('await Bun.sleep(800);report("succeeded")');
+  s.add(...script);
+  try {
+    s.start();
+    await s.until(() => existsSync(s.marker));
+    const row = s.json(["monitor", "stop", "1"]);
+    expect(row.state).toBe(state.stopped);
+    await Bun.sleep(1700);
+    expect(s.show()).toEqual(row);
+    expect(s.run(["monitor", "stop", "1"]).stderr).toContain("stopped");
+    expect(readFileSync(s.marker, "utf8").trim().split("\n")).toHaveLength(1);
+  } finally {
+    s.stop();
+  }
+});
+test("m-9 fixed gh vectors map runs, PR buckets, deployments and login failures", async () => {
+  const s = fixture();
+  s.install(
+    `const [cmd,op,id,flag,repo,json,fields]=args;
+ if(process.env.GH_PROMPT_DISABLED!=="1")process.exit(4);
+ if(cmd==="api")console.log(JSON.stringify([{state:["","queued","success","failure"][Number(op.split("/")[5])]}]));
+ else if(flag==="--repo"&&repo==="a/b"&&json==="--json"){
+ if(op==="view"&&fields==="status,conclusion")console.log(JSON.stringify({status:id==="1"?"in_progress":"completed",conclusion:["","","success","cancelled"][id]}));
+ else if(op==="checks"&&fields==="bucket"){
+ if(id==="6")process.exit(4);
+ console.log(JSON.stringify([[],[],["pass","skipping"],["fail"],["pending"],["cancel"]][id].map(bucket=>({bucket}))))}
+ }`,
+    join(s.dir, "gh"),
+  );
+  const expected = [state.watching, state.succeeded, state.failed];
+  const rows = [];
+  for (const kind of [recipe.run, recipe.deployment, recipe.pr]) {
+    for (const [i, target] of (kind === recipe.pr
+      ? [...expected, state.watching, state.failed, state.watching]
+      : expected
+    ).entries()) {
+      rows.push({ id: s.add(kind, "a/b", String(i + 1)).id, state: target });
+    }
+  }
+  try {
+    s.start(1500, 10000);
+    await s.until(() =>
+      s.json(["monitor", "list"]).every((r: { lastCheckedAt: string | null }) => r.lastCheckedAt),
+    );
+    expect(
+      s.json(["monitor", "list"]).sort((a: { id: number }, b: { id: number }) => a.id - b.id),
+    ).toMatchObject(rows);
+    expect(s.show(3).lastText).toContain("cancelled");
+    expect(s.show(12)).toMatchObject({
+      consecutiveErrors: 1,
+      lastText: expect.stringContaining("gh auth login"),
+    });
+  } finally {
+    s.stop();
+  }
+});
+test("m-9 missing gh is actionable", async () => {
+  const s = fixture();
+  s.add(recipe.run, "a/b", "1");
+  try {
+    s.start();
+    expect((await s.wait(1, { consecutiveErrors: 1 })).lastText).toMatch(/install gh/i);
+  } finally {
+    s.stop();
+  }
+});
