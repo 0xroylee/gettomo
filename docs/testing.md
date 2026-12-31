@@ -173,6 +173,8 @@ Bridge tests check that the listener advances queued `@team` runs and inspect th
 
 ## CI
 
+See the [proposed GitHub Review evidence policy](design/github-review-ci-evidence.md) for deciding when an existing CI result answers a specific test request. The current plugin reports observed steps and leaves repeat decisions to the reviewer.
+
 `.github/workflows/ci.yml` runs on every pull request, on pushes to `develop`, and on `workflow_dispatch`:
 
 - `changes` runs `scripts/classify-changes.ts` with `git diff --no-renames -z` on pull requests, and enables both `code` and `core` on `develop` pushes, manual runs, or if the base diff cannot be resolved.
