@@ -18,7 +18,6 @@ import packageJson from "../package.json" with { type: "json" };
 import type { CliIo, Services } from "./cli-context.ts";
 import { checkWorkspaceVisibility, inspectWorkspaceSessions } from "./panel.ts";
 import {
-  DEFAULT_TIMEOUT_MS,
   MAX_TIMEOUT_MS,
   MAX_RPC_LINE_BYTES,
   dispatchRpcMethod,
@@ -49,9 +48,20 @@ const requestId = {
   pattern: RPC_REQUEST_ID.source,
   description: "Stable across retries of this turn",
 };
+const MCP_DEFAULT_TIMEOUT_MS = 45_000;
+export const mcpWaitArgs = (args: Record<string, unknown>): Record<string, unknown> => ({
+  timeoutMs: MCP_DEFAULT_TIMEOUT_MS,
+  ...args,
+});
+
 const waitOptions = {
   wait: { type: "boolean", default: true },
-  timeoutMs: { type: "integer", minimum: 1, maximum: MAX_TIMEOUT_MS, default: DEFAULT_TIMEOUT_MS },
+  timeoutMs: {
+    type: "integer",
+    minimum: 1,
+    maximum: MAX_TIMEOUT_MS,
+    default: MCP_DEFAULT_TIMEOUT_MS,
+  },
   limit: { type: "integer", minimum: 1, maximum: 8, description: "Concurrent team assignments" },
 };
 const dispatch = { target, prompt, requestId, ...waitOptions };
@@ -259,12 +269,17 @@ function toolProgram(
 ): Effect.Effect<unknown, FriendsError, Services> {
   switch (name) {
     case "catalog":
+      return dispatchRpcMethod(name, args, pin, adapter);
     case "ask":
     case "route":
     case "resume":
-      return dispatchRpcMethod(name, args, pin, adapter);
     case "collect":
-      return dispatchRpcMethod("resume", args, pin, adapter);
+      return dispatchRpcMethod(
+        name === "collect" ? "resume" : name,
+        mcpWaitArgs(args),
+        pin,
+        adapter,
+      );
     case "readThread":
       return dispatchRpcMethod("thread", args, pin, adapter);
     case "suggest": {

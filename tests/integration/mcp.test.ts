@@ -444,6 +444,10 @@ for (const protocolVersion of Object.values(revisions)) {
       { method: "tools/list" },
       ...calls,
     ]);
+    for (const name of ["ask", "route", "resume", "collect"] as const) {
+      const tool = list.result.tools.find((t: { name: string }) => t.name === name);
+      expect(tool.inputSchema.properties.timeoutMs.default).toBe(45_000);
+    }
     for (const [index, request] of calls.entries()) {
       const tool = list.result.tools.find((t: { name: string }) => t.name === request.params.name);
       const data = value(responses[index]);
