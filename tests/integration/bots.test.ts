@@ -19,9 +19,10 @@ beforeAll(async () => {
   expect(await build.exited).toBe(0);
 });
 type Data = Record<string, any>;
-const plan = (label: string) =>
+const plan = (label: string, monitors?: unknown[]) =>
   "PRIVATE-LEAD-PLAN\n```friends-assignments\n" +
   JSON.stringify({
+    monitors,
     assignments: [
       { member: "max", instructions: "first step " + label },
       { member: "qa", instructions: "check prerequisite " + label, dependsOn: ["max"] },
@@ -1438,7 +1439,7 @@ for (const network of ["telegram", "discord"] as const) {
         const rules = [
           { match: "## Final report", text: "FINAL-TEAM-ANSWER" },
           { match: "## Assignment from alex", text: "PRIVATE-WORKER-ANSWER" },
-          { match: "normal team request", text: plan("normal") },
+          { match: "normal team request", text: plan("normal", [{ recipe: "unknown", args: {} }]) },
           { match: "recovery team request", text: plan("recovery") },
           { match: "blocked team request", text: plan("blocked") },
           {
@@ -1518,6 +1519,7 @@ for (const network of ["telegram", "discord"] as const) {
         expect(textIn("101")).toMatch(/Qa · #\d+ completed · after Max/);
         expect(textIn("101")).toContain("Alex (summary)");
         expect(textIn("101")).toContain("FINAL-TEAM-ANSWER");
+        expect(textIn("101")).toContain("Not started: Unknown monitor recipe");
         expect(textIn("101")).not.toContain("PRIVATE-");
         expect(textIn("101")).not.toContain("friends-assignments");
         expect(threads.size).toBe(1);
