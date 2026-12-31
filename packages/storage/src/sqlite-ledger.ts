@@ -402,11 +402,14 @@ function backfillMetadata(handle: Database) {
 
 // Keep invalid storage classes visible to optStr without transferring answer bodies.
 const fullColumns = { tasks: "*", receipts: "*" } as const;
-const directoryColumns = {
-  tasks: `id, kind, target, friend, parent_id, prompt, status, agent_id,
+const taskMetadata = (redactPrompt: boolean) =>
+  `id, kind, target, friend, parent_id,
+  ${redactPrompt ? "CASE WHEN typeof(prompt)='text' THEN '' END AS prompt" : "prompt"}, status, agent_id,
   host, session_mode, request_scope, request_id, created_at, updated_at,
   CASE WHEN typeof(result) NOT IN ('null','text') THEN 0 END AS result,
-  CASE WHEN typeof(error) NOT IN ('null','text') THEN 0 END AS error`,
+  CASE WHEN typeof(error) NOT IN ('null','text') THEN 0 END AS error`;
+const directoryColumns = {
+  tasks: taskMetadata(false),
   receipts: `request_scope, request_id, task_id, status, agent_id, message_id, attempts, updated_at,
     CASE WHEN typeof(detail) NOT IN ('null','text') THEN 0 END AS detail`,
 } as const;
@@ -1226,6 +1229,41 @@ export const makeSqliteLedger = (
       }),
     ...taskReads(false),
     directoryReads: taskReads(true),
+    evaluationHistory: () =>
+      access(true)("read task outcomes", (handle, version) =>
+        handle
+          .transaction(() => ({
+            tasks: handle
+              .query<Row, []>(`SELECT ${taskMetadata(true)} FROM tasks ORDER BY id`)
+              .all()
+              .map(taskEntry),
+            receipts: handle
+              .query<Row, []>(`SELECT ${directoryColumns.receipts} FROM receipts`)
+              .all()
+              .map(toReceipt),
+            // Only a durable replacement counts. Legacy ledgers predate retry_of_id.
+            retried: new Set(
+              handle
+                .query<{ id: number }, []>(
+                  `SELECT prior.id FROM tasks prior
+               JOIN tasks child ON child.request_scope=prior.request_scope
+                 AND child.request_id='retry-of:' || prior.id AND child.parent_id=prior.parent_id
+               JOIN receipts r ON r.task_id=child.id AND r.request_scope=child.request_scope
+                 AND r.request_id=child.request_id AND r.agent_id=child.agent_id
+               WHERE prior.kind='delegated' AND child.kind='delegated' AND child.id>prior.id
+                 AND ${
+                   version >= 2
+                     ? "child.retry_of_id=prior.id"
+                     : "NOT EXISTS (SELECT 1 FROM decisions d WHERE d.child_task_id=child.id AND d.outcome='assigned')"
+                 }`,
+                )
+                .all()
+                .map((row) => row.id),
+            ),
+            sessions: handle.query<Row, []>("SELECT * FROM sessions").all().map(readSession),
+          }))
+          .deferred(),
+      ),
     listTasks: (scope) =>
       use("list tasks", (handle) => {
         const rows =

@@ -15,6 +15,7 @@
 | Keep the background chat bridge running | [Background daemon](coordinator.md) |
 | Start a read-only teammate chat in Alma | [Alma setup and recovery](alma.md) |
 | Run a model CLI in a terminal runtime | [Orca, Herdr and Rex](terminal-runtimes.md) |
+| Compare teammates and review failed tasks | [Benchmark and optimize](bench.md) |
 | Review edits and open a pull request | [Isolated worktrees](terminal-runtimes.md#worktrees) · [GitHub delivery](terminal-runtimes.md#deliver-edits-as-a-pull-request) |
 
 Use `gettomo --help` to list commands, `gettomo <command> --help` for options and `gettomo tasks --json` for scripts.
