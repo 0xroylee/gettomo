@@ -616,3 +616,36 @@ test("R3 damaged watching rows count toward capacity without blocking unrelated 
     db.close();
   }
 });
+test("R4 unsafe revisions are blocked and refused updates defer relaunch", async () => {
+  const s = fixture();
+  s.install('report("pending")');
+  s.add(...script, "overflow");
+  s.add(...script, "refused");
+  const db = new Database(join(s.home, "monitors.db"));
+  for (const id of [1, 2]) {
+    const row = db
+      .query<{ body: string }, [number]>("SELECT body FROM monitors WHERE id=?")
+      .get(id)!;
+    const body = JSON.stringify({
+      ...JSON.parse(row.body),
+      revision: Number.MAX_SAFE_INTEGER - (id - 1),
+    });
+    db.run("UPDATE monitors SET body=?,digest=? WHERE id=?", [
+      body,
+      new Bun.CryptoHasher("sha256").update(body).digest("hex"),
+      id,
+    ]);
+  }
+  db.close();
+  try {
+    expect(s.run(["bridge", "start"]).status).toBe(0);
+    await s.until(() => existsSync(s.marker));
+    await Bun.sleep(1500);
+    expect(readFileSync(s.marker, "utf8").trim().split("\n")).toEqual(['["refused"]']);
+    expect(s.run(["monitor", "show", "1"]).status).toBe(4);
+    expect(s.show(2).revision).toBe(Number.MAX_SAFE_INTEGER - 1);
+    expect(s.json(["bridge", "status"]).running).toBe(true);
+  } finally {
+    s.stop();
+  }
+});

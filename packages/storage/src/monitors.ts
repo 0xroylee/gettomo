@@ -50,6 +50,7 @@ function decode(row: Row): Monitor {
     !Object.values(monitorState).includes(m.state) ||
     !Number.isSafeInteger(m.revision) ||
     m.revision < 1 ||
+    m.revision === Number.MAX_SAFE_INTEGER ||
     !timestamp(m.createdAt) ||
     !timestamp(m.updatedAt) ||
     !timestamp(m.deadline) ||

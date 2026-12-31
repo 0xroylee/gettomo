@@ -129,14 +129,12 @@ export async function runCoordinator(
       const job = execute(stepMonitor(id, timing))
         .then(
           () => undefined,
-          (error: unknown) => {
-            // An exhausted write leaves the durable schedule stale. Do not poll it again immediately.
-            if (error instanceof FriendsError && error.code === "storage") {
-              deferredUntil.set(
-                id,
-                Math.min(Date.parse(deadline), Date.now() + (timing.intervalMs ?? interval * 1000)),
-              );
-            }
+          () => {
+            // Any failed write can leave a completed check due in the stored schedule.
+            deferredUntil.set(
+              id,
+              Math.min(Date.parse(deadline), Date.now() + (timing.intervalMs ?? interval * 1000)),
+            );
           },
         )
         .finally(() => {
