@@ -67,6 +67,9 @@ export function monitorLine(entry: MonitorRequestOutcome) {
   return `#m${entry.id} ${singleLine(entry.title)} — ${entry.state}${interval}`;
 }
 
+const byRequest = (rows: readonly MonitorEntry[], requestId: string) =>
+  rows.find((row): row is Monitor => "state" in row && row.requestId === requestId);
+
 const busyBudgetMs = 2000;
 
 // Re-read on every pass, including retries. A refusal is never a durable decision.
@@ -79,12 +82,10 @@ export const settleMonitors = (
     const available = yield* services;
     if (!available) return requests.map(() => notStarted("monitors are not available here"));
     const { store, runner } = available;
-    return yield* Effect.forEach(requests, (request, index) =>
+    const attempts = yield* Effect.forEach(requests, (request, index) =>
       Effect.gen(function* () {
         const requestId = `leader:${taskId}:${index + 1}`;
-        const lookup = Effect.map(store.list(), (rows) =>
-          rows.find((row): row is Monitor => "state" in row && row.requestId === requestId),
-        );
+        const lookup = Effect.map(store.list(), (rows) => byRequest(rows, requestId));
         const create = createMonitor({
           ...request,
           creator: monitorCreator.leader,
@@ -102,14 +103,21 @@ export const settleMonitors = (
           return existing(yield* create);
         });
         const result = yield* Effect.result(retryBusy(attempt));
-        if (result._tag === "Success") return result.success;
-        // Another collector may have won while we were validating the script or waiting for a lock.
-        const last = yield* Effect.result(lookup);
-        return last._tag === "Success" && last.success
-          ? existing(last.success)
-          : notStarted(result.failure.message);
+        const outcome =
+          result._tag === "Success" ? result.success : notStarted(result.failure.message);
+        return { requestId, outcome };
       }),
     );
+    // Other collectors may have created earlier requests while we handled later ones.
+    const snapshot = yield* Effect.result(store.list());
+    return attempts.map(({ requestId, outcome }) => {
+      if (snapshot._tag === "Failure") return outcome;
+      const monitor = byRequest(snapshot.success, requestId);
+      if (monitor) return existing(monitor);
+      return outcome.kind === monitorRequestOutcome.notStarted
+        ? outcome
+        : notStarted("monitor is no longer available");
+    });
   });
 
 function retryBusy<A, R>(operation: Effect.Effect<A, FriendsError, R>) {
