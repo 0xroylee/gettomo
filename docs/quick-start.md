@@ -79,4 +79,23 @@ gettomo resume 2 "Which tests does that command run?"
 
 Run `gettomo sessions` to see your conversations. To [continue in chat](sessions.md), send `link #2` in a direct message to your connected bot, then reply to the confirmation.
 
+## Recover a direct CLI ask
+
+Choose and save a request key before the first call. Pass it as `--request-id`.
+
+```bash
+gettomo ask max "Find the test command in package.json." --no-wait --request-id find-test-command --json
+```
+
+Save the numeric `task.id` from the JSON response. Use that ID to inspect the task and collect the reply. Replace `42` with your task ID and leave the prompt off `resume` to avoid starting a follow-up.
+
+```bash
+gettomo task 42 --json
+gettomo resume 42 --json
+```
+
+If you lost the task ID, repeat the exact original CLI command with the same request key, checkout, GetTomo home, runtime and host. If the first call had no request key, check `gettomo tasks` for the original task before submitting again.
+
+Replaying a CLI ask through the SDK with the same key can start a duplicate turn. See [Recover a direct turn](sdk.md#recover-a-direct-turn).
+
 [Glossary](../GLOSSARY.md) · [Connect Slack](slack.md) · [Connect Telegram or Discord](bots.md) · [Queue a team run](groups.md#queue-a-group-run) · [All guides](README.md)
