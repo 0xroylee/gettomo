@@ -83,7 +83,6 @@ export {
 } from "./dispatch.ts";
 export {
   type TurnReport,
-  stoppedTurnReport,
   cancelPlan,
   capableMembers,
   type PlanSlot,
@@ -124,7 +123,6 @@ type TurnEffect = Effect.Effect<
 >;
 
 export interface AskInput extends WaitOptions {
-  readonly stopRequested?: () => boolean;
   readonly threadAppend?: ThreadAppend;
   readonly reuse?: boolean;
   /** Only the local CLI selects a trusted skill for a new direct session. */
@@ -338,7 +336,6 @@ export const ask = (input: AskInput): TurnEffect =>
 export const resumeScope = (taskId: number) => `resume:${taskId}`;
 
 export interface ResumeInput extends WaitOptions {
-  readonly stopRequested?: () => boolean;
   readonly threadAppend?: ThreadAppend;
   readonly taskId: number;
   readonly prompt?: string | undefined;

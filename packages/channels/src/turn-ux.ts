@@ -1,6 +1,7 @@
 import {
   chatName,
   monitorLine,
+  taskOrigin,
   isCancelledAssignment,
   stripAssignmentBlocks,
   type ThreadContextMessage,
@@ -390,35 +391,44 @@ export function sharedTurnAnswer(report: TurnReport): string {
     .map((t) => (t.result ? stripAssignmentBlocks(t.result) : ""))
     .filter(Boolean)
     .join("\n\n");
-  return answer || "[" + primary.friend + "] #" + primary.id + " completed";
+  return withMonitorFooter(
+    report,
+    answer || "[" + primary.friend + "] #" + primary.id + " completed",
+  );
 }
 
-// Monitor fields are literal data. Neutralize Slack markup and automatic links before
-// escaping angle brackets. In particular, never feed these values to the link renderer.
-export function slackMonitorFooter(report: TurnReport) {
-  return (report.monitors ?? [])
+const paragraphs = (...parts: string[]) => parts.filter(Boolean).join("\n\n");
+
+// This is raw answer text. The bridge escapes angle brackets and ampersands
+// once, after the footer is attached. Disable markup and automatic links here.
+export function withMonitorFooter(report: TurnReport, answer: string, replyFooter = "") {
+  if (!report.monitors?.length || taskOrigin(report.task.requestId) !== "slack")
+    return paragraphs(answer, replyFooter);
+  const lines = report.monitors
     .map((entry) =>
       monitorLine(entry)
-        .replaceAll("&", "&amp;")
-        .replaceAll("<", "&lt;")
-        .replaceAll(">", "&gt;")
         .replace(/[*_~`@]/gu, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0))
         .replaceAll("://", "：//")
         .replace(/\.(?=[a-z0-9])/giu, "．"),
     )
     .join("\n");
-}
-
-export function splitTurnAnswer(
-  formatted: string,
-  limit: number,
-  count: number,
-  hint: string,
-  footer = "",
-) {
-  if (!footer) return splitChat(formatted, limit, count, hint);
-  const parts = splitChat(formatted, limit - footer.length - 2, count, hint);
-  if (!parts.length) return [footer];
-  parts[parts.length - 1] += "\n\n" + footer;
-  return parts;
+  const footer = paragraphs(lines, replyFooter);
+  // Match the bridge's one channel post or three DM posts. Measure the
+  // formatted result because escaping and link conversion can expand it.
+  const limit = 3500;
+  const count = replyFooter ? 3 : 1;
+  const hint = "… Full output locally: gettomo task " + (report.synthesis?.task ?? report.task).id;
+  const fits = (text: string) =>
+    splitChat(formatChat(text, "slack"), limit, count + 1).length <= count;
+  const full = paragraphs(answer, footer);
+  if (fits(full)) return full;
+  const tail = paragraphs(hint, footer);
+  let budget = limit * count - formatChat(tail, "slack").length - 2;
+  while (budget > 0) {
+    const clipped = splitChat(answer, budget, 1, "")[0]?.trimEnd() ?? "";
+    const result = paragraphs(clipped, tail);
+    if (fits(result)) return result;
+    budget = Math.floor(budget * 0.8);
+  }
+  return tail;
 }

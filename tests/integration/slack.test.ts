@@ -5115,44 +5115,57 @@ slackTest(
   },
   "Unknown monitor recipe <!channel> <@U123> <https://example.com|x> `code` *bold*",
 );
-slackTest(
-  "v-8 Slack Stop shows the monitor created before cancellation",
-  async ({ s, start, emit, posts, edits, until, clickStop, command }) => {
-    await command("slack", "bind", "C11", "@engineering", "--share-results");
-    mkdirSync(join(s.home, "monitors"), { recursive: true });
-    writeFileSync(
-      join(s.home, "monitors/probe"),
-      "#!" + process.execPath + "\nconsole.log(JSON.stringify({state:'pending',text:'waiting'}))",
-      { mode: 0o700 },
-    );
-    const text = [
-      "Watching.",
-      "```friends-assignments",
-      JSON.stringify({
-        monitors: [
-          { recipe: monitorRecipe.script, args: { name: "probe", args: [] }, title: "Deploy" },
+for (const installed of [true, false])
+  slackTest(
+    "A3 Slack Stop omits outcomes and preserves requests, initially installed = " + installed,
+    async ({ s, start, emit, posts, edits, until, clickStop, command, stop }) => {
+      await command("slack", "bind", "C11", "@engineering", "--share-results");
+      mkdirSync(join(s.home, "monitors"), { recursive: true });
+      const install = () =>
+        writeFileSync(
+          join(s.home, "monitors/probe"),
+          "#!" +
+            process.execPath +
+            "\nconsole.log(JSON.stringify({state:'pending',text:'waiting'}))",
+          { mode: 0o700 },
+        );
+      if (installed) install();
+      const text = [
+        "Watching.",
+        "```friends-assignments",
+        JSON.stringify({
+          monitors: [
+            { recipe: monitorRecipe.script, args: { name: "probe", args: [] }, title: "Deploy" },
+          ],
+          synthesize: true,
+          assignments: [{ member: "max", instructions: "check" }],
+        }),
+        "```",
+      ].join("\n");
+      s.setScenario({
+        replies: [
+          { match: "## Group @engineering", text },
+          { match: "", text: "Worker." },
         ],
-        synthesize: true,
-        assignments: [{ member: "max", instructions: "check" }],
-      }),
-      "```",
-    ].join("\n");
-    s.setScenario({
-      replies: [
-        { match: "## Group @engineering", text },
-        { match: "", text: "Worker." },
-      ],
-      faults: { awaitWorker: "timeout" },
-    });
-    await start();
-    emit({ ts: "700.1", text: "<@UBOT> review" });
-    const card = () =>
-      posts.find((p) => p["blocks"]?.includes("friends_stop") && p["text"]?.includes("Max"));
-    await until(() => !!card());
-    clickStop(card()!);
-    const stopped = () => edits.find((e) => e["text"]?.includes("Stopped by owner"));
-    await until(() => !!stopped());
-    expect(stopped()!["text"]).toContain("#m1 Deploy — watching (every 60s)");
-    expect(s.json(["task", "1"]).task.result).toBe(text);
-  },
-);
+        faults: { awaitWorker: "timeout" },
+      });
+      await start();
+      emit({ ts: "700.1", text: "<@UBOT> review" });
+      const card = () =>
+        posts.find((p) => p["blocks"]?.includes("friends_stop") && p["text"]?.includes("Max"));
+      await until(() => !!card());
+      clickStop(card()!);
+      const stopped = () => edits.find((e) => e["text"]?.includes("Stopped by owner"));
+      await until(() => !!stopped());
+      expect(stopped()!["text"]).not.toContain("#m1");
+      expect(stopped()!["text"]).not.toContain("Not started:");
+      await stop();
+      if (!installed) {
+        expect(s.json(["monitor", "list"])).toEqual([]);
+        install();
+      }
+      expect(s.json(["resume", "1"]).monitors[0].state).toBe("watching");
+      expect(s.json(["monitor", "list"])).toHaveLength(1);
+      expect(s.json(["task", "1"]).task.result).toBe(text);
+    },
+  );

@@ -4,6 +4,10 @@ import { describe, expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
 import {
   ADAPTER_REQUEST_PREFIXES,
+  monitorOutcome,
+  monitorRequestOutcome,
+  type MonitorOutcome,
+  type MonitorRequestOutcome,
   AgentRuntime,
   AVATAR_REQUIREMENT,
   BUILTIN_FRIEND_AVATARS,
@@ -992,12 +996,11 @@ test("l-8 without monitor services the original leader prompt and per-request re
     Effect.all([
       monitorContext(8192),
       settleMonitors(
-        { id: 1, updatedAt: "" },
+        1,
         Array.from({ length: 2 }, () => ({
           recipe: monitorRecipe.script,
           args: { name: "probe", args: [] },
         })),
-        Effect.succeed(false),
       ),
     ]).pipe(Effect.provideService(HostEnv, { cwd: "/", now: () => "", newId: () => "" })),
   );
@@ -1018,4 +1021,15 @@ test("l-8 without monitor services the original leader prompt and per-request re
   expect(lines.map(monitorLine)).toEqual(
     Array(2).fill("Not started: monitors are not available here"),
   );
+});
+
+// The CLI does not exercise the public barrel's type and value names.
+test("A4 the engine and request outcome exports remain distinct", () => {
+  const engine: MonitorOutcome = { _tag: monitorOutcome.notStored };
+  const request: MonitorRequestOutcome = {
+    kind: monitorRequestOutcome.notStarted,
+    reason: "unavailable",
+  };
+  expect(engine._tag).toBe("NotStored");
+  expect(monitorLine(request)).toBe("Not started: unavailable");
 });

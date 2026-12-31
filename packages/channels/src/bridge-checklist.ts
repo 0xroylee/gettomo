@@ -12,12 +12,12 @@ import {
   type api,
 } from "./bot-api.ts";
 import { verifyReadyDiscordThread } from "./discord-turn.ts";
-import { renderChecklist } from "./turn-ux.ts";
+import { renderChecklist, withMonitorFooter } from "./turn-ux.ts";
 import { active } from "./bridge-ingress.ts";
 
 export type LiveStatuses = Map<string, { channel: string; stamp: string; text: string }>;
 
-export function replyFooter({ task }: TurnReport) {
+function replyFooter({ task }: TurnReport) {
   return [
     chatName(task.friend),
     ...(task.target.startsWith("@") ? [task.target] : []),
@@ -25,13 +25,7 @@ export function replyFooter({ task }: TurnReport) {
   ].join(" · ");
 }
 
-export async function dmStatus(
-  report: TurnReport,
-  state: string,
-  label: string,
-  execute: Execute,
-  separateFooter = false,
-) {
+export async function dmStatus(report: TurnReport, state: string, label: string, execute: Execute) {
   const { task } = report;
   const name = chatName(task.friend);
   const role = await execute(chatRole(task.friend, task.target)).catch(() => "teammate");
@@ -44,7 +38,7 @@ export async function dmStatus(
       .map((t) => (t.result ? stripAssignmentBlocks(t.result) : ""))
       .filter(Boolean)
       .join("\n\n");
-    return separateFooter ? answer : [answer, replyFooter(report)].filter(Boolean).join("\n\n");
+    return withMonitorFooter(report, answer, replyFooter(report));
   }
   if (state === "blocked")
     return (

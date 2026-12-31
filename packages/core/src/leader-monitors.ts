@@ -1,7 +1,6 @@
 import { monitorRecipe, monitorLimits as limits, type MonitorRecipe } from "./monitor-recipes.ts";
 import { Clock, Effect, Option } from "effect";
 import type { FriendsError } from "./errors.ts";
-import { type Task } from "./model.ts";
 import {
   monitorState,
   type Monitor,
@@ -44,55 +43,52 @@ const services = Effect.gen(function* () {
 const singleLine = (value: string) => value.replace(/[\p{Cc}\p{Zl}\p{Zp}]/gu, " ");
 const boardText = (value: string) => singleLine(value).replaceAll("`", "′");
 
-export const monitorOutcome = { existing: "existing", notStarted: "not-started" } as const;
-export type MonitorOutcome =
-  | ({ readonly kind: typeof monitorOutcome.existing } & Readonly<
+export const monitorRequestOutcome = { existing: "existing", notStarted: "not-started" } as const;
+export type MonitorRequestOutcome =
+  | ({ readonly kind: typeof monitorRequestOutcome.existing } & Readonly<
       Pick<Monitor, "id" | "title" | "interval" | "state">
     >)
-  | { readonly kind: typeof monitorOutcome.notStarted; readonly reason: string };
+  | { readonly kind: typeof monitorRequestOutcome.notStarted; readonly reason: string };
 
-const existing = ({ id, title, interval, state }: Monitor): MonitorOutcome => ({
-  kind: monitorOutcome.existing,
+const existing = ({ id, title, interval, state }: Monitor): MonitorRequestOutcome => ({
+  kind: monitorRequestOutcome.existing,
   id,
   title,
   interval,
   state,
 });
-const notStarted = (reason: string): MonitorOutcome => ({
-  kind: monitorOutcome.notStarted,
+const notStarted = (reason: string): MonitorRequestOutcome => ({
+  kind: monitorRequestOutcome.notStarted,
   reason: singleLine(reason),
 });
-export function monitorLine(entry: MonitorOutcome) {
-  if (entry.kind === monitorOutcome.notStarted) return "Not started: " + entry.reason;
+export function monitorLine(entry: MonitorRequestOutcome) {
+  if (entry.kind === monitorRequestOutcome.notStarted) return "Not started: " + entry.reason;
   const interval = entry.state === monitorState.watching ? ` (every ${entry.interval}s)` : "";
   return `#m${entry.id} ${singleLine(entry.title)} — ${entry.state}${interval}`;
 }
 
 const busyBudgetMs = 2000;
-const creationWindowMs = 15 * 60 * 1000;
 
 // Re-read on every pass, including retries. A refusal is never a durable decision.
 export const settleMonitors = (
-  turn: Pick<Task, "id" | "updatedAt">,
+  taskId: number,
   requests: readonly MonitorRequest[],
-  cancelled: Effect.Effect<boolean, FriendsError>,
   rejection?: string,
 ) =>
   Effect.gen(function* () {
     const available = yield* services;
-    const host = yield* HostEnv;
     if (!available) return requests.map(() => notStarted("monitors are not available here"));
     const { store, runner } = available;
     return yield* Effect.forEach(requests, (request, index) =>
       Effect.gen(function* () {
-        const requestId = `leader:${turn.id}:${index + 1}`;
+        const requestId = `leader:${taskId}:${index + 1}`;
         const lookup = Effect.map(store.list(), (rows) =>
           rows.find((row): row is Monitor => "state" in row && row.requestId === requestId),
         );
         const create = createMonitor({
           ...request,
           creator: monitorCreator.leader,
-          task: turn.id,
+          task: taskId,
           run: null,
           requestId,
         }).pipe(
@@ -103,18 +99,7 @@ export const settleMonitors = (
           const prior = yield* lookup;
           if (prior) return existing(prior);
           if (rejection) return notStarted(rejection);
-          if (yield* cancelled) return notStarted("turn cancelled");
-          const elapsed = Date.parse(host.now()) - Date.parse(turn.updatedAt);
-          if (!Number.isFinite(elapsed) || elapsed >= creationWindowMs)
-            return notStarted("leader reply is at least 15 minutes old");
-          const monitor = yield* create;
-          if ((yield* cancelled) && monitor.state === monitorState.watching) {
-            // A stop can race a terminal check. Always report the resulting stored state.
-            const stopped = yield* Effect.result(retryBusy(store.stop(monitor.id, host.now())));
-            if (stopped._tag === "Success") return existing(stopped.success);
-            return existing(yield* store.get(monitor.id));
-          }
-          return existing(monitor);
+          return existing(yield* create);
         });
         const result = yield* Effect.result(retryBusy(attempt));
         if (result._tag === "Success") return result.success;
@@ -136,6 +121,7 @@ function retryBusy<A, R>(operation: Effect.Effect<A, FriendsError, R>) {
       const left = deadline - (yield* Clock.currentTimeMillis);
       if (result.failure.code !== "storage" || left <= 0) return yield* Effect.fail(result.failure);
       yield* Effect.sleep(Math.min(75, left));
+      if ((yield* Clock.currentTimeMillis) >= deadline) return yield* Effect.fail(result.failure);
     }
   });
 }
