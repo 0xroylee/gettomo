@@ -10,7 +10,9 @@ gettomo monitor show 1
 gettomo monitor stop 1
 ```
 
-Use the number from the returned ID, such as `#m1`. Add saves immediately, even with the bridge stopped. The lifetime starts at creation. The first check is due immediately and each later interval starts when the previous check finishes. A restart resumes that schedule. An interrupted check can run again, so checks should be read-only and safe to repeat. A stop prevents further checks and discards any late result.
+Use the number from the returned ID, such as `#m1`. Add saves immediately, even with the bridge stopped. The lifetime starts at creation. The first check is due immediately and each later interval starts when the previous check finishes. A restart resumes the stored schedule. Stopping a monitor prevents further checks and discards any late result.
+
+GetTomo guarantees at most one check per monitor within a running bridge. If the bridge is abruptly killed, GetTomo does not stop a check left behind or enforce its timeout. That check may overlap one rerun after restart. Checks must therefore be read-only and safe to repeat.
 
 All commands accept `--json`. On add, use `--task 42` to record the requesting task and `--request-id release-42` to retry the same request safely. Reusing an ID with different inputs fails. The JSON record includes the latest text and check time, consecutive errors, deadline, revision and timestamps. Each change advances the revision. A final result sets `endedAt` and freezes the record.
 
@@ -45,12 +47,12 @@ Exit zero and print one JSON object on the last nonempty stdout line. Use `pendi
 
 ## Limits and trust
 
-- Set `--interval` to 30–3600 seconds (default 60) and `--lifetime` to 60–86400 seconds (default 7200). Up to 20 monitors may be watching. Two checks can run at once, one per monitor.
-- A check gets 30 seconds and 64 KiB combined stdout and stderr. Titles allow 120 characters. Results retain the first 500 characters.
-- Names match `^[a-z][a-z0-9-]{0,31}$`. Install regular executable files directly under `monitors`. Symlinks are refused. Pass up to eight literal arguments of up to 200 characters each, without NUL or a leading dash.
+- Set `--interval` to 30–3600 seconds (default 60) and `--lifetime` to 60–86400 seconds (default 7200). Up to 20 monitors may be watching. A running bridge can execute two checks at once.
+- While the bridge runs, a check gets 30 seconds and 64 KiB combined stdout and stderr. Titles allow 120 characters. Results retain the first 500 characters.
+- Names match `^[a-z][a-z0-9-]{0,31}$`. Install regular executable files directly under `monitors`. The bridge checks the file type, path and executable permission before each check and rejects symlinks. Pass up to eight literal arguments of up to 200 characters each, without NUL or a leading dash.
 - The bridge uses fixed argument vectors without a shell. Scripts receive only PATH, HOME, TMPDIR and LANG when set. GitHub CLI may additionally receive GH_CONFIG_DIR, XDG_CONFIG_HOME, GH_TOKEN and GITHUB_TOKEN. Prompts and update notices are disabled. Keep secrets out of arguments and output, which persist in `monitors.db`.
-- Scripts run with the bridge user's filesystem and network permissions. Only install trusted scripts, validate their inputs and protect the home and PATH from other writers.
+- Treat `<home>/monitors/` as a trusted, owner-controlled directory. Anyone who can write there can run code as the owner. The file checks cannot prevent replacement between validation and launch. Scripts run with the bridge user's filesystem and network permissions. Only install trusted scripts, validate their inputs and protect the home and PATH from other writers.
 
 ## Troubleshooting
 
-Check `gettomo bridge status` if `watching` persists without a check time. Inspect `gettomo monitor show 1 --json` for `lastText` and `consecutiveErrors`. Check executable permissions, the bridge PATH, GitHub login and repository access. Check the final JSON line and reduce output if needed. A valid result clears the count. Five consecutive errors produce `broken`. A missed deadline yields `expired` even if the bridge was offline. Create a new monitor after fixing a terminal problem. For a blocked store, preserve the database and verify its permissions (0600) and integrity before restoring a known good backup.
+Check `gettomo bridge status` if `watching` persists without a check time. Inspect `gettomo monitor show 1 --json` for `lastText` and `consecutiveErrors`. Check executable permissions, the bridge PATH, GitHub login and repository access. Check the final JSON line and reduce output if needed. A valid result clears the count. Five consecutive errors produce `broken`. A check started before the deadline can still succeed or fail afterward. If it returns pending or a check error past the deadline, the monitor expires. The bridge also expires overdue monitors before starting another check, including after time offline. Create a new monitor after fixing a terminal problem. A damaged row appears in `monitor list --json` with `_tag` set to `UnreadableMonitor`, its ID and a problem description. Healthy rows continue to advance. For a blocked store, preserve the database and verify its permissions (0600) and integrity before restoring a known good backup.

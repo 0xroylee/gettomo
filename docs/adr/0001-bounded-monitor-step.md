@@ -18,4 +18,6 @@ Runtime-only polling depends on runtime availability and each runtime's scheduli
 
 ## Consequences
 
-The bridge gains durable polling across restarts and keeps model calls out of checks. It must now bound process execution, protect login and chat credentials, and serialize terminal transitions. Offline time consumes the lifetime. A crash can repeat a check, so owner scripts must tolerate retries. The concurrency cap can delay checks under load.
+The bridge gains durable polling across restarts and keeps model calls out of checks. It must now bound process execution, protect login and chat credentials, and serialize terminal transitions. Offline time consumes the lifetime. The concurrency cap can delay checks under load.
+
+GetTomo guarantees at most one check per monitor within a running bridge. If the bridge is abruptly killed, GetTomo does not stop a check left behind or enforce its timeout. That check may overlap one rerun after restart. Checks must therefore be read-only and safe to repeat.
