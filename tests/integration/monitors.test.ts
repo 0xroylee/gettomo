@@ -672,3 +672,27 @@ test("replan: a busy first poll still checks before a shorter lifetime expires",
     s.stop();
   }
 });
+for (const damaged of [-1, Number.MAX_SAFE_INTEGER]) {
+  test("replan: unrelated add survives damaged ID " + damaged, () => {
+    const s = fixture();
+    s.install('report("pending")');
+    s.add(...script);
+    const db = new Database(join(s.home, "monitors.db"));
+    try {
+      db.run("UPDATE monitors SET id=?", [damaged]);
+    } finally {
+      db.close();
+    }
+    const added = s.add(...script);
+    expect(added.id).toBeGreaterThan(0);
+    expect(Number.isSafeInteger(added.id)).toBe(true);
+    expect(s.json(["monitor", "list"])).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: damaged, _tag: "UnreadableMonitor" }),
+        expect.objectContaining({ id: added.id, state: state.watching }),
+      ]),
+    );
+    for (let count = 2; count < 20; count++) s.add(...script);
+    expect(s.run(["monitor", "add", ...script]).stderr).toContain("20");
+  });
+}

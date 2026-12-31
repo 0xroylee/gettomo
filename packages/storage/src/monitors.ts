@@ -237,9 +237,14 @@ export function makeMonitorStore(
             code: "conflict",
             message: "At most 20 monitors can be watching",
           });
+        // Keep the usual increasing IDs, skipping damaged keys that have no safe, free successor.
         const id = db
-          .query<{ id: number }, []>("SELECT COALESCE(MAX(id),0)+1 AS id FROM monitors")
-          .get()!.id;
+          .query<{ id: number }, [number]>(
+            `SELECT COALESCE(MAX(m.id) + 1, 1) AS id FROM monitors m
+             WHERE m.id > 0 AND m.id < ?
+               AND NOT EXISTS (SELECT 1 FROM monitors WHERE id = m.id + 1)`,
+          )
+          .get(Number.MAX_SAFE_INTEGER)!.id;
         const state = monitorState.watching;
         const body = JSON.stringify({
           ...next,
