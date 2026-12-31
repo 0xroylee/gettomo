@@ -101,3 +101,6 @@ export {
 } from "./target.ts";
 export { isCollectableLead } from "./recorded-plan.ts";
 export { isMemoryDate, planMemoryCompaction, removalReason } from "./memory.ts";
+
+export * from "./monitor-recipes.ts";
+export * from "./monitors.ts";

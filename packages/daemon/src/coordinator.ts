@@ -8,6 +8,13 @@ import {
   HostEnv,
   type Ledger,
   type RunQueue,
+  type MonitorStore,
+  CheckRunner,
+  monitorLimits,
+  dueMonitors,
+  prepareMonitor,
+  checkMonitor,
+  type MonitorTiming,
   Runs,
   type SessionSummary,
   type Blocker,
@@ -16,7 +23,8 @@ import {
 } from "@gettomo/core";
 import { acquire, canonicalCwd, validCwd, type State } from "./state.ts";
 
-type Services = AgentRuntime | HostEnv | FriendRegistry | Ledger | RunQueue;
+type Services =
+  AgentRuntime | HostEnv | FriendRegistry | Ledger | RunQueue | MonitorStore | CheckRunner;
 export type Execute = <A>(effect: Effect.Effect<A, FriendsError, Services>) => Promise<A>;
 
 export type StartChannels = (
@@ -68,10 +76,12 @@ export async function runCoordinator(
   reset: () => Promise<void>,
   intervalMs: number,
   startChannels?: StartChannels,
+  timing: MonitorTiming = {},
 ) {
   const { db } = state;
   const cwd = canonicalCwd((await execute(HostEnv.use(Effect.succeed))).cwd);
   if (!validCwd(cwd)) throw new Error("invalid bridge project directory");
+  const checks = await execute(CheckRunner.use(Effect.succeed));
   const instance = crypto.randomUUID();
   const release = db
     .transaction(() => {
@@ -107,6 +117,38 @@ export async function runCoordinator(
     unsubscribe = undefined;
     await reset();
   };
+  const inFlight = new Map<number, Promise<void>>();
+  const notBefore = new Map<number, number>();
+  // Discovery can temporarily omit damaged rows. Only time may reopen a launch gate.
+  function deferUntil(id: number, until: number) {
+    notBefore.set(id, Math.max(notBefore.get(id) ?? 0, until));
+  }
+  async function advanceMonitor(id: number) {
+    const prepared = await execute(prepareMonitor(id, timing)).catch(() => {
+      deferUntil(id, Date.now() + 1000);
+      return null;
+    });
+    if (!prepared || stopping()) return;
+    // Gate the launch itself. A rejected write must never open a second launch window.
+    deferUntil(id, Math.min(prepared.deadlineMs, Date.now() + prepared.intervalMs));
+    await execute(checkMonitor(prepared));
+  }
+  async function advanceMonitors() {
+    if (inFlight.size >= monitorLimits.parallel) return;
+    const now = Date.now();
+    for (const [id, until] of notBefore) if (until <= now) notBefore.delete(id);
+    const due = await execute(dueMonitors(timing));
+    for (const { id } of due) {
+      if (stopping() || inFlight.size >= monitorLimits.parallel) break;
+      if (inFlight.has(id) || (notBefore.get(id) ?? 0) > Date.now()) continue;
+      const job = advanceMonitor(id)
+        .catch(() => undefined)
+        .finally(() => {
+          inFlight.delete(id);
+        });
+      inFlight.set(id, job);
+    }
+  }
   let closeChannels: (() => Promise<void>) | undefined;
   try {
     closeChannels = startChannels?.(
@@ -121,6 +163,7 @@ export async function runCoordinator(
     let nextRuns = 0;
     const label = runtimeLabel((await execute(AgentRuntime.use(Effect.succeed))).name);
     while (!stopping()) {
+      await advanceMonitors().catch(() => undefined);
       const control = state.control();
       const now = Date.now();
       if (now >= nextScan || (retries === 0 && (dirty || control.checked === null))) {
@@ -169,6 +212,8 @@ export async function runCoordinator(
     process.off("SIGTERM", stop);
     let released = false;
     try {
+      checks.cancelAll();
+      await Promise.all(inFlight.values());
       await closeChannels?.().catch(() => undefined);
       await disconnect();
       db.transaction(() => {

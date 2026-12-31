@@ -24,6 +24,10 @@ _Avoid_: Friend, bot, worker, member
 A tracked unit of work requested from a teammate or team, identified by a number such as `#12`.
 _Avoid_: Ticket, job, prompt
 
+**Monitor**:
+An owner-requested check such as `#m1` that the chat bridge repeats without a model until a terminal result or deadline.
+_Avoid_: Watch, heartbeat
+
 **Session**:
 A live conversation thread on a runtime where one teammate carries out one or more tasks in a repository.
 _Avoid_: Chat, pane, agent instance

@@ -21,7 +21,7 @@ Focus-Shield is on by default. Apart from replies to explicit requests, allow on
 | A new request duplicates an investigation | Before starting fresh work, use the existing suggestion ranking in the same workspace and host. A unique, verified match pauses dispatch and offers a direct pointer such as `resume #12 check the callback` plus an explicit fresh-start choice. Recheck visibility and membership on selection. Weak or tied matches offer no pointer. Respect explicit fresh starts, targeted follow-ups and existing thread bindings. |
 | A scheduled daily briefing is due | Honor the owner's existing schedule and off switch. Claim the pairing and local calendar date before sending. Skip missed dates. Fit active, blocked and completed counts and a few task IDs into at most five lines including any heading or warning. No per-task completion nudges. |
 
-The policy is enabled even when no watches or schedules exist. It creates neither automatically. Runtimes own stall detection. The bridge consumes verified state, and the channel store owns delivery attempts and pairing revisions. Keep timers out of the coordinator database.
+The policy is enabled even when no watches or schedules exist. It creates neither automatically. Runtimes own stall detection. The bridge consumes verified state, and the channel store owns delivery attempts and pairing revisions. An owner-requested [monitor](monitors.md) is a bounded check eligible for at most one terminal notice. Its deadline lives in `monitors.db`. Keep timers out of the coordinator database and preserve the rule against per-task completion nudges.
 
 ## Ambient participation requires separate consent
 
