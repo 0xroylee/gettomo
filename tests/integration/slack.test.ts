@@ -84,7 +84,9 @@ const slackSandbox = () => {
     | Array<Record<string, unknown>>
     | Array<Array<Record<string, unknown>>>
     | "error" = [];
-  let holdPost: { match: string; until: Promise<void>; reached: () => void } | undefined;
+  let holdPost:
+    | { edit: boolean; match: string; until: Promise<void>; reached: () => void }
+    | undefined;
   const channels = [
     { id: "C11", name: "engineering", is_member: true },
     { id: "C22", name: "notify", is_member: true },
@@ -257,7 +259,7 @@ const slackSandbox = () => {
             }
             const previous = posts.find((_, i) => item.ts === "900." + (i + 1));
             if (previous) previous["text"] = item.text;
-            if (holdPost && item.text.includes(holdPost.match)) {
+            if (holdPost?.edit && item.text.includes(holdPost.match)) {
               holdPost.reached();
               await holdPost.until;
             }
@@ -280,7 +282,12 @@ const slackSandbox = () => {
             uncertainPosts--;
             return Response.json({ ok: false, error: "internal_error" });
           }
-          if (method === "chat.postMessage" && holdPost && item.text?.includes(holdPost.match)) {
+          if (
+            method === "chat.postMessage" &&
+            holdPost &&
+            !holdPost.edit &&
+            item.text?.includes(holdPost.match)
+          ) {
             holdPost.reached();
             await holdPost.until;
           }
@@ -559,10 +566,10 @@ const slackSandbox = () => {
       remainingFailedUpdates = times;
       missingUpdate = missing;
     },
-    hold: (match: string) => {
+    hold: (match: string, { edit = false } = {}) => {
       const reached = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
-      holdPost = { match, until: release.promise, reached: reached.resolve };
+      holdPost = { edit, match, until: release.promise, reached: reached.resolve };
       return {
         reached: reached.promise,
         release: () => {
@@ -5707,7 +5714,7 @@ for (const restart of [true, false])
       ctx.emit(watchScript("pending"));
       using db = monitorDb(ctx);
       await ctx.until(() => !!probeRow(db)?.shown?.includes("alpha"));
-      const gate = ctx.hold("bravo");
+      const gate = ctx.hold("bravo", { edit: true });
       mode("bravo");
       try {
         await gate.reached;
