@@ -11,8 +11,11 @@ import {
   type MonitorStore,
   CheckRunner,
   monitorLimits,
-  dueMonitors,
-  stepMonitor,
+  monitorSchedule,
+  prepareMonitor,
+  checkMonitor,
+  monitorOutcome,
+  monitorState,
   type MonitorTiming,
   Runs,
   type SessionSummary,
@@ -117,26 +120,28 @@ export async function runCoordinator(
     await reset();
   };
   const inFlight = new Map<number, Promise<void>>();
-  const deferredUntil = new Map<number, number>();
+  const notBefore = new Map<number, number>();
+  async function advanceMonitor(id: number) {
+    const prepared = await execute(prepareMonitor(id, timing)).catch(() => {
+      notBefore.set(id, Date.now() + 1000);
+      return null;
+    });
+    if (!prepared || stopping()) return;
+    // Gate the launch itself. A rejected write must never open a second launch window.
+    notBefore.set(id, Math.min(prepared.deadlineMs, Date.now() + prepared.intervalMs));
+    const outcome = await execute(checkMonitor(prepared));
+    if (outcome._tag === monitorOutcome.stored && outcome.monitor.state !== monitorState.watching)
+      notBefore.delete(id);
+  }
   async function advanceMonitors() {
     if (inFlight.size >= monitorLimits.parallel) return;
-    const due = await execute(dueMonitors(timing));
-    const now = Date.now();
-    for (const [id, until] of deferredUntil) if (until <= now) deferredUntil.delete(id);
-    for (const { id, interval, deadline } of due) {
+    const { due, watching } = await execute(monitorSchedule(timing));
+    for (const id of notBefore.keys()) if (!watching.has(id)) notBefore.delete(id);
+    for (const { id } of due) {
       if (stopping() || inFlight.size >= monitorLimits.parallel) break;
-      if (inFlight.has(id) || deferredUntil.has(id)) continue;
-      const job = execute(stepMonitor(id, timing))
-        .then(
-          () => undefined,
-          () => {
-            // Any failed write can leave a completed check due in the stored schedule.
-            deferredUntil.set(
-              id,
-              Math.min(Date.parse(deadline), Date.now() + (timing.intervalMs ?? interval * 1000)),
-            );
-          },
-        )
+      if (inFlight.has(id) || (notBefore.get(id) ?? 0) > Date.now()) continue;
+      const job = advanceMonitor(id)
+        .catch(() => undefined)
         .finally(() => {
           inFlight.delete(id);
         });

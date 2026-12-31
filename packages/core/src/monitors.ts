@@ -139,50 +139,93 @@ export interface MonitorTiming {
   lifetimeMs?: number;
   timeoutMs?: number;
 }
-const expired = (m: Monitor, now: string, timing: MonitorTiming) =>
-  Date.parse(now) >=
+const deadlineMs = (m: Monitor, timing: MonitorTiming) =>
   Math.min(Date.parse(m.deadline), Date.parse(m.createdAt) + (timing.lifetimeMs ?? Infinity));
+const intervalMs = (m: Monitor, timing: MonitorTiming) => timing.intervalMs ?? m.interval * 1000;
 const due = (m: Monitor, timing: MonitorTiming) =>
-  m.lastCheckedAt
-    ? Date.parse(m.lastCheckedAt) + (timing.intervalMs ?? m.interval * 1000)
-    : Date.parse(m.createdAt);
-export const dueMonitors = (timing: MonitorTiming) =>
+  m.lastCheckedAt ? Date.parse(m.lastCheckedAt) + intervalMs(m, timing) : Date.parse(m.createdAt);
+
+export const monitorSchedule = (timing: MonitorTiming) =>
   Effect.gen(function* () {
     const rows = yield* (yield* MonitorStore).list(true);
-    const now = (yield* HostEnv).now();
-    return rows
-      .filter((m) => "state" in m)
-      .filter((m) => expired(m, now, timing) || due(m, timing) <= Date.parse(now))
-      .toSorted((a, b) => due(a, timing) - due(b, timing));
+    const now = Date.parse((yield* HostEnv).now());
+    return {
+      watching: new Set(rows.map((row) => row.id)),
+      due: rows
+        .filter((m) => "state" in m)
+        .filter((m) => now >= deadlineMs(m, timing) || due(m, timing) <= now)
+        .toSorted((a, b) => due(a, timing) - due(b, timing)),
+    };
   });
-export const stepMonitor = (id: number, timing: MonitorTiming = {}) =>
+export const dueMonitors = (timing: MonitorTiming) =>
+  Effect.map(monitorSchedule(timing), (schedule) => schedule.due);
+
+export interface PreparedMonitor {
+  monitor: Monitor;
+  intervalMs: number;
+  deadlineMs: number;
+  timeoutMs: number;
+}
+
+/** Re-read immediately before launch. A failure here never consumes a check interval. */
+export const prepareMonitor = (
+  id: number,
+  timing: MonitorTiming = {},
+): Effect.Effect<PreparedMonitor | null, FriendsError, MonitorStore | HostEnv> =>
   Effect.gen(function* () {
     const store = yield* MonitorStore;
     const host = yield* HostEnv;
     const m = yield* store.get(id);
     const start = host.now();
-    if (m.state !== monitorState.watching) return m;
-    if (expired(m, start, timing))
-      return yield* store.update(id, { ...m, state: monitorState.expired }, start, m.revision);
-    if (due(m, timing) > Date.parse(start)) return m;
-    const result = yield* (yield* CheckRunner).run(
-      m,
-      Math.min(limits.timeoutMs, timing.timeoutMs ?? limits.timeoutMs),
-    );
+    if (m.state !== monitorState.watching) return null;
+    const deadline = deadlineMs(m, timing);
+    if (Date.parse(start) >= deadline) {
+      yield* store.update(id, { ...m, state: monitorState.expired }, start, m.revision);
+      return null;
+    }
+    if (due(m, timing) > Date.parse(start)) return null;
+    return {
+      monitor: m,
+      intervalMs: intervalMs(m, timing),
+      deadlineMs: deadline,
+      timeoutMs: Math.min(limits.timeoutMs, timing.timeoutMs ?? limits.timeoutMs),
+    };
+  });
+
+export const monitorOutcome = {
+  stored: "Stored",
+  notStored: "NotStored",
+  interrupted: "Interrupted",
+} as const;
+export type MonitorOutcome =
+  | { _tag: typeof monitorOutcome.stored; monitor: Monitor }
+  | { _tag: typeof monitorOutcome.notStored }
+  | { _tag: typeof monitorOutcome.interrupted };
+
+/** Once launched, even an unsuccessful write consumes the interval. */
+export const checkMonitor = ({
+  monitor: m,
+  deadlineMs: deadline,
+  timeoutMs,
+}: PreparedMonitor): Effect.Effect<MonitorOutcome, never, CheckRunner | HostEnv | MonitorStore> =>
+  Effect.gen(function* () {
+    const store = yield* MonitorStore;
+    const host = yield* HostEnv;
+    const result = yield* (yield* CheckRunner).run(m, timeoutMs);
     // Bridge shutdown leaves the stored schedule untouched.
-    if (result === null) return m;
+    if (result === null) return { _tag: monitorOutcome.interrupted } as const;
     const now = host.now();
     const consecutiveErrors = "error" in result ? m.consecutiveErrors + 1 : 0;
     const state =
       "state" in result && result.state !== checkState.pending
         ? result.state
-        : expired(m, now, timing)
+        : Date.parse(now) >= deadline
           ? monitorState.expired
           : consecutiveErrors >= limits.errors
             ? monitorState.broken
             : monitorState.watching;
-    return yield* store.update(
-      id,
+    const monitor = yield* store.update(
+      m.id,
       {
         state,
         lastText: "error" in result ? result.error : result.text,
@@ -192,4 +235,5 @@ export const stepMonitor = (id: number, timing: MonitorTiming = {}) =>
       now,
       m.revision,
     );
-  });
+    return { _tag: monitorOutcome.stored, monitor } as const;
+  }).pipe(Effect.catchCause(() => Effect.succeed({ _tag: monitorOutcome.notStored } as const)));

@@ -649,3 +649,26 @@ test("R4 unsafe revisions are blocked and refused updates defer relaunch", async
     s.stop();
   }
 });
+
+test("replan: a busy first poll still checks before a shorter lifetime expires", async () => {
+  const s = fixture();
+  s.install('report("succeeded")');
+  s.add(...script, "--interval", "3600", "--lifetime", "60");
+  const db = new Database(join(s.home, "monitors.db"));
+  try {
+    db.run("BEGIN EXCLUSIVE");
+    expect(
+      s.run(["bridge", "start", "--interval", "1"], { GETTOMO_TEST_MONITOR_LIFETIME_MS: "6000" })
+        .status,
+    ).toBe(0);
+    await Bun.sleep(1000);
+    expect(existsSync(s.marker)).toBe(false);
+    db.run("COMMIT");
+    await s.until(() => s.show().revision > 1);
+    expect(s.show()).toMatchObject({ state: state.succeeded, lastCheckedAt: expect.any(String) });
+    expect(readFileSync(s.marker, "utf8").trim()).toBe("[]");
+  } finally {
+    db.close();
+    s.stop();
+  }
+});
