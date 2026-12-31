@@ -691,6 +691,9 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
           // retries even if a new pairing would use a different task scope.
           db.exec(`INSERT OR IGNORE INTO retired SELECT p.team,m.channel,m.stamp
         FROM pairing p JOIN messages m ON m.pairing=p.id;
+        DELETE FROM monitor_deliveries WHERE return_state IS NULL;
+        UPDATE monitor_deliveries SET pairing=NULL,channel=NULL,thread=NULL,revision=NULL,status_state=NULL,
+          status_stamp=NULL,shown=NULL,return_state='closed',return_stamp=NULL;
         DELETE FROM pairing; DELETE FROM bindings; DELETE FROM messages; DELETE FROM cards; DELETE FROM notices;`);
         })
         .immediate();

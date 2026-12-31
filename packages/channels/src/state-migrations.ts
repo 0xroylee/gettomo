@@ -230,7 +230,7 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
     ...(network === "slack" && version >= 6
       ? ([
           [
-            "slack_turns",
+            version >= 7 ? "chat_turns" : "slack_turns",
             [
               "message",
               "mid_thread",
@@ -242,6 +242,7 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
               "card_updated",
               "final_state",
               "reaction",
+              ...(version >= 7 ? ["card_channel"] : []),
             ],
           ],
         ] as const)
@@ -272,7 +273,9 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
   ]);
   const optionalTables =
     network === "slack"
-      ? new Map<string, readonly string[]>()
+      ? new Map<string, readonly string[]>([
+          ["space_briefings", ["pairing", "scope", "time", "lastBriefing"]],
+        ])
       : new Map<string, readonly string[]>([
           ["replies", ["pairing", "channel", "stamp", "root"]],
           ["polling", ["bot", "offset"]],
@@ -345,7 +348,9 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
     network === "slack" && version >= 6
       ? new Map(
           db
-            .query<ChatTurn, []>("SELECT * FROM slack_turns")
+            .query<ChatTurn, []>(
+              version >= 7 ? "SELECT * FROM chat_turns" : "SELECT * FROM slack_turns",
+            )
             .all()
             .map((row) => [row.message, row]),
         )
@@ -598,7 +603,7 @@ CREATE TABLE chat_turns(
 ) STRICT;
 CREATE INDEX chat_cards ON chat_turns(card_stamp) WHERE card_stamp IS NOT NULL;`;
 
-export const latestChannelVersion = (network: Network) => (network === "discord" ? 13 : 7);
+export const latestChannelVersion = (network: Network) => (network === "discord" ? 13 : 8);
 
 // Install only on first use, after migration. Previous CLIs accept the current
 // version and write pairing.briefing even for "off". Honor those writes too.
@@ -681,6 +686,16 @@ export function migrateChannelStore(db: Database, network: Network) {
         ALTER TABLE chat_turns ADD COLUMN card_channel TEXT;
         CREATE INDEX chat_cards ON chat_turns(card_stamp) WHERE card_stamp IS NOT NULL;
         PRAGMA user_version=7;`);
+    if (network === "slack" && version < 8)
+      db.exec(`
+      CREATE TABLE monitor_deliveries(
+        id INTEGER PRIMARY KEY, pairing TEXT, channel TEXT, thread TEXT, revision TEXT,
+        status_state TEXT CHECK(status_state IN ('posting','sent','ambiguous','gone')),
+        status_stamp TEXT, shown TEXT,
+        return_state TEXT CHECK(return_state IN ('posting','sent','ambiguous','gone','skipped','closed')),
+        return_stamp TEXT
+      ) STRICT;
+      PRAGMA user_version=8;`);
     if (network !== "slack")
       db.exec(`
         CREATE TABLE IF NOT EXISTS replies(pairing TEXT,channel TEXT,stamp TEXT,root TEXT,PRIMARY KEY(pairing,channel,stamp)) STRICT;
