@@ -38,7 +38,7 @@ npm install -g gettomo@latest
 
 ## Step 2. Select a ready runtime and initialize or preserve the team
 
-The coding agent running this guide is only the onboarding executor. GetTomo itself runs Friends through one of four runtimes: `paseo`, `rex`, `orca`, or `herdr`.
+The coding agent running this guide is only the onboarding executor. GetTomo itself runs Friends through one of five runtimes (`paseo`, `alma`, `rex`, `orca`, or `herdr`).
 
 1. Understand non-interactive runtime precedence and environment overrides. `gettomo setup --yes` does not auto-probe terminal hosts. Every CLI command resolves the runtime in this order: `--runtime`, `GETTOMO_RUNTIME`, `FRIENDS_RUNTIME`, saved `config.yaml`, then `paseo`. Likewise, `GETTOMO_PASEO_URL` or `FRIENDS_PASEO_URL` overrides a saved `paseoUrl`, and `GETTOMO_HERDR_SESSION` or `FRIENDS_HERDR_SESSION` overrides a saved `herdrSession`. Check existing `config.yaml` and those environment variables first:
    - If `config.yaml` already exists and changing to another runtime or endpoint would affect other repositories sharing this home, ask the user before overwriting `config.yaml`.
@@ -48,6 +48,7 @@ The coding agent running this guide is only the onboarding executor. GetTomo its
 | Runtime | Prerequisites to verify before `gettomo setup --yes` |
 | --- | --- |
 | `paseo` | Paseo daemon reachable at `ws://127.0.0.1:6767/ws`, or a valid `--paseo-url` using `ws://` or `wss://` with no credentials, query string, or fragment, plus at least one signed-in provider with a ready model. |
+| `alma` | [Alma](alma.md) 0.4.3220 or later running locally, `alma` on PATH, one matching local project and an enabled non-ACP chat model. Only read-only turns are supported. |
 | `rex` | Rex available via `GETTOMO_REX_BIN`, `FRIENDS_REX_BIN`, `command -v rex`, or `/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex` on macOS, plus an authenticated `codex` or `claude` CLI. |
 | `orca` | Orca available via `GETTOMO_ORCA_BIN`, `FRIENDS_ORCA_BIN`, `command -v orca`, or `/Applications/Orca.app/Contents/Resources/bin/orca` on macOS, an authenticated `codex` or `claude` CLI, and the current repository registered as an Orca worktree. |
 | `herdr` | Herdr available via `GETTOMO_HERDR_BIN`, `FRIENDS_HERDR_BIN`, or `command -v herdr`, an authenticated `codex` or `claude` CLI, and a valid named session supplied via `--herdr-session <name>`, `GETTOMO_HERDR_SESSION`, or saved `config.yaml`. |
@@ -58,12 +59,12 @@ The coding agent running this guide is only the onboarding executor. GetTomo its
 gettomo models --runtime paseo --json
 ```
 
-Replace `paseo` with `rex`, `orca`, or `herdr` when using a terminal runtime, pass `--paseo-url <url>` for a custom Paseo endpoint, or prefix `GETTOMO_HERDR_SESSION=<name>` when probing `herdr` before `config.yaml` is written. Confirm the returned JSON array contains at least one usable provider with `enabled: true`, `status: "ready"`, and a non-empty `models` list. On terminal runtimes `gettomo models` checks provider CLI availability independently of launching the host binary, so always verify Step 2.2 as well. If zero usable models are returned or exit code `6` occurs, stop and ask the user to start Paseo, sign in to a provider, or pick another runtime.
+Use `--runtime alma` for native Alma chats. Replace `paseo` with `rex`, `orca`, or `herdr` when using a terminal runtime, pass `--paseo-url <url>` for a custom Paseo endpoint, or prefix `GETTOMO_HERDR_SESSION=<name>` when probing `herdr` before `config.yaml` is written. Confirm the returned JSON array contains at least one usable provider with `enabled: true`, `status: "ready"`, and a non-empty `models` list. On terminal runtimes `gettomo models` checks provider CLI availability independently of launching the host binary, so always verify Step 2.2 as well. If zero usable models are returned or exit code `6` occurs, stop and ask the user to start Paseo, sign in to a provider, or pick another runtime.
 
 4. Run non-interactive setup for the verified runtime:
 
 ```bash
-gettomo setup --yes --runtime <paseo|rex|orca|herdr> --json
+gettomo setup --yes --runtime <paseo|alma|rex|orca|herdr> --json
 ```
 
 Add `--herdr-session <name>` when using `herdr`, `--paseo-url <url>` when using a custom Paseo endpoint, or `--model <provider/model>` if the user requested a specific model. Fresh non-interactive setup without a ready model exits `6`, whereas `action: "skipped"` only occurs in interactive setup.

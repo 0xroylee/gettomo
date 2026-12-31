@@ -3,6 +3,7 @@ import { join, resolve } from "node:path";
 import { gettomoEnv, type Environment } from "@gettomo/platform";
 import {
   AgentRuntime,
+  runtimeName,
   exitCodeFor,
   FriendRegistry,
   FriendsError,
@@ -17,6 +18,7 @@ import {
 import {
   isTerminalHost,
   isValidPaseoUrl,
+  makeAlmaRuntime,
   makePaseoRuntime,
   makeScriptedRuntime,
   makeTerminalRuntime,
@@ -131,6 +133,10 @@ export const makeContext = (
     const scenario = gettomoEnv(io.env, "SCRIPTED_SCENARIO");
     if (!scenario) throw new UsageError("GETTOMO_RUNTIME=scripted needs GETTOMO_SCRIPTED_SCENARIO");
     runtime = makeScriptedRuntime(resolve(io.cwd, scenario), { readonly });
+  } else if (runtimeKind === runtimeName.alma) {
+    if (!initialSetup && parsed.values.has("paseo-url"))
+      throw new UsageError("--paseo-url only applies to Paseo.");
+    runtime = makeAlmaRuntime({ home, env: runtimeEnv, cwd: io.cwd, readonly });
   } else if (isTerminalHost(runtimeKind)) {
     if (!io.entry && !initialSetup && !readonly)
       throw new UsageError("Terminal hosts require the GetTomo executable.");
@@ -155,7 +161,7 @@ export const makeContext = (
     });
   } else {
     throw new UsageError(
-      `unknown GETTOMO_RUNTIME "${runtimeKind}" (use paseo, orca, herdr, rex or scripted)`,
+      `unknown GETTOMO_RUNTIME "${runtimeKind}" (use paseo, orca, herdr, rex, alma or scripted)`,
     );
   }
   const layer = Layer.mergeAll(

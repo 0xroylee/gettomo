@@ -3,6 +3,7 @@ export const runtime = {
   orca: "orca",
   herdr: "herdr",
   rex: "rex",
+  alma: "alma",
   scripted: "scripted",
 } as const;
 

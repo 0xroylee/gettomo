@@ -36,6 +36,7 @@ bun --version
 Open the app where you run your coding agents. GetTomo calls this your *runtime*.
 
 - For [Paseo](https://paseo.sh), make sure you're signed in to your AI provider.
+- For [Alma](docs/alma.md), start Alma and open the matching local project. Teammate chats are read-only.
 - For [Orca, Herdr or Rex](docs/terminal-runtimes.md#choose-a-host), check that Codex or Claude Code works in your terminal.
 
 ### 1. Set up your team

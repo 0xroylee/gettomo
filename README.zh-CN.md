@@ -36,6 +36,7 @@ bun --version
 打开你平时用来运行编程助手的应用。GetTomo 把它叫作“运行环境”，选一个就够了。
 
 - 用 [Paseo](https://paseo.sh) 的话，沿用已经登录的账号就行。
+- 用 [Alma](docs/alma.md) 的话，先启动 Alma 并添加当前项目目录。队友会话只支持只读模式。
 - 用 [Orca、Herdr 或 Rex](docs/terminal-runtimes.md#choose-a-host) 的话，先确认能在终端里使用 Codex 或 Claude Code。
 
 ### 1. 配置团队

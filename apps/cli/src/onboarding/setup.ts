@@ -27,7 +27,7 @@ import {
   makePaseoRuntime,
   probeTerminalHost,
 } from "@gettomo/runtimes";
-import { gettomoEnv } from "@gettomo/platform";
+import { findExecutable, gettomoEnv } from "@gettomo/platform";
 import { readHomeConfigSync, inspectProjectNotes, writeHomeConfig } from "@gettomo/storage";
 import { Effect } from "effect";
 import { UsageError, type Parsed } from "../args.ts";
@@ -138,7 +138,11 @@ export async function setupHome(
       runtimeSettled = true;
     } else {
       const installed = (kind: RuntimeName) =>
-        kind === "paseo" ? paseoReady : !!hosts.find((host) => host?.kind === kind)?.binary;
+        kind === runtimeName.alma
+          ? !!findExecutable(io.env, runtimeName.alma)
+          : kind === "paseo"
+            ? paseoReady
+            : !!hosts.find((host) => host?.kind === kind)?.binary;
       const choicesFor = (ordered: readonly RuntimeName[]) =>
         ordered.map((kind) => {
           const available = installed(kind);
@@ -177,7 +181,7 @@ export async function setupHome(
                   value: null,
                   label: "Install or start a runtime, then rerun setup",
                   description:
-                    "GetTomo needs Paseo, Orca, Herdr or Rex. Press Enter to cancel setup.",
+                    "GetTomo needs Paseo, Orca, Herdr, Rex or Alma. Press Enter to cancel setup.",
                 },
                 ...choicesFor(ordered),
               ],
@@ -188,7 +192,8 @@ export async function setupHome(
       }
     }
   }
-  if (!isRuntimeName(runtime)) throw new UsageError("Choose paseo, orca, herdr or rex for setup.");
+  if (!isRuntimeName(runtime))
+    throw new UsageError("Choose paseo, orca, herdr, rex or alma for setup.");
   if (runtime !== "paseo" && parsed.values.has("paseo-url"))
     throw new UsageError("--paseo-url only applies to Paseo.");
   if (runtime !== "herdr" && parsed.values.has("herdr-session"))
