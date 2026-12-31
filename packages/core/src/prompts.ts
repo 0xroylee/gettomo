@@ -1,17 +1,49 @@
 import type { FriendProfile, GroupConfig, ProjectNote } from "./model.ts";
+import { tokens } from "./topics.ts";
 
 // Each optional payload gets its own allowance. Instructions and retrieval hints stay outside it.
 export const DEFAULT_CONTEXT_CHARS = 8192;
 
-function recent<T>(items: readonly T[], budget: number, render: (item: T) => string) {
+interface ContextQuery<T> {
+  request: string;
+  text: (item: T) => string;
+}
+
+function selectContext<T>(
+  items: readonly T[],
+  budget: number,
+  render: (item: T) => string,
+  query?: ContextQuery<T>,
+) {
   const kept: string[] = [];
+  let remaining = budget;
   for (let i = items.length - 1; i >= 0; i--) {
     const value = render(items[i]!);
-    budget -= value.length + (kept.length ? 1 : 0); // newline or JSON comma
-    if (budget < 0) break;
+    remaining -= value.length + (kept.length ? 1 : 0); // newline or JSON comma
+    if (remaining < 0) break;
     kept.push(value);
   }
-  return kept.toReversed();
+  // Chat always keeps its recent suffix. Only rank overflowing memory and owner notes.
+  if (!query || kept.length === items.length) return kept.toReversed();
+  const terms = tokens(query.request);
+  const ranked = items.flatMap((item, index) => {
+    const value = render(item);
+    if (value.length > budget) return [];
+    let score = 0;
+    if (terms.size) {
+      for (const term of tokens(query.text(item))) if (terms.has(term)) score++;
+    }
+    return [{ index, value, score }];
+  });
+  ranked.sort((a, b) => b.score - a.score || b.index - a.index);
+  const selected: typeof ranked = [];
+  for (const entry of ranked) {
+    const cost = entry.value.length + (selected.length ? 1 : 0);
+    if (cost > budget) continue;
+    selected.push(entry);
+    budget -= cost;
+  }
+  return selected.toSorted((a, b) => a.index - b.index).map(({ value }) => value);
 }
 
 function contextJson<T>(
@@ -19,15 +51,18 @@ function contextJson<T>(
   budget: number,
   render: (item: T) => string,
   source: string,
+  query?: ContextQuery<T>,
 ) {
-  const kept = recent(items, budget - 2, render);
+  const kept = selectContext(items, budget - 2, render, query);
   return [
-    ...(kept.length < items.length ? [`Earlier context omitted. Full source: ${source}.`] : []),
+    ...(kept.length < items.length
+      ? [`${query ? "Some" : "Earlier"} context omitted. Full source: ${source}.`]
+      : []),
     ...(budget >= 2 ? ["[" + kept.join(",") + "]"] : []),
   ];
 }
 
-function memoryContext(friend: FriendProfile, budget: number) {
+function memoryContext(friend: FriendProfile, budget: number, request: string) {
   if (!memoryEntries(friend.memory).length) return ["No entries yet."];
   const memory = friend.memory.trim();
   if (memory.length <= budget) return [memory];
@@ -37,18 +72,22 @@ function memoryContext(friend: FriendProfile, budget: number) {
     .filter((entry) => entry.startsWith("- "));
   return [
     `Some memory omitted. Full source: gettomo memory ${friend.name}.`,
-    ...recent(entries, budget, (entry) => entry),
+    ...selectContext(entries, budget, (entry) => entry, { request, text: (entry) => entry }),
   ];
 }
 
 /** Opening context for a friend's own session: its role and its own memory, nobody else's. */
-export const briefing = (friend: FriendProfile, budget = DEFAULT_CONTEXT_CHARS): string =>
+export const briefing = (
+  friend: FriendProfile,
+  budget = DEFAULT_CONTEXT_CHARS,
+  request = "",
+): string =>
   [
     roleBriefing(friend),
     "",
     "## Your memory (private to you)",
     "",
-    ...memoryContext(friend, budget),
+    ...memoryContext(friend, budget, request),
   ].join("\n");
 
 /** Identity and role only. Used where the reply turns into work for other friends. */
@@ -62,6 +101,7 @@ const roleBriefing = (friend: FriendProfile): string =>
 export const projectNotes = (
   notes: readonly ProjectNote[],
   budget = DEFAULT_CONTEXT_CHARS,
+  request = "",
 ): string[] =>
   notes.length
     ? [
@@ -74,6 +114,7 @@ export const projectNotes = (
           budget,
           (n) => JSON.stringify({ id: n.id, note: n.text }),
           "gettomo notes",
+          { request, text: (note) => note.text },
         ),
       ]
     : [];
@@ -116,8 +157,8 @@ export const directPrompt = (
   skill?: { readonly name: string; readonly body: string },
 ): string =>
   [
-    briefing(friend, budget),
-    ...projectNotes(notes, budget),
+    briefing(friend, budget, request),
+    ...projectNotes(notes, budget, request),
     ...threadContextNotes(threadContext, budget),
     ...(skill ? ["", `## Skill: ${skill.name}`, "", skill.body] : []),
     "",
@@ -170,7 +211,7 @@ export const coordinatorPrompt = (
     `Up to ${limit} independent assignments run at the same time. Give them separate responsibilities and avoid overlapping writes.`,
     "For dependent work, list prerequisite member names in dependsOn. Only use members assigned in this block.",
     "Each dependent receives the results of its prerequisites. Never create a dependency cycle.",
-    ...projectNotes(notes, budget),
+    ...projectNotes(notes, budget, request),
     ...threadContextNotes(threadContext, budget),
     "",
     "## Request",
@@ -189,8 +230,8 @@ export const delegatedPrompt = (
   budget = DEFAULT_CONTEXT_CHARS,
 ): string =>
   [
-    briefing(worker, budget),
-    ...projectNotes(notes, budget),
+    briefing(worker, budget, instructions),
+    ...projectNotes(notes, budget, instructions),
     "",
     `## Assignment from ${coordinator} (@${group})`,
     "",

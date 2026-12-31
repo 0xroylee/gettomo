@@ -11,6 +11,7 @@ import {
   type NewTask,
   receiptStatuses,
   SKILL_MESSAGE_PREFIX,
+  sessionLinkOrigins,
   sessionOriginReceipt,
   sessionTurnReceipt,
   type SessionLink,
@@ -231,7 +232,7 @@ const toSession = (row: Row): SessionLink => ({
   friend: str(row, "friend"),
   model: str(row, "model"),
   taskId: optInt(row, "task_id"),
-  origin: oneOf(row, "origin", ["created", "linked"] as const),
+  origin: oneOf(row, "origin", sessionLinkOrigins),
   createdAt: str(row, "created_at"),
 });
 
@@ -399,8 +400,20 @@ function backfillMetadata(handle: Database) {
   }
 }
 
-const readTask = (handle: Database, id: number): Task => {
-  const row = handle.query("SELECT * FROM tasks WHERE id = ?").get(id) as Row | null;
+// Keep invalid storage classes visible to optStr without transferring answer bodies.
+const fullColumns = { tasks: "*", receipts: "*" } as const;
+const directoryColumns = {
+  tasks: `id, kind, target, friend, parent_id, prompt, status, agent_id,
+  host, session_mode, request_scope, request_id, created_at, updated_at,
+  CASE WHEN typeof(result) NOT IN ('null','text') THEN 0 END AS result,
+  CASE WHEN typeof(error) NOT IN ('null','text') THEN 0 END AS error`,
+  receipts: `request_scope, request_id, task_id, status, agent_id, message_id, attempts, updated_at,
+    CASE WHEN typeof(detail) NOT IN ('null','text') THEN 0 END AS detail`,
+} as const;
+type ReadColumns = typeof fullColumns | typeof directoryColumns;
+
+const readTask = (handle: Database, id: number, columns: ReadColumns = fullColumns): Task => {
+  const row = handle.query(`SELECT ${columns.tasks} FROM tasks WHERE id = ?`).get(id) as Row | null;
   if (row === null) {
     throw new FriendsError({
       code: "not-found",
@@ -417,9 +430,14 @@ const readTask = (handle: Database, id: number): Task => {
   }
 };
 
-const readReceipt = (handle: Database, scope: string, requestId: string) => {
+const readReceipt = (
+  handle: Database,
+  scope: string,
+  requestId: string,
+  columns: ReadColumns = fullColumns,
+) => {
   const row = handle
-    .query("SELECT * FROM receipts WHERE request_scope = ? AND request_id = ?")
+    .query(`SELECT ${columns.receipts} FROM receipts WHERE request_scope = ? AND request_id = ?`)
     .get(scope, requestId) as Row | null;
   if (row === null) return null;
   try {
@@ -472,9 +490,13 @@ const blockedConversation = (taskId: number, reason: string) =>
  * and missing parents), then decodes every task, receipt, session link and decision reachable
  * from it. Any failure is `blocked`; tasks of other conversations are not read.
  */
-const checkConversation = (handle: Database, taskId: number) => {
+const checkConversation = (
+  handle: Database,
+  taskId: number,
+  columns: ReadColumns = fullColumns,
+) => {
   const chain = new Set<number>();
-  let root = readTask(handle, taskId);
+  let root = readTask(handle, taskId, columns);
   chain.add(root.id);
   while (root.parentId !== null) {
     if (chain.has(root.parentId)) {
@@ -485,7 +507,7 @@ const checkConversation = (handle: Database, taskId: number) => {
     if (exists === null) {
       throw blockedConversation(taskId, `task #${root.id} points to missing parent #${parentId}`);
     }
-    root = readTask(handle, parentId);
+    root = readTask(handle, parentId, columns);
     chain.add(root.id);
   }
   const tasks: Array<Task> = [];
@@ -495,9 +517,9 @@ const checkConversation = (handle: Database, taskId: number) => {
     const id = pending.pop() as number;
     if (seen.has(id)) continue;
     seen.add(id);
-    const task = readTask(handle, id);
+    const task = readTask(handle, id, columns);
     tasks.push(task);
-    readReceipt(handle, task.requestScope, task.requestId);
+    readReceipt(handle, task.requestScope, task.requestId, columns);
     const link = handle
       .query("SELECT * FROM sessions WHERE agent_id = ?")
       .get(task.agentId) as Row | null;
@@ -641,13 +663,18 @@ const checkSessionOwner = (
 const UNSETTLED = "('dispatching', 'running', 'uncertain', 'needs-attention')";
 
 /** Another task on the same session whose reply is not recorded yet; its reply could be misread. */
-const unsettledOn = (handle: Database, agentId: string, exceptTaskId: number | null) => {
+const unsettledOn = (
+  handle: Database,
+  agentId: string,
+  exceptTaskId: number | null,
+  columns: ReadColumns = fullColumns,
+) => {
   const row = handle
     .query(
       `SELECT id FROM tasks WHERE agent_id = ? AND status IN ${UNSETTLED} AND id IS NOT ? ORDER BY id LIMIT 1`,
     )
     .get(agentId, exceptTaskId) as { id: number } | null;
-  return row === null ? null : readTask(handle, row.id);
+  return row === null ? null : readTask(handle, row.id, columns);
 };
 
 /**
@@ -776,27 +803,62 @@ export const makeSqliteLedger = (
       }
     });
 
-  const use = <A>(
-    action: string,
-    body: (handle: Database) => A,
-    enableWal = true,
-    busyConflict = false,
-  ) =>
-    perform(
-      action,
-      () => {
-        if (!options?.readonly) return body(open(enableWal));
-        const result = read(null as { value: A } | null, (handle) => ({ value: body(handle) }));
-        if (result) return result.value;
-        using empty = new Database(":memory:");
-        empty.exec(SCHEMA_V1);
-        empty.exec(ADD_TASK_METADATA);
-        empty.exec(ADD_WATCHES);
-        empty.run("PRAGMA query_only = ON");
-        return body(empty);
-      },
-      busyConflict,
-    );
+  const access =
+    (readonly: boolean) =>
+    <A>(
+      action: string,
+      body: (handle: Database, version: number) => A,
+      enableWal = true,
+      busyConflict = false,
+    ) =>
+      perform(
+        action,
+        () => {
+          if (!readonly) return body(open(enableWal), SCHEMA_VERSION);
+          const result = read(null as { value: A } | null, (handle, version) => ({
+            value: body(handle, version),
+          }));
+          if (result) return result.value;
+          using empty = new Database(":memory:");
+          empty.exec(SCHEMA_V1);
+          empty.exec(ADD_TASK_METADATA);
+          empty.exec(ADD_WATCHES);
+          empty.run("PRAGMA query_only = ON");
+          return body(empty, SCHEMA_VERSION);
+        },
+        busyConflict,
+      );
+  const use = access(options?.readonly ?? false);
+
+  const taskReads = (directory: boolean): NonNullable<LedgerShape["directoryReads"]> => {
+    const columns = directory ? directoryColumns : fullColumns;
+    const query = directory ? access(true) : use;
+    return {
+      getTask: (id) => query(`read task #${id}`, (handle) => readTask(handle, id, columns)),
+      conversation: (id) =>
+        query(`check the conversation of task #${id}`, (handle) =>
+          checkConversation(handle, id, columns),
+        ),
+      receipt: (scope, requestId) =>
+        query("read the delivery receipt", (handle) =>
+          readReceipt(handle, scope, requestId, columns),
+        ),
+      unsettledOn: (agentId, exceptTaskId) =>
+        query("read session tasks", (handle) =>
+          unsettledOn(handle, agentId, exceptTaskId, columns),
+        ),
+      tasksForSession: (agentId) =>
+        query("read session history", (handle, version) => {
+          const origin = directory && version >= 2 ? ", origin" : "";
+          return handle
+            .query<Row, [string]>(
+              `SELECT ${columns.tasks}${origin} FROM tasks WHERE agent_id=? ORDER BY id DESC`,
+            )
+            .all(agentId)
+            .map((row) => ({ ...taskEntry(row), local: row["origin"] === "local" }));
+        }),
+    };
+  };
 
   return {
     location: path,
@@ -1123,8 +1185,6 @@ export const makeSqliteLedger = (
           })
           .immediate(),
       ),
-    receipt: (scope, requestId) =>
-      use("read the delivery receipt", (handle) => readReceipt(handle, scope, requestId)),
     requestEvidence: (requestId) =>
       use("locate request evidence", (handle) => {
         const rows = handle
@@ -1164,11 +1224,8 @@ export const makeSqliteLedger = (
         handle.query(`UPDATE tasks SET ${sets.join(", ")} WHERE id = ?${guard}`).run(...values);
         return readTask(handle, id);
       }),
-    getTask: (id) => use(`read task #${id}`, (handle) => readTask(handle, id)),
-    conversation: (id) =>
-      use(`check the conversation of task #${id}`, (handle) => checkConversation(handle, id)),
-    unsettledOn: (agentId, exceptTaskId) =>
-      use("read session tasks", (handle) => unsettledOn(handle, agentId, exceptTaskId)),
+    ...taskReads(false),
+    directoryReads: taskReads(true),
     listTasks: (scope) =>
       use("list tasks", (handle) => {
         const rows =
@@ -1179,14 +1236,6 @@ export const makeSqliteLedger = (
                 .all(scope);
         return rows.map(taskEntry);
       }),
-    tasksForSession: (agentId) =>
-      use("read session history", (handle) =>
-        (
-          handle
-            .query("SELECT * FROM tasks WHERE agent_id=? ORDER BY id DESC")
-            .all(agentId) as Row[]
-        ).map((row) => ({ ...taskEntry(row), local: row["origin"] === "local" })),
-      ),
     recentTasks: (limit) =>
       use("read recent tasks", (handle) => {
         if (!Number.isSafeInteger(limit) || limit < 0)

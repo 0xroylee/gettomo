@@ -135,12 +135,42 @@ export interface TaskPatch {
   readonly error?: string | null;
 }
 
+interface TaskReads {
+  /** Fails with `not-found`, or `blocked` when the row is unreadable. */
+  readonly getTask: (id: number) => Effect.Effect<Task, FriendsError>;
+  /**
+   * Integrity guard run before any runtime call on existing work: decodes every task,
+   * receipt, session link and decision of the task's conversation and returns its first task.
+   * Unreadable data, missing parents and parent cycles fail with `blocked`.
+   */
+  readonly conversation: (
+    id: number,
+  ) => Effect.Effect<{ readonly root: Task; readonly tasks: ReadonlyArray<Task> }, FriendsError>;
+  /** A task on this session, other than `exceptTaskId`, that has no recorded reply yet. */
+  readonly unsettledOn: (
+    agentId: string,
+    exceptTaskId: number | null,
+  ) => Effect.Effect<Task | null, FriendsError>;
+  /** Fails with `blocked` when the receipt is unreadable. */
+  readonly receipt: (
+    scope: string,
+    requestId: string,
+  ) => Effect.Effect<DeliveryReceipt | null, FriendsError>;
+  /** Complete per-session history, newest task ID first. Origin is internal routing metadata. */
+  readonly tasksForSession: (
+    agentId: string,
+  ) => Effect.Effect<ReadonlyArray<TaskEntry & { readonly local: boolean }>, FriendsError>;
+}
+
 /** Durable record of tasks, delivery receipts, session links and coordinator decisions. */
 export class Ledger extends Context.Service<
   Ledger,
-  {
+  TaskReads & {
     readonly location: string;
     readonly readOnly?: () => Layer.Layer<Ledger>;
+    /** Discovery only. Validates task result, error and receipt detail but returns them as null.
+     * Never use these snapshots for execution or as recorded answers. */
+    readonly directoryReads?: TaskReads;
     readonly init: () => Effect.Effect<void, FriendsError>;
     readonly claim: (input: ClaimInput) => Effect.Effect<ClaimResult, FriendsError>;
     /** Settle failure or doubt with the task in one transaction. On confirmation the
@@ -152,11 +182,6 @@ export class Ledger extends Context.Service<
       readonly detail: string | null;
       readonly now: string;
     }) => Effect.Effect<{ readonly task: Task; readonly receipt: DeliveryReceipt }, FriendsError>;
-    /** Fails with `blocked` when the receipt is unreadable. */
-    readonly receipt: (
-      scope: string,
-      requestId: string,
-    ) => Effect.Effect<DeliveryReceipt | null, FriendsError>;
     /** Locate both durable sides of a delivery without trusting its request scope. */
     readonly requestEvidence: (requestId: string) => Effect.Effect<
       {
@@ -172,26 +197,7 @@ export class Ledger extends Context.Service<
       /** Compare and update atomically. Return the current row if a concurrent caller advanced it. */
       expected?: Pick<Task, "status" | "agentId">,
     ) => Effect.Effect<Task, FriendsError>;
-    /** Fails with `not-found`, or `blocked` when the row is unreadable. */
-    readonly getTask: (id: number) => Effect.Effect<Task, FriendsError>;
-    /**
-     * Integrity guard run before any runtime call on existing work: decodes every task,
-     * receipt, session link and decision of the task's conversation and returns its first task.
-     * Unreadable data, missing parents and parent cycles fail with `blocked`.
-     */
-    readonly conversation: (
-      id: number,
-    ) => Effect.Effect<{ readonly root: Task; readonly tasks: ReadonlyArray<Task> }, FriendsError>;
-    /** A task on this session, other than `exceptTaskId`, that has no recorded reply yet. */
-    readonly unsettledOn: (
-      agentId: string,
-      exceptTaskId: number | null,
-    ) => Effect.Effect<Task | null, FriendsError>;
     readonly listTasks: (scope?: string) => Effect.Effect<ReadonlyArray<TaskEntry>, FriendsError>;
-    /** Complete per-session history, newest task ID first. Origin is internal routing metadata. */
-    readonly tasksForSession: (
-      agentId: string,
-    ) => Effect.Effect<ReadonlyArray<TaskEntry & { readonly local: boolean }>, FriendsError>;
     /** Latest task IDs, newest first, including unreadable rows. */
     readonly recentTasks: (limit: number) => Effect.Effect<ReadonlyArray<TaskEntry>, FriendsError>;
     readonly retryAfter: (task: Task) => Effect.Effect<Task | null, FriendsError>;

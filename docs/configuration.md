@@ -19,7 +19,11 @@ promptContextChars: 4096
 
 The default is 8,192 characters **per section**. The value must be a positive integer. GetTomo counts UTF-16 code units, including JSON punctuation for project notes and prior chat replies. Private memory, project notes and prior chat each get their own allowance. The role, current request, trust instructions and omission notices stay outside those limits.
 
-When a section overflows, GetTomo works backward from the newest entry, stopping at the first one that would exceed the allowance. If the newest entry alone is too large, the teammate receives a pointer to the source with no entries from that section. Use `gettomo memory <name>`, `gettomo notes` or the original chat thread to inspect the source. The limit leaves files and chat history intact. Team leaders still receive no private memory when preparing assignments.
+When all entries fit, GetTomo sends them in their original order. When memory or project notes overflow, it prefers entries that match more distinct topic words in the request. Newer entries win ties. It skips entries that cannot fit, then puts the selected entries back in their original order. For example, an older note about Redis timeouts can take precedence over newer notes about packaging when you ask about Redis timeouts.
+
+A team leader uses the team request to select project notes and gets no private memory. Each worker uses its own assignment to select notes and its own private memory. Earlier chat replies cannot steer these choices. Chat context keeps the newest uninterrupted sequence of complete messages that fits.
+
+Omission notices point to the originals. Use `gettomo memory <name>`, `gettomo notes` or the original thread to inspect them. Selection never rewrites memory, notes or history.
 
 Older CLI versions reject unknown configuration keys. Remove `promptContextChars` before rolling back to a version without this setting.
 

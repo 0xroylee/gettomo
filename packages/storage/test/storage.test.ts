@@ -23,6 +23,7 @@ import {
   HostEnv,
   readActivity,
   setActivityWatch,
+  status as taskStatus,
   Ledger,
   type ClaimInput,
   type FriendsError,
@@ -266,6 +267,101 @@ describe("sqlite ledger", () => {
     } finally {
       ledger.close();
     }
+  });
+
+  test("directory reads retain exact prompts and validate omitted result and error types", async () => {
+    const path = join(temp(), "friends.db");
+    const ledger = makeSqliteLedger(path);
+    const directory = ledger.directoryReads!;
+    expect(directory).toBeDefined();
+    expect(await run(directory.tasksForSession("missing"))).toEqual([]);
+    expect(existsSync(path)).toBe(false);
+    const first = claimInput("history", "  keep\n" + "exact ".repeat(2048));
+    await run(ledger.claim(first));
+    const child = claimInput("worker");
+    await run(ledger.claim({ ...child, task: { ...child.task, parentId: 1 } }));
+    const bodies = { result: "answer".repeat(8192), error: "private error" };
+    await run(ledger.updateTask(1, bodies, first.now));
+    await run(ledger.updateTask(2, { ...bodies, status: taskStatus.needsAttention }, first.now));
+    ledger.close();
+    const before = readFileSync(path);
+    const projected = { prompt: first.task.prompt, result: null, error: null };
+    const lookup = { ...ledger, ...directory };
+    expect(await run(lookup.unsettledOn(child.task.agentId, null))).toMatchObject({
+      id: 2,
+      status: taskStatus.needsAttention,
+      result: null,
+      error: null,
+    });
+    expect(await run(lookup.unsettledOn(child.task.agentId, 2))).toBeNull();
+    expect(await run(directory.getTask(1))).toMatchObject(projected);
+    expect(await run(directory.tasksForSession(first.task.agentId))).toMatchObject([
+      { _tag: "Task", local: true, task: projected },
+    ]);
+    expect(await run(directory.conversation(2))).toMatchObject({
+      root: projected,
+      tasks: [projected, { id: 2, result: null, error: null }],
+    });
+    expect(readFileSync(path)).toEqual(before);
+    const reader = makeSqliteLedger(path, { readonly: true });
+    expect(await run(reader.unsettledOn(child.task.agentId, null))).toMatchObject(bodies);
+    expect(await run(reader.getTask(1))).toMatchObject(bodies);
+    expect((await run(reader.conversation(1))).tasks[1]).toMatchObject(bodies);
+    for (const field of ["result", "error"]) {
+      {
+        using raw = new Database(path);
+        raw.run("UPDATE tasks SET result=NULL, error=NULL WHERE id=2");
+        raw.run(`UPDATE tasks SET ${field}=x'1234' WHERE id=2`);
+      }
+      const damaged = readFileSync(path);
+      expect(await code(lookup.unsettledOn(child.task.agentId, null))).toBe("blocked");
+      expect(await code(directory.getTask(2))).toBe("blocked");
+      expect(await code(directory.conversation(1))).toBe("blocked");
+      expect(await run(directory.tasksForSession(child.task.agentId))).toMatchObject([
+        { _tag: "UnreadableTask", id: 2, problem: `column ${field} is not text` },
+      ]);
+      expect(readFileSync(path)).toEqual(damaged);
+    }
+  });
+
+  test("directory reads validate failed delivery details without returning them", async () => {
+    const path = join(temp(), "friends.db");
+    const ledger = makeSqliteLedger(path);
+    const first = claimInput("origin");
+    await claimDelivered(ledger, first);
+    const { scope, requestId, now } = claimInput("refused");
+    const detail = "private refusal";
+    await run(
+      ledger.claim({
+        ...claimInput(requestId),
+        task: {
+          ...first.task,
+          kind: "followup",
+          sessionMode: "existing",
+          parentId: 1,
+        },
+      }),
+    );
+    await run(ledger.settleReceipt({ scope, requestId, now, status: taskStatus.failed, detail }));
+    ledger.close();
+    const reader = makeSqliteLedger(path, { readonly: true });
+    const lookup = { ...reader, ...reader.directoryReads };
+    expect(await run(lookup.receipt(scope, requestId))).toMatchObject({
+      taskId: 2,
+      status: taskStatus.failed,
+      detail: null,
+    });
+    expect((await run(lookup.conversation(1))).tasks[1]?.error).toBeNull();
+    expect((await run(reader.receipt(scope, requestId)))?.detail).toBe(detail);
+    expect((await run(reader.getTask(2))).error).toBe(detail);
+    {
+      using raw = new Database(path);
+      raw.run("UPDATE receipts SET detail=x'1234' WHERE task_id=2");
+    }
+    const damaged = readFileSync(path);
+    expect(await code(lookup.receipt(scope, requestId))).toBe("blocked");
+    expect(await code(lookup.conversation(1))).toBe("blocked");
+    expect(readFileSync(path)).toEqual(damaged);
   });
 
   test("an invalid task row is flagged and blocks work on that task only", async () => {
@@ -821,7 +917,8 @@ test("Activity reads missing, empty, v1 and v2 ledgers without creating or migra
   for (const version of [1, 2]) {
     const file = join(dir, `v${version}.db`);
     const writer = makeSqliteLedger(file);
-    await run(writer.init());
+    const input = claimInput("legacy");
+    await run(writer.claim(input));
     writer.close();
     {
       using db = new Database(file);
@@ -837,6 +934,9 @@ test("Activity reads missing, empty, v1 and v2 ledgers without creating or migra
     }
     const before = readFileSync(file);
     const old = makeSqliteLedger(file, { readonly: true });
+    expect(await run(writer.directoryReads!.tasksForSession(input.task.agentId))).toMatchObject([
+      { _tag: "Task", local: version >= 2, task: { prompt: input.task.prompt } },
+    ]);
     expect(await run(old.listSessions())).toEqual([]);
     expect(await run(old.listSessionWatches())).toEqual([]);
     expect(readFileSync(file)).toEqual(before);
@@ -1171,17 +1271,18 @@ test("Activity maps watch lock exhaustion to conflict", async () => {
   }
 }, 17000);
 
-test("Activity follow and unfollow refuse damaged or missing links without modifying the watch", async () => {
-  for (const damage of [
-    "UPDATE tasks SET status='unreadable'",
-    "UPDATE receipts SET status='unreadable'",
-    "UPDATE sessions SET origin='unreadable'",
-    "DELETE FROM sessions",
-    "DELETE FROM receipts WHERE task_id=1",
-    "DELETE FROM receipts WHERE task_id=2",
-    "UPDATE receipts SET agent_id='wrong-agent' WHERE task_id=1",
-    "UPDATE receipts SET agent_id='wrong-agent' WHERE task_id=2",
-  ]) {
+test.each([
+  "UPDATE tasks SET status='unreadable'",
+  "UPDATE receipts SET status='unreadable'",
+  "UPDATE sessions SET origin='unreadable'",
+  "DELETE FROM sessions",
+  "DELETE FROM receipts WHERE task_id=1",
+  "DELETE FROM receipts WHERE task_id=2",
+  "UPDATE receipts SET agent_id='wrong-agent' WHERE task_id=1",
+  "UPDATE receipts SET agent_id='wrong-agent' WHERE task_id=2",
+])(
+  "Activity follow and unfollow refuse damaged or missing links without modifying the watch (%s)",
+  async (damage) => {
     const path = join(temp(), "friends.db");
     const { ledger, input } = await watchedFixture(path);
     const saved = await run(ledger.setSessionWatch(input));
@@ -1233,15 +1334,16 @@ test("Activity follow and unfollow refuse damaged or missing links without modif
     } finally {
       ledger.close();
     }
-  }
-});
+  },
+);
 
-test("Activity watch changes preserve a lead watch with damaged receipts on another agent", async () => {
-  for (const kind of ["delegated", "synthesis"] as const) {
-    for (const damage of [
-      "DELETE FROM receipts WHERE task_id=2",
-      "UPDATE receipts SET agent_id='wrong-agent' WHERE task_id=2",
-    ]) {
+for (const kind of ["delegated", "synthesis"] as const) {
+  test.each([
+    "DELETE FROM receipts WHERE task_id=2",
+    "UPDATE receipts SET agent_id='wrong-agent' WHERE task_id=2",
+  ])(
+    `Activity watch changes preserve a lead watch with damaged receipts on another agent (${kind}, %s)`,
+    async (damage) => {
       const path = join(temp(), "friends.db");
       const first = claimInput("team");
       const { ledger, input } = await watchedFixture(path, {
@@ -1290,9 +1392,9 @@ test("Activity watch changes preserve a lead watch with damaged receipts on anot
       } finally {
         ledger.close();
       }
-    }
-  }
-});
+    },
+  );
+}
 
 test("Activity finds healthy legacy sessions beside an unreadable link without migrating", async () => {
   const path = join(temp(), "friends.db");

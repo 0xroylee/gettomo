@@ -164,15 +164,16 @@ export interface GroupConfig {
 
 export type GroupEntry = { readonly _tag: "Readable"; readonly group: GroupConfig } | Unreadable;
 
-export const taskKinds = [
-  "direct",
-  "group",
-  "delegated",
-  "followup",
-  "attached",
-  "synthesis",
-] as const;
-export type TaskKind = (typeof taskKinds)[number];
+export const taskKind = {
+  direct: "direct",
+  group: "group",
+  delegated: "delegated",
+  followup: "followup",
+  attached: "attached",
+  synthesis: "synthesis",
+} as const;
+export type TaskKind = (typeof taskKind)[keyof typeof taskKind];
+export const taskKinds = Object.values(taskKind);
 
 export const status = {
   dispatching: "dispatching",
@@ -271,6 +272,10 @@ export interface Blocker {
   readonly kind: "permission" | "error" | "unavailable" | "blocked";
 }
 
+export const sessionLinkOrigin = { created: "created", linked: "linked" } as const;
+export type SessionLinkOrigin = (typeof sessionLinkOrigin)[keyof typeof sessionLinkOrigin];
+export const sessionLinkOrigins = Object.values(sessionLinkOrigin);
+
 export interface SessionLink {
   readonly runtime?: RuntimeName | "scripted" | null | undefined;
   readonly agentId: string;
@@ -278,7 +283,7 @@ export interface SessionLink {
   readonly friend: string;
   readonly model: string;
   readonly taskId: number | null;
-  readonly origin: "created" | "linked";
+  readonly origin: SessionLinkOrigin;
   readonly createdAt: string;
 }
 

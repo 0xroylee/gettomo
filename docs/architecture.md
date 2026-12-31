@@ -124,7 +124,9 @@ Automatic reuse is opt-in on `ask`. Rank only local asks with the same target, l
 
 The read-only suggestion path shares session ranking and readiness checks with routing. It can consider a group lead when the user has not specified a worker group. It checks the same session origin and membership as a DM link. Only a task number, Friend name and generic explanation cross into the response. Never pass raw routing candidates to Slack.
 
-Routing compares distinct topic words from the title and recent local prompts. It uses Friend descriptions only to break ties. Read the runtime status and local receipt state before sending. A higher-ranked busy session blocks a send instead of silently switching to a lower-ranked idle one. An explicit task number remains available when automatic matching is inappropriate.
+The session directory derives a bounded goal and recent objective from receipt-verified local asks in execution order. It skips generic continuations when picking objectives. SQLite validates the storage types of results and errors without materializing their text for discovery. The directory projection is scoped to discovery, routing previews and suggestions. Original task reads, dispatch and recovery still use complete records. The existing ledger remains the durable source of these summaries.
+
+Routing compares distinct topic words from the title and recent local prompts. With no recent match, two or more terms from the same historical objective can identify a candidate. It uses Friend descriptions only to break ties. Read the runtime status and local receipt state before sending. A higher-ranked busy session blocks a send instead of silently switching to a lower-ranked idle one. An explicit task number remains available when automatic matching is inappropriate.
 
 A routed request ID belongs to its original target and captured session. Retrying a send checks the stored binding and current membership before using the existing dispatch and receipt machinery. Never rank the same delivered request again. The ledger must reject conflicting session bindings even if concurrent callers ranked different sessions before the first claim.
 

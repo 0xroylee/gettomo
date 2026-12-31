@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- [Find an earlier session](docs/sessions.md#recover-an-earlier-topic) by its original goal after several generic follow-ups. The live directory shows the goal and latest objective for eligible local sessions. Topic matching uses no model calls.
+- When [memory or project notes](docs/configuration.md#limit-the-context-in-a-new-session) exceed the prompt budget, GetTomo prefers relevant whole entries and skips oversized ones. The originals stay intact.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added
