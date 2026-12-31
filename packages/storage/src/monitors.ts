@@ -1,0 +1,231 @@
+import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
+import { lstatSync } from "node:fs";
+import { Effect } from "effect";
+import {
+  FriendsError,
+  monitorState,
+  monitorLimits,
+  validateMonitor,
+  type Monitor,
+  type MonitorStore,
+  type MonitorProgress,
+} from "@gettomo/core";
+import { createPrivateDatabaseFile, openExistingDatabase, isSqliteBusy } from "@gettomo/platform";
+
+const table = `CREATE TABLE monitors (
+ id INTEGER PRIMARY KEY,
+ request_id TEXT NOT NULL UNIQUE,
+ state TEXT NOT NULL,
+ body TEXT NOT NULL,
+ digest TEXT NOT NULL
+) STRICT`;
+const blocked = () =>
+  new FriendsError({
+    code: "blocked",
+    message: "Unreadable monitor store or record. Check monitors.db and its permissions.",
+  });
+type Row = { id: number; request_id: string; state: string; body: string; digest: string };
+const digest = (body: string) => createHash("sha256").update(body).digest("hex");
+const timestamp = (value: string) => new Date(value).toISOString() === value;
+
+function decode(row: Row): Monitor {
+  if (digest(row.body) !== row.digest) throw blocked();
+  const m = JSON.parse(row.body) as Monitor;
+  const active = m.state === monitorState.watching;
+  if (
+    m.id !== row.id ||
+    !Number.isSafeInteger(m.id) ||
+    m.id < 1 ||
+    m.requestId !== row.request_id ||
+    m.state !== row.state ||
+    !Object.values(monitorState).includes(m.state) ||
+    !Number.isSafeInteger(m.revision) ||
+    m.revision < 1 ||
+    !timestamp(m.createdAt) ||
+    !timestamp(m.updatedAt) ||
+    !timestamp(m.deadline) ||
+    Date.parse(m.deadline) !== Date.parse(m.createdAt) + m.lifetime * 1000 ||
+    (active ? m.endedAt !== null : m.endedAt !== m.updatedAt) ||
+    (m.lastCheckedAt !== null && !timestamp(m.lastCheckedAt)) ||
+    (m.lastText !== null &&
+      (typeof m.lastText !== "string" || Array.from(m.lastText).length > monitorLimits.text)) ||
+    (m.lastText === null) !== (m.lastCheckedAt === null) ||
+    !Number.isInteger(m.consecutiveErrors) ||
+    m.consecutiveErrors < 0 ||
+    m.consecutiveErrors > monitorLimits.errors ||
+    (active && m.consecutiveErrors >= monitorLimits.errors) ||
+    (m.state === monitorState.broken && m.consecutiveErrors !== monitorLimits.errors)
+  )
+    throw blocked();
+  try {
+    validateMonitor(m, m.requestId);
+  } catch {
+    throw blocked();
+  }
+  return m;
+}
+
+function get(db: Database, id: number) {
+  const row = db.query<Row, [number]>("SELECT * FROM monitors WHERE id=?").get(id);
+  if (!row) throw new FriendsError({ code: "not-found", message: `No monitor #m${id}` });
+  return decode(row);
+}
+
+export function makeMonitorStore(
+  path: string,
+  { readonly = false } = {},
+): (typeof MonitorStore)["Service"] & { close: () => void } {
+  let handle: Database | undefined;
+  function open() {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || (stat.mode & 0o777) !== 0o600)) throw blocked();
+    if (handle) return handle;
+    if (readonly) throw blocked();
+    createPrivateDatabaseFile(path);
+    const db = openExistingDatabase(path);
+    try {
+      db.run("PRAGMA busy_timeout=100");
+      db.transaction(() => {
+        const version = db
+          .query<{ user_version: number }, []>("PRAGMA user_version")
+          .get()?.user_version;
+        const schema = db
+          .query<{ sql: string }, []>(
+            "SELECT sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY rowid",
+          )
+          .all();
+        if (!version && !schema.length)
+          db.exec(
+            table + "; CREATE INDEX active_monitors ON monitors(state); PRAGMA user_version=1",
+          );
+        else if (
+          version !== 1 ||
+          schema.length !== 2 ||
+          schema[0]?.sql !== table ||
+          schema[1]?.sql !== "CREATE INDEX active_monitors ON monitors(state)"
+        )
+          throw blocked();
+      }).immediate();
+      handle = db;
+      return db;
+    } catch (e) {
+      db.close();
+      throw e;
+    }
+  }
+  function use<A>(body: (db: Database) => A, write = false) {
+    return Effect.try({
+      try: () => {
+        const db = open();
+        return write ? db.transaction(() => body(db)).immediate() : body(db);
+      },
+      catch: (e) =>
+        e instanceof FriendsError
+          ? e
+          : isSqliteBusy(e)
+            ? new FriendsError({ code: "storage", message: "Monitor store busy. Retry." })
+            : blocked(),
+    });
+  }
+  const change = (id: number, now: string, progress?: MonitorProgress, revision?: number) =>
+    use((db) => {
+      const m = get(db, id);
+      if (m.state !== monitorState.watching || (revision !== undefined && revision !== m.revision))
+        throw new FriendsError({
+          code: "conflict",
+          message: `Monitor #m${id} is already ${m.state} or has changed.`,
+        });
+      const { state, lastCheckedAt, lastText, consecutiveErrors } = progress ?? {
+        ...m,
+        state: monitorState.stopped,
+      };
+      const body = JSON.stringify({
+        ...m,
+        state,
+        lastCheckedAt,
+        lastText,
+        consecutiveErrors,
+        updatedAt: now,
+        endedAt: state === monitorState.watching ? null : now,
+        revision: m.revision + 1,
+      });
+      db.run("UPDATE monitors SET body=?,state=?,digest=? WHERE id=?", [
+        body,
+        state,
+        digest(body),
+        id,
+      ]);
+      return get(db, id);
+    }, true);
+  return {
+    close: () => {
+      handle?.close();
+      handle = undefined;
+    },
+    get: (id) => use((db) => get(db, id)),
+    list: (watchingOnly) =>
+      use((db) =>
+        (watchingOnly
+          ? db
+              .query<Row, [string]>("SELECT * FROM monitors WHERE state=? ORDER BY id")
+              .all(monitorState.watching)
+          : db.query<Row, []>("SELECT * FROM monitors ORDER BY id").all()
+        ).map(decode),
+      ),
+    add: (input, now) =>
+      use((db) => {
+        const next = validateMonitor(input, input.requestId);
+        const prior = db
+          .query<Row, [string]>("SELECT * FROM monitors WHERE request_id=?")
+          .get(next.requestId);
+        if (prior) {
+          const existing = decode(prior);
+          if (
+            JSON.stringify(validateMonitor(existing, existing.requestId)) !== JSON.stringify(next)
+          )
+            throw new FriendsError({
+              code: "conflict",
+              message: "Monitor request ID already used for different inputs",
+            });
+          return existing;
+        }
+        const active = db
+          .query<Row, [string]>("SELECT * FROM monitors WHERE state=?")
+          .all(monitorState.watching)
+          .map(decode);
+        if (active.length >= monitorLimits.active)
+          throw new FriendsError({
+            code: "conflict",
+            message: "At most 20 monitors can be watching",
+          });
+        const id = db
+          .query<{ id: number }, []>("SELECT COALESCE(MAX(id),0)+1 AS id FROM monitors")
+          .get()!.id;
+        const state = monitorState.watching;
+        const body = JSON.stringify({
+          ...next,
+          id,
+          state,
+          createdAt: now,
+          updatedAt: now,
+          endedAt: null,
+          deadline: new Date(Date.parse(now) + next.lifetime * 1000).toISOString(),
+          lastText: null,
+          lastCheckedAt: null,
+          consecutiveErrors: 0,
+          revision: 1,
+        });
+        db.run("INSERT INTO monitors VALUES (?,?,?,?,?)", [
+          id,
+          next.requestId,
+          state,
+          body,
+          digest(body),
+        ]);
+        return get(db, id);
+      }, true),
+    update: (id, progress, now, expected) => change(id, now, progress, expected),
+    stop: (id, now) => change(id, now),
+  };
+}

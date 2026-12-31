@@ -23,3 +23,4 @@ export {
   readHomeConfigSync,
   writeHomeConfig,
 } from "./home-config.ts";
+export { makeMonitorStore } from "./monitors.ts";
