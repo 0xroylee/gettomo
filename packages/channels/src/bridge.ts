@@ -1,3 +1,4 @@
+import { chatDmRequired } from "./control.ts";
 import { runMonitorCommand } from "./slack-monitors.ts";
 import {
   AgentRuntime,
@@ -137,7 +138,7 @@ export async function drain(
     Transport,
     "post" | "edit" | "ephemeral" | "channelPrivate" | "channelAccessState" | "threadReplies"
   > &
-    Partial<Pick<Transport, "resolveCard" | "react" | "monitorText">>,
+    Partial<Pick<Transport, "resolveCard" | "react" | "monitorText" | "ownerDmChannel">>,
   run: Execute,
   connection?: { call: ReturnType<typeof api>; dmChannel: () => Promise<string> },
   statuses?: LiveStatuses,
@@ -507,6 +508,12 @@ export async function drain(
     if (!claimedInstant) return;
     if (s.network === "slack" && isMonitorCommand(m.command)) {
       try {
+        const verified = await client.ownerDmChannel?.(p.owner).catch(() => null);
+        if (!live()) return;
+        if (verified !== m.channel) {
+          await client.ephemeral?.(m.channel, p.owner, chatDmRequired, live).catch(() => undefined);
+          return;
+        }
         const reply = await runMonitorCommand(s, p, m, execute);
         if (reply)
           await client
