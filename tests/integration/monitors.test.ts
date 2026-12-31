@@ -1097,6 +1097,18 @@ test("v-2 derived outcomes survive resumed synthesis and a missing script", () =
   for (const id of ["1", "3"])
     expect(s.run(["resume", id]).stdout.split("#m1 Deploy — stopped")).toHaveLength(2);
 });
+test("F3 exhausted busy budget reports refusal until later collection", () => {
+  const s = team();
+  s.json([...askTeam, "--no-wait"]);
+  using db = new Database(join(s.home, "monitors.db"));
+  db.run("BEGIN IMMEDIATE");
+  const first = s.run(["resume", "1"]);
+  expect(first.status).toBe(0);
+  expect(first.stdout).toContain("Not started: Monitor store busy. Retry.");
+  db.run("ROLLBACK");
+  expect(s.run(["resume", "1"]).stdout).toContain(started);
+  expect(s.json(["monitor", "list"])).toHaveLength(1);
+});
 test("v-2 concurrent busy collectors retry by request identity", async () => {
   const s = team();
   s.json([...askTeam, "--no-wait"]);
@@ -1165,6 +1177,8 @@ for (const cancel of [false, true]) {
         expect(second).toMatchObject({ monitors: first.monitors });
         expect(s.json(["monitor", "list"])).toHaveLength(1);
         expect(s.show().state).toBe(state.watching);
+        expect(s.json(["task", "1"]).task.result).toBe(block());
+        expect(s.run(["resume", "1"]).stdout.split(started)).toHaveLength(2);
       } finally {
         writeFileSync(join(s.dir, "continue"), "");
         await child.exited;
@@ -1184,6 +1198,8 @@ test("A1 a cancelled pass reports existing requests and skips missing ones", () 
     refusedMonitor("the run was cancelled"),
   ]);
   expect(s.json(["monitor", "list"])).toHaveLength(1);
+  expect(s.json(["task", "1"]).task.result).toBe(s.replies[0]!.text);
+  expect(s.run(["resume", "1"]).stdout).toContain(started + "\nNot started: the run was cancelled");
 });
 test("A1 cancelling one member leaves monitor creation enabled", () => {
   const s = team(
@@ -1210,6 +1226,8 @@ test("A1 cancelling one member leaves monitor creation enabled", () => {
   s.install("", join(s.folder, "later"));
   s.setScenario({ replies: s.replies });
   expect(s.json(["resume", "1"]).monitors).toEqual([existing]);
+  expect(s.json(["task", "1"]).task.result).toBe(s.replies[0]!.text);
+  expect(s.run(["resume", "1"]).stdout.split(started)).toHaveLength(2);
 });
 test("v-4 queued monitor-only plan retries settlement after a collection deadline", async () => {
   const s = team(block(), "Finished.", { awaitDelayMs: 45 });
