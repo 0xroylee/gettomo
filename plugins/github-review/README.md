@@ -96,7 +96,7 @@ The card summarizes one recent pull request workflow run for the selected head. 
 - **Stale base** means the target branch tip differs from the base shown in the review. Start a new review before relying on the result.
 - **Checkout unverified** means the available metadata cannot establish exactly what code the test executed. Even matching head and base hashes do not prove the checkout or the contents of a test script.
 
-Test evidence never changes a PR’s review category, suppresses checks, starts a test or authorizes a merge.
+Test evidence never changes a PR’s review category, suppresses checks, starts a test or authorizes a merge. The [proposed evidence policy](https://github.com/0xroylee/gettomo/blob/develop/docs/design/github-review-ci-evidence.md) describes how a reviewer could decide whether to request a repeat.
 
 ## Scope and limits
 
