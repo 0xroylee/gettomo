@@ -1,6 +1,6 @@
 # Run the local chat bridge
 
-The local chat bridge listener keeps paired Slack, Discord, and Telegram connections open for headquarters, refreshes live runtime permission blockers, and advances queued `@team` runs. Run `gettomo init` and [create the `@engineering` team](quick-start.md#create-a-team) first, then start the listener from your project directory:
+The local chat bridge listener keeps paired Slack and Discord connections open for headquarters, refreshes live runtime permission blockers, and advances queued `@team` runs. Run `gettomo init` and [create the `@engineering` team](quick-start.md#create-a-team) first, then start the listener from your project directory:
 
 ```sh
 gettomo bridge start

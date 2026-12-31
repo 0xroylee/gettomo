@@ -7,7 +7,7 @@ Design decision for [#50](https://github.com/0xroylee/gettomo/issues/50). This d
 | Where work starts | Who leads | What the owner sees |
 | --- | --- | --- |
 | Personal agent using [MCP](mcp.md) or `@gettomo/sdk` | The personal agent dispatches directly to specialists and combines replies. Only an explicit team target delegates coordination to that team's leader. | One answer from the personal agent. No automatic pass through Alex or parallel chat announcement. |
-| Owner in Slack, Discord or Telegram | Alex coordinates and summarizes. A specialist may reply only to an explicit human mention or an assignment from the leader, inside the originating thread. | One summary from Alex. A direct question to Max gets a reply from Max in that thread without a second summary. |
+| Owner in Slack or Discord | Alex coordinates and summarizes. A specialist may reply only to an explicit human mention or an assignment from the leader, inside the originating thread. | One summary from Alex. A direct question to Max gets a reply from Max in that thread without a second summary. |
 
 Record the initiating surface, leader and thread at acceptance. Preserve them across retries and handoffs. An explicit team request can change who coordinates internally without adding another public speaker. If a destination cannot preserve thread identity, keep specialist output private and let the leader summarize.
 
@@ -25,7 +25,7 @@ The policy is enabled even when no watches or schedules exist. It creates neithe
 
 ## Ambient participation requires separate consent
 
-Only the owner may enable proactive replies for one verified, trusted channel from a local setting. Store consent against the service, pairing, channel and binding revision. Default to off on creation, migration or rebinding. Require explicit result sharing as a prerequisite. Sharing alone never enables participation. Status-only destinations, including Telegram groups under today's policy, stay ineligible.
+Only the owner may enable proactive replies for one verified, trusted channel from a local setting. Store consent against the service, pairing, channel and binding revision. Default to off on creation, migration or rebinding. Require explicit result sharing as a prerequisite. Sharing alone never enables participation. Status-only destinations stay ineligible.
 
 Only a new human message in a verified thread can trigger a technical suggestion from Alex. Skip bot, webhook, system, edit, replay and self events, including other teammate bots. Skip messages already handled as commands, mentions or assigned work. Never start a team run, request a critique or invoke tools from ambient context.
 

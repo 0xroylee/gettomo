@@ -79,4 +79,4 @@ gettomo resume 2 "Which tests does that command run?"
 
 Run `gettomo sessions` to see your conversations. To [continue in chat](sessions.md), send `link #2` in a direct message to your connected bot, then reply to the confirmation.
 
-[Glossary](../GLOSSARY.md) · [Connect Slack](slack.md) · [Connect Telegram or Discord](bots.md) · [Queue a team run](groups.md#queue-a-group-run) · [All guides](README.md)
+[Glossary](../GLOSSARY.md) · [Connect Slack](slack.md) · [Connect Discord](bots.md) · [Queue a team run](groups.md#queue-a-group-run) · [All guides](README.md)

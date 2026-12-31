@@ -23,7 +23,7 @@ Enabling the plugin lets the team leader's configured model process session titl
 From the trusted project you use for the bridge, select one or more destinations. Omit services you don't use.
 
 ```sh
-gettomo plugin enable team-manager --channels slack,telegram,discord
+gettomo plugin enable team-manager --channels slack,discord
 gettomo bridge start
 ```
 

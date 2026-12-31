@@ -106,7 +106,7 @@ The SDK checks CLI compatibility and pins the host through `sdkInfo`. The `ensur
 
 ## Channels
 
-The daemon owns one worker per paired service. [Telegram and Discord](bots.md) authenticate native events before the shared queue. Namespace receipts by service and bot, and resolve reply IDs only inside the same pairing and chat. Message IDs from different chats can collide. The provider databases own reply mappings, while task IDs and session history remain shared. A direct chat is private to the owner. Telegram groups show status only. CLI bindings on Slack and Discord default to status only, while chat `bind` shares answers unless you specify `status`. Every post, including each part of a long answer, checks the pairing and binding revision. Changing that revision retires earlier reply chains.
+The daemon owns one worker per paired service. [Discord](bots.md) authenticates native events before the shared queue. Namespace receipts by service and bot, and resolve reply IDs only inside the same pairing and chat. Message IDs from different chats can collide. The provider databases own reply mappings, while task IDs and session history remain shared. A direct chat is private to the owner. CLI bindings on Slack and Discord default to status only, while chat `bind` shares answers unless you specify `status`. Every post, including each part of a long answer, checks the pairing and binding revision. Changing that revision retires earlier reply chains.
 
 ### Slack
 
@@ -124,7 +124,7 @@ An explicit owner DM can start from a completed GetTomo task. Pin the host, sess
 
 The runtime projects directory pages to host-local session metadata. Keep titles and status separate from task state. A provider may be idle before the CLI collects its reply. A live session may have no local task at all. Directory reads neither attach nor wake agents. Do not put credentials, model output, or the raw provider snapshot in the directory.
 
-Automatic reuse is opt-in on `ask`. Rank only local asks with the same target, lead or Friend, and live model. Recheck the selected session's last message ID before sending. A retry uses the original ask receipt across both new and reused sessions. This keeps the original decision stable if membership, topics or availability change. Ordinary Slack prompts start fresh and thread replies use their explicit parent. The `slack:`, `telegram:`, `discord:` and `daemon:` request ID prefixes identify adapter work. A CLI request using either prefix also opts that session out of automatic reuse.
+Automatic reuse is opt-in on `ask`. Rank only local asks with the same target, lead or Friend, and live model. Recheck the selected session's last message ID before sending. A retry uses the original ask receipt across both new and reused sessions. This keeps the original decision stable if membership, topics or availability change. Ordinary Slack prompts start fresh and thread replies use their explicit parent. The `slack:`, `discord:` and `daemon:` request ID prefixes identify adapter work. A CLI request using any of these prefixes also opts that session out of automatic reuse.
 
 The read-only suggestion path shares session ranking and readiness checks with routing. It can consider a group lead when the user has not specified a worker group. It checks the same session origin and membership as a DM link. Only a task number, Friend name and generic explanation cross into the response. Never pass raw routing candidates to Slack.
 

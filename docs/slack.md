@@ -122,7 +122,7 @@ Owner DMs in headquarters can follow and control [queued team runs](groups.md#qu
 
 GetTomo checks a followed run about every 2 seconds. It retries the final reply only if Slack definitely refused it, for example with a rate limit. When a post is cut off and the outcome is unknown, it is not sent again, so that reply can be missing but is never duplicated. A retry DM uses its Slack message as the request ID, so a redelivered DM returns the same attempt. Slack advances a run with the same `--limit` as the CLI.
 
-Replies show states, teammates, and task numbers only, never prompts, notes, or results. Team work stays read-only, so no message can grant edits or publish anything. These commands act only as new top-level DMs; in a thread they do nothing. They are available in Slack only. Telegram and Discord treat the same text as a prompt.
+Replies show states, teammates, and task numbers only, never prompts, notes, or results. Team work stays read-only, so no message can grant edits or publish anything. These commands act only as new top-level DMs; in a thread they do nothing. They are available in Slack only. Discord treats the same text as a prompt.
 
 ## Permissions
 

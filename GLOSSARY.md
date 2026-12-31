@@ -5,7 +5,7 @@ GetTomo coordinates local coding agents from your terminal or chat. [Follow a re
 ## Coordination hierarchy
 
 **Headquarters**:
-Your paired chat workspace or direct message in Slack, Discord, or Telegram where you direct teams and teammates, inspect status, and receive synthesized summaries.
+Your paired chat workspace or direct message in Slack or Discord where you direct teams and teammates, inspect status, and receive synthesized summaries.
 _Avoid_: Control plane, bot chat, hub
 
 **Team**:
@@ -35,7 +35,7 @@ _Avoid_: Group run, pipeline, batch job
 ## Execution and connection layers
 
 **Chat bridge**:
-The paired Slack app, Discord bot, or Telegram bot connection and its local GetTomo listener that link headquarters to your teams and teammates.
+The paired Slack app or Discord bot connection and its local GetTomo listener that link headquarters to your teams and teammates.
 _Avoid_: Agent bot, channel bot, GetTomo coordinator, cloud relay
 
 **Runtime**:

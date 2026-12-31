@@ -5,6 +5,12 @@
 - [Find an earlier session](docs/sessions.md#recover-an-earlier-topic) by its original goal after several generic follow-ups. The live directory shows the goal and latest objective for eligible local sessions. Topic matching uses no model calls.
 - When [memory or project notes](docs/configuration.md#limit-the-context-in-a-new-session) exceed the prompt budget, GetTomo prefers relevant whole entries and skips oversized ones. The originals stay intact.
 
+### Removed
+
+- **Breaking change in 0.7.0** — Telegram is no longer supported as a chat headquarters.
+
+**Upgrade note for paired Telegram owners** — Run `gettomo slack setup` to pair Slack, then start the bridge with `gettomo bridge start` in your trusted project directory. GetTomo ignores existing Telegram settings and leaves the local `telegram.db` and its sidecars in place. You can delete those files by hand when you no longer need them.
+
 ## [0.6.0] - 2026-12-30
 
 ### Added
