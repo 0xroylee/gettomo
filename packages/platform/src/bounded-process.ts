@@ -13,6 +13,7 @@ export function boundedProcess(
 ): Promise<{ stdout: string; stderr: string; code: number | null; error: string | null }> {
   return new Promise((resolve) => {
     const group = process.platform !== "win32";
+    const startedAt = performance.now();
     const child = spawn(file, args, {
       stdio: ["ignore", "pipe", "pipe"],
       env: options.env,
@@ -49,6 +50,8 @@ export function boundedProcess(
       error ??= "Cannot start check";
     });
     child.on("close", (code) => {
+      // The close callback can run before an overdue timer after a delayed loop tick.
+      if (performance.now() - startedAt >= options.timeoutMs) error = "Check timed out";
       clearTimeout(timer);
       options.signal.removeEventListener("abort", abort);
       const decoder = new TextDecoder("utf-8", { fatal: true });

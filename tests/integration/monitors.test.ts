@@ -572,3 +572,29 @@ for (const lock of ["IMMEDIATE", "EXCLUSIVE"] as const) {
     }
   });
 }
+test("R2 elapsed timeout survives delayed bridge callbacks", async () => {
+  const s = fixture();
+  s.install('await Bun.sleep(1350);report("succeeded")');
+  s.add(...script);
+  try {
+    s.start(1100, 10000);
+    await s.until(() => existsSync(s.marker));
+    // Delay the bridge's next control read across both timeout and child exit.
+    const db = new Database(join(s.home, "coordinator.db"));
+    try {
+      db.run("BEGIN EXCLUSIVE");
+      await Bun.sleep(1800);
+      db.run("COMMIT");
+    } finally {
+      db.close();
+    }
+    await s.until(() => s.show().revision === 2);
+    expect(s.show()).toMatchObject({
+      state: state.watching,
+      consecutiveErrors: 1,
+      lastText: "Check timed out",
+    });
+  } finally {
+    s.stop();
+  }
+});
