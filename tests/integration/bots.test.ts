@@ -1439,7 +1439,7 @@ for (const network of ["telegram", "discord"] as const) {
         const rules = [
           { match: "## Final report", text: "FINAL-TEAM-ANSWER" },
           { match: "## Assignment from alex", text: "PRIVATE-WORKER-ANSWER" },
-          { match: "normal team request", text: plan("normal", [{ recipe: "unknown", args: {} }]) },
+          { match: "normal team request", text: plan("normal") },
           { match: "recovery team request", text: plan("recovery") },
           { match: "blocked team request", text: plan("blocked") },
           {
@@ -1519,7 +1519,6 @@ for (const network of ["telegram", "discord"] as const) {
         expect(textIn("101")).toMatch(/Qa · #\d+ completed · after Max/);
         expect(textIn("101")).toContain("Alex (summary)");
         expect(textIn("101")).toContain("FINAL-TEAM-ANSWER");
-        expect(textIn("101")).toContain("Not started: Unknown monitor recipe");
         expect(textIn("101")).not.toContain("PRIVATE-");
         expect(textIn("101")).not.toContain("friends-assignments");
         expect(threads.size).toBe(1);
@@ -1666,6 +1665,21 @@ for (const network of ["telegram", "discord"] as const) {
         await until(() => stateOf(126) === "done");
         expect(textIn("126")).toContain("FIRST-FINAL-FRAGMENT");
         expect(textIn("126")).not.toContain("LAST-FINAL-FRAGMENT");
+
+        // Discord verifies the unmodified tasks and never includes Slack monitor lines.
+        await setScenario({
+          replies: [
+            ...rules.slice(0, 2),
+            { match: "monitor evidence", text: plan("monitor", [{ recipe: "unknown", args: {} }]) },
+            ...rules.slice(2),
+          ],
+        });
+        event(981, "446", "<@123456> monitor evidence");
+        await until(() => stateOf(981) === "done");
+        expect(textIn("981")).toContain("FINAL-TEAM-ANSWER");
+        expect(textIn("981")).not.toMatch(
+          /friends-assignments|Not started:|Unknown monitor recipe/,
+        );
 
         const gate = scenario + ".hold-start";
         writeFileSync(gate, "");

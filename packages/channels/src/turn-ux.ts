@@ -1,12 +1,13 @@
 import {
   chatName,
+  monitorLine,
   isCancelledAssignment,
   stripAssignmentBlocks,
   type ThreadContextMessage,
   type TurnReport,
 } from "@gettomo/core";
 import { defaultEmojiResolver, type WellKnownEmoji } from "chat";
-import { formatChat } from "./format.ts";
+import { formatChat, splitChat } from "./format.ts";
 
 export type TurnNetwork = "slack" | "discord" | "telegram";
 export type TurnPhase = "running" | "attention" | "done" | "stopped" | "blocked";
@@ -390,4 +391,34 @@ export function sharedTurnAnswer(report: TurnReport): string {
     .filter(Boolean)
     .join("\n\n");
   return answer || "[" + primary.friend + "] #" + primary.id + " completed";
+}
+
+// Monitor fields are literal data. Neutralize Slack markup and automatic links before
+// escaping angle brackets. In particular, never feed these values to the link renderer.
+export function slackMonitorFooter(report: TurnReport) {
+  return (report.monitors ?? [])
+    .map((entry) =>
+      monitorLine(entry)
+        .replaceAll("&", "&amp;")
+        .replaceAll("<", "&lt;")
+        .replaceAll(">", "&gt;")
+        .replace(/[*_~`@]/gu, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0))
+        .replaceAll("://", "：//")
+        .replace(/\.(?=[a-z0-9])/giu, "．"),
+    )
+    .join("\n");
+}
+
+export function splitTurnAnswer(
+  formatted: string,
+  limit: number,
+  count: number,
+  hint: string,
+  footer = "",
+) {
+  if (!footer) return splitChat(formatted, limit, count, hint);
+  const parts = splitChat(formatted, limit - footer.length - 2, count, hint);
+  if (!parts.length) return [footer];
+  parts[parts.length - 1] += "\n\n" + footer;
+  return parts;
 }

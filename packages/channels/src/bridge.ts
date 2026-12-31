@@ -16,7 +16,7 @@ import {
 } from "@gettomo/core";
 import { createHash } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { formatChat, splitChat } from "./format.ts";
+import { formatChat } from "./format.ts";
 import { Effect } from "effect";
 import {
   parseCommand,
@@ -63,6 +63,8 @@ import {
   renderChecklist,
   resolvePhaseReaction,
   sharedTurnAnswer,
+  slackMonitorFooter,
+  splitTurnAnswer,
   type TurnPhase,
 } from "./turn-ux.ts";
 import {
@@ -83,6 +85,7 @@ import {
 import {
   channelGone,
   dmStatus,
+  replyFooter,
   notPosted,
   renderSlackChecklist,
   retryChecklist,
@@ -266,23 +269,25 @@ export async function drain(
     sharesResult = false,
     verifyCompleted?: () => Promise<boolean>,
     identity?: SlackIdentity,
+    footer = "",
   ) => {
     if (discord && !s.paired(p)) return;
     if (discord && route().state === "damaged") return damaged();
-    if (text && !live()) return;
+    if ((text || footer) && !live()) return;
     if (!claimedInstant) setState(state, task);
-    if (!text) return;
+    if (!text && !footer) return;
     if (thread) return postThread(state, text, false, verifyCompleted);
     // Discord splits full channel answers at the transport limit and rechecks the binding per post.
     const fullDiscord = s.network === "discord" && !dm && sharing();
     const limit = s.network === "slack" ? 3500 : s.network === "telegram" ? 2000 : 1900;
     const parts = fullDiscord
       ? [text]
-      : splitChat(
+      : splitTurnAnswer(
           formatChat(text, s.network),
           limit,
           dm || privateSlash ? 3 : 1,
           "… Full output locally: " + commands.slice(0, 500),
+          footer,
         );
     // A Slack edit retains the original message's author. Post a fresh blocked reply.
     const status =
@@ -1046,7 +1051,15 @@ export async function drain(
             network: s.network,
           })
         : "⏹ Stopped by owner.";
-      const formatted = formatChat(baseText + detachedNote, s.network);
+      const stoppedFooter =
+        refreshedReport && s.network === "slack" && sharing()
+          ? await execute(Friends.stoppedTurnReport(refreshedReport))
+              .then(slackMonitorFooter)
+              .catch(() => "")
+          : "";
+      const formatted = [formatChat(baseText + detachedNote, s.network), stoppedFooter]
+        .filter(Boolean)
+        .join("\n");
       const digest = createHash("sha256")
         .update(formatted + "|0")
         .digest("hex");
@@ -1180,10 +1193,17 @@ export async function drain(
       report = outcome.report;
     } else if (m.task) {
       report = await execute(
-        Friends.resume({ taskId: m.task, wait: true, timeoutMs: 250, synthesize }),
+        Friends.resume({ taskId: m.task, wait: true, timeoutMs: 250, synthesize, stopRequested }),
       );
     } else {
-      const options = { prompt: m.prompt, requestId, wait: false, timeoutMs: 1000, synthesize };
+      const options = {
+        prompt: m.prompt,
+        requestId,
+        wait: false,
+        timeoutMs: 1000,
+        synthesize,
+        stopRequested,
+      };
       // A restart may leave a queued envelope after the runtime accepted it.
       // Reconcile that exact receipt instead of retrying a failed delivery.
       if (!authorized()) return finish("blocked", "");
@@ -1283,6 +1303,10 @@ export async function drain(
     label,
     !dm ? s.network : undefined,
   );
+  const monitorFooter =
+    s.network === "slack" && share && (state === "done" || state === "blocked")
+      ? slackMonitorFooter(report)
+      : "";
   const completed = discord ? tasks.filter((task) => task.status === "completed") : [];
   const verifyCompleted = completed.length
     ? async () => {
@@ -1399,17 +1423,18 @@ export async function drain(
       const limit = s.network === "slack" ? 3500 : s.network === "telegram" ? 2000 : 1900;
       const parts = fullDiscord
         ? [rawFinal]
-        : splitChat(
+        : splitTurnAnswer(
             formatChat(rawFinal, s.network),
             limit,
             1,
             "… Full output locally: " + commands.slice(0, 500),
+            monitorFooter,
           );
       const delivered = await postFinal(
         state === "done" ? "done" : "blocked",
         report.task.id,
         parts[0] ?? "",
-        state === "done" && share,
+        (state === "done" && share) || !!monitorFooter,
         identity,
         !fullDiscord,
         verifyCompleted,
@@ -1430,7 +1455,7 @@ export async function drain(
     await finish(
       state,
       m.channel.startsWith("D") && statuses
-        ? await dmStatus(report, state, label, execute)
+        ? await dmStatus(report, state, label, execute, !!monitorFooter)
         : state === m.state
           ? ""
           : custom
@@ -1441,6 +1466,9 @@ export async function drain(
       share,
       verifyCompleted,
       identity,
+      monitorFooter && dm && statuses && state === "done"
+        ? monitorFooter + "\n\n" + replyFooter(report)
+        : monitorFooter,
     );
   }
 }

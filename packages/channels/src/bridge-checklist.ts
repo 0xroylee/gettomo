@@ -17,15 +17,24 @@ import { active } from "./bridge-ingress.ts";
 
 export type LiveStatuses = Map<string, { channel: string; stamp: string; text: string }>;
 
-export async function dmStatus(report: TurnReport, state: string, label: string, execute: Execute) {
-  const { task } = report;
-  const name = chatName(task.friend);
-  const role = await execute(chatRole(task.friend, task.target)).catch(() => "teammate");
-  const footer = [
-    name,
+export function replyFooter({ task }: TurnReport) {
+  return [
+    chatName(task.friend),
     ...(task.target.startsWith("@") ? [task.target] : []),
     "task #" + task.id + ", reply to continue",
   ].join(" · ");
+}
+
+export async function dmStatus(
+  report: TurnReport,
+  state: string,
+  label: string,
+  execute: Execute,
+  separateFooter = false,
+) {
+  const { task } = report;
+  const name = chatName(task.friend);
+  const role = await execute(chatRole(task.friend, task.target)).catch(() => "teammate");
   if (state === "done") {
     const primary = report.synthesis?.task ?? task;
     const results = report.synthesis
@@ -35,7 +44,7 @@ export async function dmStatus(report: TurnReport, state: string, label: string,
       .map((t) => (t.result ? stripAssignmentBlocks(t.result) : ""))
       .filter(Boolean)
       .join("\n\n");
-    return [answer, footer].filter(Boolean).join("\n\n");
+    return separateFooter ? answer : [answer, replyFooter(report)].filter(Boolean).join("\n\n");
   }
   if (state === "blocked")
     return (
