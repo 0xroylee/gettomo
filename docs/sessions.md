@@ -83,7 +83,7 @@ gettomo route @engineering "Check the login redirect"
 gettomo route @engineering "Check the login redirect" --send --request-id login-redirect-1
 ```
 
-The first command previews the matching teammate session and shows the words that matched. The second evaluates the current matches again and sends only to a uniquely matched, ready session. To pin a particular choice, use `gettomo resume <task> "<prompt>"` instead. Reuse the same request ID when retrying a send.
+The first command previews the matching teammate session and shows the words that matched. The second evaluates the current matches again and sends only to a uniquely matched, ready session. To pin a particular choice, use `gettomo resume <task> "<prompt>"` instead. Repeat the original CLI command with the same request ID when retrying a send. Switching to an [SDK direct call](sdk.md#recover-a-direct-turn) with the same key can send another request.
 
 Routing checks linked sessions in the current directory. Give a teammate name to search that teammate's work, or a `@team` to search its teammates. Team leader conversations are excluded to avoid triggering new delegations. Session topics rank first, followed by matching terms in each teammate's description. Weak, tied, or visibly busy matches stop the send. A route miss never starts a new session.
 

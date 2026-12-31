@@ -82,7 +82,20 @@ const reply = await api.ask("List the changed endpoints.", {
 console.log(reply.status, reply.result);
 ```
 
-Use the same thread ID and a new key for a follow-up. Without a thread ID, each new request starts independently. To recover a pending direct turn, call `tomo.agents.resume(reply.id)`. Read it with `tomo.agents.history(reply.id)`. For a CLI task use `tomo.history(taskId)`. The [Slack example](../examples/slack.ts) maps verified DM events to stable IDs. The app owns authentication and duplicate reply prevention.
+Use the same thread ID and a new key for a follow-up. Without a thread ID, each new request starts independently. [Recover a direct turn](#recover-a-direct-turn) through the client that started it. The [Slack example](../examples/slack.ts) maps verified DM events to stable IDs. The app owns authentication and duplicate reply prevention.
+
+## Recover a direct turn
+
+**Retry through the original client.** A CLI `--request-id` and an SDK `idempotencyKey` with the same text can start two separate turns, even for the same teammate in the same checkout.
+
+Save the client, teammate, prompt, thread ID if supplied, and key before sending. Reopen the same home, checkout, runtime and host. If you received an ID, inspect it first.
+
+| Started with | Read progress | Collect the pending reply |
+| --- | --- | --- |
+| `gettomo ask max … --no-wait --json` | `gettomo task <id> --json` or `tomo.history(taskId)` | `gettomo resume <id> --json` |
+| `max.ask(prompt, { wait: false, idempotencyKey })` | `tomo.agents.history(reply.id)` | `tomo.agents.resume(reply.id)` |
+
+If the response was lost before you could save the ID, repeat the original call with the exact inputs and key. A `conflict` can mean that the original prompt differs. Check the saved request before choosing a new key for new work. For `not-found`, check the client, history method and connection settings before resubmitting. Resolve pending permissions in the runtime.
 
 ## Resume a team run
 
