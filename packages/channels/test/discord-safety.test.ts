@@ -44,6 +44,14 @@ async function withDiscord(use: (fixture: ReturnType<typeof discordFixture>) => 
 
 const slotKey = (task: number, ordinal: number) => `${task}:${ordinal}`;
 
+const unavailable = () =>
+  Effect.fail(
+    new FriendsError({
+      code: "blocked",
+      message: "Monitor writes and checks are unavailable in this fixture.",
+    }),
+  );
+
 function discordFixture(home: string) {
   const store = openStore(home, "discord");
   const { db } = store;
@@ -301,13 +309,6 @@ function discordFixture(home: string) {
         createdAt: "",
       }),
   } satisfies Partial<typeof FriendRegistry.Service>;
-  const unavailable = () =>
-    Effect.fail(
-      new FriendsError({
-        code: "blocked",
-        message: "Monitor writes and checks are unavailable in this fixture.",
-      }),
-    );
   const execute: Execute = (program) =>
     Effect.runPromise(
       program.pipe(

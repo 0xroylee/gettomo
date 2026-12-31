@@ -66,6 +66,7 @@ const slackSandbox = () => {
   let rejectReactions = false;
   let channelInfo: Record<string, boolean> | "error" = { is_member: true };
   const postTimes: number[] = [];
+  const openGate = { count: 0, wait: null as Promise<void> | null, missing: false };
   let dmOpenDelay = 0;
   let beforeList: (() => Promise<void>) | undefined;
   let beforeInfo: (() => Promise<void>) | undefined;
@@ -78,6 +79,7 @@ const slackSandbox = () => {
   let rejectNextMarkdown = false;
   let rateLimitTerminalUpdate = false;
   let uncertainPosts = 0;
+  let ambiguousText: string | undefined;
   let threadReplies:
     | Array<Record<string, unknown>>
     | Array<Array<Record<string, unknown>>>
@@ -144,6 +146,8 @@ const slackSandbox = () => {
           await beforeList?.();
           return Response.json({ ok: true, channels });
         case "conversations.open":
+          if (++openGate.count === 1 && openGate.wait) await openGate.wait;
+          if (openGate.missing) return Response.json({ ok: false, error: "channel_not_found" });
           if (dmOpenDelay) await Bun.sleep(dmOpenDelay);
           return Response.json({ ok: true, channel: { id: "D11" } });
         case "conversations.info":
@@ -224,6 +228,10 @@ const slackSandbox = () => {
               });
             }
           }
+          if (method === "chat.postMessage" && postErrors[0] === "http429") {
+            postErrors.shift();
+            return new Response(null, { status: 429, headers: { "Retry-After": "1" } });
+          }
           if (method === "chat.postMessage" && postErrors.length)
             return Response.json({ ok: false, error: postErrors.shift() });
           if (method === "chat.postMessage" && refusePosts > 0) {
@@ -249,6 +257,10 @@ const slackSandbox = () => {
             }
             const previous = posts.find((_, i) => item.ts === "900." + (i + 1));
             if (previous) previous["text"] = item.text;
+            if (holdPost && item.text.includes(holdPost.match)) {
+              holdPost.reached();
+              await holdPost.until;
+            }
             return Response.json({
               ok: true,
               channel: item.channel === "U1" ? "D11" : item.channel,
@@ -260,7 +272,11 @@ const slackSandbox = () => {
             postTimes.push(performance.now());
             initialPosts.push({ ...item });
           }
-          if (method === "chat.postMessage" && uncertainPosts > 0) {
+          if (
+            method === "chat.postMessage" &&
+            uncertainPosts > 0 &&
+            (!ambiguousText || item.text.includes(ambiguousText))
+          ) {
             uncertainPosts--;
             return Response.json({ ok: false, error: "internal_error" });
           }
@@ -453,6 +469,7 @@ const slackSandbox = () => {
   return {
     s,
     postErrors,
+    openGate,
     monitorEnv,
     slackMessage,
     discordPosts,
@@ -531,7 +548,8 @@ const slackSandbox = () => {
       };
       return { reached: reached.promise, release: release.resolve };
     },
-    ambiguous: () => {
+    ambiguous: (match?: string) => {
+      ambiguousText = match;
       uncertainPosts++;
     },
     refuse: (times: number) => {
@@ -647,18 +665,23 @@ function expectPlain(message: Record<string, string> | undefined) {
 const slackTest = (
   title: string,
   check: (context: ReturnType<typeof slackSandbox>) => Promise<void>,
+  timeout = 45000,
 ) => {
-  test(title, async () => {
-    const ctx = slackSandbox();
-    try {
-      expect((await ctx.command("slack", "connect", "--owner", "U1", "--dm", "alex")).team).toBe(
-        "T1",
-      );
-      await check(ctx);
-    } finally {
-      await ctx.close();
-    }
-  }, 45000);
+  test(
+    title,
+    async () => {
+      const ctx = slackSandbox();
+      try {
+        expect((await ctx.command("slack", "connect", "--owner", "U1", "--dm", "alex")).team).toBe(
+          "T1",
+        );
+        await check(ctx);
+      } finally {
+        await ctx.close();
+      }
+    },
+    timeout,
+  );
 };
 
 describe("Slack CLI", () => {
@@ -5158,7 +5181,11 @@ const watchScript = (arg: string, ts = watchEvent.ts) => ({
   ts,
   text: "watch script probe " + arg,
 });
-const monitorDb = (ctx: SlackContext) => new Database(join(ctx.s.home, "slack.db"));
+const monitorDb = (ctx: SlackContext) => {
+  const db = new Database(join(ctx.s.home, "slack.db"));
+  db.exec("PRAGMA busy_timeout=3000");
+  return db;
+};
 slackTest("Slack monitors s-2 s-4 s-9 terminal outcomes and disconnect", async (ctx) => {
   const { s, emit, start, posts, until, monitorEnv, stop, command } = ctx;
   monitorFixture(ctx, 130);
@@ -5294,7 +5321,8 @@ for (const status of [true, false])
         }
         const held = fault === "restart" || fault === "timeout" ? ctx.hold("#m1") : null;
         if (fault === "ambiguous") ctx.ambiguous();
-        else if (!held) postErrors.push(fault === "refused" ? "ratelimited" : fault);
+        else if (!held)
+          postErrors.push(fault === "refused" ? (status ? "ratelimited" : "http429") : fault);
         if (status) emit(watchScript("pending"));
         using db = monitorDb(ctx);
         const column = status ? "status_state" : "return_state";
@@ -5316,6 +5344,11 @@ for (const status of [true, false])
             held.release();
             await start();
           }
+        }
+        if (fault === "refused") {
+          await until(() => postErrors.length === 0);
+          await Bun.sleep(28500);
+          expect(writeAttempts).toHaveLength(status ? 1 : 2);
         }
         const ambiguous = !!held || fault === "ambiguous";
         await until(
@@ -5443,5 +5476,346 @@ slackTest(
     );
     await Bun.sleep(1300);
     expect(posts.some((p) => p["text"]?.startsWith("#m"))).toBeFalse();
+  },
+);
+
+slackTest("Slack monitors D1 existing status reply holds the normal queue", async (ctx) => {
+  const { start, emit, hold, until, slackMessage, posts } = ctx;
+  await start();
+  const held = hold("");
+  try {
+    emit({ channel: dm, ts: "801.1", text: "status #999" });
+    await held.reached;
+    emit({ channel: dm, ts: "801.2", text: "my question" });
+    await until(() => !!slackMessage("801.2"));
+    await Bun.sleep(2200);
+    expect(slackMessage("801.2")?.state).toBe("queued");
+  } finally {
+    held.release();
+  }
+  await until(() => posts.some((p) => settled(p, 1)));
+});
+
+const installReview = (ctx: SlackContext) =>
+  writeFileSync(
+    join(ctx.s.home, "commands.yaml"),
+    "review: {description: Review, target: max, prompt: 'Check $ARGUMENTS'}\n",
+    { mode: 0o600 },
+  );
+const addProbe = (ctx: SlackContext, task?: number) =>
+  ctx.s.json([
+    "monitor",
+    "add",
+    "script",
+    "probe",
+    "succeeded",
+    "PRIVATE",
+    ...(task ? ["--task", String(task)] : []),
+  ]);
+const probeRow = (db: Database, id = 1) =>
+  db
+    .query<
+      {
+        status_state: string | null;
+        return_state: string | null;
+        shown: string | null;
+        channel: string | null;
+        thread: string | null;
+      },
+      [number]
+    >("SELECT * FROM monitor_deliveries WHERE id=?")
+    .get(id);
+const finishProbe = (ctx: SlackContext) =>
+  monitorFixture(ctx)('console.log(JSON.stringify({state:"succeeded",text:"PRIVATE"}))');
+
+for (const native of [false, true])
+  slackTest("Slack monitors C1 private channel answer native=" + native, async (ctx) => {
+    monitorFixture(ctx);
+    installReview(ctx);
+    await ctx.command("slack", "bind", "C11", "alex");
+    await ctx.start();
+    if (native) ctx.slash("/tomo", "review ok");
+    else ctx.emit({});
+    await ctx.until(() =>
+      native
+        ? ctx.ephemeral.some((p) => p["text"]?.includes("Private result"))
+        : ctx.posts.some((p) => settled(p, 1)),
+    );
+    addProbe(ctx, 1);
+    using db = monitorDb(ctx);
+    await ctx.until(() => probeRow(db)?.return_state === "sent");
+    expect(
+      ctx.posts
+        .filter((p) => p["text"]?.includes("PRIVATE"))
+        .map((p) => [p["channel"], p["thread_ts"]]),
+    ).toEqual([[dm, undefined]]);
+  });
+
+for (const missing of [false, true])
+  slackTest(
+    "Slack monitors C2 refuse all commands on unverified DM missing=" + missing,
+    async (ctx) => {
+      monitorFixture(ctx);
+      ctx.s.json(["monitor", "add", "script", "probe"]);
+      ctx.openGate.missing = missing;
+      await ctx.start();
+      const channel = missing ? dm : "D22";
+      for (const [i, text] of [
+        "watch script probe",
+        "/tomo stop monitor #m1",
+        "/monitors",
+        "/watch script probe",
+        "monitors",
+        "stop monitor 1",
+      ].entries()) {
+        const ts = "812." + i;
+        ctx.emit({ channel, text, ts });
+        await ctx.until(() => ctx.slackMessage(ts)?.state === "info");
+      }
+      expect(ctx.s.json(["monitor", "list"])).toMatchObject([{ state: "watching" }]);
+      expect(ctx.ephemeral).toHaveLength(6);
+      expect(ctx.posts).toHaveLength(0);
+    },
+  );
+slackTest("Slack monitors C2 status and stop accept the same text forms", async (ctx) => {
+  monitorFixture(ctx);
+  await ctx.start();
+  let n = 0;
+  for (const prefix of ["", "/", "/tomo ", "  /tomo  "]) {
+    for (const text of ["status   #99", "stop   monitor   #m99", "stop monitor #99"]) {
+      const ts = "813." + ++n;
+      ctx.emit({ channel: dm, ts, text: prefix + text + "  " });
+      await ctx.until(() => ctx.posts.some((p) => p["thread_ts"] === ts));
+      await ctx.until(() => ctx.slackMessage(ts)?.state === "info");
+      if (text.startsWith("stop")) expect(ctx.posts.at(-1)?.["text"]).toContain("No monitor #m99");
+    }
+  }
+  for (const name of ["status #99", "stop monitor #m99"]) {
+    const id = ctx.slash("/tomo", name, { channel_id: dm });
+    await ctx.until(() => ctx.slashAcks.has(id));
+    expect(ctx.slashAcks.get(id)?.["text"]).toContain("Unknown command");
+  }
+});
+slackTest("Slack monitors C3 held lookup cannot deny native owner prompt", async (ctx) => {
+  monitorFixture(ctx);
+  installReview(ctx);
+  addProbe(ctx);
+  const gate = Promise.withResolvers<void>();
+  ctx.openGate.wait = gate.promise;
+  await ctx.start();
+  try {
+    await ctx.until(() => ctx.openGate.count === 1);
+    const id = ctx.slash("/tomo", "review ok", { channel_id: dm });
+    await ctx.until(() => ctx.acks.includes(id));
+    expect(ctx.slashAcks.get(id)?.["text"]).toBeUndefined();
+    await ctx.until(() => ctx.posts.some((p) => settled(p, 1)));
+  } finally {
+    gate.resolve();
+  }
+});
+slackTest("Slack monitors C3 C4 missing DM is settled without polling", async (ctx) => {
+  monitorFixture(ctx);
+  addProbe(ctx);
+  ctx.openGate.missing = true;
+  await ctx.start();
+  using db = monitorDb(ctx);
+  await Bun.sleep(3600);
+  expect(ctx.openGate.count).toBe(1);
+  expect(probeRow(db)?.return_state).toBe("gone");
+  ctx.openGate.missing = false;
+  ctx.emit({ channel: dm, ts: "809.1", text: "monitors" });
+  await ctx.until(() => ctx.posts.some((p) => p["text"]?.includes("not delivered")));
+});
+
+slackTest(
+  "Slack monitors C4 unrelated queued message cannot delay a terminal task",
+  async (ctx) => {
+    monitorFixture(ctx);
+    await ctx.command("slack", "bind", "C11", "alex");
+    ctx.s.json(["ask", "alex", "question"]);
+    await ctx.start();
+    ctx.setChannelInfo("error");
+    ctx.emit({});
+    await ctx.until(() => ctx.infoRequests() > 0);
+    addProbe(ctx, 1);
+    await ctx.until(() =>
+      ctx.posts.some((p) => p["channel"] === dm && p["text"]?.includes("PRIVATE")),
+    );
+    expect(ctx.slackMessage("100.001")?.state).toBe("queued");
+  },
+);
+for (const revoke of ["unbind", "private", "gone", "unverified"] as const)
+  slackTest("Slack monitors C4 channel fallback " + revoke, async (ctx) => {
+    monitorFixture(ctx);
+    await ctx.command("slack", "bind", "C11", "alex", "--share-results");
+    await ctx.start();
+    ctx.emit({});
+    await ctx.until(() => ctx.posts.some((p) => settled(p, 1)));
+    ctx.s.json(["monitor", "add", "script", "probe", "--task", "1"]);
+    using db = monitorDb(ctx);
+    await ctx.until(() => probeRow(db)?.status_state === "sent");
+    if (revoke === "unbind") await ctx.command("slack", "unbind", "C11");
+    if (revoke === "private") await ctx.command("slack", "bind", "C11", "alex");
+    if (revoke === "gone") ctx.setChannelInfo({ is_member: false });
+    if (revoke === "unverified") ctx.setChannelInfo("error");
+    finishProbe(ctx);
+    await ctx.until(() => probeRow(db)?.return_state === "sent");
+    expect(
+      ctx.posts
+        .filter((p) => p["text"]?.includes("PRIVATE"))
+        .map((p) => [p["channel"], p["thread_ts"]]),
+    ).toEqual([[dm, undefined]]);
+  });
+for (const uncertain of [false, true])
+  slackTest(
+    "Slack monitors C4 disconnect keeps only settled outcome uncertain=" + uncertain,
+    async (ctx) => {
+      monitorFixture(ctx);
+      await ctx.start();
+      if (!uncertain) ctx.postErrors.push("channel_not_found");
+      ctx.emit(watchScript("pending"));
+      using db = monitorDb(ctx);
+      await ctx.until(() => probeRow(db)?.status_state === (uncertain ? "sent" : "gone"));
+      if (uncertain) {
+        ctx.ambiguous();
+        finishProbe(ctx);
+        await ctx.until(() => probeRow(db)?.return_state === "ambiguous");
+      } else expect(probeRow(db)?.return_state).toBeNull();
+      await ctx.stop();
+      await ctx.command("slack", "disconnect");
+      await ctx.command("slack", "connect", "--owner", "U1", "--dm", "alex");
+      finishProbe(ctx);
+      await ctx.start();
+      if (uncertain) {
+        ctx.emit({ channel: dm, text: "monitors", ts: "803.1" });
+        await ctx.until(() => ctx.posts.some((p) => p["thread_ts"] === "803.1"));
+        expect(ctx.posts.at(-1)?.["text"]).toContain("unconfirmed");
+      } else
+        await ctx.until(() =>
+          ctx.posts.some((p) => !p["thread_ts"] && p["text"]?.includes("PRIVATE")),
+        );
+    },
+  );
+for (const restart of [true, false])
+  slackTest(
+    "Slack monitors C5 lost edit restores alpha after retry delay restart=" + restart,
+    async (ctx) => {
+      const mode = (text: string) =>
+        monitorFixture(ctx)(`console.log(JSON.stringify({state:"pending",text:"${text}"}))`);
+      mode("alpha");
+      await ctx.start();
+      ctx.emit(watchScript("pending"));
+      using db = monitorDb(ctx);
+      await ctx.until(() => !!probeRow(db)?.shown?.includes("alpha"));
+      const gate = ctx.hold("bravo");
+      mode("bravo");
+      try {
+        await gate.reached;
+        mode("alpha");
+        await ctx.until(() => ctx.s.json(["monitor", "show", "1"]).lastText === "alpha");
+        if (restart) await ctx.stop("SIGKILL");
+        else await Bun.sleep(8200);
+      } finally {
+        gate.release();
+      }
+      expect(probeRow(db)?.shown).toBeNull();
+      if (restart) await ctx.start();
+      await Bun.sleep(2600);
+      expect(ctx.posts[0]?.["text"]).toContain("bravo");
+      await Bun.sleep(27500);
+      await ctx.until(() => !!ctx.posts[0]?.["text"]?.includes("alpha"));
+      expect(ctx.posts).toHaveLength(1);
+    },
+    60000,
+  );
+
+slackTest("Slack monitors C1 public native answer supplies the actual thread", async (ctx) => {
+  monitorFixture(ctx);
+  installReview(ctx);
+  await ctx.command("slack", "bind", "C11", "alex", "--share-results");
+  await ctx.start();
+  ctx.slash("/tomo", "review public");
+  await ctx.until(() => ctx.posts.some((p) => p["text"]?.includes("Private result")));
+  const stamp = "900." + (1 + ctx.posts.findIndex((p) => p["text"]?.includes("Private result")));
+  addProbe(ctx, 1);
+  await ctx.until(() => ctx.posts.some((p) => p["reply_broadcast"]));
+  expect(ctx.posts.filter((p) => p["text"]?.includes("#m1")).map((p) => p["thread_ts"])).toEqual([
+    stamp,
+    stamp,
+  ]);
+});
+slackTest("Slack monitors C1 ambiguous public answer leaves the result private", async (ctx) => {
+  monitorFixture(ctx);
+  installReview(ctx);
+  await ctx.command("slack", "bind", "C11", "alex", "--share-results");
+  await ctx.start();
+  ctx.ambiguous("Private result");
+  ctx.slash("/tomo", "review uncertain");
+  using db = monitorDb(ctx);
+  await ctx.until(() => !!db.query("SELECT 1 FROM chat_turns WHERE final_state='ambiguous'").get());
+  await ctx.stop();
+  addProbe(ctx, 1);
+  await ctx.start();
+  await ctx.until(() =>
+    ctx.posts.some((p) => p["channel"] === dm && p["text"]?.includes("PRIVATE")),
+  );
+  expect(ctx.posts.some((p) => p["channel"] === "C11" && p["text"]?.includes("#m1"))).toBeFalse();
+});
+slackTest("Slack monitors D3 unconfirmed auth errors are never reposted", async (ctx) => {
+  monitorFixture(ctx);
+  await ctx.start();
+  ctx.postErrors.push("not_authed", "token_expired");
+  ctx.emit(watchScript("succeeded"));
+  using db = monitorDb(ctx);
+  await ctx.until(() => probeRow(db)?.return_state === "ambiguous");
+  expect(probeRow(db)?.status_state).toBe("ambiguous");
+  await ctx.stop();
+  await ctx.start();
+  await Bun.sleep(1600);
+  expect(ctx.writeAttempts).toHaveLength(2);
+  ctx.emit({ channel: dm, text: "monitors", ts: "812.1" });
+  await ctx.until(() => ctx.posts.some((p) => p["text"]?.includes("return unconfirmed")));
+});
+
+slackTest(
+  "Slack monitors C4 own pending channel turn defers for at most ten minutes",
+  async (ctx) => {
+    monitorFixture(ctx);
+    ctx.s.setScenario({ faults: { await: "timeout" }, replies: [{ match: "", text: "Answer" }] });
+    await ctx.command("slack", "bind", "C11", "alex", "--share-results");
+    await ctx.start();
+    ctx.emit({});
+    await ctx.until(() => ctx.slackMessage("100.001")?.state === "waiting");
+    addProbe(ctx, 1);
+    using db = monitorDb(ctx);
+    await ctx.until(() => ctx.s.json(["monitor", "show", "1"]).state === "succeeded");
+    await Bun.sleep(1500);
+    expect(probeRow(db)).toBeNull();
+    ctx.emit({ channel: dm, ts: "814.1", text: "monitors" });
+    await ctx.until(() =>
+      ctx.posts.some(
+        (p) => p["thread_ts"] === "814.1" && p["text"]?.includes("return unconfirmed"),
+      ),
+    );
+    await ctx.stop();
+    // Age the valid fixture instead of sleeping ten minutes. Keep its original lifetime.
+    using engine = new Database(join(ctx.s.home, "monitors.db"));
+    const m = JSON.parse(
+      engine.query<{ body: string }, []>("SELECT body FROM monitors WHERE id=1").get()!.body,
+    );
+    const age = 610000;
+    const earlier = (stamp: string) => new Date(Date.parse(stamp) - age).toISOString();
+    const body = JSON.stringify({
+      ...m,
+      createdAt: earlier(m.createdAt),
+      deadline: earlier(m.deadline),
+    });
+    engine.run("UPDATE monitors SET body=?,digest=? WHERE id=1", [
+      body,
+      new Bun.CryptoHasher("sha256").update(body).digest("hex"),
+    ]);
+    await ctx.start();
+    await ctx.until(() => probeRow(db)?.return_state === "sent");
+    expect(probeRow(db)).toMatchObject({ channel: dm, thread: null });
   },
 );
