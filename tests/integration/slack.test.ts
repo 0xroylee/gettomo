@@ -13,7 +13,13 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { sessionAccess, monitorRecipe } from "../../packages/core/src/index.ts";
+import {
+  sessionAccess,
+  monitorRecipe,
+  monitorCreator,
+  monitorState,
+  checkState,
+} from "../../packages/core/src/index.ts";
 import { paseoDaemon } from "./paseo-daemon.ts";
 import { setup as terminalSetup } from "./terminal-sandbox.ts";
 import { promptReport } from "../../packages/channels/src/commands.ts";
@@ -6247,6 +6253,102 @@ for (const [name, answer, watch, expected] of [
           .map((p) => p["text"]);
       await until(() => replies().length > 0);
       expect(replies()).toEqual([expected]);
+    },
+  );
+}
+
+for (const state of [monitorState.succeeded, monitorState.failed]) {
+  slackTest(
+    `journey: a team leader's monitor returns to the owner's DM thread (${state})`,
+    async (ctx) => {
+      const { s, start, stop, emit, until, posts, initialPosts, edits } = ctx;
+      const checks = join(s.dir, "checks");
+      const install = monitorFixture(ctx, 2000);
+      install(`import { appendFileSync, readFileSync } from "node:fs";
+        const file = ${JSON.stringify(checks)};
+        appendFileSync(file, "1");
+        const pending = readFileSync(file).length <= 2;
+        const state = pending ? "${checkState.pending}" : "${state}";
+        console.log(JSON.stringify({state, text: pending ? "still pending" : "done"}));`);
+
+      const request = {
+        recipe: monitorRecipe.script,
+        args: { name: "probe", args: [] },
+        title: "Deploy PR 12",
+      };
+      const text = [
+        "I'll watch PR 12.",
+        "```friends-assignments",
+        JSON.stringify({ monitors: [request] }),
+        "```",
+      ].join("\n");
+      const other = "new requirement: export orders as CSV";
+      s.setScenario({
+        replies: [
+          { match: "## Group @engineering", text },
+          { match: other, text: "CSV export noted." },
+        ],
+      });
+      await start();
+      const first = "940.1";
+      emit({
+        channel: dm,
+        ts: first,
+        text: "@engineering: deploy PR 12 and tell me when it is green",
+      });
+      const answer = (thread: string, task: number) =>
+        posts.find((p) => p["channel"] === dm && p["thread_ts"] === thread && settled(p, task))?.[
+          "text"
+        ];
+      await until(() => !!answer(first, 1));
+      expect(answer(first, 1)).toContain("I'll watch PR 12.");
+      expect(answer(first, 1)).toContain("#m1 Deploy PR 12 — watching (every 60s)");
+
+      const prefix = "#m1 Deploy PR 12 · ";
+      const messages = () => initialPosts.filter((p) => p["text"]?.startsWith(prefix));
+      const terminal = (p: Record<string, string>) => p["text"]?.startsWith(prefix + state);
+      await until(() => messages().length > 0);
+      expect(messages()).toHaveLength(1);
+      const status = messages()[0]!;
+      expect(status).toMatchObject({ channel: dm, thread_ts: first });
+      expect(status["reply_broadcast"]).toBeUndefined();
+      expect(status["text"]).toStartWith(prefix + monitorState.watching);
+      const index = initialPosts.indexOf(status);
+
+      emit({ channel: dm, ts: "940.2", text: other });
+      await until(() => !!answer("940.2", 2));
+      expect(answer("940.2", 2)).toContain("CSV export noted.");
+      expect(s.json(["monitor", "list"])).toMatchObject([
+        { id: 1, state: monitorState.watching, lastText: "still pending" },
+      ]);
+      expect(messages()).toHaveLength(1);
+      expect(edits.filter(terminal)).toHaveLength(0);
+
+      await until(() => messages().length >= 2 && edits.some(terminal));
+      expect(messages()).toHaveLength(2);
+      const result = messages()[1]!;
+      expect(result).toMatchObject({ channel: dm, thread_ts: first });
+      expect(String(result["reply_broadcast"])).toBe("true");
+      expect(result["text"]).toStartWith(prefix + state);
+      expect(posts[index]?.["text"]).toStartWith(prefix + state);
+      expect(edits.filter(terminal)).toHaveLength(1);
+      expect(readFileSync(checks, "utf8")).toBe("111");
+      expect(s.json(["monitor", "list"])).toMatchObject([
+        { id: 1, creator: monitorCreator.leader, task: 1, state },
+      ]);
+      expect(s.json(["task", "1"]).task.result).toBe(text);
+
+      await stop();
+      await start();
+      await Bun.sleep(2600); // Allow several delivery passes, as in s-1.
+      expect(messages()).toEqual([status, result]);
+      emit({ channel: dm, ts: "940.3", text: "monitors" });
+      const listing = () => posts.find((p) => p["channel"] === dm && p["thread_ts"] === "940.3");
+      await until(() => !!listing());
+      expect(listing()?.["text"]).toContain(prefix + state);
+      expect(listing()?.["text"]).not.toMatch(/return unconfirmed|return not delivered/);
+      expect(messages().filter((p) => p["thread_ts"] !== "940.3")).toEqual([status, result]);
+      expect(edits.filter(terminal)).toHaveLength(1);
     },
   );
 }
