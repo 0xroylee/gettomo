@@ -1,3 +1,4 @@
+import { removeTestDir } from "../support/tmp.ts";
 import { Database } from "bun:sqlite";
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
@@ -35,7 +36,7 @@ function fixture(data: Record<string, unknown> = scenario) {
   return { sb, options, tomo: new GetTomo(options) };
 }
 afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of dirs.splice(0)) removeTestDir(dir);
 });
 
 test("discovers the local CLI and lists only ready models", async () => {

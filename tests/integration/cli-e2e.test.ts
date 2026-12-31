@@ -1,3 +1,4 @@
+import { testDir } from "../support/tmp.ts";
 import { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
@@ -11,7 +12,6 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
@@ -2576,7 +2576,7 @@ test("route recovery stays in its directory and rejected sends do not retire the
   s.setScenario({ faults: { send: "rejected" } });
   expect(s.run(retry).status).toBe(1);
   s.setScenario({});
-  const other = mkdtempSync(join(tmpdir(), "friends-route-other-"));
+  const other = testDir("friends-route-other-");
   const wrongDir = spawnSync(bin, retry, { cwd: other, env: s.env({}), encoding: "utf8" });
   expect(wrongDir.status).toBe(5);
   expect(s.state().messages).toHaveLength(1);

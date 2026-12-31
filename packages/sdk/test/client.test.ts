@@ -1,6 +1,7 @@
+import { testDir, removeTestDir } from "gettomo-test-support";
 import GetTomo from "../src/index.ts";
 import { afterAll, describe, expect, expectTypeOf, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { rpcMethod } from "../src/choices.ts";
@@ -10,11 +11,11 @@ import { preset, status, TomoError } from "../src/index.ts";
 const tempDirs: string[] = [];
 
 afterAll(() => {
-  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true });
+  for (const dir of tempDirs) removeTestDir(dir);
 });
 
 const writeMockWorker = (scriptBody: string): { dir: string; scriptPath: string } => {
-  const dir = mkdtempSync(join(tmpdir(), "gettomo-sdk-unit-"));
+  const dir = testDir("gettomo-sdk-unit-");
   tempDirs.push(dir);
   const scriptPath = join(dir, "mock-worker.mjs");
   writeFileSync(scriptPath, scriptBody, "utf8");

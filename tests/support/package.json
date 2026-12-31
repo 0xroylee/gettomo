@@ -1,0 +1,7 @@
+{
+  "name": "gettomo-test-support",
+  "private": true,
+  "exports": {
+    ".": "./tmp.ts"
+  }
+}

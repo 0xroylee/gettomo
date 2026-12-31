@@ -1,7 +1,7 @@
+import { testDir, removeTestDir } from "../support/tmp.ts";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
-import { accessSync, constants, readFileSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const repo = join(import.meta.dir, "..", "..");
@@ -84,7 +84,7 @@ test("release verification installs its audited copy even if another build repla
   const version = manifest.version + "-test." + crypto.randomUUID();
   const stem = join(repo, "dist", "release", "gettomo-" + version);
   const archive = stem + ".tgz";
-  const shim = mkdtempSync(join(tmpdir(), "gettomo-install-"));
+  const shim = testDir("gettomo-install-");
   const npm = Bun.which("npm");
   if (!npm) throw new Error("Release verification requires npm");
   try {
@@ -124,14 +124,14 @@ process.exit(result.exitCode ?? 1);
     expect(readFileSync(archive, "utf8")).toBe("repacked");
     expect(verify().status).not.toBe(0);
   } finally {
-    rmSync(shim, { recursive: true, force: true });
+    removeTestDir(shim);
     rmSync(archive, { force: true });
     rmSync(stem + ".json", { force: true });
   }
 }, 90000);
 
 test("new homes use .gettomo and upgrades keep the existing registry", () => {
-  const home = mkdtempSync(join(tmpdir(), "gettomo-home-"));
+  const home = testDir("gettomo-home-");
   const scenario = join(home, "scenario.json");
   writeFileSync(scenario, JSON.stringify({ replies: [] }));
   const run = (args: string[], extra = {}) => {
@@ -161,6 +161,6 @@ test("new homes use .gettomo and upgrades keep the existing registry", () => {
     expect(run(["list"], { ...legacy, GETTOMO_HOME: current })).not.toContain("legacy");
     expect(run(["list", "--home", old], { GETTOMO_HOME: current })).toContain("legacy");
   } finally {
-    rmSync(home, { recursive: true, force: true });
+    removeTestDir(home);
   }
 });

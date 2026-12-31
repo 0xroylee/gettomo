@@ -1,7 +1,7 @@
+import { testDir, removeTestDir } from "../support/tmp.ts";
 import { Database } from "bun:sqlite";
 import { beforeAll, expect, test } from "bun:test";
-import { readFileSync, statSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runtimeName } from "../../packages/core/src/index.ts";
 import { bin, buildCli } from "./cli-sandbox.ts";
@@ -9,7 +9,7 @@ import { bin, buildCli } from "./cli-sandbox.ts";
 beforeAll(buildCli);
 
 function fixture() {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "tomo alma-")));
+  const dir = testDir("tomo alma-");
   writeFileSync(
     join(dir, "alma"),
     `#!${process.execPath}
@@ -193,7 +193,7 @@ console.log(JSON.stringify(meta));
       run(["setup", "--yes", "--runtime", runtimeName.alma, "--model", "provider/test/model"]),
     [Symbol.dispose]() {
       server.stop(true);
-      rmSync(dir, { recursive: true, force: true });
+      removeTestDir(dir);
     },
   };
 }

@@ -1,6 +1,7 @@
+import { removeTestDir } from "../support/tmp.ts";
 import { Database } from "bun:sqlite";
 import { beforeAll, expect, test } from "bun:test";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { sessionAccess } from "../../packages/core/src/index.ts";
 import { buildCli, sandbox, COORDINATOR_REPLY } from "./cli-sandbox.ts";
@@ -48,7 +49,7 @@ test("bench checks replies in fresh directories and never prints the prompt or r
     expect(s.run(bench).stdout).toContain("unchecked");
     expect(s.state().agents).toHaveLength(8);
   } finally {
-    rmSync(s.dir, { recursive: true, force: true });
+    removeTestDir(s.dir);
   }
 });
 
@@ -68,7 +69,7 @@ test("bench preflights the full roster and skips checks on incomplete turns", ()
     expect(existsSync(check)).toBe(false);
     expect(s.state().messages).toHaveLength(2);
   } finally {
-    rmSync(s.dir, { recursive: true, force: true });
+    removeTestDir(s.dir);
   }
 });
 
@@ -117,7 +118,7 @@ test("optimize scopes evidence, redacts content and leaves profiles and ledger u
     expect(files.map((p) => readFileSync(p))).toEqual(before);
     expect(s.state().messages).toHaveLength(6);
   } finally {
-    rmSync(s.dir, { recursive: true, force: true });
+    removeTestDir(s.dir);
   }
 });
 
@@ -150,7 +151,7 @@ test.each([
         expect(readFileSync(path)).toEqual(before);
       }
     } finally {
-      rmSync(s.dir, { recursive: true, force: true });
+      removeTestDir(s.dir);
     }
   },
 );

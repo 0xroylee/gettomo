@@ -1,7 +1,8 @@
+import { removeTestDir } from "../support/tmp.ts";
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { assignmentPlan, bin, buildCli, COORDINATOR_REPLY, sandbox } from "./cli-sandbox.ts";
 import { call, initialize, initialized, mcp } from "./mcp-sandbox.ts";
@@ -9,7 +10,7 @@ import { call, initialize, initialized, mcp } from "./mcp-sandbox.ts";
 beforeAll(buildCli);
 const dirs: string[] = [];
 afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of dirs.splice(0)) removeTestDir(dir);
 });
 
 function setup() {

@@ -1,9 +1,9 @@
+import { testDir, removeTestDir } from "gettomo-test-support";
 import { runtimeName, type RuntimeName } from "@gettomo/core";
 import { expect, test } from "bun:test";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createPromptDriver, run } from "../src/index.ts";
 
@@ -64,7 +64,7 @@ function interactiveSetup(
   initialConfig?: string,
 ) {
   offlineWebSocketAttempts.length = 0;
-  const root = mkdtempSync(join(tmpdir(), "gettomo-setup-runtime-"));
+  const root = testDir("gettomo-setup-runtime-");
   const home = join(root, "home");
   const cwd = join(root, "project");
   mkdirSync(cwd);
@@ -136,7 +136,7 @@ function interactiveSetup(
     config,
     offlineAttempts: () => [...offlineWebSocketAttempts],
     home,
-    cleanup: () => rmSync(root, { recursive: true, force: true }),
+    cleanup: () => removeTestDir(root),
   };
 }
 

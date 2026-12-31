@@ -1,6 +1,6 @@
+import { testDir } from "../support/tmp.ts";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export interface Run {
@@ -10,7 +10,7 @@ export interface Run {
 }
 
 export const scriptedCli = (bin: string, scenario: Record<string, unknown>) => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "friends-e2e-")));
+  const dir = testDir("friends-e2e-");
   const home = join(dir, "home");
   const scenarioPath = join(dir, "scenario.json");
   const setScenario = (value: Record<string, unknown>) =>

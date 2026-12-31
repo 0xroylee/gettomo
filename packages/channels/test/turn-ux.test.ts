@@ -1,7 +1,7 @@
+import { testDir, removeTestDir } from "gettomo-test-support";
 import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_EMOJI_MAP, type WellKnownEmoji } from "chat";
 import {
@@ -232,7 +232,7 @@ test("renderChecklist respects detailed=false summary mode while running and exp
 test("telegram.db v1..v5 -> v6 and discord.db v1..v12 -> v13 migrate valid stores and preserve bytes on damaged stores", () => {
   // 1. Telegram valid v5 -> v6 + damaged share=1 rollback
   {
-    const dir = mkdtempSync(join(tmpdir(), "gettomo-tg-mig-"));
+    const dir = testDir("gettomo-tg-mig-");
     try {
       openStore(dir, "telegram").close();
       const dbPath = join(dir, "telegram.db");
@@ -272,13 +272,13 @@ test("telegram.db v1..v5 -> v6 and discord.db v1..v12 -> v13 migrate valid store
       expect(() => openStore(dir, "telegram", true)).toThrow();
       expect(readFileSync(dbPath)).toEqual(corruptBytes);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeTestDir(dir);
     }
   }
 
   // 2. Discord valid v12 -> v13 + damaged intent hash rollback
   {
-    const dir = mkdtempSync(join(tmpdir(), "gettomo-dc-mig-"));
+    const dir = testDir("gettomo-dc-mig-");
     try {
       const s = openStore(dir, "discord");
       const pair = crypto.randomUUID();
@@ -324,7 +324,7 @@ test("telegram.db v1..v5 -> v6 and discord.db v1..v12 -> v13 migrate valid store
       expect(() => openStore(dir, "discord", true)).toThrow();
       expect(readFileSync(dbPath)).toEqual(corruptBytes);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      removeTestDir(dir);
     }
   }
 });

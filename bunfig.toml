@@ -1,3 +1,6 @@
 [install]
 linker = "isolated"
 exact = true
+
+[test]
+preload = ["./tests/support/preload.ts"]

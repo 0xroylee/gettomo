@@ -1,21 +1,19 @@
+import { testDir, removeTestDir } from "gettomo-test-support";
 import { Database } from "bun:sqlite";
 import { expect, spyOn, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   readdirSync,
   realpathSync,
   renameSync,
-  rmSync,
   statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   createPrivateDatabaseFile,
@@ -32,7 +30,7 @@ import {
 } from "../src/index.ts";
 
 test("private database creation is idempotent and opening never creates a missing file", () => {
-  const dir = mkdtempSync(join(tmpdir(), "gettomo-platform-db-"));
+  const dir = testDir("gettomo-platform-db-");
   try {
     const parent = join(dir, "data");
     const file = join(parent, "store.db");
@@ -52,12 +50,12 @@ test("private database creation is idempotent and opening never creates a missin
     expect(reader.query("SELECT value FROM values_table").get()).toEqual({ value: "save" });
     expect(() => reader.run("DELETE FROM values_table")).toThrow();
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
 test("atomic private writes replace whole files and clean up only their own temporary files", () => {
-  const dir = mkdtempSync(join(tmpdir(), "gettomo-platform-write-"));
+  const dir = testDir("gettomo-platform-write-");
   try {
     const file = join(dir, "config");
     const directory = join(dir, "keep");
@@ -72,12 +70,12 @@ test("atomic private writes replace whole files and clean up only their own temp
     expect(readdirSync(dir).toSorted()).toEqual(["config", "config.other.tmp", "keep"]);
     expect(readFileSync(otherTemp, "utf8")).toBe("another writer");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
 test("environment lookup keeps explicit values and only uses the supplied PATH and Git location", () => {
-  const dir = mkdtempSync(join(tmpdir(), "gettomo-platform-path-"));
+  const dir = testDir("gettomo-platform-path-");
   try {
     const bin = join(dir, "gettomo-test-tool");
     writeFileSync(bin, "");
@@ -105,12 +103,12 @@ test("environment lookup keeps explicit values and only uses the supplied PATH a
     expect(env.GIT_DIR).toBe("/other");
     expect(gitLine(" /checkout path \n")).toBe(" /checkout path ");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
 test("read-only SQLite opens DELETE and checkpointed WAL snapshots and rejects concurrent or unavailable probes", () => {
-  const dir = mkdtempSync(join(tmpdir(), "gettomo-readonly-db-"));
+  const dir = testDir("gettomo-readonly-db-");
   const file = join(dir, "state with spaces.db");
   try {
     createPrivateDatabaseFile(file);
@@ -373,12 +371,12 @@ test("read-only SQLite opens DELETE and checkpointed WAL snapshots and rejects c
       spy.mockRestore();
     }
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
 test("read-only SQLite preserves multi-page snapshot isolation across concurrent WAL checkpoints", () => {
-  const dir = mkdtempSync(join(tmpdir(), "gettomo-readonly-isolation-"));
+  const dir = testDir("gettomo-readonly-isolation-");
   const file = join(dir, "ledger.db");
   try {
     createPrivateDatabaseFile(file);
@@ -442,12 +440,12 @@ test("read-only SQLite preserves multi-page snapshot isolation across concurrent
     expect(existsSync(file + "-wal")).toBe(false);
     expect(existsSync(file + "-shm")).toBe(false);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
 test("read-only SQLite supports >128 MiB databases in both DELETE and sidecar-free WAL modes", () => {
-  const dir = mkdtempSync(join(tmpdir(), "gettomo-readonly-large-"));
+  const dir = testDir("gettomo-readonly-large-");
   const file = join(dir, "large.db");
   try {
     createPrivateDatabaseFile(file);
@@ -540,12 +538,12 @@ test("read-only SQLite supports >128 MiB databases in both DELETE and sidecar-fr
     expect(existsSync(file + "-wal")).toBe(false);
     expect(existsSync(file + "-shm")).toBe(false);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 
 test("read-only SQLite follows symlinked WAL sidecars and preserves in-process POSIX locks", () => {
-  const dir = mkdtempSync(join(tmpdir(), "gettomo-readonly-symlink-lock-"));
+  const dir = testDir("gettomo-readonly-symlink-lock-");
   try {
     // 1. Symlinked database sees active uncheckpointed WAL frames on the target, then uses an
     // isolated snapshot without sidecars once checkpointed and sidecars are removed.
@@ -646,6 +644,6 @@ test("read-only SQLite follows symlinked WAL sidecars and preserves in-process P
     expect(secondProcessBlocked()).toBe(true);
     writer.exec("ROLLBACK");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
