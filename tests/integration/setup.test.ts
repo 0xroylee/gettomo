@@ -22,13 +22,39 @@ test("setup guards non-TTY, JSON, and damaged config before changing it", () => 
   }
 });
 
-const runtime = { rex: "rex" } as const;
+const runtime = { orca: "orca", rex: "rex" } as const;
 const taskKind = { group: "group" } as const;
 const rexEnv = {
   GETTOMO_REX_BIN: "/bin/sh",
   GETTOMO_CODEX_BIN: "/bin/sh",
   GETTOMO_CODEX_MODELS: "fixture-model",
 };
+
+test("Orca setup warns about a missing launcher while saving the offline roster", () => {
+  const s = sandbox();
+  try {
+    const args = ["setup", "--yes", "--runtime", runtime.orca];
+    const env = {
+      GETTOMO_RUNTIME: runtime.orca,
+      GETTOMO_ORCA_BIN: join(s.dir, "missing-orca"),
+      GETTOMO_CODEX_BIN: "/bin/sh",
+      GETTOMO_CODEX_MODELS: "fixture-model",
+    };
+    const first = s.run(args, env);
+    expect(first.status, first.stderr).toBe(0);
+    expect(first.stdout).toContain("Teammates: alex, max");
+    expect(first.stderr).toContain("Install the Orca CLI");
+    expect(first.stderr).toContain("register");
+    const json = s.run([...args, "--json"], env);
+    expect(json.status).toBe(0);
+    expect(JSON.parse(json.stdout).warnings).toContain(first.stderr.trim());
+    const installed = s.run([...args, "--json"], { ...env, GETTOMO_ORCA_BIN: "/bin/sh" });
+    expect(installed.status).toBe(0);
+    expect(JSON.parse(installed.stdout).warnings).toEqual([]);
+  } finally {
+    rmSync(s.dir, { recursive: true, force: true });
+  }
+});
 
 test("README quick start shows the starter team, delegated task and final report", () => {
   const testScript = "bun test";

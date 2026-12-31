@@ -1,6 +1,6 @@
 import { createInterface } from "node:readline";
-import { FriendsError } from "@gettomo/core";
-import { isValidPaseoUrl, probeTerminalHost } from "@gettomo/runtimes";
+import { FriendsError, runtimeName } from "@gettomo/core";
+import { hasTerminalHostBinary, isValidPaseoUrl } from "@gettomo/runtimes";
 import { readHomeConfigSync } from "@gettomo/storage";
 import type { Parsed } from "../args.ts";
 import type { CliIo } from "../cli-context.ts";
@@ -22,13 +22,12 @@ export async function setupPlugin(
   invoke: (request: object) => unknown,
 ) {
   const url = resolvePaseoUrl(parsed, io, readHomeConfigSync(home));
-  const [paseo, orca] = await Promise.all([
+  const paseo =
     isValidPaseoUrl(url) &&
-      ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname) &&
-      reachable(url),
-    probeTerminalHost("orca", io.env),
-  ]);
-  const request = { setup: true, available: { paseo, orca: !!orca.binary } };
+    ["localhost", "127.0.0.1", "[::1]"].includes(new URL(url).hostname) &&
+    (await reachable(url));
+  const orca = hasTerminalHostBinary(runtimeName.orca, io.env);
+  const request = { setup: true, available: { paseo, orca } };
   const form = invoke(request) as {
     lines: string[];
     fields: Field[];

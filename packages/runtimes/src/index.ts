@@ -11,7 +11,12 @@ export {
   deliveryTarget,
   publishedDelivery,
 } from "./delivery.ts";
-export { isTerminalHost, probeTerminalHost, type TerminalHostProbe } from "./terminal-host.ts";
+export {
+  hasTerminalHostBinary,
+  isTerminalHost,
+  probeTerminalHost,
+  type TerminalHostProbe,
+} from "./terminal-host.ts";
 export { makeAlmaRuntime } from "./alma-runtime.ts";
 export { makeTerminalRuntime } from "./terminal-runtime.ts";
 export { runTerminalWorker } from "./terminal-worker.ts";
