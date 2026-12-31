@@ -35,6 +35,7 @@ import {
   spaceBriefing,
   status,
   stripAssignmentBlocks,
+  type DeliveryReceipt,
   type Task,
   type ThreadContextMessage,
   type ThreadTurn,
@@ -558,11 +559,25 @@ const reportAgentIds = (report: TurnReport): ReadonlyArray<string> => [
 // Only this checked error can expose a task ID on the wire.
 class McpDeliveryError extends FriendsError {}
 
-// Request provenance is reserved before dispatch, even for a missing friend.
-// Only a fresh MCP dispatch can attest to the resulting unconfirmed task.
-const failIfOwnedMcpDelivery = (task: Task, record = false) =>
+// A request reservation can precede a competing CLI claim. Only the ledger
+// claimant records delivery ownership, independently of that reservation.
+const deliveryScope = (task: Task) => `mcp-delivery:${task.id}:${task.agentId}`;
+
+const mcpDeliveryObserver = Effect.map(HostEnv, (env) => ({
+  onClaimed: (task: Task) =>
+    provenance(deliveryScope(task), task.requestId, true).pipe(
+      Effect.provideService(HostEnv, env),
+      Effect.ignore,
+    ),
+}));
+
+const failIfOwnedMcpDelivery = (task: Task) =>
   Effect.gen(function* () {
-    if (yield* provenance(`mcp-delivery:${task.id}:${task.agentId}`, task.requestId, record))
+    if (
+      yield* provenance(deliveryScope(task), task.requestId, false).pipe(
+        Effect.orElseSucceed(() => false),
+      )
+    )
       return yield* Effect.fail(
         new McpDeliveryError({
           code: "uncertain",
@@ -571,6 +586,16 @@ const failIfOwnedMcpDelivery = (task: Task, record = false) =>
         }),
       );
   });
+
+const checkMcpReplay = (
+  receipt: DeliveryReceipt | null,
+  tasks: readonly Task[],
+  prompt: string,
+) => {
+  if (receipt?.status !== "uncertain") return Effect.void;
+  const task = tasks.find((t) => t.id === receipt.taskId);
+  return task?.prompt === prompt ? failIfOwnedMcpDelivery(task) : Effect.void;
+};
 
 const reportFailure = (report: TurnReport) => {
   if (report.error !== null)
@@ -1287,15 +1312,7 @@ export const dispatchRpcMethod = (
           if (conv.root.host !== runtimeHost || conv.tasks.some((t) => t.host !== runtimeHost)) {
             return yield* failWith("conflict", `${runtimeLabel(runtime.name)} host mismatch.`);
           }
-          // An unlinked start may still be impossible to inspect. Only return its ID
-          // to the original workspace on an exact replay, without attempting a send.
-          if (
-            adapter.source === "mcp" &&
-            prior.status === "uncertain" &&
-            prior.taskId === conv.root.id &&
-            conv.root.prompt === prompt
-          )
-            yield* failIfOwnedMcpDelivery(conv.root);
+          if (adapter.source === "mcp") yield* checkMcpReplay(prior, conv.tasks, prompt);
           const convAgentIds = [...new Set(conv.tasks.map((t) => t.agentId))];
           preflightDirectory = yield* boundedVisibility(
             checkRpcVisibility(
@@ -1323,6 +1340,7 @@ export const dispatchRpcMethod = (
           reuse: false,
           edit: false,
           requireSameCwd: true,
+          ...(adapter.source === "mcp" ? yield* mcpDeliveryObserver : {}),
           wait,
           timeoutMs,
           ...(deadlineMs !== undefined ? { deadlineMs } : {}),
@@ -1331,7 +1349,7 @@ export const dispatchRpcMethod = (
         });
 
         if (adapter.source === "mcp" && report.delivery === "uncertain")
-          yield* failIfOwnedMcpDelivery(report.task, prior === null);
+          yield* failIfOwnedMcpDelivery(report.task);
         const failure = reportFailure(report);
         if (failure !== null) return yield* Effect.fail(failure);
         if (report.delivery !== "sent") {
@@ -1402,8 +1420,14 @@ export const dispatchRpcMethod = (
         }
         const convAgentIds = [...new Set(conv.tasks.map((t) => t.agentId))];
         const unconfirmed = base.status === "dispatching" || base.status === "uncertain";
-        if (adapter.source === "mcp" && unconfirmed && prompt !== undefined)
-          yield* failIfOwnedMcpDelivery(base);
+        const adapterId = requestId === undefined ? undefined : `${adapter.source}:${requestId}`;
+        if (adapter.source === "mcp" && prompt !== undefined) {
+          if (unconfirmed) yield* failIfOwnedMcpDelivery(base);
+          if (adapterId !== undefined) {
+            const prior = yield* ledger.receipt(Friends.resumeScope(taskId), adapterId);
+            yield* checkMcpReplay(prior, conv.tasks, prompt);
+          }
+        }
         const directory = yield* boundedVisibility(
           checkRpcVisibility(
             conv.root,
@@ -1425,16 +1449,11 @@ export const dispatchRpcMethod = (
             !(yield* provenance(conv.root.requestScope, conv.root.requestId, false)))
         )
           return yield* failWith("conflict", "Session no longer visible in this workspace.");
-        const adapterId = requestId === undefined ? undefined : `${adapter.source}:${requestId}`;
-        const freshFollowUp =
-          adapter.source === "mcp" &&
-          prompt !== undefined &&
-          adapterId !== undefined &&
-          (yield* ledger.receipt(Friends.resumeScope(taskId), adapterId)) === null;
         const outcome = yield* Effect.result(
           Friends.resume({
             taskId,
             requireSameCwd: true,
+            ...(adapter.source === "mcp" ? yield* mcpDeliveryObserver : {}),
             ...(prompt !== undefined ? { prompt, edit: false } : {}),
             ...(adapterId !== undefined ? { requestId: adapterId } : {}),
             wait,
@@ -1456,7 +1475,7 @@ export const dispatchRpcMethod = (
         }
         const report = outcome.success;
         if (adapter.source === "mcp" && report.delivery === "uncertain")
-          yield* failIfOwnedMcpDelivery(report.task, freshFollowUp);
+          yield* failIfOwnedMcpDelivery(report.task);
         const failure = reportFailure(report);
         if (failure !== null) return yield* Effect.fail(failure);
         if (unconfirmed) {

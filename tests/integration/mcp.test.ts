@@ -495,7 +495,7 @@ for (const start of [fault.before, fault.after]) {
       if (delivered)
         expect(value(collect)).toMatchObject({ state: "completed", answer: "Checked optics." });
       else {
-        uncertain(collect, 1);
+        unconfirmedCollect(collect, 1);
         expect(sb.json(["task", "1"]).task.status).toBe("uncertain");
       }
       expect(sb.state().agents).toHaveLength(Number(delivered));
@@ -585,10 +585,76 @@ for (const source of Object.values(sender)) {
     expect(sb.json(["task", "2"])).toMatchObject({ task: { parentId: 1, status: "uncertain" } });
     sb.setScenario({});
     const again = call("resume", { taskId: 2, prompt: "Again", requestId: "again" });
-    for (const response of fromOther(follow, again, call("collect", { taskId: 2 }))) {
-      if (source === sender.mcp) uncertain(response, 2);
-      else expect(errorText(response)).toBe(genericUncertain);
+    const replies = fromOther(follow, again, call("collect", { taskId: 2 }));
+    if (source === sender.mcp) {
+      uncertain(replies[0], 2);
+      uncertain(replies[1], 2);
+      unconfirmedCollect(replies[2], 2);
+    } else {
+      for (const response of replies) expect(errorText(response)).toBe(genericUncertain);
     }
     expect(sb.state().messages).toHaveLength(2);
   });
 }
+
+for (const tool of ["route", "resume"] as const) {
+  test(`MCP replays an uncertain ${tool} before runtime discovery`, () => {
+    const sb = setup();
+    expect(value(sb.runMcp([call("ask", ask)])[0]).taskId).toBe(1);
+    sb.setScenario({ faults: { send: fault.after } });
+    const follow = call(
+      tool,
+      tool === "route"
+        ? { ...ask, requestId: "follow" }
+        : { taskId: 1, prompt: "More", requestId: "follow" },
+    );
+    const [first] = sb.runMcp([follow]);
+    uncertain(first, 2);
+    const before = sb.state().messages;
+    expect(before).toHaveLength(2);
+    sb.setScenario({ faults: { start: fault.before, inspect: fault.unavailable } });
+    const again = call("resume", { taskId: 2, prompt: "Again", requestId: "again" });
+    for (const response of sb.runMcp([follow, again]))
+      expect(response.result).toEqual(first.result);
+    expect(sb.state().messages).toEqual(before);
+  });
+}
+
+test("MCP never names a task claimed by an overlapping CLI ask", async () => {
+  const sb = setup();
+  const other = join(sb.dir, "other");
+  mkdirSync(other);
+  sb.setScenario({ faults: { start: fault.after, inspect: fault.unavailable } });
+  let cliClaims = 0;
+  for (let i = 1; i <= 12; i++) {
+    const requestId = `ticket-${i}`;
+    const cli = sb.runAsync([
+      "ask",
+      ask.target,
+      "cobalt",
+      "--request-id",
+      `mcp:${requestId}`,
+      "--json",
+    ]);
+    const [reply] = sb.runMcp([call("ask", { ...ask, prompt: "cobalt", requestId })], other);
+    if ((await cli).stderr.includes("scripted acknowledgement was lost")) {
+      cliClaims++;
+      expect(errorText(reply)).not.toMatch(/taskId|collect/);
+    }
+  }
+  expect(cliClaims).toBeGreaterThan(0);
+});
+
+function unconfirmedCollect(response: ReturnType<typeof mcp>[number], id: number) {
+  expect(errorText(response)).toBe(
+    `uncertain: Delivery is still unconfirmed for taskId ${id}. Ask the owner to check locally. Never retry with a fresh ID.`,
+  );
+}
+
+test("MCP collect directs the claiming workspace to the owner", () => {
+  const sb = setup();
+  sb.setScenario({ faults: { start: fault.before } });
+  uncertain(sb.runMcp([call("ask", ask)])[0], 1);
+  sb.setScenario({});
+  unconfirmedCollect(sb.runMcp([call("collect", { taskId: 1 })])[0], 1);
+});

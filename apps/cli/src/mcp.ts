@@ -473,7 +473,9 @@ export function runMcp(options: StdioOptions): Promise<void> {
         if (typeof pendingId !== "number") return reject(code);
         return failure(
           code,
-          `Delivery is unconfirmed. Call collect with taskId ${pendingId} first. Never retry with a fresh ID.`,
+          tool.name === "collect"
+            ? `Delivery is still unconfirmed for taskId ${pendingId}. Ask the owner to check locally. Never retry with a fresh ID.`
+            : `Delivery is unconfirmed. Call collect with taskId ${pendingId} first. Never retry with a fresh ID.`,
         );
       }
       if (code === "usage" || code === "invalid")
