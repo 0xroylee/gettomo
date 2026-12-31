@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Only the wire operations used by the built CLI. Sessions outlive each CLI process.
-export function paseoDaemon(home: string) {
+export function paseoDaemon(home: string, reply?: string) {
   const calls: {
     id: string;
     cwd: string;
@@ -119,7 +119,7 @@ export function paseoDaemon(home: string) {
             labels: m.labels ?? {},
             clientMessageId: m.clientMessageId,
             modeId: m.config.modeId,
-            ...(tree ? { reply: "PASS " + tree } : {}),
+            ...(tree ? { reply: "PASS " + tree } : reply ? { reply } : {}),
           });
         }
         const call = calls.find((c) => c.id === agentId);
