@@ -5915,3 +5915,44 @@ slackTest("Slack monitors E2c owner DM refuses an edit permanently", async (ctx)
   expect(ctx.monitorFault.times).toHaveLength(1);
   expect(String(ctx.posts[1]?.["reply_broadcast"])).toBe("true");
 });
+
+slackTest(
+  "Slack monitors E3 marked results first, short previews and omission counts",
+  async (ctx) => {
+    monitorFixture(ctx)('console.log(JSON.stringify({state:"succeeded",text:"&".repeat(500)}))');
+    await ctx.start();
+    using db = monitorDb(ctx);
+    const add = async (id: number, marked: boolean) => {
+      if (marked) ctx.postErrors.push("channel_not_found");
+      ctx.s.json(["monitor", "add", "script", "probe", "--title", "&".repeat(120)]);
+      await ctx.until(() => probeRow(db, id)?.return_state === (marked ? "gone" : "sent"));
+    };
+    const lines = async (ts: string) => {
+      ctx.emit({ channel: dm, ts, text: "monitors" });
+      await ctx.until(() => ctx.posts.some((p) => p["thread_ts"] === ts));
+      return ctx.posts.find((p) => p["thread_ts"] === ts)?.["text"]?.split("\n");
+    };
+    await add(1, true);
+    await add(2, false);
+    const data = "&amp;".repeat(120);
+    const preview = data + " · succeeded · " + data;
+    expect(await lines("980.1")).toEqual([
+      "#m1 " + preview + " (return not delivered)",
+      "#m2 " + preview,
+    ]);
+    expect(ctx.s.json(["monitor", "show", "1"]).lastText).toBe("&".repeat(500));
+    expect(ctx.posts[0]?.["text"]).toContain("&amp;".repeat(500));
+    await add(3, false);
+    expect(await lines("980.2")).toEqual([
+      "#m1 " + preview + " (return not delivered)",
+      "#m3 " + preview,
+      "1 omitted.",
+    ]);
+    for (const id of [4, 5, 6]) await add(id, true);
+    expect(await lines("980.3")).toEqual([
+      "#m6 " + preview + " (return not delivered)",
+      "#m5 " + preview + " (return not delivered)",
+      "4 omitted, 2 with an undelivered or unconfirmed return.",
+    ]);
+  },
+);

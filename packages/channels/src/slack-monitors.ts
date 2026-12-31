@@ -40,8 +40,8 @@ interface Row {
 const day = 86400000;
 const recent = (m: Monitor) => !m.endedAt || Date.parse(m.endedAt) >= Date.now() - day;
 const plain = (value: string) => value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ");
-const summary = (m: Monitor) =>
-  `#m${m.id} ${plain(m.title)} · ${m.state} · ${plain(m.lastText ?? "No result yet")}`;
+const summary = (m: Monitor, result = m.lastText) =>
+  `#m${m.id} ${plain(m.title)} · ${m.state} · ${plain(result ?? "No result yet")}`;
 const status = (m: Monitor) =>
   summary(m) +
   `\nEvery ${m.interval}s · deadline ${m.deadline}\nLast check ${m.lastCheckedAt ?? "pending"} · errors ${m.consecutiveErrors}`;
@@ -54,11 +54,13 @@ async function listing(s: Store, execute: Execute) {
     .filter((m): m is Monitor => "state" in m && recent(m))
     .toReversed();
   if (!entries.length) return "No monitors.";
-  const lines: string[] = [];
-  let remaining = 3450;
+  const marked: { m: Monitor; marker: string }[] = [];
+  const ordinary: typeof marked = [];
+  const lookup = s.db.query<Pick<Row, "return_state">, [number]>(
+    "SELECT return_state FROM monitor_deliveries WHERE id=?",
+  );
   for (const m of entries) {
-    const row = s.db.query<Row, [number]>("SELECT * FROM monitor_deliveries WHERE id=?").get(m.id);
-    const result = row?.return_state;
+    const result = lookup.get(m.id)?.return_state;
     const marker =
       !m.endedAt ||
       m.state === monitorState.stopped ||
@@ -68,10 +70,22 @@ async function listing(s: Store, execute: Execute) {
         : result === delivery.gone
           ? " (return not delivered)"
           : " (return unconfirmed)";
-    const line = summary(m) + marker;
+    (marker ? marked : ordinary).push({ m, marker });
+  }
+  const lines: string[] = [];
+  let remaining = 3400;
+  for (const { m, marker } of marked.concat(ordinary)) {
+    const preview = m.lastText && Array.from(m.lastText).slice(0, 120).join("");
+    const line = summary(m, preview) + marker;
     remaining -= escapeSlack(line).length + 1;
     if (remaining < 0) {
-      lines.push(`${entries.length - lines.length} omitted.`);
+      const omitted = entries.length - lines.length;
+      const unseen = marked.length - lines.length;
+      lines.push(
+        unseen > 0
+          ? `${omitted} omitted, ${unseen} with an undelivered or unconfirmed return.`
+          : `${omitted} omitted.`,
+      );
       break;
     }
     lines.push(line);
