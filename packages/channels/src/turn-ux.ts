@@ -393,7 +393,8 @@ export function sharedTurnAnswer(report: TurnReport): string {
     .join("\n\n");
   return withMonitorFooter(
     report,
-    answer || "[" + primary.friend + "] #" + primary.id + " completed",
+    answer,
+    answer ? "" : "[" + primary.friend + "] #" + primary.id + " completed",
   );
 }
 
