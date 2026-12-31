@@ -311,7 +311,12 @@ test("m-8 blocked monitor rows survive attempted reads and mutations byte for by
   db.run("UPDATE monitors SET body='corrupted data'");
   db.close();
   const before = readFileSync(path);
-  for (const args of [["show", "1"], ["list"], ["stop", "1"], ["add", ...script]]) {
+  expect(s.json(["monitor", "list"])).toMatchObject([{ id: 1, _tag: "UnreadableMonitor" }]);
+  for (const args of [
+    ["show", "1"],
+    ["stop", "1"],
+    ["add", ...script],
+  ]) {
     const result = s.run(["monitor", ...args, "--json"]);
     expect(result.status).toBe(4);
     expect(result.stdout).not.toContain("corrupted data");
@@ -402,4 +407,75 @@ test("C7 changed request ID index has the same retry gap as RunQueue", () => {
   expect(s.run(["monitor", "show", "1"]).status).toBe(4);
   expect(s.json(run).run.id).toBe(2);
   expect(s.add(...script, ...key).id).toBe(2);
+});
+test("C3 list flags a damaged row and the bridge advances its healthy neighbor", async () => {
+  const s = fixture();
+  s.install('report("succeeded")');
+  s.add(...script, "bad");
+  s.add(...script, "good");
+  const db = new Database(join(s.home, "monitors.db"));
+  db.run("UPDATE monitors SET digest='bad' WHERE id=1");
+  const first = () => db.query("SELECT * FROM monitors WHERE id=1").get();
+  const before = first();
+  try {
+    s.start();
+    await Bun.sleep(900);
+    expect(s.show(2).state).toBe(state.succeeded);
+    expect(s.json(["monitor", "list"])).toMatchObject([
+      { id: 1, _tag: "UnreadableMonitor", problem: expect.stringContaining("blocked") },
+      { id: 2, state: state.succeeded },
+    ]);
+    expect(s.run(["monitor", "list"]).stdout).toContain("#m1");
+    expect(s.run(["monitor", "show", "1"]).status).toBe(4);
+    expect(first()).toEqual(before);
+    expect(readFileSync(s.marker, "utf8").trim()).toBe('["good"]');
+  } finally {
+    db.close();
+    s.stop();
+  }
+});
+
+test("C4 incomplete or invalid checksummed bodies are blocked without rewriting", async () => {
+  const s = fixture();
+  s.install('report("pending")');
+  s.add(...script);
+  const path = join(s.home, "monitors.db");
+  const db = new Database(path);
+  const original = JSON.parse(
+    db.query<{ body: string }, []>("SELECT body FROM monitors").get()!.body,
+  ) as Record<string, unknown>;
+  const replace = (patch: Record<string, unknown>) => {
+    const body = JSON.stringify({ ...original, ...patch });
+    db.run("UPDATE monitors SET body=?,digest=?", [
+      body,
+      new Bun.CryptoHasher("sha256").update(body).digest("hex"),
+    ]);
+  };
+  for (const patch of [
+    { interval: undefined },
+    ...Object.keys(original).map((k) => ({ [k]: undefined })),
+    { interval: 29 },
+    { lifetime: 86401 },
+    { creator: "unknown" },
+    { task: "1" },
+    { run: 0 },
+    { revision: 0 },
+    { consecutiveErrors: 5 },
+    { title: "x".repeat(121) },
+  ]) {
+    replace(patch);
+    expect(s.run(["monitor", "show", "1"]).status, JSON.stringify(Object.keys(patch))).toBe(4);
+  }
+  replace({ interval: undefined });
+  db.close();
+  const before = readFileSync(path);
+  expect(s.run(["monitor", "stop", "1"]).status).toBe(4);
+  try {
+    s.start();
+    await Bun.sleep(650);
+    expect(existsSync(s.marker)).toBe(false);
+  } finally {
+    s.stop();
+  }
+  expect(readFileSync(path)).toEqual(before);
 });

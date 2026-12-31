@@ -5,14 +5,15 @@ import {
   monitorRecipe,
   MonitorStore,
   HostEnv,
-  type Monitor,
+  type MonitorEntry,
 } from "@gettomo/core";
 import { coordinator } from "@gettomo/daemon";
 import { UsageError } from "./args.ts";
 import { executor, type Command } from "./cli-context.ts";
 import { sanitizeTerminalText } from "./theme.ts";
 
-function format(m: Monitor) {
+function format(m: MonitorEntry) {
+  if (!("state" in m)) return `#m${m.id} • ${m.problem}\n`;
   return `#m${m.id} ${m.title} • ${m.state} • ${m.recipe}\nLast check ${m.lastCheckedAt ?? "pending"} • deadline ${m.deadline}${m.endedAt ? " • ended " + m.endedAt : ""}\n${m.lastText === null ? "" : sanitizeTerminalText(m.lastText) + "\n"}`;
 }
 function integer(value: string | undefined, label: string) {

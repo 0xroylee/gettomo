@@ -57,12 +57,13 @@ export type Monitor = NewMonitor &
     endedAt: string | null;
     revision: number;
   };
+export type MonitorEntry = Monitor | { _tag: "UnreadableMonitor"; id: number; problem: string };
 type Result<A> = Effect.Effect<A, FriendsError>;
 export class MonitorStore extends Context.Service<
   MonitorStore,
   {
     add: (input: NewMonitor, now: string) => Result<Monitor>;
-    list: (watchingOnly?: boolean) => Result<readonly Monitor[]>;
+    list: (watchingOnly?: boolean) => Result<readonly MonitorEntry[]>;
     get: (id: number) => Result<Monitor>;
     stop: (id: number, now: string) => Result<Monitor>;
     update: (
@@ -150,6 +151,7 @@ export const dueMonitors = (timing: MonitorTiming) =>
     const rows = yield* (yield* MonitorStore).list(true);
     const now = (yield* HostEnv).now();
     return rows
+      .filter((m) => "state" in m)
       .filter((m) => expired(m, now, timing) || due(m, timing) <= Date.parse(now))
       .toSorted((a, b) => due(a, timing) - due(b, timing));
   });

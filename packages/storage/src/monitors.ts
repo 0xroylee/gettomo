@@ -8,6 +8,7 @@ import {
   monitorLimits,
   validateMonitor,
   type Monitor,
+  type MonitorEntry,
   type MonitorStore,
   type MonitorProgress,
 } from "@gettomo/core";
@@ -34,6 +35,12 @@ function decode(row: Row): Monitor {
   const m = JSON.parse(row.body) as Monitor;
   const active = m.state === monitorState.watching;
   if (
+    // Creation accepts omitted defaults. Stored rows must contain the resolved values.
+    m.title === undefined ||
+    m.interval === undefined ||
+    m.lifetime === undefined ||
+    m.task === undefined ||
+    m.run === undefined ||
     m.id !== row.id ||
     !Number.isSafeInteger(m.id) ||
     m.id < 1 ||
@@ -64,6 +71,18 @@ function decode(row: Row): Monitor {
     throw blocked();
   }
   return m;
+}
+
+function entry(row: Row): MonitorEntry {
+  try {
+    return decode(row);
+  } catch {
+    return {
+      _tag: "UnreadableMonitor",
+      id: row.id,
+      problem: "blocked — unreadable monitor record",
+    };
+  }
 }
 
 function get(db: Database, id: number) {
@@ -171,7 +190,7 @@ export function makeMonitorStore(
               .query<Row, [string]>("SELECT * FROM monitors WHERE state=? ORDER BY id")
               .all(monitorState.watching)
           : db.query<Row, []>("SELECT * FROM monitors ORDER BY id").all()
-        ).map(decode),
+        ).map(entry),
       ),
     add: (input, now) =>
       use((db) => {
