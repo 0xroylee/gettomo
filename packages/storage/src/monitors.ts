@@ -14,6 +14,7 @@ import {
 } from "@gettomo/core";
 import { createPrivateDatabaseFile, openExistingDatabase, isSqliteBusy } from "@gettomo/platform";
 
+const busyTimeoutMs = 5000;
 const table = `CREATE TABLE monitors (
  id INTEGER PRIMARY KEY,
  request_id TEXT NOT NULL UNIQUE,
@@ -104,7 +105,7 @@ export function makeMonitorStore(
     createPrivateDatabaseFile(path);
     const db = openExistingDatabase(path);
     try {
-      db.run("PRAGMA busy_timeout=100");
+      db.run("PRAGMA busy_timeout=" + busyTimeoutMs);
       db.transaction(() => {
         const version = db
           .query<{ user_version: number }, []>("PRAGMA user_version")
@@ -133,11 +134,18 @@ export function makeMonitorStore(
       throw e;
     }
   }
-  function use<A>(body: (db: Database) => A, write = false) {
+  function use<A>(body: (db: Database) => A, write = false, nonBlocking = false) {
     return Effect.try({
       try: () => {
         const db = open();
-        return write ? db.transaction(() => body(db)).immediate() : body(db);
+        if (!write) return body(db);
+        // A blocking SQLite wait here would also pause the bridge's runtime scans.
+        if (nonBlocking) db.run("PRAGMA busy_timeout=0");
+        try {
+          return db.transaction(() => body(db)).immediate();
+        } finally {
+          if (nonBlocking) db.run("PRAGMA busy_timeout=" + busyTimeoutMs);
+        }
       },
       catch: (e) =>
         e instanceof FriendsError
@@ -148,35 +156,42 @@ export function makeMonitorStore(
     });
   }
   const change = (id: number, now: string, progress?: MonitorProgress, revision?: number) =>
-    use((db) => {
-      const m = get(db, id);
-      if (m.state !== monitorState.watching || (revision !== undefined && revision !== m.revision))
-        throw new FriendsError({
-          code: "conflict",
-          message: `Monitor #m${id} is already ${m.state} or has changed.`,
+    use(
+      (db) => {
+        const m = get(db, id);
+        if (
+          m.state !== monitorState.watching ||
+          (revision !== undefined && revision !== m.revision)
+        )
+          throw new FriendsError({
+            code: "conflict",
+            message: `Monitor #m${id} is already ${m.state} or has changed.`,
+          });
+        const { state, lastCheckedAt, lastText, consecutiveErrors } = progress ?? {
+          ...m,
+          state: monitorState.stopped,
+        };
+        const body = JSON.stringify({
+          ...m,
+          state,
+          lastCheckedAt,
+          lastText,
+          consecutiveErrors,
+          updatedAt: now,
+          endedAt: state === monitorState.watching ? null : now,
+          revision: m.revision + 1,
         });
-      const { state, lastCheckedAt, lastText, consecutiveErrors } = progress ?? {
-        ...m,
-        state: monitorState.stopped,
-      };
-      const body = JSON.stringify({
-        ...m,
-        state,
-        lastCheckedAt,
-        lastText,
-        consecutiveErrors,
-        updatedAt: now,
-        endedAt: state === monitorState.watching ? null : now,
-        revision: m.revision + 1,
-      });
-      db.run("UPDATE monitors SET body=?,state=?,digest=? WHERE id=?", [
-        body,
-        state,
-        digest(body),
-        id,
-      ]);
-      return get(db, id);
-    }, true);
+        db.run("UPDATE monitors SET body=?,state=?,digest=? WHERE id=?", [
+          body,
+          state,
+          digest(body),
+          id,
+        ]);
+        return get(db, id);
+      },
+      true,
+      revision !== undefined,
+    );
   return {
     close: () => {
       handle?.close();
@@ -244,7 +259,21 @@ export function makeMonitorStore(
         ]);
         return get(db, id);
       }, true),
-    update: (id, progress, now, expected) => change(id, now, progress, expected),
+    update: (id, progress, now, expected) =>
+      Effect.gen(function* () {
+        // Retry only the same compare-and-set, keeping the original result and check time.
+        const write = change(id, now, progress, expected);
+        let remaining = busyTimeoutMs;
+        for (let delay = 50; remaining > 0; delay = Math.min(delay * 2, 1000)) {
+          const attempt = yield* Effect.result(write);
+          if (attempt._tag === "Success") return attempt.success;
+          if (attempt.failure.code !== "storage") return yield* Effect.fail(attempt.failure);
+          const wait = Math.min(delay, remaining);
+          yield* Effect.sleep(wait);
+          remaining -= wait;
+        }
+        return yield* write;
+      }),
     stop: (id, now) => change(id, now),
   };
 }

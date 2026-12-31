@@ -117,17 +117,27 @@ export async function runCoordinator(
     await reset();
   };
   const inFlight = new Map<number, Promise<void>>();
+  const deferredUntil = new Map<number, number>();
   async function advanceMonitors() {
     if (inFlight.size >= monitorLimits.parallel) return;
     const due = await execute(dueMonitors(timing));
-    for (const { id } of due) {
+    const now = Date.now();
+    for (const [id, until] of deferredUntil) if (until <= now) deferredUntil.delete(id);
+    for (const { id, interval, deadline } of due) {
       if (stopping() || inFlight.size >= monitorLimits.parallel) break;
-      if (inFlight.has(id)) continue;
-      // CAS conflicts (including stop) and storage failures leave the next poll authoritative.
+      if (inFlight.has(id) || deferredUntil.has(id)) continue;
       const job = execute(stepMonitor(id, timing))
         .then(
           () => undefined,
-          () => undefined,
+          (error: unknown) => {
+            // An exhausted write leaves the durable schedule stale. Do not poll it again immediately.
+            if (error instanceof FriendsError && error.code === "storage") {
+              deferredUntil.set(
+                id,
+                Math.min(Date.parse(deadline), Date.now() + (timing.intervalMs ?? interval * 1000)),
+              );
+            }
+          },
         )
         .finally(() => {
           inFlight.delete(id);

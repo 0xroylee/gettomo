@@ -479,3 +479,49 @@ test("C4 incomplete or invalid checksummed bodies are blocked without rewriting"
   }
   expect(readFileSync(path)).toEqual(before);
 });
+test("C2 brief SQLite contention preserves the first completed result", async () => {
+  const s = fixture();
+  s.install(
+    'while(!existsSync(file+".release"))await Bun.sleep(20);report(n?"failed":"succeeded")',
+  );
+  s.add(...script);
+  const db = new Database(join(s.home, "monitors.db"));
+  try {
+    expect(s.run(["bridge", "start"]).status).toBe(0);
+    await s.until(() => existsSync(s.marker));
+    db.run("BEGIN IMMEDIATE");
+    writeFileSync(s.marker + ".release", "");
+    await Bun.sleep(850);
+    db.run("COMMIT");
+    await s.until(() => s.show().revision === 2);
+    expect(s.show().state).toBe(state.succeeded);
+    expect(readFileSync(s.marker, "utf8").trim().split("\n")).toHaveLength(1);
+  } finally {
+    db.close();
+    s.stop();
+  }
+});
+
+test("C2 exhausted writes defer the next launch and keep scans moving", async () => {
+  const s = fixture();
+  s.install('while(!existsSync(file+".release"))await Bun.sleep(20);report("succeeded")');
+  s.add(...script);
+  const db = new Database(join(s.home, "monitors.db"));
+  try {
+    expect(s.run(["bridge", "start", "--interval", "1"]).status).toBe(0);
+    await s.until(() => existsSync(s.marker));
+    const last = s.json(["bridge", "status"]).lastScan;
+    db.run("BEGIN IMMEDIATE");
+    writeFileSync(s.marker + ".release", "");
+    await Bun.sleep(2200);
+    expect(s.json(["bridge", "status"]).lastScan).not.toBe(last);
+    await Bun.sleep(3600);
+    db.run("COMMIT");
+    await Bun.sleep(1200);
+    expect(readFileSync(s.marker, "utf8").trim().split("\n")).toHaveLength(1);
+    expect(s.show()).toMatchObject({ revision: 1, state: state.watching });
+  } finally {
+    db.close();
+    s.stop();
+  }
+});
