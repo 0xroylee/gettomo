@@ -702,3 +702,83 @@ test("replan: add stores the first 120 characters of a 121-character title", () 
   expect(s.add(...script, "--title", prefix + "z").title).toBe(prefix);
   expect(s.show().title).toBe(prefix);
 });
+
+test("K1 deleting the highest row never frees its ID", () => {
+  const s = fixture();
+  s.install('report("pending")');
+  s.add(...script);
+  const highest = s.add(...script);
+  const db = new Database(join(s.home, "monitors.db"));
+  try {
+    db.run("DELETE FROM monitors WHERE id=?", [highest.id]);
+  } finally {
+    db.close();
+  }
+  expect(s.add(...script).id).toBeGreaterThan(highest.id);
+});
+
+test("K1 allocation ignores a damaged high key and skips occupied candidates", () => {
+  const s = fixture();
+  s.install('report("pending")');
+  s.add(...script);
+  const db = new Database(join(s.home, "monitors.db"));
+  try {
+    db.run("UPDATE monitors SET id=?", [Number.MAX_SAFE_INTEGER - 1]);
+    const a = s.add(...script),
+      b = s.add(...script);
+    expect([a.id, b.id]).toEqual([2, 3]);
+    db.run("UPDATE monitors SET id=4 WHERE id=3");
+    expect(s.add(...script).id).toBe(5);
+    db.run("DELETE FROM monitors WHERE id>=4");
+    expect(s.add(...script).id).toBe(6);
+  } finally {
+    db.close();
+  }
+});
+
+test("K1 in-flight results and launch gates stay with the original ID", async () => {
+  const s = fixture();
+  s.install(`if(args[0]==="old"){
+ while(!existsSync(file+".release"))await Bun.sleep(20);
+ report("succeeded","old")
+ }else report("failed","new")`);
+  const old = s.add(...script, "old", "--interval", "3600");
+  const db = new Database(join(s.home, "monitors.db"));
+  try {
+    expect(s.run(["bridge", "start"]).status).toBe(0);
+    await s.until(() => existsSync(s.marker));
+    db.run("UPDATE monitors SET id=0 WHERE id=?", [old.id]);
+    const fresh = s.add(...script, "new", "--lifetime", "60");
+    writeFileSync(s.marker + ".release", "");
+    await s.until(() => s.show(fresh.id).revision > 1);
+    expect(s.show(fresh.id)).toMatchObject({ state: state.failed, lastText: "new", revision: 2 });
+    expect(fresh.id).toBeGreaterThan(old.id);
+    expect(readFileSync(s.marker, "utf8").trim().split("\n")).toEqual(['["old"]', '["new"]']);
+  } finally {
+    db.close();
+    s.stop();
+  }
+});
+
+test("K1 a missing or damaged ID sequence blocks allocation but existing checks continue", async () => {
+  const s = fixture();
+  s.install('report("succeeded")');
+  s.add(...script);
+  const db = new Database(join(s.home, "monitors.db"));
+  try {
+    for (const sql of [
+      "UPDATE monitor_sequence SET last_id=0",
+      "DELETE FROM monitor_sequence",
+      "DROP TABLE monitor_sequence",
+    ]) {
+      db.run(sql);
+      expect(s.run(["monitor", "add", ...script]).status).toBe(4);
+    }
+    s.start();
+    await s.wait(1, { state: state.succeeded });
+    expect(s.json(["bridge", "status"]).running).toBe(true);
+  } finally {
+    db.close();
+    s.stop();
+  }
+});

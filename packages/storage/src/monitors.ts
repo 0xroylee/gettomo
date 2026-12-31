@@ -22,6 +22,12 @@ const table = `CREATE TABLE monitors (
  body TEXT NOT NULL,
  digest TEXT NOT NULL
 ) STRICT`;
+const index = "CREATE INDEX active_monitors ON monitors(state)";
+const sequenceTable = `CREATE TABLE monitor_sequence (
+ singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+ last_id INTEGER NOT NULL CHECK(last_id >= 0),
+ digest TEXT NOT NULL
+) STRICT`;
 const blocked = () =>
   new FriendsError({
     code: "blocked",
@@ -30,6 +36,31 @@ const blocked = () =>
 type Row = { id: number; request_id: string; state: string; body: string; digest: string };
 const digest = (body: string) => createHash("sha256").update(body).digest("hex");
 const timestamp = (value: string) => new Date(value).toISOString() === value;
+
+// Called only inside add's immediate transaction. Removed rows must never free an ID.
+function allocateId(db: Database): number {
+  const sequence = db
+    .query<{ last_id: number; digest: string }, []>(
+      "SELECT last_id,digest FROM monitor_sequence WHERE singleton=1",
+    )
+    .get();
+  if (
+    !sequence ||
+    !Number.isSafeInteger(sequence.last_id) ||
+    sequence.last_id < 0 ||
+    digest(String(sequence.last_id)) !== sequence.digest
+  )
+    throw blocked();
+  let id = sequence.last_id + 1;
+  const occupied = db.query("SELECT 1 FROM monitors WHERE id=?");
+  while (Number.isSafeInteger(id) && occupied.get(id)) id++;
+  if (!Number.isSafeInteger(id)) throw blocked();
+  db.run("UPDATE monitor_sequence SET last_id=?,digest=? WHERE singleton=1", [
+    id,
+    digest(String(id)),
+  ]);
+  return id;
+}
 
 function decode(row: Row): Monitor {
   if (digest(row.body) !== row.digest) throw blocked();
@@ -118,15 +149,15 @@ export function makeMonitorStore(
             "SELECT sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY rowid",
           )
           .all();
-        if (!version && !schema.length)
-          db.exec(
-            table + "; CREATE INDEX active_monitors ON monitors(state); PRAGMA user_version=1",
-          );
-        else if (
+        if (!version && !schema.length) {
+          db.exec([table, index, sequenceTable, "PRAGMA user_version=1"].join("; "));
+          db.run("INSERT INTO monitor_sequence VALUES (1,0,?)", [digest("0")]);
+        } else if (
           version !== 1 ||
-          schema.length !== 2 ||
           schema[0]?.sql !== table ||
-          schema[1]?.sql !== "CREATE INDEX active_monitors ON monitors(state)"
+          schema[1]?.sql !== index ||
+          // A missing sequence blocks allocation, but existing monitors can still run.
+          (schema.length !== 2 && (schema.length !== 3 || schema[2]?.sql !== sequenceTable))
         )
           throw blocked();
       }).immediate();
@@ -237,14 +268,7 @@ export function makeMonitorStore(
             code: "conflict",
             message: "At most 20 monitors can be watching",
           });
-        // Keep the usual increasing IDs, skipping damaged keys that have no safe, free successor.
-        const id = db
-          .query<{ id: number }, [number]>(
-            `SELECT COALESCE(MAX(m.id) + 1, 1) AS id FROM monitors m
-             WHERE m.id > 0 AND m.id < ?
-               AND NOT EXISTS (SELECT 1 FROM monitors WHERE id = m.id + 1)`,
-          )
-          .get(Number.MAX_SAFE_INTEGER)!.id;
+        const id = allocateId(db);
         const state = monitorState.watching;
         const body = JSON.stringify({
           ...next,
