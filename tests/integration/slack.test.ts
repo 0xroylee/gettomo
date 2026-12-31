@@ -81,6 +81,7 @@ const slackSandbox = () => {
   let rateLimitTerminalUpdate = false;
   let uncertainPosts = 0;
   let ambiguousText: string | undefined;
+  let ambiguousReason: string | null = "internal_error";
   let threadReplies:
     | Array<Record<string, unknown>>
     | Array<Array<Record<string, unknown>>>
@@ -287,7 +288,7 @@ const slackSandbox = () => {
             (!ambiguousText || item.text.includes(ambiguousText))
           ) {
             uncertainPosts--;
-            return Response.json({ ok: false, error: "internal_error" });
+            return Response.json({ ok: false, error: ambiguousReason ?? undefined });
           }
           if (
             method === "chat.postMessage" &&
@@ -563,7 +564,8 @@ const slackSandbox = () => {
       };
       return { reached: reached.promise, release: release.resolve };
     },
-    ambiguous: (match?: string) => {
+    ambiguous: (match?: string, reason: string | null = "internal_error") => {
+      ambiguousReason = reason;
       ambiguousText = match;
       uncertainPosts++;
     },
@@ -5835,7 +5837,18 @@ slackTest(
   },
 );
 
-for (const fault of ["thread_not_found", "no_permission", "edit", "status"] as const)
+for (const fault of [
+  "thread_not_found",
+  "no_permission",
+  "channel_not_found",
+  "not_in_channel",
+  "is_archived",
+  "missing_scope",
+  "invalid_auth",
+  "token_revoked",
+  "edit",
+  "status",
+] as const)
   slackTest("Slack monitors E1 channel refusal " + fault, async (ctx) => {
     monitorFixture(ctx);
     await ctx.command("slack", "bind", "C11", "alex", "--share-results");
@@ -5956,3 +5969,61 @@ slackTest(
     ]);
   },
 );
+
+for (const destination of ["C11", dm])
+  for (const kind of ["return", "status"] as const)
+    for (const reason of ["internal_error", "unlisted_failure", null])
+      slackTest(
+        `Slack monitors H1 accepted ${destination} ${kind} then ${reason ?? "no reason"}`,
+        async (ctx) => {
+          monitorFixture(ctx);
+          if (destination !== dm)
+            await ctx.command("slack", "bind", "C11", "alex", "--share-results");
+          await ctx.start();
+          if (destination !== dm) {
+            ctx.emit({});
+            await ctx.until(() => ctx.posts.some((p) => settled(p, 1)));
+          }
+          using db = monitorDb(ctx);
+          if (kind === "status") ctx.ambiguous("#m1", reason);
+          if (destination === dm) ctx.emit(watchScript("pending"));
+          else ctx.s.json(["monitor", "add", "script", "probe", "--task", "1"]);
+          await ctx.until(() => ctx.posts.some((p) => p["text"]?.startsWith("#m1 ")));
+          if (kind === "return") ctx.ambiguous("#m1", reason);
+          finishProbe(ctx);
+          await ctx.until(() =>
+            ctx.posts.some((p) => p["reply_broadcast"] && p["text"]?.includes("PRIVATE")),
+          );
+          await Bun.sleep(2300);
+          const checkPosts = () => {
+            const attempts = ctx.writeAttempts
+              .map((a) => a.payload)
+              .filter((p) => p["text"]?.startsWith("#m1 ") && p["thread_ts"] !== "990.1");
+            expect(attempts.map((p) => [p["channel"], !!p["reply_broadcast"]])).toEqual([
+              [destination, false],
+              [destination, true],
+            ]);
+          };
+          checkPosts();
+          expect(probeRow(db)).toMatchObject({
+            channel: destination,
+            status_state: kind === "status" ? "ambiguous" : "sent",
+            return_state: kind === "return" ? "ambiguous" : "sent",
+          });
+          await ctx.stop();
+          await ctx.start();
+          await Bun.sleep(1500);
+          checkPosts();
+          await ctx.stop();
+          await ctx.command("slack", "disconnect");
+          await ctx.command("slack", "connect", "--owner", "U1", "--dm", "alex");
+          await ctx.start();
+          ctx.emit({ channel: dm, text: "monitors", ts: "990.1" });
+          await ctx.until(() => ctx.posts.some((p) => p["thread_ts"] === "990.1"));
+          const reply = ctx.posts.find((p) => p["thread_ts"] === "990.1")?.["text"];
+          expect(reply).toContain("PRIVATE");
+          expect(reply?.includes("(return unconfirmed)")).toBe(kind === "return");
+          await Bun.sleep(1500);
+          checkPosts();
+        },
+      );

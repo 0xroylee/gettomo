@@ -213,15 +213,33 @@ function slackReason(error: unknown) {
   const e = error as { code?: string; data?: { error?: string } } | null;
   return e?.code === "slack_webapi_platform_error" ? (e.data?.error ?? "") : undefined;
 }
-function refused(error: unknown) {
+const rateLimited = (reason: string) => reason === "ratelimited" || reason === "rate_limited";
+function refusedEdit(error: unknown) {
   const reason = slackReason(error);
-  return reason !== undefined && reason !== "ratelimited" && reason !== "rate_limited";
+  return reason !== undefined && !rateLimited(reason);
+}
+// Server errors can follow an accepted post. Only these platform refusals
+// prove that moving or retrying the post cannot create a duplicate.
+const refusal = { destination: "destination", thread: "thread", permission: "permission" } as const;
+function postRefusal(error: unknown) {
+  switch (slackReason(error)) {
+    case "channel_not_found":
+    case "not_in_channel":
+    case "is_archived":
+      return refusal.destination;
+    case "thread_not_found":
+      return refusal.thread;
+    case "no_permission":
+    case "missing_scope":
+    case "invalid_auth":
+    case "token_revoked":
+      return refusal.permission;
+    default:
+      return undefined;
+  }
 }
 function gone(error: unknown) {
-  return (
-    channelGone(error) ||
-    ["channel_not_found", "not_in_channel", "is_archived"].includes(slackReason(error) ?? "")
-  );
+  return channelGone(error) || postRefusal(error) === refusal.destination;
 }
 
 async function deliver(
@@ -264,9 +282,6 @@ async function deliver(
       link?.channel === row.channel && link.revision === row.revision && link.root === row.thread
     );
   };
-  const lostChannel = (error: unknown) =>
-    !row.channel.startsWith("D") &&
-    (refused(error) || gone(error) || error instanceof DeliveryPrecheckError);
   const missingThread = () => {
     row.thread = null;
     s.db.run(
@@ -326,11 +341,7 @@ async function deliver(
           row.thread ? { thread: row.thread, broadcast: result } : {},
         );
       } catch (error) {
-        if (
-          !row.channel.startsWith("D") ||
-          !row.thread ||
-          slackReason(error) !== "thread_not_found"
-        )
+        if (!row.channel.startsWith("D") || !row.thread || postRefusal(error) !== refusal.thread)
           throw error;
         missingThread();
         if (!result) return;
@@ -338,24 +349,24 @@ async function deliver(
       }
       if (stamp) state = delivery.sent;
     } catch (error) {
-      if (lostChannel(error)) {
+      const reason = postRefusal(error);
+      const unsent = error instanceof DeliveryPrecheckError;
+      const platform = slackReason(error);
+      if (!row.channel.startsWith("D") && (reason || unsent)) {
         // Slack refused the post or the preflight prevented it. Only in
         // these cases may a claimed return move to the owner's DM.
         fallback();
         if (!result) return;
         state = null;
-      } else if (gone(error)) {
+      } else if (reason === refusal.destination || (unsent && error.kind === "blocked")) {
         state = delivery.gone;
         if (!result) {
           fallback();
           return;
         }
       } else if (
-        notPosted(error) ||
-        slackReason(error) === "rate_limited" ||
-        ["missing_scope", "invalid_auth", "no_permission", "token_revoked"].includes(
-          slackReason(error) ?? "",
-        )
+        reason === refusal.permission ||
+        (platform === undefined ? notPosted(error) : rateLimited(platform))
       ) {
         state = null;
         retry();
@@ -392,12 +403,16 @@ async function deliver(
         ]);
       else retry();
     } catch (error) {
-      if (lostChannel(error) || gone(error)) {
+      if (
+        gone(error) ||
+        (!row.channel.startsWith("D") &&
+          (refusedEdit(error) || error instanceof DeliveryPrecheckError))
+      ) {
         fallback();
         return;
       }
       if (slackReason(error) === "thread_not_found") missingThread();
-      else if (refused(error))
+      else if (refusedEdit(error))
         s.db.run(
           "UPDATE monitor_deliveries SET status_state='gone',retry_at=NULL WHERE id=? AND pairing=?",
           ids,
