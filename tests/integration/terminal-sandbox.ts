@@ -1,5 +1,5 @@
-import { testDir, removeTestDir } from "../support/tmp.ts";
-import { expect, onTestFinished } from "bun:test";
+import { testDir } from "../support/tmp.ts";
+import { expect } from "bun:test";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bin as cli } from "./cli-sandbox.ts";
@@ -7,8 +7,8 @@ import { bin as cli } from "./cli-sandbox.ts";
 // Run the real handoff worker across process boundaries. Only the terminal
 // managers and model CLIs are fixtures. No credentials or sockets are needed.
 export function setup(runtime: string) {
+  // Detached workers can outlive the test. Leave their files for process teardown.
   const dir = testDir("friends ' terminal-");
-  onTestFinished(() => removeTestDir(dir));
   const home = join(dir, "home"),
     log = join(dir, "launches"),
     turns = join(dir, "turns");

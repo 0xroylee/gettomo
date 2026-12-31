@@ -1,6 +1,6 @@
 # Testing
 
-Create test folders with `testDir(prefix)` from [tests/support/tmp.ts](../tests/support/tmp.ts). Call `removeTestDir(dir)` when a fixture shuts down its workers. Set `GETTOMO_KEEP_TEST_DIRS=1` to keep the folders and print the process root at exit. Inspect them before the next normal run sweeps inactive roots.
+Create test folders with `testDir(prefix)`. Import `gettomo-test-support` in workspaces or use a relative import of [tests/support/tmp.ts](../tests/support/tmp.ts) under `tests/`. Call `removeTestDir(dir)` only after all fixture processes have ended. Otherwise leave cleanup to the end of the run. A run stopped by `--bail` or a signal leaves its root until the next normal run. Set `GETTOMO_KEEP_TEST_DIRS=1` to keep folders and print the root when created.
 
 The regular test suites use `bun test` and run without credentials or access to external services. The live checks below require explicit setup.
 

@@ -6,7 +6,16 @@ const keep = process.env["GETTOMO_KEEP_TEST_DIRS"] === "1";
 let root: string | undefined;
 
 function remove(dir: string) {
-  rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  try {
+    if (realpathSync(dir) !== dir) {
+      console.error(`Skipping test cleanup because the real path changed: ${dir}`);
+      return;
+    }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code !== "ENOENT") console.error(`Could not remove test directory ${dir} (${code})`);
+  }
 }
 
 function createRoot() {
@@ -25,7 +34,8 @@ function createRoot() {
   }
   // Keep Unix socket paths short on macOS.
   const dir = mkdtempSync(join(tmp, `gtt-${process.pid}-`));
-  process.once("exit", finishTestDirs);
+  if (keep) console.error(dir);
+  else process.once("exit", finishTestDirs);
   return dir;
 }
 
@@ -44,7 +54,6 @@ export function removeTestDir(dir: string) {
 
 export function finishTestDirs() {
   if (!root) return;
-  if (keep) console.error(root);
-  else remove(root);
+  if (!keep) remove(root);
   root = undefined;
 }
