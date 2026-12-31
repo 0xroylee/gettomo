@@ -227,10 +227,11 @@ export function makeMonitorStore(
           return existing;
         }
         const active = db
-          .query<Row, [string]>("SELECT * FROM monitors WHERE state=?")
-          .all(monitorState.watching)
-          .map(decode);
-        if (active.length >= monitorLimits.active)
+          .query<{ count: number }, [string]>(
+            "SELECT COUNT(*) AS count FROM monitors WHERE state=?",
+          )
+          .get(monitorState.watching)!.count;
+        if (active >= monitorLimits.active)
           throw new FriendsError({
             code: "conflict",
             message: "At most 20 monitors can be watching",

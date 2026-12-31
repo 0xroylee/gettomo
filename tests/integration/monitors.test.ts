@@ -315,13 +315,13 @@ test("m-8 blocked monitor rows survive attempted reads and mutations byte for by
   for (const args of [
     ["show", "1"],
     ["stop", "1"],
-    ["add", ...script],
   ]) {
     const result = s.run(["monitor", ...args, "--json"]);
     expect(result.status).toBe(4);
     expect(result.stdout).not.toContain("corrupted data");
   }
   expect(readFileSync(path)).toEqual(before);
+  expect(s.add(...script).id).toBe(2);
 });
 
 test("C1 foreground bridge follows the explicit runtime for timing overrides", async () => {
@@ -596,5 +596,23 @@ test("R2 elapsed timeout survives delayed bridge callbacks", async () => {
     });
   } finally {
     s.stop();
+  }
+});
+test("R3 damaged watching rows count toward capacity without blocking unrelated adds", () => {
+  const s = fixture();
+  s.install('report("pending")');
+  s.add(...script);
+  s.add(...script);
+  const db = new Database(join(s.home, "monitors.db"));
+  try {
+    db.run("UPDATE monitors SET digest='bad' WHERE id=1");
+    const first = () => db.query("SELECT * FROM monitors WHERE id=1").get();
+    const before = first();
+    for (let id = 3; id <= 20; id++) expect(s.add(...script).id).toBe(id);
+    expect(s.run(["monitor", "add", ...script]).stderr).toContain("20");
+    expect(s.run(["monitor", "show", "1"]).status).toBe(4);
+    expect(first()).toEqual(before);
+  } finally {
+    db.close();
   }
 });
