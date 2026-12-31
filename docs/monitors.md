@@ -1,6 +1,6 @@
 # Monitor a deployment or check
 
-A monitor runs one deterministic check repeatedly until it gets a final result or reaches its deadline. The local [chat bridge](coordinator.md) runs checks independently of agent sessions, even when runtime scans fail. No model is involved. Use the CLI to see results. This engine sends no notifications.
+A monitor runs one deterministic check repeatedly until it gets a final result or reaches its deadline. The local [chat bridge](coordinator.md) runs checks independently of agent sessions, even when runtime scans fail. No model is involved. Use the CLI or a paired Slack DM to see results.
 
 ```sh
 gettomo monitor add github-run octo-org/app 123456 --title "Release" --interval 60 --lifetime 7200
@@ -15,6 +15,10 @@ Use the number from the returned ID, such as `#m1`. Within one store, monitor ID
 GetTomo guarantees at most one check per monitor within a running bridge. If the bridge is abruptly killed, GetTomo does not stop a check left behind or enforce its timeout. That check may overlap one rerun after restart. Checks must therefore be read-only and safe to repeat.
 
 All commands accept `--json`. On add, use `--task 42` to record the requesting task and `--request-id release-42` to retry the same request. Reusing a request ID fails if the normalized inputs differ. Two otherwise identical requests whose titles differ only after character 120 count as the same request. Manually changing the stored `request_id` can cause a retry to create another monitor. The JSON record includes the latest text and check time, consecutive errors, deadline, revision and timestamps. Each change advances the revision. A final result sets `endedAt` and freezes the record.
+
+## In Slack
+
+[Start, list and stop monitors in the owner DM](slack.md#monitors-in-slack). Discord support is pending. Monitors started elsewhere still run and appear in `gettomo monitor list`. With Slack paired, results without a linked Slack thread are announced in the owner DM.
 
 ## Choose a recipe
 

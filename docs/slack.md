@@ -63,6 +63,25 @@ In a bound channel, GetTomo reacts on the request with `:eyes:` while active, `:
 
 Each ordinary top-level prompt starts fresh. Replies follow the original teammate or team leader across restarts. The worker processes distinct replies in arrival order. Changing a binding invalidates old threads. Start a new thread after a change. A blocked turn needs local inspection. Use `gettomo task <id>` for details and `gettomo resume <id>` for uncertain deliveries.
 
+## Monitors in Slack
+
+Send a new message in your paired owner DM while the bridge is running. For example, send `watch github-pr-checks acme/app 12` and keep working in another thread. Replies inside a thread and channel messages do not run these commands.
+
+| Command | Result |
+| --- | --- |
+| `watch github-run OWNER/REPO RUN` | Follow a GitHub Actions run. |
+| `watch github-pr-checks OWNER/REPO PR` | Wait for a pull request’s checks. |
+| `watch github-deployment OWNER/REPO DEPLOYMENT` | Follow a deployment. |
+| `watch script NAME [ARG...]` | Run an [installed monitor script](monitors.md#install-a-script) with whitespace-separated arguments. |
+| `monitors` | List active monitors and those ended in the past 24 hours, newest first. Use `gettomo monitor list` for omitted entries. |
+| `stop monitor #m3` | Stop the monitor. You can also use `m3` or `3`. |
+
+Checks default to every 60 seconds for up to two hours. GetTomo edits one status reply under the command or in the thread of a linked Slack task, including follow-ups. The reply shows the latest result, check time, error count and deadline. Stopping updates the reply silently.
+
+Success, failure, expiry or a broken check produces one thread reply requested for broadcast to the main conversation. If the thread disappeared, GetTomo tries the same conversation at top level. A monitor without a Slack thread gets only a final message in the current paired owner’s DM, the same destination as a daily briefing. There is one Slack pairing per home. Results already more than 24 hours old at first discovery stay silent.
+
+If Slack might have accepted a post but GetTomo lost confirmation, its delivery state is `ambiguous`. GetTomo avoids sending a duplicate, even after restart. For a missing or unconfirmed return, look for `(return unconfirmed)` in `monitors` and check `gettomo monitor show 3` locally. Disconnecting forgets thread destinations. Pending results can reach a newly paired owner, so keep secrets out of titles and output.
+
 ## Suggestions and daily briefings
 
 DM `suggest investigate login redirect` for a session or teammate recommendation. Use `suggest @engineering investigate login redirect` to restrict the search to a team's teammates. Suggestions use the [local ranking rules](sessions.md#find-the-right-friend) in the directory where the daemon started. Start a new DM with the suggested `resume #12 <prompt>` or `max: <prompt>` to send work.
