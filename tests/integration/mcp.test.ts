@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { assignmentPlan, bin, buildCli, COORDINATOR_REPLY, sandbox } from "./cli-sandbox.ts";
 import { call, initialize, initialized, mcp } from "./mcp-sandbox.ts";
+import { scriptedCli } from "./scripted-cli.ts";
 
 beforeAll(buildCli);
 const dirs: string[] = [];
@@ -401,7 +402,7 @@ function errorText({ result }: ReturnType<typeof mcp>[number]): string {
   expect(result.isError).toBe(true);
   expect(result).not.toHaveProperty("structuredContent");
   expect(result.content[0].type).toBe("text");
-  expect(result.content[0].text).toMatch(/^\w+: .+/);
+  expect(result.content[0].text).toMatch(/^[\w-]+: .+/);
   return result.content[0].text;
 }
 
@@ -514,3 +515,38 @@ test("MCP identifies the unconfirmed route task across restarts without resendin
   expect(sb.state().agents).toHaveLength(1);
   expect(sb.state().messages).toHaveLength(2);
 });
+
+for (const keepFault of [false, true]) {
+  test(`MCP failed ask cannot claim a CLI task in another workspace (keepFault=${keepFault})`, () => {
+    const sb = scriptedCli(bin, {});
+    dirs.push(sb.dir);
+    const other = join(sb.dir, "other");
+    mkdirSync(other);
+    expect(sb.run(["init"]).status).toBe(0);
+    const fromOther = (...messages: object[]) =>
+      mcp(other, sb.env({}), [initialize, initialized, ...messages]).slice(1);
+    const replay = call("ask", { ...ask, target: "zed", prompt: "cobalt" });
+    expect(errorText(fromOther(replay)[0])).toStartWith("not-found: ");
+    expect(
+      sb.run(["create", "zed", "--preset", "engineer", "--model", "codex/gpt-6.2-sol"]).status,
+    ).toBe(0);
+    sb.setScenario({ faults: { start: fault.after, inspect: fault.unavailable } });
+    expect(sb.run(["ask", "zed", "cobalt", "--request-id", "mcp:ticket-1", "--json"]).status).toBe(
+      5,
+    );
+    expect(sb.json(["task", "1"])).toMatchObject({ task: { status: "uncertain" } });
+    if (!keepFault) sb.setScenario({});
+    const replies = fromOther(
+      replay,
+      call("resume", { taskId: 1, prompt: "More", requestId: "follow" }),
+      call("collect", { taskId: 1 }),
+    );
+    expect(replies.map(errorText)).toEqual(
+      Array(3).fill(
+        keepFault
+          ? "unavailable: Runtime is unavailable."
+          : "conflict: Session no longer visible in this workspace.",
+      ),
+    );
+  });
+}

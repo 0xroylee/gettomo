@@ -555,15 +555,20 @@ const reportAgentIds = (report: TurnReport): ReadonlyArray<string> => [
   ...report.assignments.flatMap((a) => (a.child !== null ? [a.child.task.agentId] : [])),
 ];
 
+// Request provenance is reserved before dispatch, even for a missing friend.
+// Only a fresh MCP dispatch can attest to the resulting unconfirmed task.
+const mcpDeliveryProvenance = (task: Task, record: boolean) =>
+  provenance(`mcp-delivery:${task.id}:${task.agentId}`, task.requestId, record);
+
 const unconfirmedTask = (taskId: number) =>
   Effect.fail(new FriendsError({ code: "uncertain", taskId, message: "Delivery is unconfirmed." }));
 
-const reportFailure = (report: TurnReport) => {
+const reportFailure = (report: TurnReport, includeTaskId: boolean) => {
   if (report.error !== null)
     return new FriendsError({
       code: report.error.code,
       message: report.error.message,
-      ...(report.error.code === "uncertain" ? { taskId: report.task.id } : {}),
+      ...(includeTaskId && report.error.code === "uncertain" ? { taskId: report.task.id } : {}),
     });
   if (
     report.task.status === "failed" &&
@@ -1284,7 +1289,7 @@ export const dispatchRpcMethod = (
             prior.status === "uncertain" &&
             prior.taskId === conv.root.id &&
             conv.root.prompt === prompt &&
-            (yield* provenance(scope, adapterId, false))
+            (yield* mcpDeliveryProvenance(conv.root, false))
           )
             return yield* unconfirmedTask(prior.taskId);
           const convAgentIds = [...new Set(conv.tasks.map((t) => t.agentId))];
@@ -1321,7 +1326,11 @@ export const dispatchRpcMethod = (
           ...(threadContext !== undefined ? { threadContext } : {}),
         });
 
-        const failure = reportFailure(report);
+        const ownsUnconfirmedTask =
+          adapter.source === "mcp" &&
+          report.delivery === "uncertain" &&
+          (yield* mcpDeliveryProvenance(report.task, prior === null));
+        const failure = reportFailure(report, ownsUnconfirmedTask);
         if (failure !== null) return yield* Effect.fail(failure);
         if (report.delivery !== "sent") {
           const allowUnlinked =
@@ -1395,7 +1404,7 @@ export const dispatchRpcMethod = (
           adapter.source === "mcp" &&
           unconfirmed &&
           prompt !== undefined &&
-          (yield* provenance(base.requestScope, base.requestId, false))
+          (yield* mcpDeliveryProvenance(base, false))
         )
           return yield* unconfirmedTask(base.id);
         const directory = yield* boundedVisibility(
@@ -1430,7 +1439,7 @@ export const dispatchRpcMethod = (
           ...(limit !== undefined ? { limit } : {}),
         });
 
-        const failure = reportFailure(report);
+        const failure = reportFailure(report, adapter.source === "mcp");
         if (failure !== null) return yield* Effect.fail(failure);
         if (unconfirmed) {
           const stillUnconfirmed =
