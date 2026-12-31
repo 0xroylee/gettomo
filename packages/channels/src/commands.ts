@@ -27,6 +27,7 @@ import type { Execute } from "./config.ts";
 import type { Message, Network, Pairing, Store } from "./state.ts";
 import { discordTaskEvidence } from "./discord-evidence.ts";
 import { formatChat } from "./format.ts";
+import { withMonitorFooter } from "./turn-ux.ts";
 
 export function parseFreshDm(text: string): { readonly prompt: string } | null {
   const slash = /^\/(?:tomo\s+)?new(?:\s+([\s\S]*))?$/i.exec(text);
@@ -115,9 +116,10 @@ export function promptReport(report: TurnReport, includeDetails: boolean) {
           ? "needs attention"
           : "blocked";
   const raw = (synthesis?.task ?? (tasks.length === 1 ? task : undefined))?.result;
-  const result = includeDetails && state === "done" && raw ? stripAssignmentBlocks(raw) : "";
   const line = "[" + task.friend + "] #" + task.id + " " + status;
-  return result ? result + "\n\n" + line : line;
+  return includeDetails && state === "done" && raw
+    ? withMonitorFooter(report, stripAssignmentBlocks(raw), line)
+    : line;
 }
 
 const usage =

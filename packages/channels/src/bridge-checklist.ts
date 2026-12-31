@@ -38,7 +38,7 @@ export async function dmStatus(report: TurnReport, state: string, label: string,
       .map((t) => (t.result ? stripAssignmentBlocks(t.result) : ""))
       .filter(Boolean)
       .join("\n\n");
-    return withMonitorFooter(report, answer, replyFooter(report));
+    return withMonitorFooter(report, answer, replyFooter(report), 3);
   }
   if (state === "blocked")
     return (

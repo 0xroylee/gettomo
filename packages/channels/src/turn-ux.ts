@@ -401,7 +401,7 @@ const paragraphs = (...parts: string[]) => parts.filter(Boolean).join("\n\n");
 
 // This is raw answer text. The bridge escapes angle brackets and ampersands
 // once, after the footer is attached. Disable markup and automatic links here.
-export function withMonitorFooter(report: TurnReport, answer: string, replyFooter = "") {
+export function withMonitorFooter(report: TurnReport, answer: string, replyFooter = "", count = 1) {
   if (!report.monitors?.length || taskOrigin(report.task.requestId) !== "slack")
     return paragraphs(answer, replyFooter);
   const lines = report.monitors
@@ -416,7 +416,6 @@ export function withMonitorFooter(report: TurnReport, answer: string, replyFoote
   // Match the bridge's one channel post or three DM posts. Measure the
   // formatted result because escaping and link conversion can expand it.
   const limit = 3500;
-  const count = replyFooter ? 3 : 1;
   const hint = "… Full output locally: gettomo task " + (report.synthesis?.task ?? report.task).id;
   const fits = (text: string) =>
     splitChat(formatChat(text, "slack"), limit, count + 1).length <= count;

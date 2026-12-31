@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { sessionAccess, monitorRecipe } from "../../packages/core/src/index.ts";
 import { paseoDaemon } from "./paseo-daemon.ts";
 import { setup as terminalSetup } from "./terminal-sandbox.ts";
+import { promptReport } from "../../packages/channels/src/commands.ts";
 import { openStore } from "../../packages/channels/src/state.ts";
 import { cliScenarios, trackScenario } from "../../packages/channels/test/channel-test-plan.ts";
 import { sdkSpacePrefix } from "../../packages/platform/src/index.ts";
@@ -5169,3 +5170,71 @@ for (const installed of [true, false])
       expect(s.json(["task", "1"]).task.result).toBe(text);
     },
   );
+
+slackTest(
+  "F2 custom team commands keep Slack monitor outcomes between the answer and status",
+  async ({ s, start, command, emit, slash, posts, until, ephemeral }) => {
+    writeFileSync(
+      join(s.home, "commands.yaml"),
+      "review: {description: Review, target: '@engineering', prompt: 'Check $ARGUMENTS'}\n",
+      { mode: 0o600 },
+    );
+    mkdirSync(join(s.home, "monitors"), { recursive: true });
+    writeFileSync(
+      join(s.home, "monitors/probe"),
+      "#!" + process.execPath + "\nconsole.log(JSON.stringify({state:'pending',text:'waiting'}))",
+      { mode: 0o700 },
+    );
+    const text = [
+      "Watching.",
+      "```friends-assignments",
+      JSON.stringify({
+        monitors: [
+          {
+            recipe: monitorRecipe.script,
+            args: { name: "probe", args: [] },
+            title: "Deploy <!channel> `x`",
+          },
+          { recipe: "unknown", args: {} },
+        ],
+      }),
+      "```",
+    ].join("\n");
+    const scenario = (reply: string) =>
+      s.setScenario({ replies: [{ match: "## Group @engineering", text: reply }] });
+    scenario(text);
+    await command("slack", "bind", "C11", "@engineering", "--share-results");
+    await start();
+    const answer = (id: number) =>
+      posts.find((p) => p["text"]?.includes("[alex] #" + id + " completed"))?.["text"];
+    for (const id of [1, 2]) {
+      if (id === 1) slash("/tomo", "review deploy");
+      else emit({ text: "<@UBOT> /review deploy", ts: "811.2" });
+      await until(() => !!answer(id));
+      expect(answer(id)).toBe(
+        "Watching.\n\n#m" +
+          id +
+          " Deploy &lt;!channel&gt; ｀x｀ — watching (every 60s)\nNot started: Unknown monitor recipe\n\n[alex] #" +
+          id +
+          " completed",
+      );
+    }
+    // Slack routes private commands to the owner with details. Exercise the
+    // status-only branch on the same CLI report without posting it.
+    const report = s.json(["resume", "1"]);
+    expect(promptReport(report, false)).toBe("[alex] #1 completed");
+    expect(promptReport({ ...report, assignmentProblem: "blocked" }, true)).toBe(
+      "[alex] #1 blocked",
+    );
+    scenario("Looks good.");
+    slash("/tomo", "review plain");
+    await until(() => !!answer(3));
+    expect(answer(3)).toBe("Looks good.\n\n[alex] #3 completed");
+    scenario(text);
+    await command("slack", "bind", "C11", "@engineering");
+    const before = posts.length;
+    slash("/tomo", "review private");
+    await until(() => ephemeral.some((p) => p["text"]?.includes("[alex] #4 completed")));
+    expect(posts.slice(before)).toEqual([]);
+  },
+);
