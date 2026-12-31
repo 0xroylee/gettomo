@@ -10,6 +10,8 @@ import {
   HostEnv,
   Ledger,
   RunQueue,
+  MonitorStore,
+  CheckRunner,
   type Decision,
   type DeliveryReceipt,
   type SessionLink,
@@ -307,6 +309,8 @@ function discordFixture(home: string) {
         Effect.provideService(FriendRegistry, registry as unknown as typeof FriendRegistry.Service),
         Effect.provideService(HostEnv, { cwd: home, now: () => "", newId: () => "test-id" }),
         Effect.provideService(RunQueue, {} as typeof RunQueue.Service),
+        Effect.provideService(MonitorStore, {} as typeof MonitorStore.Service),
+        Effect.provideService(CheckRunner, {} as typeof CheckRunner.Service),
       ),
     );
   const seedCompleted = (

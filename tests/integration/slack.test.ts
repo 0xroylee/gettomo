@@ -71,6 +71,7 @@ const slackSandbox = () => {
   let beforeInfo: (() => Promise<void>) | undefined;
   let beforeReplies: (() => Promise<void>) | undefined;
   // Post faults: refuse the next N posts with ok:false, or hold the response of matching posts.
+  const postErrors: string[] = [];
   let refusePosts = 0;
   let remainingFailedUpdates = 0;
   let missingUpdate = false;
@@ -223,6 +224,8 @@ const slackSandbox = () => {
               });
             }
           }
+          if (method === "chat.postMessage" && postErrors.length)
+            return Response.json({ ok: false, error: postErrors.shift() });
           if (method === "chat.postMessage" && refusePosts > 0) {
             refusePosts--;
             return Response.json({ ok: false, error: "channel_not_found" });
@@ -317,10 +320,12 @@ const slackSandbox = () => {
       .replaceAll("https://discord.com/api/v10", server.url.origin + "/discord")
       .replaceAll("wss://gateway.discord.gg", "ws://127.0.0.1:" + server.port + "/discord/gateway"),
   );
+  const monitorEnv: Record<string, string> = {};
   const spawn = (...args: string[]) =>
     Bun.spawn([process.execPath, executable, ...args], {
       cwd: s.dir,
       env: s.env({
+        ...monitorEnv,
         SLACK_APP_TOKEN: "xapp-fake",
         SLACK_BOT_TOKEN: "xoxb-fake",
         DISCORD_BOT_TOKEN: "fake.discord.token",
@@ -447,6 +452,8 @@ const slackSandbox = () => {
   };
   return {
     s,
+    postErrors,
+    monitorEnv,
     slackMessage,
     discordPosts,
     discordDm: async (content: string, reply?: string) => {
@@ -2979,7 +2986,7 @@ describe("Slack CLI", () => {
       // Reopen an original v1 database with existing pairing and thread rows.
       const previous = new Database(join(s.home, "slack.db"));
       previous.exec(
-        "DROP TABLE chat_turns; ALTER TABLE pairing DROP COLUMN suggestions; ALTER TABLE pairing DROP COLUMN briefing; ALTER TABLE pairing DROP COLUMN lastBriefing; ALTER TABLE messages DROP COLUMN command; ALTER TABLE messages DROP COLUMN anchor; DROP TABLE notices; DROP TABLE cards; ALTER TABLE pairing DROP COLUMN approvals; DROP TABLE retired; PRAGMA user_version=1",
+        "DROP TABLE monitor_deliveries; DROP TABLE chat_turns; ALTER TABLE pairing DROP COLUMN suggestions; ALTER TABLE pairing DROP COLUMN briefing; ALTER TABLE pairing DROP COLUMN lastBriefing; ALTER TABLE messages DROP COLUMN command; ALTER TABLE messages DROP COLUMN anchor; DROP TABLE notices; DROP TABLE cards; ALTER TABLE pairing DROP COLUMN approvals; DROP TABLE retired; PRAGMA user_version=1",
       );
       previous.close();
       expect(s.run(["slack", "status"]).stdout).toContain("bot UBOT");
@@ -3627,7 +3634,7 @@ describe("Slack CLI", () => {
       await stop();
       const path = join(s.home, "slack.db");
       const old = new Database(path);
-      old.exec(`DROP INDEX chat_cards;
+      old.exec(`DROP TABLE monitor_deliveries; DROP INDEX chat_cards;
         ALTER TABLE chat_turns DROP COLUMN card_channel;
         ALTER TABLE chat_turns RENAME TO slack_turns;
         CREATE INDEX slack_cards ON slack_turns(card_stamp) WHERE card_stamp IS NOT NULL;
@@ -3663,7 +3670,7 @@ describe("Slack CLI", () => {
       await until(() => posts.some((p) => p["text"]?.includes("After upgrade answer")));
       await stop();
       using migrated = new Database(path, { readonly: true });
-      expect(migrated.query("PRAGMA user_version").get()).toEqual({ user_version: 7 });
+      expect(migrated.query("PRAGMA user_version").get()).toEqual({ user_version: 8 });
       expect(migrated.query(history).all()).toEqual(rows);
       expect(
         migrated.query("SELECT card_stamp,stop_requested FROM chat_turns WHERE message=1").get(),
@@ -5054,3 +5061,387 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
       expect(s.json(["run", "list"])).toHaveLength(0);
     },
   );
+
+for (const spaces of [false, true])
+  slackTest(
+    "Slack monitors s-9 version 7 upgrade spaces=" + spaces,
+    async ({ s, command, start, stop, emit, until, posts }) => {
+      await start();
+      emit({ channel: dm, ts: "900.999", text: "before migration" });
+      await until(() => posts.some((p) => settled(p, 1)));
+      await stop();
+      using db = new Database(join(s.home, "slack.db"));
+      const version = () => db.query("PRAGMA user_version").get();
+      const original = version();
+      db.exec("DROP TABLE IF EXISTS monitor_deliveries; PRAGMA user_version=7");
+      if (spaces)
+        db.exec(
+          "CREATE TABLE IF NOT EXISTS space_briefings(pairing TEXT,scope TEXT,time TEXT,lastBriefing TEXT,PRIMARY KEY(pairing,scope)) STRICT",
+        );
+      else db.exec("DROP TABLE IF EXISTS space_briefings");
+      await command("slack", "briefing", "off");
+      expect(version()).toEqual({ user_version: 8 });
+      expect(original).toEqual(version());
+      expect(db.query("SELECT task FROM messages WHERE stamp='900.999'").get()).toEqual({
+        task: 1,
+      });
+      expect(db.query("SELECT owner FROM pairing").get()).toEqual({ owner: "U1" });
+    },
+  );
+
+type SlackContext = ReturnType<typeof slackSandbox>;
+function monitorFixture({ s, monitorEnv }: SlackContext, interval = 250) {
+  Object.assign(monitorEnv, {
+    PATH: s.dir + ":" + process.env["PATH"],
+    GETTOMO_TEST_MONITOR_INTERVAL_MS: String(interval),
+    GETTOMO_TEST_MONITOR_TIMEOUT_MS: "1500",
+  });
+  mkdirSync(join(s.home, "monitors"), { recursive: true });
+  const install = (body: string, name = "probe") =>
+    writeFileSync(
+      name === "gh" ? join(s.dir, name) : join(s.home, "monitors", name),
+      "#!" + process.execPath + "\n" + body,
+      { mode: 0o700 },
+    );
+  install(
+    'console.log(JSON.stringify({state:process.argv[2]??"pending",text:process.argv[3]??"checking"}))',
+  );
+  return install;
+}
+const dm = "D11";
+const watchEvent = { channel: dm, ts: "910.001", text: "watch github-pr-checks acme/app 12" };
+slackTest("Slack monitors s-1 s-5d watch, concurrent DM and restart", async (ctx) => {
+  const { start, stop, posts, emit, edits, until, s } = ctx;
+  monitorFixture(ctx, 1500)(
+    `import {existsSync,appendFileSync,readFileSync} from "node:fs";
+ const file=${JSON.stringify(join(s.dir, "checks"))};
+ const n=existsSync(file)?readFileSync(file).length:0;
+ appendFileSync(file,"1");
+ console.log(JSON.stringify([{bucket:n<2?"pending":"pass"}]));`,
+    "gh",
+  );
+  await start();
+  emit(watchEvent);
+  emit(watchEvent);
+  const replies = () => posts.filter((p) => p["thread_ts"] === watchEvent.ts);
+  await until(() => replies().some((p) => p["text"]?.includes("#m1")));
+  emit({ channel: dm, ts: "911.001", text: "other question" });
+  await until(() => posts.some((p) => p["thread_ts"] === "911.001" && settled(p, 1)));
+  expect(replies()).toHaveLength(1);
+  expect(replies()[0]?.["text"]).toContain("watching");
+  await until(() => replies().length === 2);
+  const [status, result] = replies();
+  expect(status?.["text"]).toContain("succeeded");
+  expect(status?.["reply_broadcast"]).toBeUndefined();
+  expect(String(result?.["reply_broadcast"])).toBe("true");
+  expect(result?.["text"]).toContain("#m1 github-pr-checks acme/app");
+  expect(result?.["text"]).toContain("succeeded · All checks passed or skipped");
+  expect(edits.some((e) => e["text"]?.includes("#m1"))).toBeTrue();
+  await stop();
+  const count = edits.length;
+  await start();
+  emit({ channel: dm, ts: "913.001", text: "monitors" });
+  await until(() => posts.some((p) => p["thread_ts"] === "913.001"));
+  console.log(
+    "Captured monitor texts",
+    JSON.stringify([status?.["text"], result?.["text"], posts.at(-1)?.["text"]]),
+  );
+  await Bun.sleep(2600);
+  expect(edits.length).toBe(count);
+  expect(replies()).toHaveLength(2);
+  expect(s.json(["monitor", "list"])).toHaveLength(1);
+  coverage.checked("DM watch and return", "DM monitors");
+});
+
+const watchScript = (arg: string, ts = watchEvent.ts) => ({
+  channel: dm,
+  ts,
+  text: "watch script probe " + arg,
+});
+const monitorDb = (ctx: SlackContext) => new Database(join(ctx.s.home, "slack.db"));
+slackTest("Slack monitors s-2 s-4 s-9 terminal outcomes and disconnect", async (ctx) => {
+  const { s, emit, start, posts, until, monitorEnv, stop, command } = ctx;
+  monitorFixture(ctx, 130);
+  monitorEnv["GETTOMO_TEST_MONITOR_LIFETIME_MS"] = "3200";
+  s.json(["monitor", "add", "script", "probe", "failed"]);
+  await start();
+  for (const [i, arg] of ["failed", "invalid", "pending"].entries())
+    emit(watchScript(arg, "930." + i));
+  await until(() => posts.some((p) => p["text"]?.includes("expired")));
+  await until(() => posts.filter((p) => p["reply_broadcast"]).length === 3);
+  expect(posts.filter((p) => !p["thread_ts"])).toEqual([
+    expect.objectContaining({ channel: dm, text: expect.stringContaining("#m1 probe") }),
+  ]);
+  for (const [i, state] of ["failed", "broken", "expired"].entries()) {
+    const thread = posts.filter((p) => p["thread_ts"] === "930." + i);
+    expect(thread.length).toBe(2);
+    for (const p of thread) expect(p["text"]).toContain(state);
+  }
+  emit(watchScript("pending", "934.1"));
+  await until(() => posts.some((p) => p["thread_ts"] === "934.1"));
+  await stop();
+  await command("slack", "disconnect");
+  using db = monitorDb(ctx);
+  expect(db.query("SELECT id,pairing,channel,return_state FROM monitor_deliveries").all()).toEqual(
+    [1, 2, 3, 4].map((id) => ({ id, pairing: null, channel: null, return_state: "closed" })),
+  );
+  await command("slack", "connect", "--owner", "U1", "--dm", "alex");
+  await start();
+  await until(() => posts.some((p) => !p["thread_ts"] && p["text"]?.includes("#m5")));
+  expect(posts.length).toBe(9);
+});
+
+slackTest("Slack monitors s-3 s-7 task and follow-up, plain output", async (ctx) => {
+  const { s, emit, start, posts, until } = ctx;
+  monitorFixture(ctx);
+  await start();
+  using db = monitorDb(ctx);
+  const data = "<!channel> <@U123> <https://example.com|x> *b* `z`";
+  for (const id of [1, 2]) {
+    emit({
+      channel: dm,
+      ts: "920." + id,
+      text: id === 1 ? "@engineering: investigate" : "follow up",
+      ...(id === 2 ? { thread_ts: "920.1" } : {}),
+    });
+    const task = () =>
+      db
+        .query<{ task: number }, [string]>(
+          "SELECT task FROM messages WHERE state='done' AND stamp=?",
+        )
+        .get("920." + id)?.task;
+    await until(() => !!task());
+    s.json([
+      "monitor",
+      "add",
+      "script",
+      "probe",
+      "succeeded",
+      data + "\nnext",
+      "--title",
+      data,
+      "--task",
+      String(task()),
+    ]);
+    await until(() => posts.some((p) => p["reply_broadcast"] && p["text"]?.includes("#m" + id)));
+  }
+  emit({ channel: dm, ts: "921.1", text: "monitors" });
+  await until(() => posts.some((p) => p["thread_ts"] === "921.1"));
+  const replies = posts.filter((p) => p["text"]?.includes("#m"));
+  expect(replies.length).toBe(5);
+  for (const p of replies) {
+    expect(p["thread_ts"]).toBe(p === replies.at(-1) ? "921.1" : "920.1");
+    expect(p["text"]).toContain(
+      "&lt;!channel&gt; &lt;@U123&gt; &lt;https://example.com|x&gt; *b* `z` next",
+    );
+    expect(String(p["mrkdwn"])).toBe("false");
+    expect(p["parse"]).toBe("none");
+  }
+});
+
+slackTest("Slack monitors s-2 s-6 commands and stopped status", async (ctx) => {
+  const { emit, start, posts, until } = ctx;
+  monitorFixture(ctx);
+  await start();
+  let n = 0;
+  const check = async (text: string, expected: string) => {
+    const ts = "940." + ++n;
+    emit({ channel: dm, ts, text });
+    await until(() => posts.some((p) => p["thread_ts"] === ts && p["text"]?.includes(expected)));
+  };
+  await check("monitors", "No monitors.");
+  for (const text of [
+    "watch github-run bad 1",
+    "watch github-deployment acme/app 1 extra",
+    "watch script missing",
+  ])
+    await check(text, "Not started:");
+  await check("watch script probe", "watching");
+  await check("monitors", "watching");
+  await check("stop monitor #m1", "Stopped");
+  await check("stop monitor m1", "already");
+  await check("stop monitor 7", "7");
+  await check("monitors", "stopped");
+  await check("watch the deploy please", "Private result");
+  await check("monitors please", "Private result");
+  expect(posts.filter((p) => p["thread_ts"] === "940.5").map((p) => p["text"])).toEqual([
+    expect.stringContaining("stopped"),
+  ]);
+  expect(posts.some((p) => p["reply_broadcast"])).toBeFalse();
+  coverage.checked("DM stop monitor");
+});
+
+for (const status of [true, false])
+  for (const fault of [
+    "refused",
+    "ambiguous",
+    "timeout",
+    "restart",
+    "thread_not_found",
+    "channel_not_found",
+  ] as const) {
+    if (status && fault.endsWith("not_found")) continue;
+    slackTest(
+      "Slack monitors s-5 s-12 " + (status ? "status " : "return ") + fault,
+      async (ctx) => {
+        const { start, stop, emit, posts, until, postErrors, writeAttempts } = ctx;
+        monitorFixture(ctx);
+        await start();
+        if (!status) {
+          emit(watchScript("pending"));
+          await until(() => posts.length === 1);
+          monitorFixture(ctx)('console.log(JSON.stringify({state:"succeeded",text:"ready"}))');
+        }
+        const held = fault === "restart" || fault === "timeout" ? ctx.hold("#m1") : null;
+        if (fault === "ambiguous") ctx.ambiguous();
+        else if (!held) postErrors.push(fault === "refused" ? "ratelimited" : fault);
+        if (status) emit(watchScript("pending"));
+        using db = monitorDb(ctx);
+        const column = status ? "status_state" : "return_state";
+        const state = () =>
+          db
+            .query<{ value: string }, []>("SELECT " + column + " AS value FROM monitor_deliveries")
+            .get()?.value;
+        if (held) {
+          await until(() => posts.length === (status ? 1 : 2));
+          expect(state()).toBe("posting");
+          if (fault === "timeout") {
+            try {
+              await until(() => state() === "ambiguous");
+            } finally {
+              held.release();
+            }
+          } else {
+            await stop("SIGKILL");
+            held.release();
+            await start();
+          }
+        }
+        const ambiguous = !!held || fault === "ambiguous";
+        await until(
+          () =>
+            state() === (ambiguous ? "ambiguous" : fault === "channel_not_found" ? "gone" : "sent"),
+        );
+        await stop();
+        await start();
+        await Bun.sleep(1600);
+        expect(writeAttempts.length).toBe(
+          (status ? 1 : 2) + Number(fault === "refused" || fault === "thread_not_found"),
+        );
+        if (fault === "thread_not_found") {
+          expect(posts.at(-1)?.["thread_ts"]).toBeUndefined();
+          expect(posts.at(-1)?.["reply_broadcast"]).toBeUndefined();
+        }
+        if (ambiguous && !status) {
+          emit({ channel: dm, ts: "950.1", text: "monitors" });
+          await until(() => posts.at(-1)?.["text"]?.includes("unconfirmed") === true);
+        }
+      },
+    );
+  }
+
+slackTest("Slack monitors s-8 s-6 slow delivery, capacity and long list", async (ctx) => {
+  const { start, emit, posts, until, s, writeAttempts } = ctx;
+  monitorFixture(ctx, 5000);
+  await start();
+  emit({ channel: dm, ts: "961.1", text: "investigate" });
+  await until(() => posts.some((p) => settled(p, 1)));
+  await ctx.stop();
+  const held = ctx.hold("#m");
+  try {
+    for (let i = 0; i < 20; i++)
+      s.json([
+        "monitor",
+        "add",
+        "script",
+        "probe",
+        "pending",
+        "x".repeat(200),
+        "--title",
+        "&".repeat(120),
+        "--task",
+        "1",
+      ]);
+    await start();
+    await until(() => posts.some((p) => p["text"]?.startsWith("#m") === true));
+    emit({ channel: dm, ts: "962.1", text: "watch script probe" });
+    emit({ channel: dm, ts: "963.1", text: "other work" });
+    await until(() => posts.some((p) => settled(p, 2)));
+    await until(() => posts.some((p) => p["text"]?.includes("Not started:")));
+    await Bun.sleep(1350);
+    expect(writeAttempts.filter((a) => a.payload["text"]?.startsWith("#m"))).toHaveLength(1);
+  } finally {
+    held.release();
+  }
+  emit({ channel: dm, ts: "964.1", text: "monitors" });
+  await until(() => posts.some((p) => p["text"]?.includes("omitted")));
+});
+
+slackTest("Slack monitors s-10 s-11 busy, unreadable and old entries", async (ctx) => {
+  const { s, start, posts, emit, until } = ctx;
+  monitorFixture(ctx);
+  for (let i = 0; i < 3; i++) s.json(["monitor", "add", "script", "probe", "succeeded"]);
+  using db = new Database(join(s.home, "monitors.db"));
+  db.exec("UPDATE monitors SET digest='' WHERE id=1");
+  const m = JSON.parse(
+    db.query<{ body: string }, []>("SELECT body FROM monitors WHERE id=2").get()!.body,
+  );
+  const old = new Date(Date.now() - 90000000).toISOString();
+  const body = JSON.stringify({ ...m, state: "failed", updatedAt: old, endedAt: old });
+  db.run("UPDATE monitors SET state='failed',body=?,digest=? WHERE id=2", [
+    body,
+    new Bun.CryptoHasher("sha256").update(body).digest("hex"),
+  ]);
+  expect(s.json(["monitor", "show", "2"]).state).toBe("failed");
+  db.exec("BEGIN EXCLUSIVE");
+  try {
+    await start();
+    emit({ channel: dm, ts: "970.1", text: "hello" });
+    await until(() => posts.some((p) => settled(p, 1)));
+  } finally {
+    db.exec("ROLLBACK");
+  }
+  await until(() => posts.some((p) => p["text"]?.includes("#m3")));
+  using slack = monitorDb(ctx);
+  expect(slack.query("SELECT id,return_state FROM monitor_deliveries ORDER BY id").all()).toEqual([
+    { id: 2, return_state: "skipped" },
+    { id: 3, return_state: "sent" },
+  ]);
+});
+
+slackTest(
+  "Slack monitors s-5c stop after each claim before Slack receives the post",
+  async (ctx) => {
+    const { command, start, stop, emit, posts, until, s, pauseInfoWhen } = ctx;
+    monitorFixture(ctx);
+    await command("slack", "bind", "C11", "alex", "--share-results");
+    await start();
+    emit({});
+    await until(() => posts.some((p) => settled(p, 1)));
+    using db = monitorDb(ctx);
+    for (const column of ["status_state", "return_state"] as const) {
+      const state = () =>
+        db
+          .query<{ value: string }, []>("SELECT " + column + " AS value FROM monitor_deliveries")
+          .get()?.value;
+      const gate = pauseInfoWhen(() => state() === "posting");
+      if (column === "status_state")
+        s.json(["monitor", "add", "script", "probe", "succeeded", "--task", "1"]);
+      else await start();
+      await gate.reached;
+      await stop("SIGKILL");
+      gate.release();
+    }
+    await start();
+    await until(
+      () =>
+        db
+          .query(
+            "SELECT 1 FROM monitor_deliveries WHERE status_state='ambiguous' AND return_state='ambiguous'",
+          )
+          .get() !== null,
+    );
+    await Bun.sleep(1300);
+    expect(posts.some((p) => p["text"]?.startsWith("#m"))).toBeFalse();
+  },
+);

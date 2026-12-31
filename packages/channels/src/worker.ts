@@ -1,3 +1,4 @@
+import { monitorLoop } from "./slack-monitors.ts";
 import { connectPlugins, routePlugin, routePluginHome, type PluginBridge } from "./plugin-dm.ts";
 import {
   chatDmRequired,
@@ -350,6 +351,7 @@ export function startSlack(
   cachedBlockers?: () => readonly Blocker[],
   plugins?: PluginBridge,
 ) {
+  const monitors = monitorLoop(execute);
   const viewBlockers = cachedBlockers ?? (() => blockers() ?? []);
   const enqueueControl = makeControlQueue();
   const statuses: LiveStatuses = new Map();
@@ -634,6 +636,8 @@ export function startSlack(
       if (stopped || s.current()?.id !== p.id) return;
       if (Date.now() - p.heartbeat > 5000)
         s.db.run("UPDATE pairing SET heartbeat=? WHERE id=?", [Date.now(), p.id]);
+      const activeClient = client;
+      monitors(s, p, activeClient, () => !stopped && client === activeClient);
       await approvals(s, p, client, execute);
       if (stopped || s.current()?.id !== p.id) return;
       await drain(s, p, client, execute, undefined, statuses, viewBlockers());

@@ -1,5 +1,6 @@
 import {
   AgentRuntime,
+  monitorRecipe,
   chatCommands,
   normalizeCommandLookup,
   renderInstantView,
@@ -130,7 +131,23 @@ export const commandFailure =
 // Only unqualified top-level DMs use command syntax. An explicit Friend
 // prefix lets the owner send literal command text as a normal prompt.
 // Group run commands exist only where the transport supports them (Slack).
+export const monitorCommand = {
+  watch: "monitor-watch",
+  list: "monitors",
+  stop: "monitor-stop",
+} as const;
+export const isMonitorCommand = (name: string | null) =>
+  Object.values<string | null>(monitorCommand).includes(name);
+
 export function parseCommand(text: string, dm: boolean, runs = false) {
+  if (dm && runs) {
+    if (text === monitorCommand.list) return { command: monitorCommand.list, prompt: "" };
+    const stop = /^stop monitor (?:#m|m)?(\d+)$/.exec(text);
+    if (stop) return { command: monitorCommand.stop, prompt: stop[1]! };
+    const watch = /^watch\s+(\S+)(?:\s|$)/.exec(text);
+    if (watch && Object.values<string>(monitorRecipe).includes(watch[1]!))
+      return { command: monitorCommand.watch, prompt: text.slice(5).trim() };
+  }
   if (dm && /^briefing$/i.test(text)) return { command: "briefing", prompt: "" };
   if (runs && dm && /^(?:runs$|run\s+#|(?:cancel|retry)\s+run(?:\s|$))/i.test(text)) {
     // Validate the whole message, then keep it as the command in one canonical spacing.
@@ -169,6 +186,7 @@ export function promptSlash(command: string | null) {
 export const argumentsRequired = (name: string) => "Provide arguments for /" + name + ".";
 
 export const instantStoredCommands = [
+  ...Object.values(monitorCommand),
   "new",
   "tasks",
   "sessions",
@@ -186,7 +204,8 @@ export const validStoredCommand = (command: string | null, dm: boolean, network:
   (!!pendingSlash(command) && (!command.startsWith("native:") || network === "slack")) ||
   (!!promptSlash(command) && (!command.startsWith("native-") || network === "slack")) ||
   (dm &&
-    (command === "new" ||
+    ((network === "slack" && isMonitorCommand(command)) ||
+      command === "new" ||
       command === "address" ||
       command === "invalid" ||
       command === "suggest" ||

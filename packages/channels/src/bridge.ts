@@ -1,3 +1,4 @@
+import { runMonitorCommand } from "./slack-monitors.ts";
 import {
   AgentRuntime,
   resolveChannelTarget,
@@ -20,6 +21,7 @@ import { formatChat, splitChat } from "./format.ts";
 import { Effect } from "effect";
 import {
   parseCommand,
+  isMonitorCommand,
   resolveCommand,
   instantCommand,
   pendingSlash,
@@ -135,7 +137,7 @@ export async function drain(
     Transport,
     "post" | "edit" | "ephemeral" | "channelPrivate" | "channelAccessState" | "threadReplies"
   > &
-    Partial<Pick<Transport, "resolveCard" | "react">>,
+    Partial<Pick<Transport, "resolveCard" | "react" | "monitorText">>,
   run: Execute,
   connection?: { call: ReturnType<typeof api>; dmChannel: () => Promise<string> },
   statuses?: LiveStatuses,
@@ -503,6 +505,18 @@ export async function drain(
         [m.id, p.id, m.command, m.prompt],
       ).changes === 1;
     if (!claimedInstant) return;
+    if (s.network === "slack" && isMonitorCommand(m.command)) {
+      try {
+        const reply = await runMonitorCommand(s, p, m, execute);
+        if (reply)
+          await client
+            .monitorText?.(m.channel, reply, live, { thread: m.root })
+            .catch(() => undefined);
+      } finally {
+        await finish("info", "");
+      }
+      return;
+    }
     if (!queuedSlash) {
       const text = await inspectCommand(m.command!, m.prompt, execute).catch(() => commandFailure);
       return finish("info", text ?? commandFailure);

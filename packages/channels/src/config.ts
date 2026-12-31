@@ -7,6 +7,8 @@ import {
   readTarget,
   nameProblem,
   type Ledger,
+  type MonitorStore,
+  type CheckRunner,
   type RunQueue,
 } from "@gettomo/core";
 import { sdkSpacePrefix } from "@gettomo/platform";
@@ -19,7 +21,7 @@ export type Execute = <A>(
   program: Effect.Effect<
     A,
     FriendsError,
-    AgentRuntime | Ledger | HostEnv | FriendRegistry | RunQueue
+    AgentRuntime | Ledger | HostEnv | FriendRegistry | RunQueue | MonitorStore | CheckRunner
   >,
 ) => Promise<A>;
 export const socket = async (tokens: Tokens): Promise<Transport> =>

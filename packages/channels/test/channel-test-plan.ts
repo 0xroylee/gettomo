@@ -60,6 +60,9 @@ const declarations = {
   slack: {
     ...common,
     approvals: runs,
+    "DM watch and return": runsCapability,
+    "DM monitors": runsCapability,
+    "DM stop monitor": runsCapability,
     "bind --share-results": runs,
     [liveChecks.socketMode]: runsCapability,
     "live block_actions click": skip("Requires a real human to click an interactive button."),
@@ -120,7 +123,14 @@ export const slackOnlyRefusals = ["approvals"].map((entry) => ({
   args: [entry, "off"],
 }));
 export const cliScenarios = {
-  slack: scenario("slack", "slack.test.ts", [...e2eCommands, "approvals", "bind --share-results"]),
+  slack: scenario("slack", "slack.test.ts", [
+    ...e2eCommands,
+    "DM watch and return",
+    "DM monitors",
+    "DM stop monitor",
+    "approvals",
+    "bind --share-results",
+  ]),
   discord: scenario("discord", "bots.test.ts (discord)", [
     ...e2eCommands,
     ...slackOnlyRefusals,
