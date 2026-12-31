@@ -171,13 +171,14 @@ export const stepMonitor = (id: number, timing: MonitorTiming = {}) =>
     if (result === null) return m;
     const now = host.now();
     const consecutiveErrors = "error" in result ? m.consecutiveErrors + 1 : 0;
-    const state = expired(m, now, timing)
-      ? monitorState.expired
-      : consecutiveErrors >= limits.errors
-        ? monitorState.broken
-        : "error" in result || result.state === checkState.pending
-          ? monitorState.watching
-          : result.state;
+    const state =
+      "state" in result && result.state !== checkState.pending
+        ? result.state
+        : expired(m, now, timing)
+          ? monitorState.expired
+          : consecutiveErrors >= limits.errors
+            ? monitorState.broken
+            : monitorState.watching;
     return yield* store.update(
       id,
       {

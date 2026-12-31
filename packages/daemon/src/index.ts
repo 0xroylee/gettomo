@@ -1,6 +1,12 @@
 import { spawn } from "node:child_process";
 import { Effect } from "effect";
-import { FriendRegistry, FriendsError, HostEnv, type MonitorTiming } from "@gettomo/core";
+import {
+  AgentRuntime,
+  FriendRegistry,
+  FriendsError,
+  HostEnv,
+  type MonitorTiming,
+} from "@gettomo/core";
 import { runCoordinator, type Execute, type StartChannels } from "./coordinator.ts";
 import { canonicalCwd, openState, validCwd, type BridgeStatus, type State } from "./state.ts";
 
@@ -56,9 +62,9 @@ async function requestStop(state: State, instance: string) {
   }
 }
 
-function monitorTiming(env: CommandOptions["env"]): MonitorTiming {
+function monitorTiming(env: CommandOptions["env"], runtime: string): MonitorTiming {
   const timing: MonitorTiming = {};
-  if (env?.["GETTOMO_RUNTIME"] === "scripted") {
+  if (env && runtime === "scripted") {
     for (const [field, key] of [
       ["intervalMs", "INTERVAL"],
       ["timeoutMs", "TIMEOUT"],
@@ -95,7 +101,7 @@ async function command(options: CommandOptions, execute: Execute): Promise<Bridg
           options.reset,
           interval * 1000,
           options.startChannels,
-          monitorTiming(options.env),
+          monitorTiming(options.env, (await execute(AgentRuntime.use(Effect.succeed))).name),
         );
         return state.status();
       }

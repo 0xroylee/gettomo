@@ -51,12 +51,17 @@ export function boundedProcess(
     child.on("close", (code) => {
       clearTimeout(timer);
       options.signal.removeEventListener("abort", abort);
-      resolve({
-        stdout: Buffer.concat(stdout).toString(),
-        stderr: Buffer.concat(stderr).toString(),
-        code,
-        error,
-      });
+      const decoder = new TextDecoder("utf-8", { fatal: true });
+      try {
+        resolve({
+          stdout: decoder.decode(Buffer.concat(stdout)),
+          stderr: decoder.decode(Buffer.concat(stderr)),
+          code,
+          error,
+        });
+      } catch {
+        resolve({ stdout: "", stderr: "", code, error: error ?? "Invalid UTF-8 check output" });
+      }
     });
     if (options.signal.aborted) abort();
   });

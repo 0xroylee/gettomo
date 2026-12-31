@@ -2,7 +2,7 @@ import { Database } from "bun:sqlite";
 import { beforeAll, test, expect } from "bun:test";
 import { mkdirSync, writeFileSync, symlinkSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { sandbox, buildCli, COORDINATOR_REPLY } from "./cli-sandbox.ts";
+import { bin, sandbox, buildCli, COORDINATOR_REPLY } from "./cli-sandbox.ts";
 
 beforeAll(buildCli);
 const state = {
@@ -317,4 +317,89 @@ test("m-8 blocked monitor rows survive attempted reads and mutations byte for by
     expect(result.stdout).not.toContain("corrupted data");
   }
   expect(readFileSync(path)).toEqual(before);
+});
+
+test("C1 foreground bridge follows the explicit runtime for timing overrides", async () => {
+  const s = fixture();
+  s.install('report("pending")');
+  const m = s.add(...script);
+  const child = Bun.spawn([bin, "bridge", "run", "--runtime", "orca"], {
+    cwd: s.dir,
+    env: s.env({ PATH: s.dir, GETTOMO_TEST_MONITOR_LIFETIME_MS: "1" }),
+    stdout: "ignore",
+    stderr: "pipe",
+  });
+  try {
+    await s.until(() => s.show().revision > 1);
+    expect(s.show()).toMatchObject({
+      state: state.watching,
+      lifetime: 7200,
+      deadline: m.deadline,
+      lastText: "ok",
+    });
+  } finally {
+    s.stop();
+    await child.exited;
+  }
+});
+
+test("C5 invalid UTF-8 in valid-looking JSON counts as a check error", async () => {
+  const s = fixture();
+  s.install(
+    `process.stdout.write(Buffer.concat([Buffer.from('{"state":"succeeded","text":"'),Buffer.from([255]),Buffer.from('"}')]))`,
+  );
+  s.add(...script);
+  try {
+    s.start(1500, 10000);
+    await s.until(() => s.show().revision === 2);
+    expect(s.show()).toMatchObject({
+      state: state.watching,
+      consecutiveErrors: 1,
+      lastText: expect.stringContaining("UTF-8"),
+    });
+  } finally {
+    s.stop();
+  }
+});
+
+test("C6 terminal results count across the deadline while pending and errors expire", async () => {
+  const s = fixture();
+  s.install('await Bun.sleep(2400);if(args[0]==="error")process.exit(9);report(args[0])');
+  for (const values of [
+    [state.succeeded, state.failed],
+    ["pending", "error"],
+  ]) {
+    const ids = values.map((v) => s.add(...script, v).id);
+    try {
+      expect(s.run(["bridge", "start"], { GETTOMO_TEST_MONITOR_LIFETIME_MS: "1800" }).status).toBe(
+        0,
+      );
+      await s.until(() => ids.every((id) => s.show(id).revision === 2));
+      expect(ids.map((id) => s.show(id).state)).toEqual(
+        values.map((v) => (v === "pending" || v === "error" ? state.expired : v)),
+      );
+      for (const id of ids) expect(s.show(id).lastCheckedAt).toBeTruthy();
+    } finally {
+      s.stop();
+    }
+  }
+});
+
+test("C7 changed request ID index has the same retry gap as RunQueue", () => {
+  const s = fixture();
+  s.setup();
+  s.install('report("pending")');
+  const key = ["--request-id", "original"];
+  const run = ["run", "add", "@engineering", "test", ...key];
+  expect(s.json(run).run.id).toBe(1);
+  s.add(...script, ...key);
+  s.json(["monitor", "stop", "1"]);
+  for (const table of ["runs", "monitors"] as const) {
+    const db = new Database(join(s.home, table + ".db"));
+    db.run("UPDATE " + table + " SET request_id='changed' WHERE id=1");
+    db.close();
+  }
+  expect(s.run(["monitor", "show", "1"]).status).toBe(4);
+  expect(s.json(run).run.id).toBe(2);
+  expect(s.add(...script, ...key).id).toBe(2);
 });
