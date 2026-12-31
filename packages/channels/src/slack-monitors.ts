@@ -491,23 +491,32 @@ async function pass(
 }
 
 export function monitorLoop(execute: Execute) {
-  let busy = false,
-    next = 0;
+  let running: Promise<void> | undefined;
+  let next = 0;
   // A separate web client has its own request queue and owner DM cache.
   // Never start a second Socket Mode listener.
   let isolated: { source: Transport; client: Transport } | undefined;
-  return (s: Store, p: Pairing, source: Transport, connected: () => boolean) => {
-    if (busy || Date.now() < next) return;
-    busy = true;
+  function run(s: Store, p: Pairing, source: Transport, connected: () => boolean) {
+    if (running || Date.now() < next) return;
     next = Date.now() + 1000;
-    void Promise.resolve()
+    running = Promise.resolve()
       .then(async () => {
         if (isolated?.source !== source) isolated = { source, client: await socket(p) };
         await pass(s, p, isolated.client, execute, connected);
       })
       .catch(() => undefined)
       .finally(() => {
-        busy = false;
+        running = undefined;
       });
+  }
+  run.idle = async (limitMs: number) => {
+    if (!running) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, limitMs);
+    });
+    await Promise.race([running, deadline]);
+    clearTimeout(timer);
   };
+  return run;
 }

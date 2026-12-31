@@ -6353,3 +6353,53 @@ for (const state of [monitorState.succeeded, monitorState.failed]) {
     },
   );
 }
+
+const monitorClose = { stop: "stop", timeout: "timeout", failure: "tick failure" } as const;
+for (const path of Object.values(monitorClose)) {
+  slackTest("Slack monitor drain on " + path, async (ctx) => {
+    monitorFixture(ctx);
+    ctx.s.json(["monitor", "add", monitorRecipe.script, "probe", monitorState.succeeded]);
+    const held = ctx.hold("#m1 probe");
+    using db = monitorDb(ctx);
+    await ctx.start();
+    await held.reached;
+    expect(probeRow(db)?.return_state).toBe("posting");
+    const timeout = path === monitorClose.timeout;
+    try {
+      if (path === monitorClose.failure) {
+        // Fail both the tick heartbeat and its attempt to record the error.
+        db.exec(`UPDATE pairing SET heartbeat=0;
+          CREATE TRIGGER fail_tick BEFORE UPDATE ON pairing BEGIN SELECT RAISE(ABORT,'tick'); END`);
+        await ctx.until(ctx.disconnected);
+        db.exec("DROP TRIGGER fail_tick");
+      } else {
+        const started = Date.now();
+        const stopping = ctx.stop();
+        await ctx.until(ctx.disconnected);
+        if (!timeout) held.release();
+        await stopping;
+        if (timeout) {
+          expect(Date.now() - started).toBeLessThan(9000);
+          expect(probeRow(db)?.return_state).toBe("posting");
+        }
+      }
+    } finally {
+      held.release();
+    }
+    if (path === monitorClose.failure) {
+      await ctx.until(() => probeRow(db)?.return_state === "sent");
+      await ctx.stop();
+    }
+    await ctx.start();
+    await Bun.sleep(2600);
+    ctx.emit({ channel: dm, ts: "941.1", text: "monitors" });
+    const listing = () => ctx.posts.find((p) => p["thread_ts"] === "941.1")?.["text"];
+    await ctx.until(() => !!listing());
+    expect(listing()).toContain("#m1 probe");
+    expect(listing()?.includes("(return unconfirmed)")).toBe(timeout);
+    expect(probeRow(db)?.return_state).toBe(timeout ? "ambiguous" : "sent");
+    expect(
+      ctx.posts.filter((p) => !p["thread_ts"] && p["text"]?.includes("#m1 probe")),
+    ).toHaveLength(1);
+  });
+}

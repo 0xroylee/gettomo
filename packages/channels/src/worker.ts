@@ -370,6 +370,13 @@ export function startSlack(
   let current: Promise<void> | undefined;
   let instant: Promise<void> | undefined;
   let detach: (() => void) | undefined;
+  const closeStore = async () => {
+    if (!store) return;
+    // Leave room for the rest of shutdown within bridge stop's 12-second wait.
+    await monitors.idle(7000);
+    store.close();
+    store = undefined;
+  };
   const disconnect = async () => {
     detach?.();
     const old = client;
@@ -679,8 +686,7 @@ export function startSlack(
         retry = Date.now() + 10000;
         await disconnect();
         await instant;
-        store?.close();
-        store = undefined;
+        await closeStore();
       })
       .finally(async () => {
         await instant;
@@ -699,6 +705,6 @@ export function startSlack(
     if (pairing) store?.db.run("UPDATE pairing SET heartbeat=0 WHERE id=?", [pairing]);
     await disconnect();
     await current;
-    store?.close();
+    await closeStore();
   };
 }
