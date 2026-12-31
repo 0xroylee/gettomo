@@ -143,7 +143,7 @@ export function parseCommand(text: string, dm: boolean, runs = false) {
   if (dm && runs) {
     if (text.toLowerCase() === monitorCommand.list)
       return { command: monitorCommand.list, prompt: "" };
-    const stop = /^stop\s+monitor\s+(?:#m|m)?(\d+)$/i.exec(text);
+    const stop = /^stop\s+monitor\s+(?:#m?|m)?(\d+)$/i.exec(text);
     if (stop) return { command: monitorCommand.stop, prompt: stop[1]! };
     const watch = /^watch\s+(\S+)(?:\s|$)/i.exec(text);
     if (watch && Object.values<string>(monitorRecipe).includes(watch[1]!))

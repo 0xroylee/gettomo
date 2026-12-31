@@ -273,6 +273,21 @@ export async function drain(
     if (discord && !s.paired(p)) return;
     if (discord && route().state === "damaged") return damaged();
     if (text && !live()) return;
+    // Unlike ordinary channel turns, slash answers use this delivery path. Only a
+    // confirmed, public answer can supply a channel thread for a linked monitor.
+    const publicSlash =
+      s.network === "slack" &&
+      !dm &&
+      slash &&
+      !privateSlash &&
+      state === "done" &&
+      task !== null &&
+      sharing();
+    if (publicSlash)
+      s.db.run(
+        "INSERT INTO chat_turns(message,final_state) VALUES(?,'posting') ON CONFLICT(message) DO UPDATE SET final_state='posting'",
+        [m.id],
+      );
     if (!claimedInstant) setState(state, task);
     if (!text) return;
     if (thread) return postThread(state, text, false, verifyCompleted);
@@ -336,6 +351,21 @@ export async function drain(
           !fullDiscord,
           identity,
         );
+        if (
+          i === 0 &&
+          publicSlash &&
+          posted?.channel === m.channel &&
+          stampPattern.test(posted.stamp) &&
+          sharing()
+        ) {
+          if (native)
+            s.db.run("UPDATE messages SET anchor=? WHERE pairing=? AND id=?", [
+              posted.stamp,
+              p.id,
+              m.id,
+            ]);
+          s.db.run("UPDATE chat_turns SET final_state='sent' WHERE message=?", [m.id]);
+        }
         if (i === 0 && dm && posted?.channel === m.channel) {
           if (updating) statuses?.set(requestId, { ...posted, text: part });
           if (native && !reference && stampPattern.test(posted.stamp))
@@ -363,6 +393,11 @@ export async function drain(
     try {
       await deliver(...args);
     } finally {
+      if (s.network === "slack" && !dm && slash && args[0] === "done")
+        s.db.run(
+          "UPDATE chat_turns SET final_state='ambiguous' WHERE message=? AND final_state='posting'",
+          [m.id],
+        );
       if (claimedInstant)
         s.db.run(
           "UPDATE messages SET state='info',prompt='' WHERE id=? AND pairing=? AND state='posting'",

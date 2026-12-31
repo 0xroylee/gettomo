@@ -693,9 +693,16 @@ export function migrateChannelStore(db: Database, network: Network) {
         status_state TEXT CHECK(status_state IN ('posting','sent','ambiguous','gone')),
         status_stamp TEXT, shown TEXT,
         return_state TEXT CHECK(return_state IN ('posting','sent','ambiguous','gone','skipped','closed')),
-        return_stamp TEXT
+        return_stamp TEXT, retry_at INTEGER
       ) STRICT;
       PRAGMA user_version=8;`);
+    // Early version 8 stores predate the persistent retry delay.
+    if (
+      network === "slack" &&
+      version === 8 &&
+      !db.query("SELECT 1 FROM pragma_table_info('monitor_deliveries') WHERE name='retry_at'").get()
+    )
+      db.exec("ALTER TABLE monitor_deliveries ADD COLUMN retry_at INTEGER");
     if (network !== "slack")
       db.exec(`
         CREATE TABLE IF NOT EXISTS replies(pairing TEXT,channel TEXT,stamp TEXT,root TEXT,PRIMARY KEY(pairing,channel,stamp)) STRICT;

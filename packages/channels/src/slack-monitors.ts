@@ -1,16 +1,19 @@
 import {
   createMonitor,
   FriendsError,
+  Ledger,
   monitorCreator,
   monitorRecipe,
   monitorState,
   MonitorStore,
   type Monitor,
 } from "@gettomo/core";
-import type { Execute } from "./config.ts";
+import { socket, type Execute } from "./config.ts";
 import type { Store, Pairing, Message } from "./state.ts";
 import type { Transport } from "./socket.ts";
 import { channelGone, notPosted } from "./bridge-checklist.ts";
+import { key } from "./bridge-ingress.ts";
+import { DeliveryPrecheckError } from "./bot-api.ts";
 import { monitorCommand } from "./commands.ts";
 import { escapeSlack } from "./format.ts";
 import { chatAccess } from "./chat-access.ts";
@@ -32,6 +35,7 @@ interface Row {
   status_stamp: string | null;
   shown: string | null;
   return_state: State;
+  retry_at: number | null;
 }
 const day = 86400000;
 const recent = (m: Monitor) => !m.endedAt || Date.parse(m.endedAt) >= Date.now() - day;
@@ -54,9 +58,17 @@ async function listing(s: Store, execute: Execute) {
   let remaining = 3450;
   for (const m of entries) {
     const row = s.db.query<Row, [number]>("SELECT * FROM monitor_deliveries WHERE id=?").get(m.id);
-    const uncertain =
-      row?.return_state === delivery.ambiguous || row?.return_state === delivery.gone;
-    const line = summary(m) + (uncertain ? " (return unconfirmed)" : "");
+    const result = row?.return_state;
+    const marker =
+      !m.endedAt ||
+      m.state === monitorState.stopped ||
+      result === delivery.sent ||
+      result === delivery.closed
+        ? ""
+        : result === delivery.gone
+          ? " (return not delivered)"
+          : " (return unconfirmed)";
+    const line = summary(m) + marker;
     remaining -= escapeSlack(line).length + 1;
     if (remaining < 0) {
       lines.push(`${entries.length - lines.length} omitted.`);
@@ -106,7 +118,34 @@ export async function runMonitorCommand(s: Store, p: Pairing, m: Message, execut
 }
 
 type Link = Pick<Message, "channel" | "root" | "revision">;
-function findLink(s: Store, p: Pairing, m: Monitor) {
+const retryDelay = 30_000;
+const linkWindow = 10 * 60_000;
+const taskMessage = (s: Store, p: Pairing, task: number) =>
+  s.db
+    .query<Message, [string, number]>(
+      "SELECT * FROM messages WHERE pairing=? AND task=? ORDER BY id LIMIT 1",
+    )
+    .get(p.id, task);
+
+function visibleLink(s: Store, p: Pairing, msg: Message): Link | null {
+  if (!chatAccess(s, p, msg.channel, msg.revision)?.share) return null;
+  if (
+    !msg.channel.startsWith("D") &&
+    (msg.state !== "done" || s.turn(msg.id)?.final_state !== delivery.sent)
+  )
+    return null;
+  const root = msg.root.startsWith("native:") ? msg.anchor : msg.root;
+  return root ? { channel: msg.channel, revision: msg.revision, root } : null;
+}
+
+// null means private delivery. undefined leaves this monitor unbound until its
+// own Slack turn finishes publishing or its ten-minute window expires.
+async function findLink(
+  s: Store,
+  p: Pairing,
+  m: Monitor,
+  execute: Execute,
+): Promise<Link | null | undefined> {
   if (m.creator === monitorCreator.chat) {
     const [, pairing, channel, stamp] = m.requestId.split(":");
     if (channel && stamp && pairing === p.id && m.requestId === watchKey(p, channel, stamp))
@@ -116,19 +155,42 @@ function findLink(s: Store, p: Pairing, m: Monitor) {
         )
         .get(p.id, channel, stamp, monitorCommand.watch);
   }
-  if (m.task === null) return null;
-  const link = s.db
-    .query<Link, [string, number]>(
-      "SELECT channel,CASE WHEN root LIKE 'native:%' THEN anchor ELSE root END AS root,revision FROM messages WHERE pairing=? AND task=? ORDER BY id LIMIT 1",
-    )
-    .get(p.id, m.task);
-  // A leader can create the monitor before drain has saved its task on the queued message.
+  const task = m.task;
+  if (task === null) return null;
+  const young = Date.now() - Date.parse(m.createdAt) < linkWindow;
+  let msg = taskMessage(s, p, task);
   if (
-    !link &&
+    !msg &&
+    young &&
     s.db.query("SELECT 1 FROM messages WHERE pairing=? AND state='queued' LIMIT 1").get(p.id)
+  ) {
+    const saved = await execute(Ledger.use((l) => l.getTask(task))).catch(() => null);
+    // Re-read after the await in case drain attached the task in the meantime.
+    msg = taskMessage(s, p, task);
+    if (
+      !msg &&
+      saved &&
+      s.db
+        .query<Message, [string]>(
+          "SELECT * FROM messages WHERE pairing=? AND state='queued' AND task IS NULL",
+        )
+        .all(p.id)
+        .some((row) => key(s, p, row) === saved.requestId)
+    )
+      return undefined;
+  }
+  if (!msg) return null;
+  const link = visibleLink(s, p, msg);
+  if (link) return link;
+  if (
+    young &&
+    chatAccess(s, p, msg.channel, msg.revision)?.share &&
+    (msg.state === "waiting" ||
+      msg.state === "attention" ||
+      s.turn(msg.id)?.final_state === delivery.posting)
   )
     return undefined;
-  return link;
+  return null;
 }
 
 const phase = { status: "status", result: "return" } as const;
@@ -151,21 +213,84 @@ async function deliver(
   m: Monitor,
   row: Row,
   valid: () => boolean,
+  ownerDm: () => Promise<string>,
 ) {
-  const { channel, thread } = row;
+  if (!client.monitorText || !valid()) return;
+  const ids: [number, string] = [m.id, p.id];
+  const due = !!m.endedAt && m.state !== monitorState.stopped && row.return_state === null;
   const shown = JSON.stringify([m.state, m.lastText, m.consecutiveErrors]);
-  const markGone = () =>
+  const retry = () =>
+    s.db.run("UPDATE monitor_deliveries SET retry_at=? WHERE id=? AND pairing=?", [
+      Date.now() + retryDelay,
+      ...ids,
+    ]);
+  const fallback = () => {
+    row.thread = null;
+    row.channel = p.owner;
+    row.revision = p.id;
     s.db.run(
-      "UPDATE monitor_deliveries SET status_state='gone',return_state=coalesce(return_state,'gone') WHERE id=? AND pairing=?",
-      [m.id, p.id],
+      "UPDATE monitor_deliveries SET channel=?,revision=?,thread=NULL,status_state='gone',retry_at=NULL WHERE id=? AND pairing=?",
+      [p.owner, p.id, ...ids],
     );
+  };
+  const permitted = () => {
+    if (!valid()) return false;
+    if (row.channel.startsWith("D")) return row.revision === p.id;
+    if (m.task === null) return false;
+    const msg = taskMessage(s, p, m.task);
+    const link = msg && visibleLink(s, p, msg);
+    return (
+      link?.channel === row.channel &&
+      link.revision === row.revision &&
+      (!row.thread || link.root === row.thread)
+    );
+  };
+  const lostChannel = (error: unknown) =>
+    !row.channel.startsWith("D") && (gone(error) || error instanceof DeliveryPrecheckError);
+  const missingThread = () => {
+    row.thread = null;
+    s.db.run(
+      "UPDATE monitor_deliveries SET thread=NULL,status_state='gone',retry_at=NULL WHERE id=? AND pairing=?",
+      ids,
+    );
+  };
+  if (row.channel !== p.owner && !permitted()) fallback();
+  // A task's DM must actually belong to this owner. The lookup is isolated
+  // from ingress, including both pending requests and their cached outcome.
+  if (row.channel === p.owner || row.channel.startsWith("D")) {
+    if (!due && !row.thread) return;
+    let channel: string;
+    try {
+      channel = await ownerDm();
+    } catch (error) {
+      if (gone(error)) {
+        if (row.thread) fallback();
+        if (due)
+          s.db.run(
+            "UPDATE monitor_deliveries SET return_state='gone' WHERE id=? AND pairing=? AND return_state IS NULL",
+            ids,
+          );
+      } else retry();
+      return;
+    }
+    if (!valid()) return;
+    if (channel !== row.channel) {
+      if (row.thread) fallback();
+      row.channel = channel;
+      s.db.run("UPDATE monitor_deliveries SET channel=? WHERE id=? AND pairing=?", [
+        channel,
+        ...ids,
+      ]);
+    }
+  }
+
   async function post(kind: Phase) {
     const result = kind === phase.result;
-    if (!valid() || !client.monitorText) return;
+    if (!client.monitorText || !permitted()) return;
     if (
       !s.db.run(
         `UPDATE monitor_deliveries SET ${kind}_state='posting' WHERE id=? AND pairing=? AND ${kind}_state IS NULL`,
-        [m.id, p.id],
+        ids,
       ).changes
     )
       return;
@@ -175,66 +300,84 @@ async function deliver(
       const text = result ? summary(m) : status(m);
       try {
         stamp = await client.monitorText(
-          channel,
+          row.channel,
           text,
-          valid,
-          thread ? { thread, broadcast: result } : {},
+          permitted,
+          row.thread ? { thread: row.thread, broadcast: result } : {},
         );
       } catch (error) {
-        if (!thread || slackReason(error) !== "thread_not_found") throw error;
-        if (result) stamp = await client.monitorText(channel, text, valid, {});
-        else state = delivery.gone;
+        if (!row.thread || slackReason(error) !== "thread_not_found") throw error;
+        missingThread();
+        if (!result) return;
+        stamp = await client.monitorText(row.channel, text, permitted, {});
       }
       if (stamp) state = delivery.sent;
     } catch (error) {
-      if (gone(error)) {
-        markGone();
-        if (!result) return false;
+      if (lostChannel(error)) {
+        // Slack refused the post or the preflight prevented it. Only in
+        // these cases may a claimed return move to the owner's DM.
+        fallback();
+        if (!result) return;
+        state = null;
+      } else if (gone(error)) {
         state = delivery.gone;
+        if (!result) {
+          fallback();
+          return;
+        }
       } else if (
         notPosted(error) ||
         ["missing_scope", "invalid_auth", "no_permission", "token_revoked"].includes(
           slackReason(error) ?? "",
         )
-      )
+      ) {
         state = null;
+        retry();
+      }
     }
     s.db.run(
       `UPDATE monitor_deliveries SET ${kind}_state=?,${kind}_stamp=?,shown=coalesce(?,shown) WHERE id=? AND pairing=? AND ${kind}_state='posting'`,
-      [state, stamp ?? null, !result && stamp ? shown : null, m.id, p.id],
+      [state, stamp ?? null, !result && stamp ? shown : null, ...ids],
     );
-    return true;
   }
-  if (thread && row.status_state === null) {
-    if (!(await post(phase.status))) return;
+  if (row.thread && row.status_state === null) {
+    await post(phase.status);
+    if (row.channel === p.owner) return;
   } else if (
-    thread &&
+    row.thread &&
     row.status_state === delivery.sent &&
     row.status_stamp &&
     row.shown !== shown &&
-    valid()
+    permitted()
   ) {
+    // A crash can lose the acknowledgement even if Slack applied the edit.
+    // Forget the previous display before sending, including for A -> B -> A.
+    s.db.run("UPDATE monitor_deliveries SET shown=NULL,retry_at=? WHERE id=? AND pairing=?", [
+      Date.now() + retryDelay,
+      ...ids,
+    ]);
     try {
-      if (await client.monitorText?.(channel, status(m), valid, { stamp: row.status_stamp }))
-        s.db.run("UPDATE monitor_deliveries SET shown=? WHERE id=? AND pairing=?", [
+      if (await client.monitorText(row.channel, status(m), permitted, { stamp: row.status_stamp }))
+        s.db.run("UPDATE monitor_deliveries SET shown=?,retry_at=NULL WHERE id=? AND pairing=?", [
           shown,
-          m.id,
-          p.id,
+          ...ids,
         ]);
+      else retry();
     } catch (error) {
-      if (gone(error)) {
-        markGone();
+      if (lostChannel(error) || gone(error)) {
+        fallback();
         return;
       }
-      if (slackReason(error) === "message_not_found")
-        s.db.run("UPDATE monitor_deliveries SET status_state='gone' WHERE id=? AND pairing=?", [
-          m.id,
-          p.id,
-        ]);
+      if (slackReason(error) === "thread_not_found") missingThread();
+      else if (slackReason(error) === "message_not_found")
+        s.db.run(
+          "UPDATE monitor_deliveries SET status_state='gone',retry_at=NULL WHERE id=? AND pairing=?",
+          ids,
+        );
+      else retry();
     }
   }
-  if (m.endedAt && m.state !== monitorState.stopped && row.return_state === null)
-    await post(phase.result);
+  if (due) await post(phase.result);
 }
 
 async function pass(
@@ -255,17 +398,18 @@ async function pass(
       saved.appToken === p.appToken
     );
   };
-  if (!valid()) return;
-  // The previous pass has finished or the bridge restarted. Never replay an unresolved claim.
+  if (!valid() || !client.monitorOwnerDm) return;
+  // Single flight means a posting claim here outlived the request that owned it.
   for (const kind of Object.values(phase))
     s.db.run(
       `UPDATE monitor_deliveries SET ${kind}_state='ambiguous' WHERE pairing=? AND ${kind}_state='posting'`,
       [p.id],
     );
   const entries = await list(execute);
-  let dm: string | null | undefined;
+  let dm: Promise<string> | undefined;
+  const resolveOwner = client.monitorOwnerDm.bind(client);
+  const ownerDm = () => (dm ??= resolveOwner(p.owner));
   for (const [index, m] of entries.entries()) {
-    // Yield between batches when the history includes many settled checks.
     if (index && index % 50 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0));
     if (!("state" in m)) continue;
     if (!connected()) return;
@@ -279,37 +423,45 @@ async function pass(
           );
           continue;
         }
-        const link = findLink(s, p, m);
-        if (link === undefined) continue;
-        if (!link && dm === undefined) dm = await client.ownerDmChannel?.(p.owner);
-        const channel = link?.channel ?? dm;
-        if (!channel || !valid()) continue;
+        const link = await findLink(s, p, m, execute);
+        if (link === undefined || !valid()) continue;
         row = s.db
           .query<
             Row,
             [number, string, string | null, string, string]
           >(`INSERT INTO monitor_deliveries(id,pairing,channel,thread,revision)
-              SELECT ?,id,?,?,? FROM pairing WHERE id=? ON CONFLICT DO NOTHING RETURNING *`)
-          .get(m.id, channel, link?.root ?? null, link?.revision ?? p.id, p.id);
+          SELECT ?,id,?,?,? FROM pairing WHERE id=? ON CONFLICT DO NOTHING RETURNING *`)
+          .get(m.id, link?.channel ?? p.owner, link?.root ?? null, link?.revision ?? p.id, p.id);
       }
-      if (!row || !row.channel || row.return_state === delivery.gone) continue;
-      const target = row;
-      const allowed = () => valid() && !!chatAccess(s, p, target.channel, target.revision);
-      await deliver(s, p, client, m, row, allowed);
+      if (!row?.channel || row.return_state === delivery.gone || (row.retry_at ?? 0) > Date.now())
+        continue;
+      if (
+        !row.thread &&
+        (row.return_state !== null || !m.endedAt || m.state === monitorState.stopped)
+      )
+        continue;
+      await deliver(s, p, client, m, row, valid, ownerDm);
     } catch {
-      /* A failed destination must not starve later monitors. */
+      /* One failed destination must not starve later monitors. */
     }
   }
 }
+
 export function monitorLoop(execute: Execute) {
   let busy = false,
     next = 0;
-  return (s: Store, p: Pairing, client: Transport, connected: () => boolean) => {
+  // A separate web client has its own request queue and owner DM cache.
+  // Never start a second Socket Mode listener.
+  let isolated: { source: Transport; client: Transport } | undefined;
+  return (s: Store, p: Pairing, source: Transport, connected: () => boolean) => {
     if (busy || Date.now() < next) return;
     busy = true;
     next = Date.now() + 1000;
     void Promise.resolve()
-      .then(() => pass(s, p, client, execute, connected))
+      .then(async () => {
+        if (isolated?.source !== source) isolated = { source, client: await socket(p) };
+        await pass(s, p, isolated.client, execute, connected);
+      })
       .catch(() => undefined)
       .finally(() => {
         busy = false;

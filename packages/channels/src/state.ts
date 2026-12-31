@@ -693,7 +693,8 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
         FROM pairing p JOIN messages m ON m.pairing=p.id;
         DELETE FROM monitor_deliveries WHERE return_state IS NULL;
         UPDATE monitor_deliveries SET pairing=NULL,channel=NULL,thread=NULL,revision=NULL,status_state=NULL,
-          status_stamp=NULL,shown=NULL,return_state='closed',return_stamp=NULL;
+          status_stamp=NULL,shown=NULL,retry_at=NULL,return_stamp=NULL,
+          return_state=CASE return_state WHEN 'sent' THEN 'closed' WHEN 'posting' THEN 'ambiguous' ELSE return_state END;
         DELETE FROM pairing; DELETE FROM bindings; DELETE FROM messages; DELETE FROM cards; DELETE FROM notices;`);
         })
         .immediate();

@@ -196,6 +196,7 @@ export interface Transport {
     card: RenderedActivityCard,
     authorized: () => boolean,
   ): Promise<boolean>;
+  monitorOwnerDm?(owner: string): Promise<string>;
   ownerDmChannel?(owner: string): Promise<string | null>;
   disconnect(): Promise<void>;
 }
@@ -578,6 +579,12 @@ export class SlackSocket extends SlackAdapter implements Transport {
       });
     this.ownerDms.set(owner, lookup);
     return lookup;
+  }
+  async monitorOwnerDm(owner: string) {
+    const result = await this.ownerDm(owner);
+    if (typeof result === "string")
+      throw new DeliveryPrecheckError(result === "error" ? "transient" : "blocked");
+    return result.id;
   }
   async ownerDmChannel(owner: string) {
     const result = await this.ownerDm(owner);
