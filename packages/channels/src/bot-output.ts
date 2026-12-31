@@ -8,7 +8,6 @@ import {
   type api,
   type Data,
   record,
-  numeric,
   snowflake,
   BotRequestError,
   DiscordDMUnavailable,
@@ -88,70 +87,40 @@ export const discordActivityPayload = (card: RenderedActivityCard) => ({
 });
 
 const messageEditor =
-  (call: ReturnType<typeof api>, telegram: boolean, dmChannel: () => Promise<string>) =>
+  (call: ReturnType<typeof api>, dmChannel: () => Promise<string>) =>
   async (
     channel: string,
     stamp: string,
     authorized: () => boolean,
-    payload: (chat: string, dm: boolean) => Data,
+    payload: (dm: boolean) => Data,
   ) => {
     const chat = channel.slice(1);
     const dm = channel.startsWith("D");
     if ((!dm && !channel.startsWith("C")) || !authorized()) return false;
-    if (!telegram && dm && (chat !== (await dmChannel()) || !authorized())) return false;
+    if (dm && (chat !== (await dmChannel()) || !authorized())) return false;
     try {
-      if (telegram)
-        await call("editMessageText", { ...payload(chat, dm), message_id: Number(stamp) });
-      else await call("channels/" + chat + "/messages/" + stamp, payload(chat, dm), "PATCH");
+      await call("channels/" + chat + "/messages/" + stamp, payload(dm), "PATCH");
       return true;
     } catch (error) {
-      if (
-        telegram &&
-        error instanceof BotRequestError &&
-        error.status === 400 &&
-        error.description?.includes("message is not modified")
-      )
-        return true;
       if (dm || (error instanceof BotRequestError && [400, 403, 404].includes(error.status)))
         return false;
       throw error;
     }
   };
 
-export function activityOutput(
-  network: "discord" | "telegram",
-  call: ReturnType<typeof api>,
-  dmChannel: () => Promise<string>,
-) {
-  const telegram = network === "telegram";
-  const edit = messageEditor(call, telegram, dmChannel);
-  const payload = (chat: string, card: RenderedActivityCard) =>
-    telegram
-      ? {
-          chat_id: chat,
-          text: card.text,
-          link_preview_options: { is_disabled: true },
-          reply_markup: {
-            inline_keyboard: card.rows.map((row) =>
-              row.map(({ label, token }) => ({ text: label, callback_data: token })),
-            ),
-          },
-        }
-      : discordActivityPayload(card);
+export function activityOutput(call: ReturnType<typeof api>, dmChannel: () => Promise<string>) {
+  const edit = messageEditor(call, dmChannel);
   return {
     async post(channel: string, card: RenderedActivityCard, authorized: () => boolean) {
       const chat = channel.slice(1);
       if (!authorized()) return;
       const response = record(
-        await call(
-          telegram ? "sendMessage" : "channels/" + chat + "/messages",
-          payload(chat, card),
-        ),
+        await call("channels/" + chat + "/messages", discordActivityPayload(card)),
       );
-      return telegram ? numeric(response["message_id"]) : snowflake(response["id"]);
+      return snowflake(response["id"]);
     },
     edit: (channel: string, stamp: string, card: RenderedActivityCard, authorized: () => boolean) =>
-      edit(channel, stamp, authorized, (chat) => payload(chat, card)),
+      edit(channel, stamp, authorized, () => discordActivityPayload(card)),
   };
 }
 
@@ -172,13 +141,6 @@ const discordStopComponents = (stopMessageId?: number | null) =>
       ]
     : [];
 
-const telegramStopMarkup = (stopMessageId?: number | null) => ({
-  inline_keyboard:
-    typeof stopMessageId === "number"
-      ? [[{ text: "Stop", callback_data: stopCustomId(stopMessageId), style: "danger" }]]
-      : [],
-});
-
 export function output(
   s: Store,
   p: Pairing,
@@ -187,7 +149,6 @@ export function output(
   getApplication: () => string = () => p.bot,
   takeContext?: (key: string) => readonly ThreadContextMessage[] | undefined,
 ) {
-  const tg = s.network === "telegram";
   async function post(
     channel: string,
     text: string,
@@ -199,14 +160,13 @@ export function output(
     stopMessageId?: number | null,
   ) {
     const chat = channel.slice(1);
-    const chunks = formatted ? [text] : splitChat(formatChat(text, s.network), tg ? 2000 : 1900);
+    const chunks = formatted ? [text] : splitChat(formatChat(text, s.network), 1900);
     const attachStop = typeof stopMessageId === "number" && channel.startsWith("C");
     let posted;
     for (const [i, part] of chunks.entries()) {
-      if (i && !tg && channel.startsWith("C")) await sleep(1100);
+      if (i && channel.startsWith("C")) await sleep(1100);
       if (!authorized()) return posted;
-      if (!tg && channel.startsWith("D") && (chat !== (await dmChannel()) || !authorized()))
-        return posted;
+      if (channel.startsWith("D") && (chat !== (await dmChannel()) || !authorized())) return posted;
       if (discordDelivery) {
         let verified: boolean;
         try {
@@ -218,45 +178,33 @@ export function output(
         if (!verified || !authorized()) return posted;
       }
       const response = record(
-        tg
-          ? await call("sendMessage", {
-              chat_id: chat,
-              text: part,
-              link_preview_options: { is_disabled: true },
-              ...(root ? { reply_parameters: { message_id: Number(root) } } : {}),
-              ...(i === 0 && attachStop ? { reply_markup: telegramStopMarkup(stopMessageId) } : {}),
-            })
-          : await call("channels/" + chat + "/messages", {
-              content: part,
-              allowed_mentions: { parse: [], replied_user: false },
-              flags: 4,
-              ...(root ? { message_reference: { message_id: root } } : {}),
-              ...(i === 0 && attachStop
-                ? { components: discordStopComponents(stopMessageId) }
-                : {}),
-            }).catch((error: unknown) => {
-              if (channel.startsWith("D")) throw new DiscordDMUnavailable();
-              throw error;
-            }),
+        await call("channels/" + chat + "/messages", {
+          content: part,
+          allowed_mentions: { parse: [], replied_user: false },
+          flags: 4,
+          ...(root ? { message_reference: { message_id: root } } : {}),
+          ...(i === 0 && attachStop ? { components: discordStopComponents(stopMessageId) } : {}),
+        }).catch((error: unknown) => {
+          if (channel.startsWith("D")) throw new DiscordDMUnavailable();
+          throw error;
+        }),
       );
-      const stamp = tg ? numeric(response["message_id"]) : snowflake(response["id"]);
+      const stamp = snowflake(response["id"]);
       if (!stamp) {
-        if (!tg && channel.startsWith("D")) throw new DiscordDMUnavailable();
+        if (channel.startsWith("D")) throw new DiscordDMUnavailable();
         throw new Error("Missing outbound message ID");
       }
       // A multipart answer can occupy the worker longer than the normal heartbeat interval.
       if (chunks.length > 1) markActive(s, p);
-      posted ??= { channel, stamp, app: tg ? p.bot : getApplication() };
+      posted ??= { channel, stamp, app: getApplication() };
       const route = discordDelivery?.threadRoot ?? root;
       if (route && s.paired(p)) {
-        if (tg)
-          s.db.run("INSERT OR IGNORE INTO replies VALUES(?,?,?,?)", [p.id, channel, stamp, route]);
-        else s.recordDiscordReply(p, channel, stamp, route);
+        s.recordDiscordReply(p, channel, stamp, route);
       }
     }
     return posted;
   }
-  const edit = messageEditor(call, tg, dmChannel);
+  const edit = messageEditor(call, dmChannel);
   return {
     post,
     edit: (
@@ -267,21 +215,14 @@ export function output(
       formatted = false,
       stopMessageId?: number | null,
     ) =>
-      edit(channel, stamp, authorized, (chat, dm) => {
+      edit(channel, stamp, authorized, (dm) => {
         const content = formatted ? text : formatChat(text, s.network);
-        return tg
-          ? {
-              chat_id: chat,
-              text: content,
-              link_preview_options: { is_disabled: true },
-              ...(!dm ? { reply_markup: telegramStopMarkup(stopMessageId) } : {}),
-            }
-          : {
-              content,
-              flags: 4,
-              allowed_mentions: { parse: [], replied_user: false },
-              ...(!dm ? { components: discordStopComponents(stopMessageId) } : {}),
-            };
+        return {
+          content,
+          flags: 4,
+          allowed_mentions: { parse: [], replied_user: false },
+          ...(!dm ? { components: discordStopComponents(stopMessageId) } : {}),
+        };
       }),
     react: async (
       channel: string,
@@ -292,15 +233,7 @@ export function output(
     ) => {
       if (!channel.startsWith("C") || !authorized()) return;
       const chat = channel.slice(1);
-      if (tg) {
-        if (!/^[1-9]\d{0,19}$/.test(stamp)) return;
-        await call("setMessageReaction", {
-          chat_id: chat,
-          message_id: Number(stamp),
-          reaction: add ? [{ type: "emoji", emoji: add }] : [],
-        }).catch(() => undefined);
-        return;
-      }
+
       if (!snowflake(chat) || !snowflake(stamp)) return;
       let removed = false;
       if (remove && remove !== add) {
@@ -340,7 +273,7 @@ export function output(
       bot: string,
     ): Promise<readonly ThreadContextMessage[]> => {
       const cached = takeContext?.(channel + ":" + beforeStamp) ?? [];
-      if (tg || !channel.startsWith("C")) return cached;
+      if (!channel.startsWith("C")) return cached;
       const chatId = channel.slice(1);
       if (
         !snowflake(chatId) ||
@@ -394,7 +327,7 @@ export function output(
     },
     sendOwnerDm: async (text: string) => {
       try {
-        const id = tg ? p.owner : await dmChannel();
+        const id = await dmChannel();
         await post("D" + id, text, () => s.paired(p)?.id === p.id);
       } catch (error) {
         if (!(error instanceof DiscordDMUnavailable || error instanceof BotRequestError))
@@ -403,7 +336,7 @@ export function output(
     },
     direct: async (owner: string, text: string, authorized?: () => boolean) => {
       if (owner !== p.owner || (authorized && !authorized())) return;
-      const id = tg ? owner : await dmChannel();
+      const id = await dmChannel();
       await post("D" + id, text, () => {
         if (authorized) return authorized();
         const now = s.current();

@@ -83,8 +83,6 @@ const validSlackMigrationAnchor = (
   }
 };
 
-const telegramChannel = /^(?:D[1-9]\d{0,19}|C-[1-9]\d{0,18})$/;
-
 function validateBaseTables(
   db: Database,
   expectedTables: Map<string, readonly string[]>,
@@ -138,7 +136,7 @@ function validNetworkPairing(network: Network, p: Pairing, version: number): boo
       (version < 3 || readableSuggestions(p.approvals))
     );
   }
-  const tokenPattern = network === "telegram" ? /^\d+:[A-Za-z0-9_-]+$/ : /^[A-Za-z0-9_.-]+$/;
+  const tokenPattern = /^[A-Za-z0-9_.-]+$/;
   return (
     tokenPattern.test(p.botToken) &&
     discordId(p.bot) &&
@@ -384,18 +382,12 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
       : null;
 
   const validChannel = (channel: string) =>
-    network === "slack"
-      ? slackChannel.test(channel)
-      : network === "telegram"
-        ? telegramChannel.test(channel)
-        : discordChannel(channel);
+    network === "slack" ? slackChannel.test(channel) : discordChannel(channel);
   const validStamp = (stamp: string) =>
     network === "slack" ? slackIngressStamp.test(stamp) : discordId(stamp);
   const validAnchor = network === "slack" ? validSlackMigrationAnchor : validLinkOnlyAnchor;
   const allowChannelOverride =
-    (network === "slack" && version >= 6) ||
-    (network === "telegram" && version >= 5) ||
-    (network === "discord" && version >= 12);
+    (network === "slack" && version >= 6) || (network === "discord" && version >= 12);
   const allowStopped = network === "slack" && version >= 6;
   const allowedStates = [
     "queued",
@@ -585,15 +577,6 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
         )
     )
       throw new Error("Invalid " + network + " reply");
-    if (
-      network === "telegram" &&
-      db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='polling'").get() &&
-      db
-        .query<{ bot: string; offset: number }, []>("SELECT * FROM polling")
-        .all()
-        .some((row) => !discordId(row.bot) || !counter(row.offset))
-    )
-      throw new Error("Invalid telegram polling cursor");
   }
 }
 
@@ -615,8 +598,7 @@ CREATE TABLE chat_turns(
 ) STRICT;
 CREATE INDEX chat_cards ON chat_turns(card_stamp) WHERE card_stamp IS NOT NULL;`;
 
-export const latestChannelVersion = (network: Network) =>
-  network === "discord" ? 13 : network === "slack" ? 7 : 6;
+export const latestChannelVersion = (network: Network) => (network === "discord" ? 13 : 7);
 
 // Install only on first use, after migration. Previous CLIs accept the current
 // version and write pairing.briefing even for "off". Honor those writes too.
@@ -703,8 +685,6 @@ export function migrateChannelStore(db: Database, network: Network) {
       db.exec(`
         CREATE TABLE IF NOT EXISTS replies(pairing TEXT,channel TEXT,stamp TEXT,root TEXT,PRIMARY KEY(pairing,channel,stamp)) STRICT;
         CREATE TABLE IF NOT EXISTS polling(bot TEXT PRIMARY KEY,offset INTEGER NOT NULL) STRICT;`);
-    if (network === "telegram" && version < 6)
-      db.exec(`${chatTurnsSchema}\nPRAGMA user_version=6;`);
     if (network === "discord" && version < 6)
       db.exec(`
         ALTER TABLE bindings ADD COLUMN activity TEXT NOT NULL DEFAULT 'detailed'

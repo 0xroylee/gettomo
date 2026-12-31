@@ -435,6 +435,7 @@ export const ADAPTER_REQUEST_PREFIXES = [
   "bench:",
   "factory:",
   "slack:",
+  // Keep legacy chat sessions out of CLI reuse.
   "telegram:",
   "discord:",
   "discord-slash:",
@@ -550,7 +551,6 @@ export const STARTER_COMMANDS: ReadonlyArray<CommandConfig & { kind: "builtin" }
 
 export const normalizeCommandLookup = (name: string) =>
   name.replace(/^\/+/, "").toLowerCase().replaceAll("_", "-");
-export const telegramCommandName = (name: string) => name.replaceAll("-", "_");
 
 export function expandCommandPrompt(template: string, args: string) {
   const trimmed = args.trim();

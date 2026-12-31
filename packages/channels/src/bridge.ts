@@ -275,7 +275,7 @@ export async function drain(
     if (thread) return postThread(state, text, false, verifyCompleted);
     // Discord splits full channel answers at the transport limit and rechecks the binding per post.
     const fullDiscord = s.network === "discord" && !dm && sharing();
-    const limit = s.network === "slack" ? 3500 : s.network === "telegram" ? 2000 : 1900;
+    const limit = s.network === "slack" ? 3500 : 1900;
     const parts = fullDiscord
       ? [text]
       : splitChat(
@@ -649,7 +649,7 @@ export async function drain(
       return finish("info", resolved.text);
     }
     if (resolved.command.kind === "builtin") {
-      const detail = dm || (s.network !== "telegram" && (sharing() || privateSlash));
+      const detail = dm || sharing() || privateSlash;
       const text = await instantCommand(execute, resolved.command, s.network, detail, blockers);
       return finish("info", text, null, "", detail);
     }
@@ -763,7 +763,7 @@ export async function drain(
   )
     return finish(
       "blocked",
-      dm && (s.network === "discord" || s.network === "telegram")
+      dm && s.network === "discord"
         ? "Previous turn blocked. Check GetTomo locally, or start a fresh session with /new or new: <request>."
         : "Previous turn blocked. Check GetTomo locally and start a new thread.",
     );
@@ -1396,7 +1396,7 @@ export async function drain(
         state === "done" && share && (s.network === "slack" || report.task.target.startsWith("@"));
       const rawFinal =
         state === "blocked" ? text : useSharedAnswer ? sharedTurnAnswer(report) : text;
-      const limit = s.network === "slack" ? 3500 : s.network === "telegram" ? 2000 : 1900;
+      const limit = s.network === "slack" ? 3500 : 1900;
       const parts = fullDiscord
         ? [rawFinal]
         : splitChat(

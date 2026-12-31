@@ -169,15 +169,7 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
       assertFile();
       const p = savedPairing();
       if (network === "slack") return !!p && !readableSlackIdentity(p);
-      if (network === "telegram")
-        return (
-          !!p &&
-          (!/^\d+:[A-Za-z0-9_-]+$/.test(p.botToken) ||
-            !discordId(p.bot) ||
-            p.team !== p.bot ||
-            !discordId(p.owner) ||
-            p.bot === p.owner)
-        );
+
       const origin = primaryOrigin();
       return p ? !readablePrimary(p, origin) || !readableCredential(p) : !!origin;
     };

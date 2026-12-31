@@ -18,7 +18,6 @@ export type ChatControl =
 const channelRefs = {
   slack: /^(?:#[^\s]+|<#[CG][A-Z0-9]+(?:\|[^>]*)?>|[CG][A-Z0-9]+)$/,
   discord: /^(?:#[^\s]+|<#[1-9]\d{0,19}>|[1-9]\d{0,19})$/,
-  telegram: /^-[1-9]\d{0,18}$/,
 };
 const targetRef = /^@?[A-Za-z][A-Za-z0-9_-]{0,31}$/;
 const modeOf = (word: string | undefined): Mode | null => {
@@ -27,18 +26,14 @@ const modeOf = (word: string | undefined): Mode | null => {
 };
 
 const activityUsage = "Use /tomo activity.";
-export function parseActivityControl(
-  text: string,
-  bot?: string,
-  username?: string,
-): ChatControl | null {
+export function parseActivityControl(text: string, bot?: string): ChatControl | null {
   let input = text.trim();
   const mention = /^<@!?([A-Z0-9]+)(?:\|[^<>]*)?>\s+/i.exec(input);
   if (mention && mention[1] === bot) input = input.slice(mention[0].length);
-  const match = /^\/tomo(?:@(\w+))?\s+(activity|inbox)(?:\s+(.*))?$/is.exec(input);
-  if (!match || (match[1] && match[1].toLowerCase() !== username?.toLowerCase())) return null;
-  const action = match[2]?.toLowerCase() === "inbox" ? "inbox" : "activity";
-  return match[3] ? { action: "usage", text: `Use /tomo ${action}.` } : { action };
+  const match = /^\/tomo\s+(activity|inbox)(?:\s+(.*))?$/is.exec(input);
+  if (!match) return null;
+  const action = match[1]?.toLowerCase() === "inbox" ? "inbox" : "activity";
+  return match[2] ? { action: "usage", text: `Use /tomo ${action}.` } : { action };
 }
 
 export function parseChatControl(
@@ -48,10 +43,9 @@ export function parseChatControl(
     addressed,
     network,
     bot,
-    username,
-  }: { dm: boolean; addressed: boolean; network: Network; bot?: string; username?: string },
+  }: { dm: boolean; addressed: boolean; network: Network; bot?: string },
 ): ChatControl | null {
-  const activity = parseActivityControl(text, bot, network === "telegram" ? username : undefined);
+  const activity = parseActivityControl(text, bot);
   if (activity) return activity;
   const input = text.trim();
   const slash = input.startsWith("/");
@@ -130,8 +124,7 @@ async function defaultTarget(s: Store, p: Pairing, execute: Execute) {
 }
 
 const inline = (text: string) => text.replace(/[\p{Cc}`]/gu, "");
-const mentionFor = (s: Store, p: Pairing) =>
-  s.network === "telegram" ? "/tomo" : "<@" + p.bot + ">";
+const mentionFor = (p: Pairing) => "<@" + p.bot + ">";
 
 async function channelList(s: Store, p: Pairing, transport?: Transport) {
   const rows = s.db.query<Binding, []>("SELECT * FROM bindings ORDER BY channel").all();
@@ -140,9 +133,7 @@ async function channelList(s: Store, p: Pairing, transport?: Transport) {
     s.network === "slack" ? row.channel : row.channel.startsWith("C") ? row.channel.slice(1) : null;
   const discovered = await (s.network === "slack"
     ? transport?.listChannels?.()
-    : s.network === "discord"
-      ? listDiscordChannels(p.botToken)
-      : undefined
+    : listDiscordChannels(p.botToken)
   )?.catch(() => null);
   const channels = new Map<string, string>();
   const bindings = new Map<string, Binding>();
@@ -182,9 +173,6 @@ async function channelList(s: Store, p: Pairing, transport?: Transport) {
             s.network +
             ".db locally.",
         ]),
-    ...(s.network === "telegram"
-      ? ["Tip: mention the bot with 'bind' inside any Telegram group to connect it."]
-      : []),
   ].join("\n");
 }
 
@@ -206,8 +194,6 @@ export async function executeChatControl(
   if (control.action === "inbox") return "Use /tomo inbox.";
   if (control.action === "channels") return channelList(s, p, transport);
   const mode = control.action === "bind" ? control.mode : null;
-  if (network === "telegram" && mode === "share")
-    return "Telegram groups support status-only bindings.";
 
   const ref = control.channel;
   let id =
@@ -277,7 +263,7 @@ export async function executeChatControl(
         );
       target = resolved.target;
     }
-    const share = target !== undefined && network !== "telegram" && mode !== "status";
+    const share = target !== undefined && mode !== "status";
     await execute(
       configureChannel(
         {
@@ -307,7 +293,7 @@ export async function executeChatControl(
           " (sharing replies). Everyone in " +
           label +
           " can read agent answers.\nSend " +
-          mentionFor(s, p) +
+          mentionFor(p) +
           " bind status for status-only updates."
       : prefix + " (status only).";
   } catch (error) {
@@ -320,15 +306,12 @@ export async function unboundChannelHint(
   p: Pairing,
   channel: string,
   execute: Execute,
-  mention = mentionFor(s, p),
+  mention = mentionFor(p),
 ) {
   const existing = s.binding(channel);
   if (existing && !readableBinding(existing, s.network)) return unreadable;
   const resolved = await defaultTarget(s, p, execute);
-  const telegram = s.network === "telegram";
-  const intro = telegram
-    ? "This group is not connected yet. "
-    : "This channel is not connected yet. ";
+  const intro = "This channel is not connected yet. ";
   if ("text" in resolved)
     return intro + "Send " + mention + " bind <teammate|@team> here. " + resolved.text;
   return (
@@ -336,16 +319,13 @@ export async function unboundChannelHint(
     "Send " +
     mention +
     " bind" +
-    (telegram ? "" : " (or /tomo bind)") +
+    " (or /tomo bind)" +
     " here to connect " +
     resolved.target +
-    (telegram
-      ? " (status only)."
-      : " and share replies, or " + mention + " bind status for status-only updates.")
+    (" and share replies, or " + mention + " bind status for status-only updates.")
   );
 }
 
-// Telegram already holds the write transaction that persists its polling offset.
 export function claimControlStamp(s: Store, p: Pairing, channel: string, stamp: string) {
   const claim = () =>
     !!s.db.run("INSERT OR IGNORE INTO retired VALUES(?,?,?)", [p.team, channel, stamp]).changes;

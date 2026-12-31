@@ -45,7 +45,7 @@ export const mainHelp = (version: string): string =>
     "",
     "Chat bridge:",
     "  plugin install|setup|run|list|enable|disable|uninstall   Manage optional plugins",
-    "  <slack|telegram|discord> setup          Pair a bot and bind channels",
+    "  <slack|discord> setup                   Pair a bot and bind channels",
     "  slack connect | status | bind           Set up Slack DMs and channel threads",
     "  bridge start | status | stop | run      Run the local chat bridge (alias: daemon)",
     '  run add @team "<prompt>" [--limit N]   Queue a team run for the local bridge',
@@ -100,7 +100,7 @@ const bridgeHelp = (cmd: "bridge" | "daemon", summary: string): ReadonlyArray<st
   summary,
   "Run stays in the foreground. Start detaches one local chat bridge per GetTomo home",
   "and switches folders if already running elsewhere.",
-  "Holds paired Slack, Discord and Telegram connections open, refreshes live permission",
+  "Holds paired Slack and Discord connections open, refreshes live permission",
   "blockers every 15s by default, and advances queued @team runs. Stop leaves agents running.",
 ];
 
@@ -121,7 +121,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "       gettomo plugin run vercel-factory --resume <task> [--approve <code>]",
     "       gettomo plugin run vercel-factory --resume <task> [--pr-title <text>] [--summary <text>]",
     "                                     [--observed <text>] [--limits <text>]",
-    "       gettomo plugin enable <name> [--channels slack,telegram,discord]",
+    "       gettomo plugin enable <name> [--channels slack,discord]",
     "       gettomo plugin disable|uninstall <name>",
     "",
     "Plugins:",
@@ -146,7 +146,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "On first setup, a reachable Paseo is selected automatically unless you specify a runtime.",
     "Use --avatar-style builtin|winkfold|winkfold:<doodles|blocks|profiles|bloom|stamps|pixels|blots|bauhaus> to choose a team avatar style.",
     "Use -y or --yes to skip prompts, and --start-daemon to launch the local chat bridge.",
-    "Pair chat apps anytime with gettomo <slack|discord|telegram> setup.",
+    "Pair chat apps anytime with gettomo <slack|discord> setup.",
   ],
   init: [
     `Usage: ${NAME} init`,
@@ -457,32 +457,24 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
   ],
 };
 
-for (const network of ["telegram", "discord"])
-  commandHelp[network] = [
-    channelSetupUsage(network),
-    "       gettomo " + network + " connect --owner <user-id> [--dm <teammate|@team>]",
-    "       gettomo " + network + " status | disconnect | suggestions on|off",
-    "       gettomo " + network + " briefing HH:MM [--space] | briefing off",
-    "       gettomo " +
-      network +
-      " bind <channel-id> <teammate|@team>" +
-      (network === "discord" ? " [--share-results] [--activity summary|detailed]" : ""),
-    "       gettomo " + network + " unbind <channel-id>",
-    "Set " + network.toUpperCase() + "_BOT_TOKEN and use numeric IDs. Run gettomo bridge start.",
-    "Only the owner can send work. DM max: <prompt>, tasks, sessions, briefing, link #12 or resume #12 <prompt>.",
-    "Use --space to schedule a briefing for the current checkout and runtime host.",
-    "Reply to a bot message to continue. Mention the bot to start work in a bound channel.",
-    ...(network === "discord"
-      ? [
-          "       gettomo discord connect --friend <teammate> | disconnect --friend <teammate>",
-          "Connect the primary bot first. Set DISCORD_BOT_TOKEN to the teammate's bot token for --friend.",
-          "Mention a teammate's bot to talk directly in a bound channel. The primary bot handles team requests.",
-          "Team requests use message threads. Detailed activity is the default. Use --activity summary on a team binding for fewer updates.",
-          "Channels show status by default. --share-results publishes answers to everyone in that channel.",
-          "Only use it in trusted channels. Bind again without the flag to stop sharing answers.",
-        ]
-      : ["Telegram groups show status only."]),
-  ];
+commandHelp["discord"] = [
+  channelSetupUsage("discord"),
+  "       gettomo discord connect --owner <user-id> [--dm <teammate|@team>]",
+  "       gettomo discord status | disconnect | suggestions on|off",
+  "       gettomo discord briefing HH:MM [--space] | briefing off",
+  "       gettomo discord bind <channel-id> <teammate|@team> [--share-results] [--activity summary|detailed]",
+  "       gettomo discord unbind <channel-id>",
+  "Set DISCORD_BOT_TOKEN and use numeric IDs. Run gettomo bridge start.",
+  "Only the owner can send work. DM max: <prompt>, tasks, sessions, briefing, link #12 or resume #12 <prompt>.",
+  "Use --space to schedule a briefing for the current checkout and runtime host.",
+  "Reply to a bot message to continue. Mention the bot to start work in a bound channel.",
+  "       gettomo discord connect --friend <teammate> | disconnect --friend <teammate>",
+  "Connect the primary bot first. Set DISCORD_BOT_TOKEN to the teammate's bot token for --friend.",
+  "Mention a teammate's bot to talk directly in a bound channel. The primary bot handles team requests.",
+  "Team requests use message threads. Detailed activity is the default. Use --activity summary on a team binding for fewer updates.",
+  "Channels show status by default. --share-results publishes answers to everyone in that channel.",
+  "Only use it in trusted channels. Bind again without the flag to stop sharing answers.",
+];
 commandHelp["help"] = [`Usage: ${NAME} help [command]`];
 
 export const helpFor = (command: string): string | undefined => {

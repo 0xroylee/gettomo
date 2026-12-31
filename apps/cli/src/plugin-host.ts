@@ -8,6 +8,7 @@ import type { PluginBridge, PluginDestination } from "@gettomo/channels";
 import { writePrivateFileAtomic } from "@gettomo/platform";
 import {
   installed,
+  summary,
   pluginNames,
   pluginDir,
   workerPath,
@@ -265,7 +266,7 @@ function start(
     home,
     entry: io.entry,
     cwd: io.cwd,
-    channels: Object.keys(entry.bindings),
+    channels: summary(entry).channels,
   });
   function dispatch(to: PluginDestination, event: object) {
     const post = () => {

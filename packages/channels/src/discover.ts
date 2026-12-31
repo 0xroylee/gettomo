@@ -1,6 +1,6 @@
 import { clearTimeout, setTimeout } from "node:timers";
 import { FriendsError } from "@gettomo/core";
-import { api, BotRequestError, numeric, record, snowflake } from "./bot-api.ts";
+import { api, BotRequestError, record, snowflake } from "./bot-api.ts";
 import { SLACK_APP_MANIFEST_JSON, slackAppOauthUrl } from "./slack-manifest.ts";
 import { isStandaloneDiscordDm, matchesPairingCode } from "./pairing-code.ts";
 import { SlackSocket, type Tokens } from "./socket.ts";
@@ -194,78 +194,6 @@ export async function listDiscordChannels(token: string) {
   });
 }
 
-export async function verifyTelegramCredentials(token: string) {
-  if (!/^\d+:[A-Za-z0-9_-]+$/.test(token)) usage("Set TELEGRAM_BOT_TOKEN before pairing.");
-  return remote("Telegram", async () => {
-    const send = api("telegram", token);
-    const me = record(await send("getMe"));
-    const botId = numeric(me["id"]);
-    const username = me["username"];
-    if (!botId || me["is_bot"] !== true || typeof username !== "string" || !/^\w+$/.test(username))
-      return usage("Choose a Telegram bot token.");
-    if (record(await send("getWebhookInfo"))["url"] !== "")
-      usage(
-        "Telegram bot @" +
-          username +
-          " has an active webhook configured. Use a dedicated polling bot or clear its webhook first.",
-      );
-    return { botId, username, botUrl: "https://t.me/" + username };
-  });
-}
-
-export async function inspectTelegramUpdates(token: string) {
-  const owners = new Map<string, { id: string; label: string }>();
-  const chats = new Map<string, { id: string; title: string }>();
-  try {
-    const updates = await api("telegram", token)("getUpdates", {
-      timeout: 0,
-      allowed_updates: ["message", "my_chat_member"],
-    });
-    for (const raw of list(updates)) {
-      const update = record(raw);
-      const message = record(update["message"]);
-      const chat = record(message["chat"]);
-      const from = record(message["from"]);
-      const id = numeric(from["id"]);
-      const text = message["text"];
-      if (
-        chat["type"] === "private" &&
-        !from["is_bot"] &&
-        id &&
-        id === numeric(chat["id"]) &&
-        typeof text === "string" &&
-        /^\/start(?:@[A-Za-z0-9_]+)?(?:\s|$)/i.test(text.trim())
-      ) {
-        const label = [from["first_name"], from["last_name"]]
-          .filter((part) => typeof part === "string")
-          .join(" ");
-        owners.set(id, { id, label: label || id });
-      }
-      for (const group of [chat, record(record(update["my_chat_member"])["chat"])]) {
-        const chatId = group["id"];
-        if (
-          (group["type"] === "group" || group["type"] === "supergroup") &&
-          typeof chatId === "number" &&
-          Number.isSafeInteger(chatId) &&
-          chatId < 0
-        )
-          chats.set(String(chatId), {
-            id: String(chatId),
-            title: typeof group["title"] === "string" ? group["title"] : String(chatId),
-          });
-      }
-    }
-    return { owners: [...owners.values()], chats: [...chats.values()], conflict: false };
-  } catch (error) {
-    if (error instanceof BotRequestError && error.status !== 409)
-      throw new FriendsError({
-        code: "unavailable",
-        message: "Telegram update inspection failed. Check the bot token.",
-      });
-    return { owners: [], chats: [], conflict: true };
-  }
-}
-
 export const WELCOME_DM =
   "GetTomo paired with this account. Start 'gettomo bridge start' in your project and reply with: tasks, briefing, or alex: hello";
 
@@ -281,12 +209,6 @@ export async function sendWelcomeDm(
         owner,
         text,
       );
-    } else if (network === "telegram") {
-      await api(network, credentials.botToken)("sendMessage", {
-        chat_id: owner,
-        text,
-        link_preview_options: { is_disabled: true },
-      });
     } else {
       const send = api(network, credentials.botToken);
       const dm = snowflake(record(await send("users/@me/channels", { recipient_id: owner }))["id"]);

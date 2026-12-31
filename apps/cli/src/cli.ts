@@ -62,7 +62,6 @@ const setupFlags: FlagSpec = {
 const commandTable: Record<string, Command> = {
   plugin: pluginCommand,
   slack: channelCommand("slack"),
-  telegram: channelCommand("telegram"),
   discord: channelCommand("discord"),
   panel: panelCommand,
   rpc: rpcCommand,
@@ -98,6 +97,12 @@ const runCommand = async (
   }
 
   const [first, ...rest] = normalizedArgv;
+  if (first === "telegram")
+    return {
+      exitCode: 2,
+      stdout: "",
+      stderr: "Telegram support was removed in 0.7.0. Run gettomo slack setup.\n",
+    };
   if (
     first === undefined ||
     first === "-h" ||

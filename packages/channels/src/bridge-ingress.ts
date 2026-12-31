@@ -329,7 +329,7 @@ export function enqueue(
       let implicit = false;
       let dmContinue = false;
       let midThread = false;
-      const autoContinueDm = dm && (s.network === "discord" || s.network === "telegram");
+      const autoContinueDm = dm && s.network === "discord";
       if (previous) {
         // Process distinct replies in arrival order. Slack may redeliver an
         // older event after a newer one. The unique message key handles repeats.

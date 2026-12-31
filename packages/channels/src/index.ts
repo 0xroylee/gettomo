@@ -7,7 +7,7 @@ import { type AdapterDescriptor, defineAdapterPackage } from "@gettomo/core";
 export const descriptor: AdapterDescriptor = defineAdapterPackage({
   kind: "channel",
   package: "@gettomo/channels",
-  adapters: ["slack", "telegram", "discord"],
+  adapters: ["slack", "discord"],
 });
 export { startBot } from "./bots.ts";
 export {
@@ -28,12 +28,9 @@ export {
   scanChatMention,
   scanDiscordMention,
   scanSlackMention,
-  scanTelegramMention,
   sharedTurnAnswer,
   STOP_ACTION_ID,
   stopCustomId,
-  TELEGRAM_REACTION_EMOJIS,
-  telegramCodeRanges,
   TURN_REACTION,
   type RenderChecklistOptions,
   type TurnNetwork,

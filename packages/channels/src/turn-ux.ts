@@ -8,12 +8,12 @@ import {
 import { defaultEmojiResolver, type WellKnownEmoji } from "chat";
 import { formatChat } from "./format.ts";
 
-export type TurnNetwork = "slack" | "discord" | "telegram";
+export type TurnNetwork = "slack" | "discord";
 export type TurnPhase = "running" | "attention" | "done" | "stopped" | "blocked";
 
 /**
- * Single source of truth for turn status reactions across Slack, Discord, and Telegram.
- * Edit one entry here to change that phase's reaction on all three networks.
+ * Single source of truth for turn status reactions across Slack and Discord.
+ * Edit one entry here to change that phase's reaction on both networks.
  */
 export const TURN_REACTION: Readonly<Record<TurnPhase, WellKnownEmoji>> = {
   running: "eyes",
@@ -23,113 +23,9 @@ export const TURN_REACTION: Readonly<Record<TurnPhase, WellKnownEmoji>> = {
   blocked: "warning",
 };
 
-/** Official 73-emoji ReactionTypeEmoji whitelist enforced by Telegram Bot API. */
-export const TELEGRAM_REACTION_EMOJIS: ReadonlySet<string> = new Set([
-  "👍",
-  "👎",
-  "❤",
-  "🔥",
-  "🥰",
-  "👏",
-  "😁",
-  "🤔",
-  "🤯",
-  "😱",
-  "🤬",
-  "😢",
-  "🎉",
-  "🤩",
-  "🤮",
-  "💩",
-  "🙏",
-  "👌",
-  "🕊",
-  "🤡",
-  "🥱",
-  "🥴",
-  "😍",
-  "🐳",
-  "❤‍🔥",
-  "🌚",
-  "🌭",
-  "💯",
-  "🤣",
-  "⚡",
-  "🍌",
-  "🏆",
-  "💔",
-  "🤨",
-  "😐",
-  "🍓",
-  "🍾",
-  "💋",
-  "🖕",
-  "😈",
-  "😴",
-  "😭",
-  "🤓",
-  "👻",
-  "👨‍💻",
-  "👀",
-  "🎃",
-  "🙈",
-  "😇",
-  "😨",
-  "🤝",
-  "✍",
-  "🤗",
-  "🫡",
-  "🎅",
-  "🎄",
-  "☃",
-  "💅",
-  "🤪",
-  "🗿",
-  "🆒",
-  "💘",
-  "🙉",
-  "🦄",
-  "😘",
-  "💊",
-  "🙊",
-  "😎",
-  "👾",
-  "🤷‍♂️",
-  "🤷",
-  "🤷‍♀️",
-  "😡",
-]);
-
-const TELEGRAM_REACTION_FALLBACK: Readonly<Partial<Record<WellKnownEmoji, string>>> = {
-  check: "👍",
-  stop: "👎",
-  warning: "⚡",
-  x: "👎",
-  question: "🤔",
-  exclamation: "⚡",
-  info: "👀",
-  hourglass: "👀",
-  clock: "👀",
-  gear: "⚡",
-  wrench: "👨‍💻",
-  hammer: "👨‍💻",
-  bug: "👾",
-  memo: "✍",
-  clipboard: "✍",
-  rocket: "🔥",
-  lightbulb: "🔥",
-  sparkles: "🎉",
-  star: "🎉",
-};
-
 export function resolveReactionEmoji(emoji: WellKnownEmoji, network: TurnNetwork): string {
   if (network === "slack") return defaultEmojiResolver.toSlack(emoji);
-  const unicode = defaultEmojiResolver.toDiscord(emoji);
-  if (network === "discord") return unicode;
-  const candidate = TELEGRAM_REACTION_FALLBACK[emoji] ?? unicode;
-  if (TELEGRAM_REACTION_EMOJIS.has(candidate)) return candidate;
-  const stripped = candidate.replace(/\uFE0F/g, "");
-  return TELEGRAM_REACTION_EMOJIS.has(stripped) ? stripped : "👍";
+  return defaultEmojiResolver.toDiscord(emoji);
 }
 
 export const resolvePhaseReaction = (phase: TurnPhase, network: TurnNetwork): string =>
@@ -148,37 +44,8 @@ export function parseStopCustomId(raw: unknown): number | null {
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Extract UTF-16 `[start, end)` ranges for Telegram `code` and `pre` entities. */
-export function telegramCodeRanges(
-  text: string,
-  entities: unknown,
-): Array<readonly [number, number]> {
-  if (!Array.isArray(entities)) return [];
-  const ranges: Array<readonly [number, number]> = [];
-  for (const item of entities) {
-    if (!item || typeof item !== "object") continue;
-    const entity = item as Record<string, unknown>;
-    if (entity["type"] !== "code" && entity["type"] !== "pre") continue;
-    const offset = entity["offset"];
-    const length = entity["length"];
-    if (
-      typeof offset === "number" &&
-      typeof length === "number" &&
-      Number.isInteger(offset) &&
-      Number.isInteger(length) &&
-      offset >= 0 &&
-      length > 0 &&
-      offset + length <= text.length
-    ) {
-      ranges.push([offset, offset + length]);
-    }
-  }
-  return ranges;
-}
-
 /**
- * Detect and strip bot mention tokens outside backtick code spans (and optional UTF-16 code entity
- * ranges on platforms like Telegram that strip backticks client-side).
+ * Detect and strip bot mention tokens outside backtick code spans.
  */
 export function scanChatMention(
   text: string,
@@ -218,18 +85,11 @@ export const scanSlackMention = (text: string, bot: string) =>
 export const scanDiscordMention = (text: string, bot: string) =>
   scanChatMention(text, new RegExp("<@!?" + escapeRegExp(bot) + ">", "g"));
 
-export const scanTelegramMention = (text: string, username: string, entities?: unknown) =>
-  scanChatMention(
-    text,
-    new RegExp("(?<![\\w@/])@" + escapeRegExp(username) + "(?!\\w)", "gi"),
-    telegramCodeRanges(text, entities),
-  );
-
 export const fitsThreadContext = (next: readonly ThreadContextMessage[]) =>
   Buffer.byteLength(JSON.stringify(next), "utf8") <= 8192;
 
 /**
- * Shared sanitizer and capper for prior human chat context across Slack, Discord, and Telegram.
+ * Shared sanitizer and capper for prior human chat context across Slack and Discord.
  * Replaces bot mentions with `@bot`, strips control characters, caps each message at 1500 chars,
  * and keeps the newest <= 20 messages within 8192 UTF-8 bytes.
  */
@@ -266,7 +126,6 @@ const checklistIcon = (status: string) =>
 const CHECKLIST_BUDGET: Readonly<Record<TurnNetwork, number>> = {
   slack: 2800,
   discord: 1800,
-  telegram: 2800,
 };
 
 export interface RenderChecklistOptions {
