@@ -3,7 +3,6 @@ import {
   createSlackAppFromManifest,
   DISCORD_PRIMARY_PERMISSIONS,
   generatePairingCode,
-  inspectTelegramUpdates,
   isPairingCodeDmText,
   listDiscordChannels,
   listSlackChannels,
@@ -12,7 +11,6 @@ import {
   SLACK_APP_MANIFEST_JSON,
   verifyDiscordCredentials,
   verifySlackCredentials,
-  verifyTelegramCredentials,
   WELCOME_DM,
   waitForDiscordOwnerDm,
   waitForSlackOwnerDm,
@@ -82,85 +80,6 @@ test("Discord discovers only guild text channels and falls back to bot ID for th
     expect(await listDiscordChannels("fixture.bot")).toEqual([
       { id: "303", name: "text", guildId: "202", guildName: "Work" },
     ]);
-  } finally {
-    requests.mockRestore();
-  }
-});
-
-test("Telegram discovery does not advance offsets and distinguishes private owners, groups and conflicts", async () => {
-  let responseStatus = 200;
-  let webhook = "";
-  const human = { id: 78, first_name: "Alex", last_name: "Example" };
-  const group = { id: -1001234567890, type: "supergroup", title: "Engineering" };
-  const updates = [
-    {
-      message: {
-        from: human,
-        chat: { id: 78, type: "private" },
-        text: " /START@fixture_bot payload ",
-      },
-    },
-    {
-      message: {
-        from: human,
-        chat: { id: 78, type: "private" },
-        text: " /START@fixture_bot payload ",
-      },
-    },
-    { message: { from: { id: 90, is_bot: true }, chat: { id: 90, type: "private" } } },
-    { message: { from: human, chat: { id: 91, type: "private" } } },
-    { message: { from: { id: 79 }, chat: { id: 79, type: "private" }, text: "hello" } },
-    { message: { from: { id: 80 }, chat: { id: 80, type: "private" } } },
-    { message: { from: { id: 81 }, chat: { id: 81, type: "private" }, text: "/starter" } },
-    { message: { from: human, chat: group } },
-    { my_chat_member: { chat: group } },
-    { my_chat_member: { chat: { id: -92, type: "channel", title: "Broadcast" } } },
-  ];
-  const requests = mockFetch(async (req, options) => {
-    const method = String(req).split("/").at(-1);
-    switch (method) {
-      case "getMe":
-        return Response.json({
-          ok: true,
-          result: { id: 123, is_bot: true, username: "gettomo_bot" },
-        });
-      case "getWebhookInfo":
-        return Response.json({ ok: true, result: { url: webhook } });
-      case "getUpdates":
-        expect(JSON.parse(String(options?.body))).toEqual({
-          timeout: 0,
-          allowed_updates: ["message", "my_chat_member"],
-        });
-        if (responseStatus === 0) throw new TypeError("offline");
-        return Response.json({ ok: true, result: updates }, { status: responseStatus });
-      default:
-        throw new Error("Unexpected request");
-    }
-  });
-  try {
-    expect(await verifyTelegramCredentials("123:fixture")).toEqual({
-      botId: "123",
-      username: "gettomo_bot",
-      botUrl: "https://t.me/gettomo_bot",
-    });
-    webhook = "https://example.test";
-    await expect(verifyTelegramCredentials("123:fixture")).rejects.toMatchObject({
-      code: "usage",
-      message: expect.stringContaining("active webhook"),
-    });
-    expect(await inspectTelegramUpdates("123:fixture")).toEqual({
-      owners: [{ id: "78", label: "Alex Example" }],
-      chats: [{ id: "-1001234567890", title: "Engineering" }],
-      conflict: false,
-    });
-    for (const status of [409, 0]) {
-      responseStatus = status;
-      expect(await inspectTelegramUpdates("123:fixture")).toEqual({
-        owners: [],
-        chats: [],
-        conflict: true,
-      });
-    }
   } finally {
     requests.mockRestore();
   }

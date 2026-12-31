@@ -28,8 +28,6 @@ beforeEach(coverage.executed);
 beforeAll(buildCli);
 afterAll(() => expect(coverage.problems(coverage.scope())).toEqual([]));
 
-const telegramOk = (result: unknown) => Response.json({ ok: true, result });
-
 const slackSandbox = () => {
   const s = sandbox({
     replies: [
@@ -89,55 +87,6 @@ const slackSandbox = () => {
     { id: "C22", name: "notify", is_member: true },
   ];
   let send: ((text: string) => void) | undefined;
-  type TelegramCard = {
-    message_id: number;
-    text: string;
-    reply_markup: { inline_keyboard: { text: string; callback_data: string }[][] };
-  };
-  const telegramCards: TelegramCard[] = [];
-  const telegramAcks: string[] = [];
-  const telegramUpdates: Record<string, unknown>[] = [];
-  const telegramUpdate = (event: Record<string, unknown>) =>
-    telegramUpdates.push({ update_id: telegramUpdates.length + 1, ...event });
-  const telegramApi = async (req: Request, method?: string) => {
-    switch (method) {
-      case "getMe":
-        return telegramOk({ id: 123456, username: "FriendsBot", is_bot: true });
-      case "getWebhookInfo":
-        return telegramOk({ url: "" });
-      case "setMyCommands":
-        return telegramOk(true);
-      case "getUpdates": {
-        const { offset = 0 } = (await req.json()) as { offset?: number };
-        await Bun.sleep(50);
-        return telegramOk(
-          telegramUpdates.filter((update) => Number(update["update_id"]) >= offset),
-        );
-      }
-      case "sendMessage": {
-        const card = {
-          ...((await req.json()) as Omit<TelegramCard, "message_id">),
-          message_id: 700 + telegramCards.length,
-        };
-        telegramCards.push(card);
-        return telegramOk(card);
-      }
-      case "editMessageText": {
-        const card = (await req.json()) as TelegramCard;
-        const prior = telegramCards.find(({ message_id }) => card.message_id === message_id);
-        if (!prior) return new Response(null, { status: 404 });
-        Object.assign(prior, card);
-        return telegramOk(prior);
-      }
-      case "answerCallbackQuery": {
-        const { callback_query_id } = (await req.json()) as { callback_query_id: string };
-        telegramAcks.push(callback_query_id);
-        return telegramOk(true);
-      }
-      default:
-        return new Response(null, { status: 404 });
-    }
-  };
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -145,7 +94,6 @@ const slackSandbox = () => {
       if (listener.upgrade(req)) return;
       const path = new URL(req.url).pathname;
       const method = path.split("/").pop();
-      if (path.startsWith("/bot123456:fake-test-token/")) return telegramApi(req, method);
       const appRequest = method === "apps.connections.open";
       const expected = appRequest ? "Bearer xapp-fake" : "Bearer xoxb-fake";
       if (
@@ -317,19 +265,13 @@ const slackSandbox = () => {
   const executable = join(s.dir, "gettomo.js");
   const bundle = readFileSync(bin, "utf8");
   expect(bundle).toContain("https://slack.com/api/");
-  writeFileSync(
-    executable,
-    bundle
-      .replaceAll("https://slack.com/api/", server.url.href + "api/")
-      .replaceAll("https://api.telegram.org", server.url.origin),
-  );
+  writeFileSync(executable, bundle.replaceAll("https://slack.com/api/", server.url.href + "api/"));
   const spawn = (...args: string[]) =>
     Bun.spawn([process.execPath, executable, ...args], {
       cwd: s.dir,
       env: s.env({
         SLACK_APP_TOKEN: "xapp-fake",
         SLACK_BOT_TOKEN: "xoxb-fake",
-        TELEGRAM_BOT_TOKEN: "123456:fake-test-token",
       }),
       stdout: "pipe",
       stderr: "pipe",
@@ -454,9 +396,6 @@ const slackSandbox = () => {
   return {
     s,
     slackMessage,
-    telegramCards,
-    telegramAcks,
-    telegramUpdate,
     spawn,
     posts,
     command,
@@ -4128,21 +4067,8 @@ slackTest(
 );
 
 slackTest(
-  "Slack and Telegram Activity share follows and unfollows in one home",
-  async ({
-    s,
-    start,
-    emit,
-    click,
-    posts,
-    edits,
-    until,
-    command,
-    telegramUpdate,
-    telegramCards,
-    telegramAcks,
-  }) => {
-    await command("telegram", "connect", "--owner", "777", "--dm", "max");
+  "Slack Activity share follows and unfollows in one home",
+  async ({ s, start, emit, click, posts, edits, until }) => {
     const { task } = s.json(["ask", "max", "Inspect the shared Activity queue"]);
     await start();
     emit({ ts: "994.1", channel: "D11", text: "/tomo activity" });
@@ -4158,34 +4084,9 @@ slackTest(
     clickLatest("Follow #" + task.id);
     await until(() => edits.at(-1)?.["blocks"]?.includes("Unfollow #" + task.id) === true);
     expect(s.json(["activity"]).followedCount).toBe(1);
+    clickLatest("Unfollow #" + task.id);
+    await until(() => edits.at(-1)?.["blocks"]?.includes("Follow #" + task.id) === true);
 
-    const owner = { id: 777, is_bot: false };
-    const chat = { type: "private", id: 777 };
-    const date = Math.floor(Date.now() / 1000);
-    telegramUpdate({
-      message: { message_id: 91, date, chat, from: owner, text: "/tomo activity" },
-    });
-    await until(() => telegramCards.some(({ text }) => text.includes("Watchlist (1)")));
-    const observed = telegramCards.find(({ text }) => text.includes("Watchlist (1)"))!;
-    expect(observed.text).toContain("Recently finished (1)");
-    const button = observed.reply_markup.inline_keyboard
-      .flat()
-      .find(({ text }) => text === "Unfollow #" + task.id);
-    expect(button).toBeDefined();
-    telegramUpdate({
-      callback_query: {
-        id: "unfollow",
-        from: owner,
-        data: button!.callback_data,
-        message: {
-          message_id: observed.message_id,
-          date,
-          chat,
-          from: { id: 123456, is_bot: true },
-        },
-      },
-    });
-    await until(() => telegramAcks.includes("unfollow") && observed.text.includes("Watchlist (0)"));
     expect(s.json(["activity"]).followedCount).toBe(0);
     clickLatest("Back to Activity");
     await until(() => edits.at(-1)?.["text"]?.includes("Watchlist (0)") === true);
@@ -4561,21 +4462,7 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
 if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
   slackTest(
     "Team Manager morning report uses unlinked work and a single owner plan",
-    async ({
-      s,
-      command,
-      posts,
-      telegramCards,
-      rejectMarkdown,
-      homes,
-      edits,
-      start,
-      stop,
-      until,
-      emit,
-      telegramUpdate,
-      click,
-    }) => {
+    async ({ s, posts, rejectMarkdown, homes, edits, start, stop, until, emit, click }) => {
       const pkg = join(import.meta.dir, "../../plugins/team-manager/dist");
       const dir = join(s.dir, "manager");
       mkdirSync(dir);
@@ -4632,22 +4519,15 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
           { match: "", text: "Done." },
         ],
       });
-      await command("telegram", "connect", "--owner", "777", "--dm", "max");
       s.json(["plugin", "install", "team-manager", "--from", dir]);
-      s.json(["plugin", "enable", "team-manager", "--channels", "slack,telegram"]);
+      s.json(["plugin", "enable", "team-manager", "--channels", "slack"]);
       const baseline = join(s.home, "plugins", "team-manager", "data", "baseline.json");
       writeFileSync(baseline, JSON.stringify({ start: "2026-12-28" }), { mode: 0o600 });
       await start();
       const report = () =>
         posts.findIndex((p) => p["blocks"]?.includes("Production scope affects both projects."));
-      await until(
-        () => report() >= 0 && telegramCards.some((c) => c.text.includes("Check signup")),
-      );
+      await until(() => report() >= 0);
       expect(s.json(["run", "list"])).toHaveLength(0);
-      const telegram = telegramCards.find((c) => c.text.includes("Check signup"))!;
-      expect(telegram.text).toContain("3. Update SDK docs");
-      expect(telegram.text).toContain("Release readiness unverified");
-      expect(telegram.text).not.toContain("Ready for release review");
       emit({
         channel: "D11",
         ts: "953.1",
@@ -4657,7 +4537,6 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
       await until(() =>
         posts.some((p) => p["text"]?.includes("Skipped 4") && p["text"]?.includes("Skipped 5")),
       );
-      expect(telegram.text).toContain("Unblocks launch");
       const card = posts[report()]!;
       const blocks = JSON.parse(card["blocks"]!);
       expect(blocks[0].type).toBe("markdown");
@@ -4763,20 +4642,7 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
       expect(s.json(["run", "list"])).toHaveLength(2);
       const text = "Start 1 and 2. Defer 3 until next week.";
       emit({ channel: "D11", ts: "954.1", text, thread_ts: "900." + (report() + 1) });
-      telegramUpdate({
-        message: {
-          message_id: 91,
-          date: Math.floor(Date.now() / 1000),
-          chat: { type: "private", id: 777 },
-          from: { id: 777, is_bot: false },
-          text,
-          reply_to_message: { message_id: telegram.message_id },
-        },
-      });
-      await until(
-        () =>
-          posts.some((p) => p["text"]?.includes("Already claimed 1")) && telegramCards.length > 1,
-      );
+      await until(() => posts.some((p) => p["text"]?.includes("Already claimed 1")));
       await stop();
       const runs = s.json(["run", "list"]);
       expect(runs).toHaveLength(2);

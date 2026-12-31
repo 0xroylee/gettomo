@@ -20,7 +20,7 @@ const readOnlyEmptyExecute = <A, E>(effect: Effect.Effect<A, E, never>) =>
   );
 
 function withStore(
-  network: "telegram" | "discord",
+  network: "discord",
   fn: (ctx: {
     store: ReturnType<typeof openStore>;
     primary: Pairing;
@@ -33,7 +33,7 @@ function withStore(
   try {
     const primaryId = "00000000-0000-4000-8000-000000000001";
     const friendId = "00000000-0000-4000-8000-000000000002";
-    const botToken = network === "discord" ? "discord-bot-token" : "100:telegram-bot-token";
+    const botToken = "discord-bot-token";
     store.db.run(
       "INSERT INTO pairing(singleton,id,team,bot,owner,appToken,botToken,dm,notify,heartbeat,problem,approvals,suggestions,briefing,lastBriefing) VALUES(1,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
       [primaryId, "100", "100", "777", "", botToken, "max", null, 0, null, 0, 0, null, null],
@@ -80,7 +80,7 @@ describe("parseFreshDm", () => {
   });
 });
 
-for (const network of ["telegram", "discord"] as const) {
+for (const network of ["discord"] as const) {
   test(`${network} DM continues the current conversation, honors /new and new:, and preserves control commands`, async () => {
     await withStore(network, async ({ store, primary, all }) => {
       const dm = "D777";

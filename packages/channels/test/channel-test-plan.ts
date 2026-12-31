@@ -26,7 +26,6 @@ export const foreignSocketUrl = {
   entry: "live foreign Socket Mode URL",
   error: "untrusted",
 } as const;
-export const activeWebhook = { entry: "live active webhook", error: "webhook" } as const;
 export const gatewayRefusal = { entry: "live Gateway refusal", error: 4014 } as const;
 export const liveChecks = {
   rest: "live REST",
@@ -34,7 +33,6 @@ export const liveChecks = {
   turnUx: "live Turn UX",
   cleanup: "live cleanup",
   socketMode: "live Socket Mode",
-  testBotApi: "live test Bot API",
   gatewayResume: "live Gateway resume",
   friendGateway: "live Friend Gateway",
 } as const;
@@ -66,15 +64,6 @@ const declarations = {
     [liveChecks.socketMode]: runsCapability,
     "live block_actions click": skip("Requires a real human to click an interactive button."),
     [foreignSocketUrl.entry]: expectError(foreignSocketUrl.error),
-  },
-  telegram: {
-    ...common,
-    approvals: expectError(2, "Slack-only"),
-    "bind --share-results": expectError(2, "Telegram does not share group results"),
-    [liveChecks.turnUx]: runsCapability,
-    [liveChecks.testBotApi]: runsCapability,
-    "live callback_query click": skip("Requires a real human to click an inline Stop button."),
-    [activeWebhook.entry]: expectError(activeWebhook.error),
   },
   discord: {
     ...common,
@@ -130,18 +119,8 @@ export const slackOnlyRefusals = ["approvals"].map((entry) => ({
   error: 2,
   args: [entry, "off"],
 }));
-export const telegramShareRefusal = {
-  entry: "bind --share-results",
-  error: 2,
-  args: ["bind", "-222", "max", "--share-results"],
-};
 export const cliScenarios = {
   slack: scenario("slack", "slack.test.ts", [...e2eCommands, "approvals", "bind --share-results"]),
-  telegram: scenario("telegram", "bots.test.ts (telegram)", [
-    ...e2eCommands,
-    ...slackOnlyRefusals,
-    telegramShareRefusal,
-  ]),
   discord: scenario("discord", "bots.test.ts (discord)", [
     ...e2eCommands,
     ...slackOnlyRefusals,
@@ -156,12 +135,6 @@ export const liveScenarios = {
     ...liveSteps,
     liveChecks.socketMode,
     foreignSocketUrl,
-  ]),
-  telegram: scenario("telegram", "telegram-live-smoke.test.ts", [
-    ...liveSteps,
-    liveChecks.turnUx,
-    liveChecks.testBotApi,
-    activeWebhook,
   ]),
   discord: scenario("discord", "discord-live-smoke.test.ts", [
     ...liveSteps,

@@ -6,7 +6,6 @@ test("chat controls use network channel references and preserve natural prompts"
   for (const [network, channel] of [
     ["slack", "<#C11|eng>"],
     ["discord", "<#222>"],
-    ["telegram", "-222"],
   ] as const) {
     const group = { dm: false, addressed: true, network };
     const dm = { dm: true, addressed: false, network };
@@ -56,23 +55,19 @@ const noMutation = async () => {
   throw new Error("Unexpected execution");
 };
 
-test("execution refuses Telegram sharing and damaged bindings before opening a mutation", async () => {
+test("execution refuses damaged bindings before opening a mutation", async () => {
   const pairing = { id: "pairing", owner: "777" } as Parameters<typeof executeChatControl>[1];
   const store = {
-    network: "telegram",
+    network: "discord",
     damagedPairing: () => false,
     paired: () => pairing,
-    binding: () => ({ channel: "C-222", target: "CORRUPT!", share: 1, revision: "broken" }),
+    binding: () => ({ channel: "C222", target: "CORRUPT!", share: 1, revision: "broken" }),
   } as unknown as Parameters<typeof executeChatControl>[0];
-  const bind = { action: "bind", channel: null, target: null, mode: "share" } as const;
-  expect(await executeChatControl(store, pairing, "C-222", bind, noMutation)).toBe(
-    "Telegram groups support status-only bindings.",
-  );
   expect(
     await executeChatControl(
       store,
       pairing,
-      "C-222",
+      "C222",
       { action: "unbind", channel: null },
       noMutation,
     ),
@@ -80,7 +75,7 @@ test("execution refuses Telegram sharing and damaged bindings before opening a m
 });
 
 test("Activity is reserved only behind /tomo across networks and mentions", () => {
-  for (const network of ["slack", "discord", "telegram"] as const) {
+  for (const network of ["slack", "discord"] as const) {
     const options = { dm: false, addressed: false, network, bot: "123", username: "my_bot" };
     expect(parseChatControl("/tomo activity", options)).toEqual({ action: "activity" });
     expect(parseChatControl("<@123> /tomo activity extra", options)).toEqual({
@@ -89,9 +84,7 @@ test("Activity is reserved only behind /tomo across networks and mentions", () =
     });
     expect(parseChatControl("/activity", options)).toBeNull();
     expect(parseChatControl("activity", { ...options, dm: true })).toBeNull();
-    expect(parseChatControl("/tomo@my_bot activity", options)).toEqual(
-      network === "telegram" ? { action: "activity" } : null,
-    );
+    expect(parseChatControl("/tomo@my_bot activity", options)).toEqual(null);
     expect(parseChatControl("/tomo@other activity", options)).toBeNull();
   }
 });

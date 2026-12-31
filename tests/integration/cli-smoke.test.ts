@@ -99,7 +99,7 @@ test("release verification installs its audited copy even if another build repla
     });
     const packedReadme = exec("tar", ["-xOzf", archive, "package/README.md"]);
     expect(packedReadme.status, packedReadme.stderr).toBe(0);
-    expect(packedReadme.stdout).toContain("Telegram and Discord");
+    expect(packedReadme.stdout).toContain("[Discord]");
     expect(packedReadme.stdout).toContain("docs/bots.md");
     const verify = () =>
       spawnSync(process.execPath, ["scripts/verify-release.ts", archive], {
