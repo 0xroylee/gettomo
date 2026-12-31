@@ -34,6 +34,10 @@ function executable(name: TerminalHost | "codex" | "claude", env: Environment) {
   return path;
 }
 
+// Check the same override, PATH and app bundle as the launcher without starting providers.
+export const hasTerminalHostBinary = (kind: TerminalHost, env: Environment) =>
+  executable(kind, env) !== null;
+
 const validModel = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 export function provider(model: string, env: Environment) {
   const [kind, id, ...extra] = model.split("/");

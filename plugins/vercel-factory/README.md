@@ -10,10 +10,10 @@ For new local Paseo Codex builders, you can [save an edit permission mode](https
 
 ## Install with GetTomo
 
-Install GetTomo CLI 0.5.6 and the Board CLI, which provides the `vb` command. Then install Factory 0.2.0 in a separate GetTomo home.
+Install GetTomo CLI 0.6.0 and the Board CLI, which provides the `vb` command. Then install Factory 0.2.0 in a separate GetTomo home.
 
 ```sh
-npm install -g gettomo@0.5.6 @vercel/board@0.89.0
+npm install -g gettomo@0.6.0 @vercel/board@0.89.0
 export GETTOMO_CLI="$(command -v gettomo)"
 export GETTOMO_HOME="$HOME/.gettomo-factory"
 "$GETTOMO_CLI" plugin install vercel-factory
@@ -21,7 +21,7 @@ export GETTOMO_HOME="$HOME/.gettomo-factory"
 
 To upgrade Factory, rerun `gettomo plugin install vercel-factory` with the same `GETTOMO_HOME`. This keeps your settings and task bindings. Check for `vercel-factory 0.2.0 standalone` with `gettomo plugin list`.
 
-CLI 0.5.6 refuses to replace a newer installed worker when a registry or checkout offers an older one. If this happens, check your registry and keep using the installed version. Use `--from` only for a trusted local package, including an intentional rollback after backing up the Factory home.
+Since 0.5.6, the CLI refuses to replace a newer installed worker when a registry or checkout offers an older one. If this happens, check your registry and keep using the installed version. Use `--from` only for a trusted local package, including an intentional rollback after backing up the Factory home.
 
 For a local package, unpack the plugin tarball and run `"$GETTOMO_CLI" plugin install vercel-factory --from /path/to/package` with the directory containing `worker.js` and `package.json`. You can then follow [Assign work](#assign-work) using a separate Board installation.
 
@@ -50,12 +50,17 @@ To update a previous source installation, rebuild the CLI and plugin, then repea
    vb serve --no-inspect --no-open --dir "$HOME/.gettomo-board"
    ```
 
-2. In the original terminal, change to your target repository. Start at the current tip of the remote base branch. Keep the GetTomo home outside the checkout.
+2. In the original terminal, change to your target repository. The example uses Paseo. For Orca, replace `--runtime paseo` with `--runtime orca`. Start at the current tip of the remote base branch. Keep the GetTomo home outside the checkout.
 
    ```sh
    export BOARD_URL=http://127.0.0.1:4100/api/board
-   "$GETTOMO_CLI" setup
+   "$GETTOMO_CLI" setup --runtime paseo
    "$GETTOMO_CLI" list
+   ```
+
+   Orca setup can save a roster while the launcher is missing. Check that the Orca CLI is installed and the checkout is registered in Orca before assigning a task.
+
+   ```sh
    vb tasks create engineering 'Fix the failing login regression test.' --for gettomo --json
    ```
 

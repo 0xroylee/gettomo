@@ -23,6 +23,7 @@ import {
 } from "@gettomo/core";
 import {
   DEFAULT_PASEO_URL,
+  hasTerminalHostBinary,
   isValidPaseoUrl,
   makePaseoRuntime,
   probeTerminalHost,
@@ -216,8 +217,6 @@ export async function setupHome(
         "Herdr requires --herdr-session or GETTOMO_HERDR_SESSION with a valid named session.",
       );
   }
-  if (runtime === "orca")
-    write(railLine(theme, "Orca needs the current project registered as a worktree.") + "\n");
   if (runtime === "paseo" && !isValidPaseoUrl(paseoUrl))
     throw new UsageError(PASEO_URL_REQUIREMENT);
   const rawAvatarStyle = parsed.values.get("avatar-style");
@@ -236,6 +235,11 @@ export async function setupHome(
     avatarStyle,
   };
   const warnings: string[] = [];
+  if (runtime === runtimeName.orca) {
+    if (!hasTerminalHostBinary(runtime, io.env))
+      warnings.push("Install the Orca CLI and register this project in Orca before sending work.");
+    else write(railLine(theme, "Orca needs the current project registered as a worktree.") + "\n");
+  }
   const warnOverride = (setting: string, savedValue: string | undefined) => {
     const modern = "GETTOMO_" + setting;
     const legacy = "FRIENDS_" + setting;
