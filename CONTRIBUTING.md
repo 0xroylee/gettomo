@@ -3,7 +3,7 @@
 ## Workflow
 
 1. Open or pick an issue. Use the **Delivery task** template and state how we will know the change worked.
-2. Branch from `develop`. Name the branch after the change, such as `feat/telegram-channel` or `fix/cli-exit-code`.
+2. Branch from `develop`. Name the branch after the change, such as `feat/channel-setup` or `fix/cli-exit-code`.
 3. Make a small change with tests. Run `bun run check` before you push.
 4. Open a pull request against `develop` using the template. CI must pass the `check` status.
 5. Every pull request gets an independent review before merge. The reviewer did not write the change.

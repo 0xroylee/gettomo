@@ -5,7 +5,7 @@ test("file references become portable outside inline and fenced code", () => {
   const source =
     "[source](file:///work/private/core.ts#L10-L20) file:///work/doc%20name.md#L4\n" +
     "`file:///inline.ts#L8`\n```ts\nfile:///fenced.ts#L6\n```";
-  for (const network of ["slack", "discord", "telegram"] as const) {
+  for (const network of ["slack", "discord"] as const) {
     expect(formatChat(source, network)).toBe(
       "`core.ts:10-20` `doc_name.md:4`\n`file:///inline.ts#L8`\n```ts\nfile:///fenced.ts#L6\n```",
     );
@@ -45,7 +45,6 @@ test("uninterrupted backticks cannot prevent the splitter from making progress",
 
 test.each([
   ["slack", 3500],
-  ["telegram", 2000],
   ["discord", 1000],
 ] as const)(
   "%s formats file references spanning the %i-character boundary before splitting",
@@ -65,5 +64,4 @@ test("Slack fallback preserves lists, checklists and quotes without interpreting
     "*Review*\n• *One* and ~two~\n  ☑ checked\n  ☐ waiting\n> quoted\n```sh\n- [ ] literal\n```",
   );
   expect(formatChat(source, "discord")).toBe(source);
-  expect(formatChat(source, "telegram")).toBe(source);
 });

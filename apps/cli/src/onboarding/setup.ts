@@ -324,7 +324,7 @@ export async function setupHome(
       ...(exampleTarget
         ? ["gettomo ask " + exampleTarget + ' "Summarize this project. Read only."']
         : ["gettomo models"]),
-      "gettomo slack setup  |  gettomo telegram setup  |  gettomo discord setup",
+      "gettomo slack setup  |  gettomo discord setup",
       "gettomo list  |  gettomo create <name> --preset engineer --model <provider/model>",
     ]),
     ...(warnings.length && !prompts ? { stderr: warnings.join("\n") + "\n" } : {}),

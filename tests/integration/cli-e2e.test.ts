@@ -3815,3 +3815,15 @@ test("Activity on a fresh scripted scenario creates no state database", () => {
   expect(Buffer.compare(before, readFileSync(path))).toBe(0);
   expect(existing.state().agents).toHaveLength(1);
 });
+
+test("legacy Telegram request IDs remain readable in task and session views", () => {
+  const s = sandbox();
+  s.setup();
+  const request = "telegram:bot:42";
+  const args = ["ask", "max", "old message", "--request-id", request];
+  const { task } = s.json(args);
+  expect(s.json(["task", String(task.id)]).task).toEqual(task);
+  expect(JSON.stringify(s.json(["tasks"]))).toContain(request);
+  expect(s.json(["panel"]).sessions).toContainEqual(expect.objectContaining({ taskId: task.id }));
+  expect(s.json(args).task.id).toBe(task.id);
+});

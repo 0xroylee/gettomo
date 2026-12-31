@@ -1,6 +1,6 @@
 # Run the local chat bridge
 
-The local chat bridge listener keeps paired Slack, Discord, and Telegram connections open for headquarters, refreshes live runtime permission blockers, and advances queued `@team` runs. Run `gettomo init` and [create the `@engineering` team](quick-start.md#create-a-team) first, then start the listener from your project directory:
+The local chat bridge listener keeps paired Slack and Discord connections open for headquarters, refreshes live runtime permission blockers, and advances queued `@team` runs. Run `gettomo init` and [create the `@engineering` team](quick-start.md#create-a-team) first, then start the listener from your project directory:
 
 ```sh
 gettomo bridge start
@@ -16,7 +16,7 @@ Only one listener can hold a GetTomo home at a time. To supervise the process yo
 
 ## <a name="queue-work-explicitly"></a>Schedule recurring work in your runtime
 
-GetTomo does not run a cron scheduler, stall watcher, or mirrored activity database. Live session coordination, recurring schedules, heartbeats, and permission queues belong in your runtime, such as Paseo, Orca, Herdr, Rex, or T3 Code.
+The bridge runs [owner-requested monitors](monitors.md) with a deadline and a limit of one terminal notice per monitor. The CLI exposes results locally. GetTomo has no general cron scheduler, mirrored activity database or per-task completion nudges. Runtimes own session scheduling, stall detection, heartbeats and permission queues.
 
 To queue a multi-agent team assignment without sending prompts immediately, use `gettomo run add @engineering "<prompt>"`. A running `gettomo bridge` listener advances queued team runs in the directory where they were added, or you can advance one step manually with `gettomo run step <id>`.
 

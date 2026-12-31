@@ -1,5 +1,6 @@
 import {
   AgentRuntime,
+  monitorRecipe,
   chatCommands,
   normalizeCommandLookup,
   renderInstantView,
@@ -27,6 +28,7 @@ import type { Execute } from "./config.ts";
 import type { Message, Network, Pairing, Store } from "./state.ts";
 import { discordTaskEvidence } from "./discord-evidence.ts";
 import { formatChat } from "./format.ts";
+import { withMonitorFooter } from "./turn-ux.ts";
 
 export function parseFreshDm(text: string): { readonly prompt: string } | null {
   const slash = /^\/(?:tomo\s+)?new(?:\s+([\s\S]*))?$/i.exec(text);
@@ -115,9 +117,10 @@ export function promptReport(report: TurnReport, includeDetails: boolean) {
           ? "needs attention"
           : "blocked";
   const raw = (synthesis?.task ?? (tasks.length === 1 ? task : undefined))?.result;
-  const result = includeDetails && state === "done" && raw ? stripAssignmentBlocks(raw) : "";
   const line = "[" + task.friend + "] #" + task.id + " " + status;
-  return result ? result + "\n\n" + line : line;
+  return includeDetails && state === "done" && raw
+    ? withMonitorFooter(report, stripAssignmentBlocks(raw), line)
+    : line;
 }
 
 const usage =
@@ -130,7 +133,24 @@ export const commandFailure =
 // Only unqualified top-level DMs use command syntax. An explicit Friend
 // prefix lets the owner send literal command text as a normal prompt.
 // Group run commands exist only where the transport supports them (Slack).
+export const monitorCommand = {
+  watch: "monitor-watch",
+  list: "monitors",
+  stop: "monitor-stop",
+} as const;
+export const isMonitorCommand = (name: string | null) =>
+  Object.values<string | null>(monitorCommand).includes(name);
+
 export function parseCommand(text: string, dm: boolean, runs = false) {
+  if (dm && runs) {
+    if (text.toLowerCase() === monitorCommand.list)
+      return { command: monitorCommand.list, prompt: "" };
+    const stop = /^stop\s+monitor\s+(?:#m?|m)?(\d+)$/i.exec(text);
+    if (stop) return { command: monitorCommand.stop, prompt: stop[1]! };
+    const watch = /^watch\s+(\S+)(?:\s|$)/i.exec(text);
+    if (watch && Object.values<string>(monitorRecipe).includes(watch[1]!))
+      return { command: monitorCommand.watch, prompt: text.slice(5).trim() };
+  }
   if (dm && /^briefing$/i.test(text)) return { command: "briefing", prompt: "" };
   if (runs && dm && /^(?:runs$|run\s+#|(?:cancel|retry)\s+run(?:\s|$))/i.test(text)) {
     // Validate the whole message, then keep it as the command in one canonical spacing.
@@ -169,6 +189,7 @@ export function promptSlash(command: string | null) {
 export const argumentsRequired = (name: string) => "Provide arguments for /" + name + ".";
 
 export const instantStoredCommands = [
+  ...Object.values(monitorCommand),
   "new",
   "tasks",
   "sessions",
@@ -186,7 +207,8 @@ export const validStoredCommand = (command: string | null, dm: boolean, network:
   (!!pendingSlash(command) && (!command.startsWith("native:") || network === "slack")) ||
   (!!promptSlash(command) && (!command.startsWith("native-") || network === "slack")) ||
   (dm &&
-    (command === "new" ||
+    ((network === "slack" && isMonitorCommand(command)) ||
+      command === "new" ||
       command === "address" ||
       command === "invalid" ||
       command === "suggest" ||

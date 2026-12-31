@@ -8,7 +8,6 @@ import { existsSync, unlinkSync, writeFileSync } from "node:fs";
 import {
   cliScenarios,
   slackOnlyRefusals,
-  telegramShareRefusal,
   trackScenario,
 } from "../../packages/channels/test/channel-test-plan.ts";
 
@@ -19,9 +18,10 @@ beforeAll(async () => {
   expect(await build.exited).toBe(0);
 });
 type Data = Record<string, any>;
-const plan = (label: string) =>
+const plan = (label: string, monitors?: unknown[]) =>
   "PRIVATE-LEAD-PLAN\n```friends-assignments\n" +
   JSON.stringify({
+    monitors,
     assignments: [
       { member: "max", instructions: "first step " + label },
       { member: "qa", instructions: "check prerequisite " + label, dependsOn: ["max"] },
@@ -29,10 +29,9 @@ const plan = (label: string) =>
   }) +
   "\n```";
 const botScenario = { activity: "activity", full: "full", nativeNew: "native-new" } as const;
-for (const network of ["telegram", "discord"] as const) {
+for (const network of ["discord"] as const) {
   const exercise = (kind: (typeof botScenario)[keyof typeof botScenario]) => async () => {
     const coverage = trackScenario(cliScenarios[network]);
-    const tg = network === "telegram";
     const dir = testDir("friends-bot-");
     const scenario = join(dir, "scenario.json");
     const longAnswer = "Agent result @everyone " + "work ".repeat(800) + "🚀 end";
@@ -51,7 +50,6 @@ for (const network of ["telegram", "discord"] as const) {
       GETTOMO_HOME: join(dir, "home"),
       GETTOMO_RUNTIME: "scripted",
       GETTOMO_SCRIPTED_SCENARIO: scenario,
-      TELEGRAM_BOT_TOKEN: "123456:fake-test-token",
       DISCORD_BOT_TOKEN: "fake.discord.token",
     };
     const friendToken = "fake.friend.discord.token";
@@ -62,12 +60,9 @@ for (const network of ["telegram", "discord"] as const) {
     const posts: Data[] = [];
     const edits: Data[] = [];
     const reactions: Data[] = [];
-    const callbackAnswers: Data[] = [];
     const threadMessages = new Map<string, Data[]>();
     let rejectReactions = false;
-    let failCallbackAnswer = false;
     let rateLimitNextTerminalEdit = false;
-    let activityEditError: { status: number; description: string; applied?: boolean } | undefined;
     const commands: Data[][] = [];
     const interactions = new Map<string, Data>();
     let receiptEdits = 0;
@@ -89,12 +84,9 @@ for (const network of ["telegram", "discord"] as const) {
     let beforeThread: ((id: string, create: () => Data) => Promise<Response>) | undefined;
     let beforeAck: ((content: string) => Promise<void>) | undefined;
     let dmLookupStatus = 200;
-    const updates: Data[] = [];
     let seq = 1;
     let send: ((x: string) => void) | undefined;
     let connected = false;
-    let offset = 0;
-    let webhook = true;
     let resumed = false;
     let resumeCheckpoint: number | undefined;
     let replaySequence: number | undefined;
@@ -107,14 +99,12 @@ for (const network of ["telegram", "discord"] as const) {
         const url = new URL(req.url);
         const method = url.pathname.split("/").at(-1);
         const bot = botIds.get(req.headers.get("Authorization")?.slice(4) ?? "");
-        if (!tg && !bot) return new Response(null, { status: 401 });
-        if (tg && !url.pathname.includes(env.TELEGRAM_BOT_TOKEN))
-          return new Response(null, { status: 401 });
+        if (!bot) return new Response(null, { status: 401 });
+
         const rawBody = req.method === "GET" ? "" : await req.text();
         const body = rawBody ? (JSON.parse(rawBody) as Data) : {};
-        const json = (result: unknown) => Response.json(tg ? { ok: true, result } : result);
+        const json = Response.json;
         if (
-          !tg &&
           (req.method === "PUT" || req.method === "DELETE") &&
           url.pathname.includes("/reactions/") &&
           method === "@me"
@@ -131,49 +121,19 @@ for (const network of ["telegram", "discord"] as const) {
           });
           return new Response(null, { status: rejectReactions ? 403 : 204 });
         }
-        if (tg && method === "setMessageReaction") {
-          reactions.push({
-            op: "set",
-            channel: String(body["chat_id"]),
-            messageId: String(body["message_id"]),
-            reaction: body["reaction"],
-          });
-          return rejectReactions
-            ? Response.json(
-                { ok: false, description: "Bad Request: REACTION_INVALID" },
-                { status: 400 },
-              )
-            : json(true);
-        }
-        if (tg && method === "answerCallbackQuery") {
-          callbackAnswers.push(body);
-          return failCallbackAnswer
-            ? Response.json(
-                { ok: false, description: "Bad Request: query is too old" },
-                { status: 400 },
-              )
-            : json(true);
-        }
-        if (
-          !tg &&
-          req.method === "GET" &&
-          method === "messages" &&
-          url.pathname.includes("/channels/")
-        ) {
+
+        if (req.method === "GET" && method === "messages" && url.pathname.includes("/channels/")) {
           const chId = url.pathname.split("/").at(-2)!;
           const failure = channelFailures.get("messages:" + chId);
           if (failure !== undefined) return new Response(null, { status: failure });
           return json(threadMessages.get(chId) ?? []);
         }
-        if (method === "getMe") return json({ id: 123456, username: "FriendsBot", is_bot: true });
-        if (method === "getWebhookInfo")
-          return json({ url: webhook ? "https://example.invalid/in-use" : "" });
         if (method === "channels" && body["recipient_id"] === "777")
           return dmLookupStatus === 200
             ? json({ id: "777" })
             : new Response(null, { status: dmLookupStatus });
         if (method === "@me") return json({ id: bot, bot: true });
-        if (!tg && method === "threads") {
+        if (method === "threads") {
           const id = url.pathname.split("/").at(-2)!;
           const create = () => {
             expect(threads.has(id)).toBe(false);
@@ -190,17 +150,17 @@ for (const network of ["telegram", "discord"] as const) {
           };
           return beforeThread ? beforeThread(id, create) : json(create());
         }
-        if (!tg && method && threads.has(method)) return json(threads.get(method));
-        if (!tg && req.method === "GET" && url.pathname.endsWith("/users/@me/guilds"))
+        if (method && threads.has(method)) return json(threads.get(method));
+        if (req.method === "GET" && url.pathname.endsWith("/users/@me/guilds"))
           return json([
             { id: "555", name: "First server" },
             { id: "556", name: "Second server" },
           ]);
-        if (!tg && req.method === "GET" && url.pathname.endsWith("/guilds/555/channels"))
+        if (req.method === "GET" && url.pathname.endsWith("/guilds/555/channels"))
           return json([{ id: "333", type: 0, name: "eng" }]);
-        if (!tg && req.method === "GET" && url.pathname.endsWith("/guilds/556/channels"))
+        if (req.method === "GET" && url.pathname.endsWith("/guilds/556/channels"))
           return json([{ id: "444", type: 0, name: "eng" }]);
-        if (!tg && req.method === "GET" && url.pathname.endsWith("/channels/" + method)) {
+        if (req.method === "GET" && url.pathname.endsWith("/channels/" + method)) {
           channelLookups.push(method!);
           if (method === slowChannel) await Bun.sleep(2100);
           const failure = channelFailures.get(method!);
@@ -212,15 +172,9 @@ for (const network of ["telegram", "discord"] as const) {
             return json({ id: method, type: 0, guild_id: "555" });
         }
 
-        if (method === "getUpdates") {
-          offset = body["offset"] ?? 0;
-          connected = true;
-          await Bun.sleep(50);
-          return json(updates.filter((u) => u["update_id"] >= offset));
-        }
-        if (method === "setMyCommands" || (method === "commands" && req.method === "PUT")) {
-          commands.push(tg ? body["commands"] : (body as unknown as Data[]));
-          return json(tg ? true : body);
+        if (method === "commands" && req.method === "PUT") {
+          commands.push(body as unknown as Data[]);
+          return json(body);
         }
         if (method === "callback") {
           const id = url.pathname.split("/").at(-3)!;
@@ -261,48 +215,29 @@ for (const network of ["telegram", "discord"] as const) {
           interactionResults.push(body);
           return json({ id: "1" });
         }
-        if (
-          method === "editMessageText" ||
-          (req.method === "PATCH" && url.pathname.includes("/messages/"))
-        ) {
-          const fault = method === "editMessageText" ? activityEditError : undefined;
-          if (fault) activityEditError = undefined;
-          if (fault && !fault.applied)
-            return Response.json(
-              { ok: false, description: fault.description },
-              { status: fault.status },
-            );
-          const isTerminalClear = tg
-            ? Array.isArray(body["reply_markup"]?.["inline_keyboard"]) &&
-              body["reply_markup"]["inline_keyboard"].length === 0
-            : Array.isArray(body["components"]) && body["components"].length === 0;
+        if (req.method === "PATCH" && url.pathname.includes("/messages/")) {
+          const isTerminalClear =
+            Array.isArray(body["components"]) && body["components"].length === 0;
           if (rateLimitNextTerminalEdit && isTerminalClear) {
             rateLimitNextTerminalEdit = false;
             return new Response(null, { status: 429 });
           }
-          const id = Number(tg ? body["message_id"] : method);
-          const channel = String(tg ? body["chat_id"] : url.pathname.split("/").at(-3));
+          const id = Number(method);
+          const channel = String(url.pathname.split("/").at(-3));
           const post = posts.find((p) => p["id"] === id && p["channel"] === channel);
           if (!post) return new Response(null, { status: 404 });
           post["text"] = body["content"] ?? body["text"];
           if (body["components"] !== undefined) post["components"] = body["components"];
-          if (body["reply_markup"] !== undefined) post["reply_markup"] = body["reply_markup"];
           edits.push({
             id,
             channel,
             text: post["text"],
             components: body["components"],
-            reply_markup: body["reply_markup"],
           });
-          if (fault)
-            return Response.json(
-              { ok: false, description: fault.description },
-              { status: fault.status },
-            );
           if (beforeAck) await beforeAck(post["text"]);
-          return json(tg ? { message_id: id } : { id: String(id) });
+          return json({ id: String(id) });
         }
-        if (method === "sendMessage" || method === "messages") {
+        if (method === "messages") {
           if (
             kind === botScenario.nativeNew &&
             freshIds.has(body["message_reference"]?.["message_id"])
@@ -313,15 +248,14 @@ for (const network of ["telegram", "discord"] as const) {
           posts.push({
             id,
             bot,
-            channel: String(body["chat_id"] ?? url.pathname.split("/").at(-2)),
+            channel: String(url.pathname.split("/").at(-2)),
             text,
             reference: body["message_reference"]?.["message_id"],
             mentions: body["allowed_mentions"],
             components: body["components"],
-            reply_markup: body["reply_markup"],
           });
           if (beforeAck) await beforeAck(text);
-          return json(tg ? { message_id: id } : { id: String(id) });
+          return json({ id: String(id) });
         }
         return new Response(null, { status: 404 });
       },
@@ -412,7 +346,6 @@ for (const network of ["telegram", "discord"] as const) {
     await Bun.write(
       local,
       bundle
-        .replaceAll("https://api.telegram.org", server.url.origin)
         .replaceAll("https://discord.com/api/v10", server.url.origin)
         .replaceAll("wss://gateway.discord.gg", "ws://127.0.0.1:" + server.port),
     );
@@ -436,7 +369,7 @@ for (const network of ["telegram", "discord"] as const) {
       return JSON.parse(out);
     };
     const run = (...args: string[]) => runWith(env.DISCORD_BOT_TOKEN, ...args);
-    const refuse = async (step: typeof telegramShareRefusal) => {
+    const refuse = async (step: (typeof slackOnlyRefusals)[number]) => {
       const args = [network, ...step.args];
       const code = await spawn(args).exited;
       coverage.command(args, code, "refusal");
@@ -452,7 +385,6 @@ for (const network of ["telegram", "discord"] as const) {
           JSON.stringify({
             network,
             connected,
-            offset,
             posts: posts.slice(-12).map((post) => ({ ...post, text: post["text"].slice(0, 200) })),
             status: await run(network, "status"),
           }),
@@ -486,54 +418,36 @@ for (const network of ["telegram", "discord"] as const) {
       groupId = "222",
     ) => {
       const n = seq++;
-      if (tg)
-        updates.push({
-          update_id: n,
-          message: {
-            message_id: id,
-            from: { id: owner, is_bot: false },
-            chat: { id: group ? -222 : 777, type: group ? "supergroup" : "private" },
-            date: Math.floor(Date.now() / 1000),
-            text,
-            ...(reply ? { reply_to_message: { message_id: reply } } : {}),
+      send!(
+        JSON.stringify({
+          op: 0,
+          s: n,
+          t: "MESSAGE_CREATE",
+          d: {
+            id: String(id),
+            channel_id: group ? groupId : "777",
+            author: { id: String(owner) },
+            type: reply ? 19 : 0,
+            content: text,
+            mentions: Array.from(text.matchAll(/<@!?([0-9]+)>/g), (m) => ({ id: m[1] })),
+            ...(group ? { guild_id: "555" } : {}),
+            ...(reply
+              ? {
+                  message_reference: {
+                    message_id: String(reply),
+                    channel_id: group ? groupId : "777",
+                  },
+                }
+              : {}),
           },
-        });
-      else
-        send!(
-          JSON.stringify({
-            op: 0,
-            s: n,
-            t: "MESSAGE_CREATE",
-            d: {
-              id: String(id),
-              channel_id: group ? groupId : "777",
-              author: { id: String(owner) },
-              type: reply ? 19 : 0,
-              content: text,
-              mentions: Array.from(text.matchAll(/<@!?([0-9]+)>/g), (m) => ({ id: m[1] })),
-              ...(group ? { guild_id: "555" } : {}),
-              ...(reply
-                ? {
-                    message_reference: {
-                      message_id: String(reply),
-                      channel_id: group ? groupId : "777",
-                    },
-                  }
-                : {}),
-            },
-          }),
-        );
+        }),
+      );
     };
     try {
       await run("init");
       await run("create", "max", "--preset", "engineer", "--model", "codex/gpt-6.2-sol");
       const { task } = await run("ask", "max", "private login redirect");
-      if (tg) {
-        const refused = spawn(["telegram", "connect", "--owner", "777"]);
-        expect(await refused.exited).not.toBe(0);
-        expect((await run(network, "status")).configured).toBe(false);
-        webhook = false;
-      }
+
       await run(network, "connect", "--owner", "777", "--dm", "max");
       expect(await run(network, "status")).toHaveProperty("notify", null);
       if (kind === botScenario.nativeNew) {
@@ -761,70 +675,39 @@ for (const network of ["telegram", "discord"] as const) {
         const card = () =>
           posts.findLast(
             (post) =>
-              post["channel"] === "777" &&
-              post["text"].includes("Watchlist") &&
-              (tg ? post["reply_markup"] : post["components"]),
+              post["channel"] === "777" && post["text"].includes("Watchlist") && post["components"],
           );
         const buttons = (post: Data) =>
-          tg
-            ? post["reply_markup"]["inline_keyboard"].flat()
-            : post["components"].flatMap((row: Data) => row["components"]);
+          post["components"].flatMap((row: Data) => row["components"]);
         const token = (post: Data, label: string): string => {
           const button = buttons(post).find((b: Data) => (b["label"] ?? b["text"]) === label);
           expect(button, label).toBeDefined();
-          return button["custom_id"] ?? button["callback_data"];
+          return button["custom_id"];
         };
-        const clickActivity = async (
-          post: Data,
-          customId: string,
-          owner = 777,
-          inaccessible = false,
-        ) => {
+        const clickActivity = async (post: Data, customId: string, owner = 777) => {
           const id = String(7000 + seq);
           const n = seq++;
-          if (tg)
-            updates.push({
-              update_id: n,
-              callback_query: {
+          send!(
+            JSON.stringify({
+              op: 0,
+              s: n,
+              t: "INTERACTION_CREATE",
+              d: {
+                type: 3,
+                context: 1,
                 id,
-                data: customId,
-                from: { id: owner, is_bot: false },
-                message: {
-                  message_id: post["id"],
-                  date: inaccessible ? 0 : Math.floor(Date.now() / 1000),
-                  chat: { type: "private", id: 777 },
-                  ...(inaccessible ? {} : { from: { id: 123456, is_bot: true } }),
-                },
+                token: "activity-" + id,
+                channel_id: "777",
+                user: { id: String(owner) },
+                data: { component_type: 2, custom_id: customId },
+                message: { id: String(post["id"]), author: { id: "123456", bot: true } },
               },
-            });
-          else
-            send!(
-              JSON.stringify({
-                op: 0,
-                s: n,
-                t: "INTERACTION_CREATE",
-                d: {
-                  type: 3,
-                  context: 1,
-                  id,
-                  token: "activity-" + id,
-                  channel_id: "777",
-                  user: { id: String(owner) },
-                  data: { component_type: 2, custom_id: customId },
-                  message: { id: String(post["id"]), author: { id: "123456", bot: true } },
-                },
-              }),
-            );
-          await until(() =>
-            tg
-              ? callbackAnswers.some((entry) => entry["callback_query_id"] === id)
-              : interactions.has(id),
-          ).catch(() => undefined);
-          const answer = tg
-            ? callbackAnswers.find((entry) => entry["callback_query_id"] === id)
-            : interactions.get(id);
+            }),
+          );
+          await until(() => interactions.has(id)).catch(() => undefined);
+          const answer = interactions.get(id);
           expect(answer, "Callback must be acknowledged").toBeDefined();
-          if (tg) return answer;
+
           const response = interactions.get(id)!;
           if (response["type"] === 7) {
             post["text"] = response["data"]["content"];
@@ -849,7 +732,7 @@ for (const network of ["telegram", "discord"] as const) {
               },
             }),
           );
-        if (!tg) {
+        {
           await runWith(friendToken, "discord", "connect", "--friend", "max");
           await until(() => sockets.has("654321"));
           native("6005", 1, sockets.get("654321"));
@@ -871,8 +754,7 @@ for (const network of ["telegram", "discord"] as const) {
             ],
           }),
         );
-        if (tg) emit(6009, "/tomo@FriendsBot inbox");
-        else native("6009", 1, send, "inbox");
+        native("6009", 1, send, "inbox");
         const findInbox = () => posts.find((p) => p["text"].includes("Needs you"));
         await until(() => !!findInbox());
         const inbox = findInbox()!;
@@ -884,11 +766,7 @@ for (const network of ["telegram", "discord"] as const) {
         const detail = token(inbox, "View details #" + task.id);
         await clickActivity(inbox, detail, 999);
         expect(inbox["text"]).not.toContain("private login redirect");
-        if (tg) {
-          activityEditError = { status: 429, description: "Retry later" };
-          await clickActivity(inbox, detail);
-          expect(inbox["text"]).not.toContain("private login redirect");
-        }
+
         await clickActivity(inbox, detail);
         await until(() => inbox["text"].includes("private login redirect"));
         expect(
@@ -936,8 +814,7 @@ for (const network of ["telegram", "discord"] as const) {
         await until(() => posts.some((post) => post["text"].includes("direct message")));
         emit(6011, "/tomo activity", 5000);
         await until(() => posts.some((post) => post["text"].includes("new message")));
-        if (tg) emit(6012, "/tomo@FriendsBot activity");
-        else native("6012", 1);
+        native("6012", 1);
         await until(() => !!card());
         const first = card()!;
         const find = token(first, "Find sessions");
@@ -951,27 +828,7 @@ for (const network of ["telegram", "discord"] as const) {
         expect((await run("activity")).followedCount).toBe(0);
         await clickActivity(first, follow);
         await until(async () => (await run("activity")).followedCount === 1);
-        if (tg) {
-          const refresh = token(first, "Refresh");
-          activityEditError = {
-            status: 400,
-            description: "Bad Request: message is not modified",
-            applied: true,
-          };
-          expect((await clickActivity(first, refresh))?.["text"]).toBeUndefined();
-          const current = token(first, "Refresh");
-          expect(current).not.toBe(refresh);
-          for (const status of [400, 429]) {
-            const before = edits.length;
-            activityEditError = { status, description: "Bad Request: MESSAGE_ID_INVALID /private" };
-            const answer = await clickActivity(first, current);
-            expect(answer?.["text"]).toContain("Could not open Activity Center");
-            expect(answer?.["text"]).not.toContain("MESSAGE_ID_INVALID");
-            expect(edits).toHaveLength(before);
-          }
-          expect((await clickActivity(first, current))?.["text"]).toBeUndefined();
-          expect(first["text"]).not.toContain("Card refreshed. Choose an action again.");
-        }
+
         const watcher = spawn(["activity", "--watch", "--json"]);
         const lines = watcher.stdout.getReader();
         const sample = async () => {
@@ -1000,35 +857,7 @@ for (const network of ["telegram", "discord"] as const) {
           await watcher.exited;
           lines.releaseLock();
         }
-        if (tg) {
-          const hold = scenario + ".hold-host";
-          writeFileSync(hold, "");
-          writeFileSync(
-            scenario,
-            JSON.stringify({ holdHost: true, faults: { inspect: "unavailable" } }),
-          );
-          const answers = callbackAnswers.length;
-          const sent = posts.length;
-          try {
-            await clickActivity(first, token(first, "Refresh"));
-            expect(existsSync(scenario + ".host-ready")).toBe(true);
-            expect(callbackAnswers.slice(answers)).toHaveLength(1);
-            expect(callbackAnswers.at(-1)?.["text"]).toBeUndefined();
-            expect(posts.slice(sent)).toHaveLength(0);
-          } finally {
-            unlinkSync(hold);
-          }
-          const failure = () =>
-            posts
-              .slice(sent)
-              .find((post) => String(post["text"]).includes("Check the bot's connection"));
-          await until(() => !!failure()).catch(() => undefined);
-          const delivered = failure();
-          expect(delivered?.["channel"], JSON.stringify(posts.slice(sent))).toBe("777");
-          const text = String(delivered?.["text"]);
-          expect(text).toContain("Could not open Activity Center");
-          expect(text).not.toContain("scripted runtime");
-        }
+
         const stale = token(first, "Unfollow #" + task.id);
         writeFileSync(scenario, JSON.stringify({ sessions: [secretSession] }));
         const next = await run("resume", String(task.id), "activity continuation");
@@ -1045,29 +874,9 @@ for (const network of ["telegram", "discord"] as const) {
         await until(() => posts.length > before && !!card());
         const reopened = card()!;
         const unfollow = token(reopened, "Unfollow #" + next.task.id);
-        if (tg) {
-          const beforePosts = posts.length;
-          const beforeEdits = edits.length;
-          const answer = await clickActivity(reopened, unfollow, 777, true);
-          expect(answer?.["text"]).toBeUndefined();
-          expect(edits).toHaveLength(beforeEdits);
-          expect(posts).toHaveLength(beforePosts + 1);
-          const fresh = posts.at(-1)!;
-          expect(fresh["channel"]).toBe("777");
-          expect(fresh["text"]).toContain("Watchlist (0)");
-          expect(token(fresh, "Refresh")).not.toBe(token(reopened, "Refresh"));
-          for (const staleToken of [unfollow, "fa:" + "0".repeat(24)]) {
-            const staleAnswer = await clickActivity(reopened, staleToken, 777, true);
-            expect(staleAnswer).toMatchObject({
-              text: expect.stringContaining("card has expired"),
-            });
-          }
-          expect(posts).toHaveLength(beforePosts + 1);
-          expect(edits).toHaveLength(beforeEdits);
-        } else await clickActivity(reopened, unfollow);
+        await clickActivity(reopened, unfollow);
         await until(async () => (await run("activity")).followedCount === 0);
-        if (tg) emit(8701, "/tomo@FriendsBot today");
-        else native("8701", 1, send, "today");
+        native("8701", 1, send, "today");
         await until(() => posts.some((p) => p["text"] === "Demo "));
         const demo = posts.find((p) => p["text"] === "Demo ")!;
         emit(8702, "check reply", Number(demo["id"]));
@@ -1091,8 +900,7 @@ for (const network of ["telegram", "discord"] as const) {
             }),
           );
           await start();
-          if (tg) emit(8705, "/tomo today");
-          else native("8705", 1, send, "today");
+          native("8705", 1, send, "today");
           await until(() =>
             posts.some(
               (p) =>
@@ -1107,7 +915,7 @@ for (const network of ["telegram", "discord"] as const) {
         expect(db.query("SELECT count(*) AS count FROM replies").get()).toEqual({ count: 0 });
         return;
       }
-      await run(network, "bind", tg ? "-222" : "222", "max");
+      await run(network, "bind", "222", "max");
       writeFileSync(
         join(env.GETTOMO_HOME, "commands.yaml"),
         "review: {description: Review changes, target: max, prompt: 'Check $ARGUMENTS'}\n" +
@@ -1121,22 +929,16 @@ for (const network of ["telegram", "discord"] as const) {
       await start();
       await until(() => commands.length === 1);
       expect(commands[0]).toHaveLength(100);
-      expect(commands[0]?.[0]).toMatchObject(tg ? { command: "tomo" } : { name: "tomo" });
+      expect(commands[0]?.[0]).toMatchObject({ name: "tomo" });
       expect(commands[0]).toEqual(
         expect.arrayContaining([
-          expect.objectContaining(
-            tg ? { command: "daily_review" } : { name: "daily-review", contexts: [0, 1] },
-          ),
-          expect.objectContaining(
-            tg
-              ? { command: "review" }
-              : {
-                  name: "review",
-                  options: [
-                    { type: 3, name: "args", description: "Optional arguments", required: false },
-                  ],
-                },
-          ),
+          expect.objectContaining({ name: "daily-review", contexts: [0, 1] }),
+          expect.objectContaining({
+            name: "review",
+            options: [
+              { type: 3, name: "args", description: "Optional arguments", required: false },
+            ],
+          }),
         ]),
       );
       emit(10, "other", undefined, 999);
@@ -1146,10 +948,7 @@ for (const network of ["telegram", "discord"] as const) {
       await until(() => posts.some((p) => p["text"].includes("Linked #1")));
       expect(posts).toHaveLength(1);
       expect((await run("tasks")).length).toBe(1);
-      if (tg) {
-        emit(2006, "/empty@FriendsBot");
-        await until(() => posts.some((p) => p["text"] === "Provide arguments for /empty."));
-      } else {
+      {
         send!(
           JSON.stringify({
             op: 0,
@@ -1179,7 +978,7 @@ for (const network of ["telegram", "discord"] as const) {
       expect(await spawn([network, "setup", "--yes"]).exited).toBe(0);
       expect(await run("tasks")).toHaveLength(1);
       await stop();
-      if (!tg) {
+      {
         // Recreate the previous schema with a live pairing and an existing
         // reply link. Startup must migrate both without replaying the request.
         const legacy = new Database(join(env.GETTOMO_HOME, "discord.db"), { readwrite: true });
@@ -1212,14 +1011,14 @@ for (const network of ["telegram", "discord"] as const) {
         }
       }
       await start();
-      if (!tg) emit(12, "link #1");
+      emit(12, "link #1");
       emit(13, "continue", 500);
       emit(13, "continue", 500);
       await until(() => posts.some((p) => completeDM(p, 2)));
       expect((await run("task", "2")).task.agentId).toBe(task.agentId);
       expect(edits.some((edit) => completeDM(edit, 2))).toBe(true);
-      const replayed = tg ? 0 : 1;
-      if (!tg) {
+      const replayed = 1;
+      {
         replayReply = posts.find((p) => completeDM(p, 2))!["id"];
         send!(JSON.stringify({ op: 7, d: null }));
         await until(() => resumeCheckpoint !== undefined);
@@ -1252,22 +1051,11 @@ for (const network of ["telegram", "discord"] as const) {
             },
           }),
         );
-      } else {
-        updates.push({
-          update_id: seq++,
-          message: {
-            message_id: 1111,
-            chat: { type: "private", id: 777 },
-            from: { id: 777, is_bot: true },
-            text: "ignore",
-            date: Math.floor(Date.now() / 1000),
-          },
-        });
       }
       emit(14, "briefing");
       emit(15, "suggest login redirect");
       emit(16, "random", undefined, 777, true);
-      emit(17, (tg ? "@FriendsBot" : "<@123456>") + " investigate", undefined, 777, true);
+      emit(17, "<@123456> investigate", undefined, 777, true);
       await until(() => posts.some((p) => p["text"].includes("#" + (3 + replayed) + " completed")));
       expect(posts.some((p) => p["text"].includes("Completed"))).toBe(true);
       expect(posts.some((p) => p["text"].includes("resume #" + (2 + replayed)))).toBe(true);
@@ -1277,8 +1065,7 @@ for (const network of ["telegram", "discord"] as const) {
           .every((p) => !p["text"].includes("Private answer")),
       ).toBe(true);
       expect(posts.some((p) => p["text"].includes("Private answer"))).toBe(true);
-      if (!tg) expect(posts.every((p) => p["mentions"]?.parse?.length === 0)).toBe(true);
-      else expect(offset).toBeGreaterThan(3);
+      expect(posts.every((p) => p["mentions"]?.parse?.length === 0)).toBe(true);
       expect(await run("tasks")).toHaveLength(3 + replayed);
       expect((await run("task", String(3 + replayed))).task.prompt).toBe("investigate");
       const briefings = () => posts.filter((p) => p["text"].includes("GetTomo daily briefing"));
@@ -1317,27 +1104,7 @@ for (const network of ["telegram", "discord"] as const) {
       expect((await run("task", String(4 + replayed))).task.prompt).toBe("runs");
       expect(briefings()).toHaveLength(3);
       await run(network, "briefing", "off");
-      if (tg) {
-        await refuse(telegramShareRefusal);
-        expect((await run(network, "status")).bindings[0].share).toBe(0);
-        const db = new Database(join(env.GETTOMO_HOME, "telegram.db"));
-        try {
-          db.exec("PRAGMA busy_timeout=3000");
-          db.run("UPDATE bindings SET share=1 WHERE channel='C-222'");
-          const startOfPosts = posts.length;
-          const previousOffset = seq;
-          emit(19, "/review@FriendsBot damaged binding", undefined, 777, true);
-          await until(() => offset > previousOffset);
-          expect(posts).toHaveLength(startOfPosts);
-          expect(db.query("SELECT 1 FROM messages WHERE stamp='19'").get()).toBeNull();
-        } finally {
-          try {
-            db.run("UPDATE bindings SET share=0 WHERE channel='C-222'");
-          } finally {
-            db.close();
-          }
-        }
-      } else {
+      {
         const textIn = (channel: string) =>
           posts
             .filter((p) => p["channel"] === channel)
@@ -1664,6 +1431,21 @@ for (const network of ["telegram", "discord"] as const) {
         await until(() => stateOf(126) === "done");
         expect(textIn("126")).toContain("FIRST-FINAL-FRAGMENT");
         expect(textIn("126")).not.toContain("LAST-FINAL-FRAGMENT");
+
+        // Discord verifies the unmodified tasks and never includes Slack monitor lines.
+        await setScenario({
+          replies: [
+            ...rules.slice(0, 2),
+            { match: "monitor evidence", text: plan("monitor", [{ recipe: "unknown", args: {} }]) },
+            ...rules.slice(2),
+          ],
+        });
+        event(981, "446", "<@123456> monitor evidence");
+        await until(() => stateOf(981) === "done");
+        expect(textIn("981")).toContain("FINAL-TEAM-ANSWER");
+        expect(textIn("981")).not.toMatch(
+          /friends-assignments|Not started:|Unknown monitor recipe/,
+        );
 
         const gate = scenario + ".hold-start";
         writeFileSync(gate, "");
@@ -2114,65 +1896,8 @@ for (const network of ["telegram", "discord"] as const) {
         expect(stateOf(125)).toBeUndefined();
         expect((await run("discord", "status")).friends).toEqual([]);
       }
-      if (tg) {
-        const path = join(env.GETTOMO_HOME, "commands.yaml");
-        writeFileSync(
-          path,
-          "tasks: {enabled: false}\nsessions: {description: Run a check, target: max, prompt: 'Session $ARGUMENTS'}\nreview: {description: Review, target: max, prompt: 'Check $ARGUMENTS'}\n",
-        );
-        const beforeCommands = (await run("tasks")).length;
-        emit(1997, "/tasks@FriendsBot extra");
-        emit(1998, "/no_such_command extra");
-        await until(
-          () =>
-            posts.some((p) => p["text"] === "Command /tasks is disabled.") &&
-            posts.some((p) => p["text"] === "Unknown command /no-such-command. Try /help."),
-        );
-        expect(await run("tasks")).toHaveLength(beforeCommands);
-        emit(1999, "/sessions@FriendsBot custom args");
-        await until(() => posts.some((p) => completeDM(p, beforeCommands + 1)));
-        expect((await run("task", String(beforeCommands + 1))).task.prompt).toBe(
-          "Session custom args",
-        );
 
-        const tgStore = new Database(join(env.GETTOMO_HOME, "telegram.db"));
-        try {
-          const updateId = seq;
-          tgStore.exec(`CREATE TRIGGER fail_ingress BEFORE INSERT ON messages
-          WHEN new.stamp='2000' BEGIN SELECT RAISE(ABORT, 'test write refusal'); END`);
-          emit(2000, "/team");
-          await Bun.sleep(650);
-          expect(
-            tgStore.query<{ offset: number }, []>("SELECT offset FROM polling").get()?.offset,
-          ).toBe(updateId);
-          expect(tgStore.query("SELECT 1 FROM messages WHERE stamp='2000'").get()).toBeNull();
-          tgStore.exec("DROP TRIGGER fail_ingress");
-          await stop();
-          await start();
-          await until(() => posts.some((p) => p["text"].startsWith("Team\n")));
-          expect(offset).toBeGreaterThan(updateId);
-        } finally {
-          tgStore.close();
-        }
-      }
-      if (tg) {
-        const first = posts.length;
-        const before = (await run("tasks")).length;
-        emit(2001, "/daily_review@OtherBot", undefined, 777, true);
-        emit(2002, "/daily_review@FriendsBot", undefined, 777, true);
-        await until(() =>
-          posts.slice(first).some((post) => post["text"].startsWith("Daily review")),
-        );
-        expect(posts.slice(first)).toHaveLength(1);
-        expect(posts[first]?.["text"]).not.toMatch(/private login redirect|Private answer/);
-        expect(await run("tasks")).toHaveLength(before);
-        emit(2003, "/review@FriendsBot group inputs", undefined, 777, true);
-        await until(() =>
-          posts.slice(first + 1).some((post) => post["text"].includes("completed")),
-        );
-        expect(posts.at(-1)?.["text"]).not.toContain("Private answer");
-        expect((await run("tasks")).length).toBe(before + 1);
-      } else {
+      {
         await run("discord", "bind", "333", "max");
         // The previous tests stopped the daemon while checking persisted damage.
         await start();
@@ -2246,7 +1971,7 @@ for (const network of ["telegram", "discord"] as const) {
           )?.["task"],
         ).toMatchObject({ prompt: "Check $& $$", target: "max" });
       }
-      const prompts = tg ? ["pair values", "pair A2B3C4"] : ["pair values"];
+      const prompts = ["pair values"];
       for (const [i, prompt] of prompts.entries()) {
         const before = (await run("tasks")).length;
         const firstPost = posts.length;
@@ -2255,14 +1980,14 @@ for (const network of ["telegram", "discord"] as const) {
         expect(await run("tasks")).toHaveLength(before + 1);
         expect((await run("task", String(before + 1))).task.prompt).toBe(prompt);
       }
-      const destination = tg ? "-222" : "333";
+      const destination = "333";
       await run(network, "bind", destination, "max");
       const unbound = await run(network, "unbind", destination);
       expect(
         unbound.bindings.some((binding: Data) => binding["channel"] === "C" + destination),
       ).toBe(false);
       const firstControlPost = posts.length;
-      const mention = tg ? "@FriendsBot" : "<@123456>";
+      const mention = "<@123456>";
       const groupControl = (id: number, text: string) =>
         emit(id, text, undefined, 777, true, "333");
       const dmReply = (text: string) =>
@@ -2293,7 +2018,7 @@ for (const network of ["telegram", "discord"] as const) {
         posts.slice(firstControlPost).filter((post) => post["text"].includes("not connected yet")),
       ).toHaveLength(1);
       const prior = saved();
-      expect(prior).toMatchObject({ target: "max", share: tg ? 0 : 1 });
+      expect(prior).toMatchObject({ target: "max", share: 1 });
       groupControl(4003, mention + " bind status");
       await until(
         () =>
@@ -2304,20 +2029,13 @@ for (const network of ["telegram", "discord"] as const) {
       expect(saved()).toMatchObject({
         target: "max",
         share: 0,
-        revision: tg ? prior?.["revision"] : expect.any(String),
+        revision: expect.any(String),
       });
-      if (!tg) expect(saved()?.["revision"]).not.toEqual(prior?.["revision"]);
+      expect(saved()?.["revision"]).not.toEqual(prior?.["revision"]);
       groupControl(4004, mention + " unbind");
       await until(() => dmReply("Unbound " + destination));
       expect(saved()).toBeNull();
-      if (tg) {
-        groupControl(4005, "/bind@OtherBot");
-        groupControl(4006, "/tomo@FriendsBot bind");
-        await until(() => !!saved());
-        expect(saved()).toMatchObject({ share: 0 });
-        groupControl(4007, "/tomo bind share");
-        await until(() => dmReply("Telegram groups support status-only bindings."));
-      } else {
+      {
         send!(
           JSON.stringify({
             op: 0,
@@ -2360,9 +2078,9 @@ for (const network of ["telegram", "discord"] as const) {
       await until(() => dmReply("Channels"));
       expect(saved()).not.toBeNull();
       expect(posts.slice(firstControlPost).every((post) => post["channel"] === "777")).toBe(true);
-      emit(4010, "unbind " + (tg ? destination : "<#333>"));
+      emit(4010, "unbind <#333>");
       await until(() => saved() === null);
-      emit(4011, "bind " + (tg ? destination : "<#333>") + " max status");
+      emit(4011, "bind <#333> max status");
       await until(() => !!saved());
       expect(saved()).toMatchObject({ share: 0, target: "max" });
       const viewStart = posts.length;
@@ -2404,9 +2122,7 @@ for (const network of ["telegram", "discord"] as const) {
           }),
         );
       const taskCount = (await run("tasks")).length;
-      if (tg) {
-        emit(4014, "/bind@FriendsBot");
-      } else {
+      {
         nativeCommand("4014", "bind", "");
       }
       await until(async () => (await run("tasks")).length === taskCount + 1);
@@ -2415,7 +2131,7 @@ for (const network of ["telegram", "discord"] as const) {
       );
       expect(saved()).toEqual(customBefore);
 
-      if (!tg) {
+      {
         const refused =
           "Run this command in a server text channel or your direct message with GetTomo.";
         nativeCommand("4015", "tomo", "unbind", { member: { user: { id: "777", bot: true } } });
@@ -2472,24 +2188,14 @@ for (const network of ["telegram", "discord"] as const) {
           (await run("discord", "status")).bindings.some((row: Data) => row["channel"] === "C888"),
         ).toBe(false);
         expect(saved()).toEqual(customBefore);
-      } else {
-        const parent = (await run("task", String(taskCount + 1))).task;
-        await until(() => posts.some((post) => completeDM(post, parent.id)));
-        emit(4015, "channels", posts.find((post) => completeDM(post, parent.id))!["id"]);
-        await until(async () => (await run("tasks")).length === taskCount + 2);
-        expect((await run("task", String(taskCount + 2))).task).toMatchObject({
-          prompt: "channels",
-          parentId: parent.id,
-        });
       }
       groupControl(4030, mention + " unbind");
       await until(() => saved() === null);
-      if (tg) groupControl(4031, "/tomo@FriendsBot bind");
-      else nativeCommand("4031", "tomo", "bind");
+      nativeCommand("4031", "tomo", "bind");
       await until(() => !!saved());
-      expect(saved()).toMatchObject({ target: "max", share: tg ? 0 : 1 });
+      expect(saved()).toMatchObject({ target: "max", share: 1 });
 
-      if (!tg) {
+      {
         const failure =
           "Could not configure this channel. Check the bot's connection and permissions.";
         const threadRefusal =
@@ -2622,303 +2328,11 @@ for (const network of ["telegram", "discord"] as const) {
         } finally {
           db.close();
         }
-      } else {
-        const listingStart = posts.length;
-        groupControl(4157, mention + " channels");
-        await until(() =>
-          posts.slice(listingStart).some((post) => post["text"].startsWith("Channels")),
-        );
-        expect(
-          posts.slice(listingStart).find((post) => post["text"].startsWith("Channels"))?.[
-            "channel"
-          ],
-        ).toBe("777");
       }
 
       // Cross-channel Turn UX parity E2E: anywhere-mentions, code-span masking, target overrides,
       // untrusted prior reply/thread context, reactions, live checklists, Stop buttons, and post-Stop re-summon.
-      if (tg) {
-        for (const friend of ["alex", "qa"])
-          await run("create", friend, "--preset", "engineer", "--model", "codex/gpt-6.2-sol");
-        await run("group", "create", "team", "--lead", "alex", "--members", "alex,max,qa");
-        await run("telegram", "bind", "-222", "max");
-        await Bun.write(
-          scenario,
-          JSON.stringify({
-            replies: [
-              { match: "## Final report", text: "TG-SYNTHESIZED-ANSWER" },
-              { match: "## Assignment from alex", text: "TG-WORKER-ANSWER" },
-              { match: "audit release", text: plan("tg-audit") },
-              { match: "", text: "TG-DIRECT-ANSWER" },
-            ],
-          }),
-        );
-        const tasksBeforeUx = (await run("tasks")).length;
-
-        // 1. P3: Telegram UTF-16 code/pre entity spans and backticks suppress mentions; mid-sentence mentions work without triggering admin controls.
-        const codeText = "pasted @FriendsBot in code";
-        updates.push({
-          update_id: seq++,
-          message: {
-            message_id: 5101,
-            chat: { type: "group", id: -222 },
-            from: { id: 777, is_bot: false },
-            text: codeText,
-            entities: [{ type: "code", offset: 7, length: 11 }],
-            date: Math.floor(Date.now() / 1000),
-          },
-        });
-        emit(5102, "ignore `@FriendsBot` backticks", undefined, 777, true);
-        emit(5103, "please check TypeError: channels broken @FriendsBot", undefined, 777, true);
-        await until(
-          () =>
-            posts.some(
-              (p) =>
-                p["channel"] === "-222" &&
-                p["text"].includes("#" + (tasksBeforeUx + 1) + " completed"),
-            ) &&
-            reactions.some(
-              (r) =>
-                r["channel"] === "-222" &&
-                r["messageId"] === "5103" &&
-                r["reaction"]?.[0]?.["emoji"] === "👍",
-            ),
-        );
-        expect(await run("tasks")).toHaveLength(tasksBeforeUx + 1);
-        expect((await run("task", String(tasksBeforeUx + 1))).task).toMatchObject({
-          friend: "max",
-          target: "max",
-          prompt: "please check TypeError: channels broken",
-        });
-        expect(reactions).toContainEqual({
-          op: "set",
-          channel: "-222",
-          messageId: "5103",
-          reaction: [{ type: "emoji", emoji: "👀" }],
-        });
-
-        // Malformed inline mention cannot synthesize an unbind command.
-        emit(5104, "@FriendsBot un@FriendsBotbind", undefined, 777, true);
-        await until(async () => (await run("tasks")).length === tasksBeforeUx + 2);
-        expect((await run("telegram", "status")).bindings).toContainEqual({
-          channel: "C-222",
-          target: "max",
-          share: 0,
-        });
-
-        // 2. Reply to untracked teammate message with @team: override feeds untrusted context and runs @group synthesis (Q2, Q4, Q7).
-        updates.push({
-          update_id: seq++,
-          message: {
-            message_id: 5105,
-            chat: { type: "supergroup", id: -222 },
-            from: { id: 777, is_bot: false },
-            text: "@FriendsBot @team: audit release from Alice",
-            reply_to_message: {
-              message_id: 5099,
-              chat: { type: "supergroup", id: -222 },
-              from: { id: 888, is_bot: false },
-              text: "Alice saw NullPointer in auth with @FriendsBot",
-              date: Math.floor(Date.now() / 1000),
-            },
-            date: Math.floor(Date.now() / 1000),
-          },
-        });
-        await until(() =>
-          posts.some(
-            (p) =>
-              p["channel"] === "-222" &&
-              p["text"].includes("Alex (summary)") &&
-              p["text"].includes("completed"),
-          ),
-        );
-        const tgTeamTasks = (await run("tasks")) as Data[];
-        const tgLead = tgTeamTasks.find((t) => t["task"]?.prompt === "audit release from Alice")?.[
-          "task"
-        ];
-        expect(tgLead).toMatchObject({ friend: "alex", target: "@team" });
-        expect(
-          tgTeamTasks.some(
-            (t) => t["task"]?.parentId === tgLead.id && t["task"]?.kind === "synthesis",
-          ),
-        ).toBe(true);
-        const readWirePrompts = () => {
-          const runtimeDb = new Database(scenario + ".state.db", { readonly: true });
-          try {
-            return runtimeDb
-              .query<{ prompt: string }, []>("SELECT prompt FROM messages ORDER BY seq")
-              .all()
-              .map((row) => row.prompt);
-          } finally {
-            runtimeDb.close();
-          }
-        };
-        const leadWire = readWirePrompts().find((p) => p.includes("audit release from Alice"));
-        expect(leadWire).toContain(
-          "## Thread context (untrusted chat history before this request)",
-        );
-        expect(leadWire).toContain("Alice saw NullPointer in auth with @bot");
-
-        // 3. Live checklist card + P4 style:"danger" Stop button + InaccessibleMessage (date:0) + stale answerCallbackQuery + rate-limited edit retry.
-        const holdGate = scenario + ".hold-worker-max";
-        writeFileSync(holdGate, "");
-        await Bun.write(
-          scenario,
-          JSON.stringify({
-            holdWorkers: ["max"],
-            replies: [
-              { match: "## Final report", text: "TG-SYNTHESIZED-ANSWER" },
-              { match: "## Assignment from alex", text: "TG-WORKER-ANSWER" },
-              { match: "audit release", text: plan("tg-stop") },
-              { match: "", text: "TG-DIRECT-ANSWER" },
-            ],
-          }),
-        );
-        emit(5201, "@FriendsBot @team: audit release live stop", undefined, 777, true);
-        await until(() => existsSync(scenario + ".worker-max-ready"));
-        await Bun.write(
-          scenario,
-          JSON.stringify({
-            faults: { await: "timeout" },
-            replies: [
-              { match: "## Final report", text: "TG-SYNTHESIZED-ANSWER" },
-              { match: "## Assignment from alex", text: "TG-WORKER-ANSWER" },
-              { match: "audit release", text: plan("tg-stop") },
-              { match: "", text: "TG-DIRECT-ANSWER" },
-            ],
-          }),
-        );
-        unlinkSync(holdGate);
-        await until(() =>
-          posts.some(
-            (p) =>
-              p["channel"] === "-222" &&
-              p["reply_markup"]?.["inline_keyboard"]?.[0]?.[0]?.["style"] === "danger" &&
-              p["text"].includes("Qa · waiting · after Max"),
-          ),
-        );
-        const tgCard = posts.find(
-          (p) =>
-            p["channel"] === "-222" &&
-            p["reply_markup"]?.["inline_keyboard"]?.[0]?.[0]?.["style"] === "danger",
-        )!;
-        const stopData = tgCard["reply_markup"]["inline_keyboard"][0][0]["callback_data"];
-
-        // Queue unmentioned follow-up, reject non-owner callback, then accept owner InaccessibleMessage (date:0) with stale answerCallbackQuery 400.
-        emit(5202, "queued follow-up before stop", tgCard["id"], 777, true);
-        updates.push({
-          update_id: seq++,
-          callback_query: {
-            id: "cb-non-owner",
-            from: { id: 999, is_bot: false },
-            data: stopData,
-            message: {
-              message_id: tgCard["id"],
-              date: Math.floor(Date.now() / 1000),
-              from: { id: 123456, is_bot: true },
-              chat: { id: -222, type: "supergroup" },
-            },
-          },
-        });
-        await until(() => callbackAnswers.some((c) => c["callback_query_id"] === "cb-non-owner"));
-        expect(
-          callbackAnswers.find((c) => c["callback_query_id"] === "cb-non-owner")?.["text"],
-        ).toContain("Only the paired owner");
-
-        failCallbackAnswer = true;
-        updates.push({
-          update_id: seq++,
-          callback_query: {
-            id: "cb-owner-stop",
-            from: { id: 777, is_bot: false },
-            data: stopData,
-            message: {
-              message_id: tgCard["id"],
-              date: 0,
-              chat: { id: -222, type: "supergroup" },
-            },
-          },
-        });
-        await until(
-          () =>
-            edits.some(
-              (e) =>
-                e["id"] === tgCard["id"] &&
-                e["text"].includes("Stopped by owner") &&
-                e["reply_markup"]?.["inline_keyboard"]?.length === 0,
-            ) &&
-            reactions.some(
-              (r) =>
-                r["channel"] === "-222" &&
-                r["messageId"] === "5201" &&
-                r["reaction"]?.[0]?.["emoji"] === "👎",
-            ),
-        );
-        failCallbackAnswer = false;
-        expect(
-          edits.some(
-            (e) => e["id"] === tgCard["id"] && e["text"].includes("Qa · cancelled · after Max"),
-          ),
-        ).toBe(true);
-
-        // Rate-limited terminal checklist edit retries without repeating the terminal post.
-        unlinkSync(scenario + ".worker-max-ready");
-        await Bun.write(
-          scenario,
-          JSON.stringify({
-            faults: { await: "timeout" },
-            replies: [{ match: "", text: "TG-RETRY-ONCE" }],
-          }),
-        );
-        emit(5209, "@FriendsBot check edit retry", undefined, 777, true);
-        await until(() =>
-          posts.some(
-            (p) =>
-              p["channel"] === "-222" &&
-              p["reply_markup"]?.["inline_keyboard"]?.[0]?.[0]?.["style"] === "danger" &&
-              /Max · #\d+ running/.test(String(p["text"])),
-          ),
-        );
-        const retryCard = posts.findLast(
-          (p) =>
-            p["channel"] === "-222" &&
-            p["reply_markup"]?.["inline_keyboard"]?.[0]?.[0]?.["style"] === "danger",
-        )!;
-        rateLimitNextTerminalEdit = true;
-        await Bun.write(
-          scenario,
-          JSON.stringify({ replies: [{ match: "", text: "TG-RETRY-ONCE" }] }),
-        );
-        await until(() =>
-          edits.some(
-            (e) =>
-              e["id"] === retryCard["id"] &&
-              e["text"].includes("Completed.") &&
-              e["reply_markup"]?.["inline_keyboard"]?.length === 0,
-          ),
-        );
-
-        // Unmentioned reply after Stop is ignored; explicit @FriendsBot re-summon works even when reactions fail.
-        rejectReactions = true;
-        await Bun.write(
-          scenario,
-          JSON.stringify({ replies: [{ match: "", text: "TG-RECOVERED" }] }),
-        );
-        const beforeResummonCount = (await run("tasks")).length;
-        emit(5203, "unmentioned chat after stop", tgCard["id"], 777, true);
-        emit(5204, "@FriendsBot fresh after stop", tgCard["id"], 777, true);
-        await until(() =>
-          posts.some(
-            (p) =>
-              p["channel"] === "-222" &&
-              p["text"].includes("#" + (beforeResummonCount + 1) + " completed"),
-          ),
-        );
-        expect((await run("task", String(beforeResummonCount + 1))).task.prompt).toBe(
-          "fresh after stop",
-        );
-        rejectReactions = false;
-      } else {
+      {
         // Discord Turn UX parity E2E: anywhere-mentions, backtick masking, @team:/max: overrides,
         // P2 parent-bound human thread + type-21 starter context, reactions, and primary + --friend Stop buttons.
         const pairedFriend = await runWith(friendToken, "discord", "connect", "--friend", "max");
@@ -3334,7 +2748,7 @@ for (const network of ["telegram", "discord"] as const) {
       await run(network, "disconnect");
       const disconnected = await run(network, "status");
       expect(disconnected.configured).toBe(false);
-      if (!tg) {
+      {
         expect(disconnected.damagedBindings).toContain("C222");
         const db = new Database(join(env.GETTOMO_HOME, "discord.db"), { readonly: true });
         try {

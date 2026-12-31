@@ -4,7 +4,7 @@ Ask your [team](concepts.md) how to run the tests in a project you trust. You ca
 
 ## Install
 
-You need npm and [Bun](https://bun.sh) 1.4.4 or newer. If you already use Agent Friends, [stop the background daemon and back up your data](release.md#upgrade-and-roll-back) before upgrading.
+You need npm and [Bun](https://bun.sh) 1.4.4 or newer. Before upgrading, run `gettomo bridge stop` and [back up your data](release.md#upgrade-and-roll-back). After upgrading, run `gettomo bridge start` in the same project directory. For Agent Friends, follow the [legacy upgrade steps](release.md#upgrade-and-roll-back).
 
 The examples below use `gettomo`. You can type `npx gettomo@latest` in its place or install the command once.
 
@@ -98,4 +98,4 @@ If you lost the task ID, repeat the exact original CLI command with the same req
 
 Replaying a CLI ask through the SDK with the same key can start a duplicate turn. See [Recover a direct turn](sdk.md#recover-a-direct-turn).
 
-[Glossary](../GLOSSARY.md) · [Connect Slack](slack.md) · [Connect Telegram or Discord](bots.md) · [Queue a team run](groups.md#queue-a-group-run) · [All guides](README.md)
+[Glossary](../GLOSSARY.md) · [Connect Slack](slack.md) · [Connect Discord](bots.md) · [Queue a team run](groups.md#queue-a-group-run) · [All guides](README.md)

@@ -169,15 +169,7 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
       assertFile();
       const p = savedPairing();
       if (network === "slack") return !!p && !readableSlackIdentity(p);
-      if (network === "telegram")
-        return (
-          !!p &&
-          (!/^\d+:[A-Za-z0-9_-]+$/.test(p.botToken) ||
-            !discordId(p.bot) ||
-            p.team !== p.bot ||
-            !discordId(p.owner) ||
-            p.bot === p.owner)
-        );
+
       const origin = primaryOrigin();
       return p ? !readablePrimary(p, origin) || !readableCredential(p) : !!origin;
     };
@@ -699,6 +691,10 @@ export function openStore(home: string, network: Network = "slack", inspect = fa
           // retries even if a new pairing would use a different task scope.
           db.exec(`INSERT OR IGNORE INTO retired SELECT p.team,m.channel,m.stamp
         FROM pairing p JOIN messages m ON m.pairing=p.id;
+        DELETE FROM monitor_deliveries WHERE return_state IS NULL;
+        UPDATE monitor_deliveries SET pairing=NULL,channel=NULL,thread=NULL,revision=NULL,status_state=NULL,
+          status_stamp=NULL,shown=NULL,retry_at=NULL,return_stamp=NULL,
+          return_state=CASE return_state WHEN 'sent' THEN 'closed' WHEN 'posting' THEN 'ambiguous' ELSE return_state END;
         DELETE FROM pairing; DELETE FROM bindings; DELETE FROM messages; DELETE FROM cards; DELETE FROM notices;`);
         })
         .immediate();

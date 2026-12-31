@@ -13,9 +13,16 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { sessionAccess } from "../../packages/core/src/index.ts";
+import {
+  sessionAccess,
+  monitorRecipe,
+  monitorCreator,
+  monitorState,
+  checkState,
+} from "../../packages/core/src/index.ts";
 import { paseoDaemon } from "./paseo-daemon.ts";
 import { setup as terminalSetup } from "./terminal-sandbox.ts";
+import { promptReport } from "../../packages/channels/src/commands.ts";
 import { openStore } from "../../packages/channels/src/state.ts";
 import { cliScenarios, trackScenario } from "../../packages/channels/test/channel-test-plan.ts";
 import { sdkSpacePrefix } from "../../packages/platform/src/index.ts";
@@ -28,9 +35,7 @@ beforeEach(coverage.executed);
 beforeAll(buildCli);
 afterAll(() => expect(coverage.problems(coverage.scope())).toEqual([]));
 
-const telegramOk = (result: unknown) => Response.json({ ok: true, result });
-
-const slackSandbox = () => {
+const slackSandbox = (refusal?: string) => {
   const s = sandbox({
     replies: [
       { match: "## Group @engineering", text: COORDINATOR_REPLY },
@@ -68,84 +73,73 @@ const slackSandbox = () => {
   let rejectReactions = false;
   let channelInfo: Record<string, boolean> | "error" = { is_member: true };
   const postTimes: number[] = [];
+  const openGate = { count: 0, wait: null as Promise<void> | null, missing: false };
   let dmOpenDelay = 0;
   let beforeList: (() => Promise<void>) | undefined;
   let beforeInfo: (() => Promise<void>) | undefined;
   let beforeReplies: (() => Promise<void>) | undefined;
   // Post faults: refuse the next N posts with ok:false, or hold the response of matching posts.
+  const postErrors: string[] = [];
+  const monitorFault = { edit: "", times: [] as number[] };
   let refusePosts = 0;
   let remainingFailedUpdates = 0;
   let missingUpdate = false;
   let rejectNextMarkdown = false;
   let rateLimitTerminalUpdate = false;
   let uncertainPosts = 0;
+  let ambiguousText: string | undefined;
+  let ambiguousReason: string | null = "internal_error";
   let threadReplies:
     | Array<Record<string, unknown>>
     | Array<Array<Record<string, unknown>>>
     | "error" = [];
-  let holdPost: { match: string; until: Promise<void>; reached: () => void } | undefined;
+  let holdPost:
+    | { edit: boolean; match: string; until: Promise<void>; reached: () => void }
+    | undefined;
   const channels = [
     { id: "C11", name: "engineering", is_member: true },
     { id: "C22", name: "notify", is_member: true },
   ];
   let send: ((text: string) => void) | undefined;
-  type TelegramCard = {
-    message_id: number;
-    text: string;
-    reply_markup: { inline_keyboard: { text: string; callback_data: string }[][] };
+  // Share the loopback listener with the Discord owner DM in cross-network scenarios.
+  type DiscordPost = {
+    id: string;
+    content: string;
+    components?: { components: { label: string; custom_id: string }[] }[];
   };
-  const telegramCards: TelegramCard[] = [];
-  const telegramAcks: string[] = [];
-  const telegramUpdates: Record<string, unknown>[] = [];
-  const telegramUpdate = (event: Record<string, unknown>) =>
-    telegramUpdates.push({ update_id: telegramUpdates.length + 1, ...event });
-  const telegramApi = async (req: Request, method?: string) => {
-    switch (method) {
-      case "getMe":
-        return telegramOk({ id: 123456, username: "FriendsBot", is_bot: true });
-      case "getWebhookInfo":
-        return telegramOk({ url: "" });
-      case "setMyCommands":
-        return telegramOk(true);
-      case "getUpdates": {
-        const { offset = 0 } = (await req.json()) as { offset?: number };
-        await Bun.sleep(50);
-        return telegramOk(
-          telegramUpdates.filter((update) => Number(update["update_id"]) >= offset),
-        );
-      }
-      case "sendMessage": {
-        const card = {
-          ...((await req.json()) as Omit<TelegramCard, "message_id">),
-          message_id: 700 + telegramCards.length,
-        };
-        telegramCards.push(card);
-        return telegramOk(card);
-      }
-      case "editMessageText": {
-        const card = (await req.json()) as TelegramCard;
-        const prior = telegramCards.find(({ message_id }) => card.message_id === message_id);
-        if (!prior) return new Response(null, { status: 404 });
-        Object.assign(prior, card);
-        return telegramOk(prior);
-      }
-      case "answerCallbackQuery": {
-        const { callback_query_id } = (await req.json()) as { callback_query_id: string };
-        telegramAcks.push(callback_query_id);
-        return telegramOk(true);
-      }
-      default:
-        return new Response(null, { status: 404 });
-    }
-  };
-  const server = Bun.serve({
+  const discordPosts: DiscordPost[] = [];
+  let dispatch: ((event: string, data: object) => void) | undefined;
+  let discordSeq = 0;
+  let clicked: DiscordPost | undefined;
+  const server = Bun.serve<{ discord: boolean }>({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(req, listener) {
-      if (listener.upgrade(req)) return;
       const path = new URL(req.url).pathname;
+      const discord = path.startsWith("/discord/");
+      if (listener.upgrade(req, { data: { discord } })) return;
+      if (discord) {
+        if (path.endsWith("/callback")) {
+          const { type, data } = (await req.json()) as {
+            type: number;
+            data: Omit<DiscordPost, "id">;
+          };
+          if (type === 7 && clicked) Object.assign(clicked, data);
+          return new Response(null, { status: 204 });
+        }
+        if (req.headers.get("authorization") !== "Bot fake.discord.token")
+          return new Response(null, { status: 401 });
+        if (path.endsWith("/@me")) return Response.json({ id: "123456", bot: true });
+        if (path.endsWith("/commands")) return Response.json([]);
+        if (path.endsWith("/users/@me/channels")) return Response.json({ id: "777", type: 1 });
+        if (path.endsWith("/channels/777/messages")) {
+          const id = String(500 + discordPosts.length);
+          discordPosts.push({ ...((await req.json()) as Omit<DiscordPost, "id">), id });
+          return Response.json({ id });
+        }
+        return new Response(null, { status: 404 });
+      }
       const method = path.split("/").pop();
-      if (path.startsWith("/bot123456:fake-test-token/")) return telegramApi(req, method);
       const appRequest = method === "apps.connections.open";
       const expected = appRequest ? "Bearer xapp-fake" : "Bearer xoxb-fake";
       if (
@@ -163,6 +157,8 @@ const slackSandbox = () => {
           await beforeList?.();
           return Response.json({ ok: true, channels });
         case "conversations.open":
+          if (++openGate.count === 1 && openGate.wait) await openGate.wait;
+          if (openGate.missing) return Response.json({ ok: false, error: "channel_not_found" });
           if (dmOpenDelay) await Bun.sleep(dmOpenDelay);
           return Response.json({ ok: true, channel: { id: "D11" } });
         case "conversations.info":
@@ -243,6 +239,12 @@ const slackSandbox = () => {
               });
             }
           }
+          if (method === "chat.postMessage" && postErrors[0] === "http429") {
+            postErrors.shift();
+            return new Response(null, { status: 429, headers: { "Retry-After": "1" } });
+          }
+          if (method === "chat.postMessage" && postErrors.length)
+            return Response.json({ ok: false, error: postErrors.shift() });
           if (method === "chat.postMessage" && refusePosts > 0) {
             refusePosts--;
             return Response.json({ ok: false, error: "channel_not_found" });
@@ -253,6 +255,12 @@ const slackSandbox = () => {
           }
           if (method === "chat.update") {
             edits.push(item);
+            if (monitorFault.edit && item.text.startsWith("#m")) {
+              monitorFault.times.push(performance.now());
+              if (monitorFault.edit === "http429")
+                return new Response(null, { status: 429, headers: { "Retry-After": "1" } });
+              return Response.json({ ok: false, error: monitorFault.edit });
+            }
             if (rateLimitTerminalUpdate && item.blocks === "[]" && item.channel === "C11") {
               rateLimitTerminalUpdate = false;
               return new Response(null, { status: 429, headers: { "Retry-After": "1" } });
@@ -266,6 +274,10 @@ const slackSandbox = () => {
             }
             const previous = posts.find((_, i) => item.ts === "900." + (i + 1));
             if (previous) previous["text"] = item.text;
+            if (holdPost?.edit && item.text.includes(holdPost.match)) {
+              holdPost.reached();
+              await holdPost.until;
+            }
             return Response.json({
               ok: true,
               channel: item.channel === "U1" ? "D11" : item.channel,
@@ -277,11 +289,20 @@ const slackSandbox = () => {
             postTimes.push(performance.now());
             initialPosts.push({ ...item });
           }
-          if (method === "chat.postMessage" && uncertainPosts > 0) {
+          if (
+            method === "chat.postMessage" &&
+            uncertainPosts > 0 &&
+            (!ambiguousText || item.text.includes(ambiguousText))
+          ) {
             uncertainPosts--;
-            return Response.json({ ok: false, error: "internal_error" });
+            return Response.json({ ok: false, error: ambiguousReason ?? undefined });
           }
-          if (method === "chat.postMessage" && holdPost && item.text?.includes(holdPost.match)) {
+          if (
+            method === "chat.postMessage" &&
+            holdPost &&
+            !holdPost.edit &&
+            item.text?.includes(holdPost.match)
+          ) {
             holdPost.reached();
             await holdPost.until;
           }
@@ -298,14 +319,27 @@ const slackSandbox = () => {
     },
     websocket: {
       open(ws) {
+        if (ws.data.discord) {
+          ws.send(JSON.stringify({ op: 10, d: { heartbeat_interval: 1000 } }));
+          return;
+        }
         send = (text) => ws.send(text);
         ws.send(JSON.stringify({ type: "hello" }));
       },
-      close() {
-        send = undefined;
+      close(ws) {
+        if (ws.data.discord) dispatch = undefined;
+        else send = undefined;
       },
-      message(_ws, msg) {
+      message(ws, msg) {
         const ack = JSON.parse(String(msg));
+        if (ws.data.discord) {
+          if (ack.op === 1) ws.send(JSON.stringify({ op: 11 }));
+          if (ack.op === 2 && ack.d.token === "fake.discord.token") {
+            dispatch = (t, d) => ws.send(JSON.stringify({ op: 0, s: ++discordSeq, t, d }));
+            dispatch("READY", { session_id: "a", user: { id: "123456" } });
+          }
+          return;
+        }
         acks.push(ack.envelope_id);
         ackTimes.set(ack.envelope_id, performance.now());
         if (ack.payload) slashAcks.set(ack.envelope_id, ack.payload);
@@ -315,21 +349,26 @@ const slackSandbox = () => {
   // Redirect only a disposable copy of the production bundle. The installed
   // CLI never takes an API URL from the environment or command line.
   const executable = join(s.dir, "gettomo.js");
-  const bundle = readFileSync(bin, "utf8");
+  let bundle = readFileSync(bin, "utf8");
+  // Engine errors are fixed strings. Exercise an untrusted adapter error in this disposable bundle only.
+  if (refusal) bundle = bundle.replaceAll('"Unknown monitor recipe"', JSON.stringify(refusal));
   expect(bundle).toContain("https://slack.com/api/");
   writeFileSync(
     executable,
     bundle
       .replaceAll("https://slack.com/api/", server.url.href + "api/")
-      .replaceAll("https://api.telegram.org", server.url.origin),
+      .replaceAll("https://discord.com/api/v10", server.url.origin + "/discord")
+      .replaceAll("wss://gateway.discord.gg", "ws://127.0.0.1:" + server.port + "/discord/gateway"),
   );
+  const monitorEnv: Record<string, string> = {};
   const spawn = (...args: string[]) =>
     Bun.spawn([process.execPath, executable, ...args], {
       cwd: s.dir,
       env: s.env({
+        ...monitorEnv,
         SLACK_APP_TOKEN: "xapp-fake",
         SLACK_BOT_TOKEN: "xoxb-fake",
-        TELEGRAM_BOT_TOKEN: "123456:fake-test-token",
+        DISCORD_BOT_TOKEN: "fake.discord.token",
       }),
       stdout: "pipe",
       stderr: "pipe",
@@ -454,10 +493,41 @@ const slackSandbox = () => {
   };
   return {
     s,
+    postErrors,
+    monitorFault,
+    openGate,
+    monitorEnv,
     slackMessage,
-    telegramCards,
-    telegramAcks,
-    telegramUpdate,
+    discordPosts,
+    discordDm: async (content: string, reply?: string) => {
+      await until(() => !!dispatch);
+      dispatch!("MESSAGE_CREATE", {
+        id: String(6000 + discordSeq),
+        channel_id: "777",
+        author: { id: "777" },
+        type: reply ? 19 : 0,
+        content,
+        mentions: [],
+        ...(reply ? { message_reference: { message_id: reply, channel_id: "777" } } : {}),
+      });
+    },
+    discordClick: (post: DiscordPost, label: string) => {
+      const button = post.components
+        ?.flatMap((row) => row.components)
+        .find((item) => item.label === label);
+      expect(button, label).toBeDefined();
+      clicked = post;
+      dispatch!("INTERACTION_CREATE", {
+        type: 3,
+        context: 1,
+        id: "7001",
+        token: "activity-7001",
+        channel_id: "777",
+        user: { id: "777" },
+        data: { component_type: 2, custom_id: button!.custom_id },
+        message: { id: post.id, author: { id: "123456", bot: true } },
+      });
+    },
     spawn,
     posts,
     command,
@@ -504,7 +574,9 @@ const slackSandbox = () => {
       };
       return { reached: reached.promise, release: release.resolve };
     },
-    ambiguous: () => {
+    ambiguous: (match?: string, reason: string | null = "internal_error") => {
+      ambiguousReason = reason;
+      ambiguousText = match;
       uncertainPosts++;
     },
     refuse: (times: number) => {
@@ -514,10 +586,10 @@ const slackSandbox = () => {
       remainingFailedUpdates = times;
       missingUpdate = missing;
     },
-    hold: (match: string) => {
+    hold: (match: string, { edit = false } = {}) => {
       const reached = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
-      holdPost = { match, until: release.promise, reached: reached.resolve };
+      holdPost = { edit, match, until: release.promise, reached: reached.resolve };
       return {
         reached: reached.promise,
         release: () => {
@@ -620,19 +692,24 @@ function expectPlain(message: Record<string, string> | undefined) {
 const slackTest = (
   title: string,
   check: (context: ReturnType<typeof slackSandbox>) => Promise<void>,
-  options?: { deferCleanup: boolean },
+  options: number | { deferCleanup: boolean } = 45000,
+  refusal?: string,
 ) => {
-  test(title, async () => {
-    const ctx = slackSandbox();
-    try {
-      expect((await ctx.command("slack", "connect", "--owner", "U1", "--dm", "alex")).team).toBe(
-        "T1",
-      );
-      await check(ctx);
-    } finally {
-      await ctx.close(options);
-    }
-  }, 45000);
+  test(
+    title,
+    async () => {
+      const ctx = slackSandbox(refusal);
+      try {
+        expect((await ctx.command("slack", "connect", "--owner", "U1", "--dm", "alex")).team).toBe(
+          "T1",
+        );
+        await check(ctx);
+      } finally {
+        await ctx.close(typeof options === "number" ? undefined : options);
+      }
+    },
+    typeof options === "number" ? options : 45000,
+  );
 };
 
 describe("Slack CLI", () => {
@@ -2961,7 +3038,7 @@ describe("Slack CLI", () => {
       // Reopen an original v1 database with existing pairing and thread rows.
       const previous = new Database(join(s.home, "slack.db"));
       previous.exec(
-        "DROP TABLE chat_turns; ALTER TABLE pairing DROP COLUMN suggestions; ALTER TABLE pairing DROP COLUMN briefing; ALTER TABLE pairing DROP COLUMN lastBriefing; ALTER TABLE messages DROP COLUMN command; ALTER TABLE messages DROP COLUMN anchor; DROP TABLE notices; DROP TABLE cards; ALTER TABLE pairing DROP COLUMN approvals; DROP TABLE retired; PRAGMA user_version=1",
+        "DROP TABLE monitor_deliveries; DROP TABLE chat_turns; ALTER TABLE pairing DROP COLUMN suggestions; ALTER TABLE pairing DROP COLUMN briefing; ALTER TABLE pairing DROP COLUMN lastBriefing; ALTER TABLE messages DROP COLUMN command; ALTER TABLE messages DROP COLUMN anchor; DROP TABLE notices; DROP TABLE cards; ALTER TABLE pairing DROP COLUMN approvals; DROP TABLE retired; PRAGMA user_version=1",
       );
       previous.close();
       expect(s.run(["slack", "status"]).stdout).toContain("bot UBOT");
@@ -3609,7 +3686,7 @@ describe("Slack CLI", () => {
       await stop();
       const path = join(s.home, "slack.db");
       const old = new Database(path);
-      old.exec(`DROP INDEX chat_cards;
+      old.exec(`DROP TABLE monitor_deliveries; DROP INDEX chat_cards;
         ALTER TABLE chat_turns DROP COLUMN card_channel;
         ALTER TABLE chat_turns RENAME TO slack_turns;
         CREATE INDEX slack_cards ON slack_turns(card_stamp) WHERE card_stamp IS NOT NULL;
@@ -3645,7 +3722,7 @@ describe("Slack CLI", () => {
       await until(() => posts.some((p) => p["text"]?.includes("After upgrade answer")));
       await stop();
       using migrated = new Database(path, { readonly: true });
-      expect(migrated.query("PRAGMA user_version").get()).toEqual({ user_version: 7 });
+      expect(migrated.query("PRAGMA user_version").get()).toEqual({ user_version: 9 });
       expect(migrated.query(history).all()).toEqual(rows);
       expect(
         migrated.query("SELECT card_stamp,stop_requested FROM chat_turns WHERE message=1").get(),
@@ -4131,7 +4208,7 @@ slackTest(
 );
 
 slackTest(
-  "Slack and Telegram Activity share follows and unfollows in one home",
+  "Slack Activity observes a Discord unfollow in the same home",
   async ({
     s,
     start,
@@ -4141,11 +4218,11 @@ slackTest(
     edits,
     until,
     command,
-    telegramUpdate,
-    telegramCards,
-    telegramAcks,
+    discordDm,
+    discordPosts,
+    discordClick,
   }) => {
-    await command("telegram", "connect", "--owner", "777", "--dm", "max");
+    await command("discord", "connect", "--owner", "777", "--dm", "max");
     const { task } = s.json(["ask", "max", "Inspect the shared Activity queue"]);
     await start();
     emit({ ts: "994.1", channel: "D11", text: "/tomo activity" });
@@ -4161,34 +4238,13 @@ slackTest(
     clickLatest("Follow #" + task.id);
     await until(() => edits.at(-1)?.["blocks"]?.includes("Unfollow #" + task.id) === true);
     expect(s.json(["activity"]).followedCount).toBe(1);
+    await discordDm("/tomo activity");
+    await until(() => discordPosts.some((p) => p.content.includes("Watchlist (1)")));
+    const observed = discordPosts.find((p) => p.content.includes("Watchlist (1)"))!;
+    expect(observed.content).toContain("Recently finished (1)");
+    discordClick(observed, "Unfollow #" + task.id);
+    await until(() => observed.content.includes("Watchlist (0)"));
 
-    const owner = { id: 777, is_bot: false };
-    const chat = { type: "private", id: 777 };
-    const date = Math.floor(Date.now() / 1000);
-    telegramUpdate({
-      message: { message_id: 91, date, chat, from: owner, text: "/tomo activity" },
-    });
-    await until(() => telegramCards.some(({ text }) => text.includes("Watchlist (1)")));
-    const observed = telegramCards.find(({ text }) => text.includes("Watchlist (1)"))!;
-    expect(observed.text).toContain("Recently finished (1)");
-    const button = observed.reply_markup.inline_keyboard
-      .flat()
-      .find(({ text }) => text === "Unfollow #" + task.id);
-    expect(button).toBeDefined();
-    telegramUpdate({
-      callback_query: {
-        id: "unfollow",
-        from: owner,
-        data: button!.callback_data,
-        message: {
-          message_id: observed.message_id,
-          date,
-          chat,
-          from: { id: 123456, is_bot: true },
-        },
-      },
-    });
-    await until(() => telegramAcks.includes("unfollow") && observed.text.includes("Watchlist (0)"));
     expect(s.json(["activity"]).followedCount).toBe(0);
     clickLatest("Back to Activity");
     await until(() => edits.at(-1)?.["text"]?.includes("Watchlist (0)") === true);
@@ -4563,12 +4619,10 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
 
 if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
   slackTest(
-    "Team Manager morning report uses unlinked work and a single owner plan",
+    "Team Manager morning report shares one plan and deduplicates Slack and Discord claims",
     async ({
       s,
-      command,
       posts,
-      telegramCards,
       rejectMarkdown,
       homes,
       edits,
@@ -4576,9 +4630,12 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
       stop,
       until,
       emit,
-      telegramUpdate,
       click,
+      command,
+      discordPosts,
+      discordDm,
     }) => {
+      await command("discord", "connect", "--owner", "777", "--dm", "max");
       const pkg = join(import.meta.dir, "../../plugins/team-manager/dist");
       const dir = join(s.dir, "manager");
       mkdirSync(dir);
@@ -4635,22 +4692,22 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
           { match: "", text: "Done." },
         ],
       });
-      await command("telegram", "connect", "--owner", "777", "--dm", "max");
       s.json(["plugin", "install", "team-manager", "--from", dir]);
-      s.json(["plugin", "enable", "team-manager", "--channels", "slack,telegram"]);
+      s.json(["plugin", "enable", "team-manager", "--channels", "slack,discord"]);
       const baseline = join(s.home, "plugins", "team-manager", "data", "baseline.json");
       writeFileSync(baseline, JSON.stringify({ start: "2026-12-28" }), { mode: 0o600 });
       await start();
       const report = () =>
         posts.findIndex((p) => p["blocks"]?.includes("Production scope affects both projects."));
       await until(
-        () => report() >= 0 && telegramCards.some((c) => c.text.includes("Check signup")),
+        () => report() >= 0 && discordPosts.some((p) => p.content.includes("Check signup")),
       );
+      const discordReport = discordPosts.find((p) => p.content.includes("Check signup"))!;
+      expect(discordReport.content).toContain("3. Update SDK docs");
+      expect(discordReport.content).toContain("Release readiness unverified");
+      expect(discordReport.content).not.toContain("Ready for release review");
+      expect(discordReport.content).toContain("Unblocks launch");
       expect(s.json(["run", "list"])).toHaveLength(0);
-      const telegram = telegramCards.find((c) => c.text.includes("Check signup"))!;
-      expect(telegram.text).toContain("3. Update SDK docs");
-      expect(telegram.text).toContain("Release readiness unverified");
-      expect(telegram.text).not.toContain("Ready for release review");
       emit({
         channel: "D11",
         ts: "953.1",
@@ -4660,7 +4717,6 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
       await until(() =>
         posts.some((p) => p["text"]?.includes("Skipped 4") && p["text"]?.includes("Skipped 5")),
       );
-      expect(telegram.text).toContain("Unblocks launch");
       const card = posts[report()]!;
       const blocks = JSON.parse(card["blocks"]!);
       expect(blocks[0].type).toBe("markdown");
@@ -4766,19 +4822,11 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
       expect(s.json(["run", "list"])).toHaveLength(2);
       const text = "Start 1 and 2. Defer 3 until next week.";
       emit({ channel: "D11", ts: "954.1", text, thread_ts: "900." + (report() + 1) });
-      telegramUpdate({
-        message: {
-          message_id: 91,
-          date: Math.floor(Date.now() / 1000),
-          chat: { type: "private", id: 777 },
-          from: { id: 777, is_bot: false },
-          text,
-          reply_to_message: { message_id: telegram.message_id },
-        },
-      });
+      await discordDm(text, discordReport.id);
       await until(
         () =>
-          posts.some((p) => p["text"]?.includes("Already claimed 1")) && telegramCards.length > 1,
+          posts.some((p) => p["text"]?.includes("Already claimed 1")) &&
+          discordPosts.some((p) => p.content.includes("Already claimed 1")),
       );
       await stop();
       const runs = s.json(["run", "list"]);
@@ -5065,3 +5113,1363 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
       expect(s.json(["run", "list"])).toHaveLength(0);
     },
   );
+
+for (const spaces of [false, true])
+  slackTest(
+    "Slack monitors s-9 version 7 upgrade spaces=" + spaces,
+    async ({ s, command, start, stop, emit, until, posts }) => {
+      await start();
+      emit({ channel: dm, ts: "900.999", text: "before migration" });
+      await until(() => posts.some((p) => settled(p, 1)));
+      await stop();
+      using db = new Database(join(s.home, "slack.db"));
+      const version = () => db.query("PRAGMA user_version").get();
+      const original = version();
+      db.exec("DROP TABLE IF EXISTS monitor_deliveries; PRAGMA user_version=7");
+      if (spaces)
+        db.exec(
+          "CREATE TABLE IF NOT EXISTS space_briefings(pairing TEXT,scope TEXT,time TEXT,lastBriefing TEXT,PRIMARY KEY(pairing,scope)) STRICT",
+        );
+      else db.exec("DROP TABLE IF EXISTS space_briefings");
+      await command("slack", "briefing", "off");
+      expect(version()).toEqual({ user_version: 9 });
+      expect(original).toEqual(version());
+      expect(db.query("SELECT task FROM messages WHERE stamp='900.999'").get()).toEqual({
+        task: 1,
+      });
+      expect(db.query("SELECT owner FROM pairing").get()).toEqual({ owner: "U1" });
+    },
+  );
+
+type SlackContext = ReturnType<typeof slackSandbox>;
+function monitorFixture({ s, monitorEnv }: SlackContext, interval = 250) {
+  Object.assign(monitorEnv, {
+    PATH: s.dir + ":" + process.env["PATH"],
+    GETTOMO_TEST_MONITOR_INTERVAL_MS: String(interval),
+    GETTOMO_TEST_MONITOR_TIMEOUT_MS: "1500",
+  });
+  mkdirSync(join(s.home, "monitors"), { recursive: true });
+  const install = (body: string, name = "probe") =>
+    writeFileSync(
+      name === "gh" ? join(s.dir, name) : join(s.home, "monitors", name),
+      "#!" + process.execPath + "\n" + body,
+      { mode: 0o700 },
+    );
+  install(
+    'console.log(JSON.stringify({state:process.argv[2]??"pending",text:process.argv[3]??"checking"}))',
+  );
+  return install;
+}
+const dm = "D11";
+const watchEvent = { channel: dm, ts: "910.001", text: "watch github-pr-checks acme/app 12" };
+slackTest("Slack monitors s-1 s-5d watch, concurrent DM and restart", async (ctx) => {
+  const { start, stop, posts, emit, edits, until, s } = ctx;
+  monitorFixture(ctx, 1500)(
+    `import {existsSync,appendFileSync,readFileSync} from "node:fs";
+ const file=${JSON.stringify(join(s.dir, "checks"))};
+ const n=existsSync(file)?readFileSync(file).length:0;
+ appendFileSync(file,"1");
+ console.log(JSON.stringify([{bucket:n<2?"pending":"pass"}]));`,
+    "gh",
+  );
+  await start();
+  emit(watchEvent);
+  emit(watchEvent);
+  const replies = () => posts.filter((p) => p["thread_ts"] === watchEvent.ts);
+  await until(() => replies().some((p) => p["text"]?.includes("#m1")));
+  emit({ channel: dm, ts: "911.001", text: "other question" });
+  await until(() => posts.some((p) => p["thread_ts"] === "911.001" && settled(p, 1)));
+  expect(replies()).toHaveLength(1);
+  expect(replies()[0]?.["text"]).toContain("watching");
+  await until(() => replies().length === 2);
+  const [status, result] = replies();
+  expect(status?.["text"]).toContain("succeeded");
+  expect(status?.["reply_broadcast"]).toBeUndefined();
+  expect(String(result?.["reply_broadcast"])).toBe("true");
+  expect(result?.["text"]).toContain("#m1 github-pr-checks acme/app");
+  expect(result?.["text"]).toContain("succeeded · All checks passed or skipped");
+  expect(edits.some((e) => e["text"]?.includes("#m1"))).toBeTrue();
+  await stop();
+  const count = edits.length;
+  await start();
+  emit({ channel: dm, ts: "913.001", text: "monitors" });
+  await until(() => posts.some((p) => p["thread_ts"] === "913.001"));
+  console.log(
+    "Captured monitor texts",
+    JSON.stringify([status?.["text"], result?.["text"], posts.at(-1)?.["text"]]),
+  );
+  await Bun.sleep(2600);
+  expect(edits.length).toBe(count);
+  expect(replies()).toHaveLength(2);
+  expect(s.json(["monitor", "list"])).toHaveLength(1);
+  coverage.checked("DM watch and return", "DM monitors");
+});
+
+const watchScript = (arg: string, ts = watchEvent.ts) => ({
+  channel: dm,
+  ts,
+  text: "watch script probe " + arg,
+});
+const monitorDb = (ctx: SlackContext) => {
+  const db = new Database(join(ctx.s.home, "slack.db"));
+  db.exec("PRAGMA busy_timeout=3000");
+  return db;
+};
+slackTest("Slack monitors s-2 s-4 s-9 terminal outcomes and disconnect", async (ctx) => {
+  const { s, emit, start, posts, until, monitorEnv, stop, command } = ctx;
+  monitorFixture(ctx, 130);
+  monitorEnv["GETTOMO_TEST_MONITOR_LIFETIME_MS"] = "3200";
+  s.json(["monitor", "add", "script", "probe", "failed"]);
+  await start();
+  for (const [i, arg] of ["failed", "invalid", "pending"].entries())
+    emit(watchScript(arg, "930." + i));
+  await until(() => posts.some((p) => p["text"]?.includes("expired")));
+  await until(() => posts.filter((p) => p["reply_broadcast"]).length === 3);
+  expect(posts.filter((p) => !p["thread_ts"])).toEqual([
+    expect.objectContaining({ channel: dm, text: expect.stringContaining("#m1 probe") }),
+  ]);
+  for (const [i, state] of ["failed", "broken", "expired"].entries()) {
+    const thread = posts.filter((p) => p["thread_ts"] === "930." + i);
+    expect(thread.length).toBe(2);
+    for (const p of thread) expect(p["text"]).toContain(state);
+  }
+  emit(watchScript("pending", "934.1"));
+  await until(() => posts.some((p) => p["thread_ts"] === "934.1"));
+  await stop();
+  await command("slack", "disconnect");
+  using db = monitorDb(ctx);
+  expect(db.query("SELECT id,pairing,channel,return_state FROM monitor_deliveries").all()).toEqual(
+    [1, 2, 3, 4].map((id) => ({ id, pairing: null, channel: null, return_state: "closed" })),
+  );
+  await command("slack", "connect", "--owner", "U1", "--dm", "alex");
+  await start();
+  await until(() => posts.some((p) => !p["thread_ts"] && p["text"]?.includes("#m5")));
+  expect(posts.length).toBe(9);
+});
+
+slackTest("Slack monitors s-3 s-7 task and follow-up, plain output", async (ctx) => {
+  const { s, emit, start, posts, until } = ctx;
+  monitorFixture(ctx);
+  await start();
+  using db = monitorDb(ctx);
+  const data = "<!channel> <@U123> <https://example.com|x> *b* `z`";
+  for (const id of [1, 2]) {
+    emit({
+      channel: dm,
+      ts: "920." + id,
+      text: id === 1 ? "@engineering: investigate" : "follow up",
+      ...(id === 2 ? { thread_ts: "920.1" } : {}),
+    });
+    const task = () =>
+      db
+        .query<{ task: number }, [string]>(
+          "SELECT task FROM messages WHERE state='done' AND stamp=?",
+        )
+        .get("920." + id)?.task;
+    await until(() => !!task());
+    s.json([
+      "monitor",
+      "add",
+      "script",
+      "probe",
+      "succeeded",
+      data + "\nnext",
+      "--title",
+      data,
+      "--task",
+      String(task()),
+    ]);
+    await until(() => posts.some((p) => p["reply_broadcast"] && p["text"]?.includes("#m" + id)));
+  }
+  emit({ channel: dm, ts: "921.1", text: "monitors" });
+  await until(() => posts.some((p) => p["thread_ts"] === "921.1"));
+  const replies = posts.filter((p) => p["text"]?.includes("#m"));
+  expect(replies.length).toBe(5);
+  for (const p of replies) {
+    expect(p["thread_ts"]).toBe(p === replies.at(-1) ? "921.1" : "920.1");
+    expect(p["text"]).toContain(
+      "&lt;!channel&gt; &lt;@U123&gt; &lt;https://example.com|x&gt; *b* `z` next",
+    );
+    expect(String(p["mrkdwn"])).toBe("false");
+    expect(p["parse"]).toBe("none");
+  }
+});
+
+slackTest("Slack monitors s-2 s-6 commands and stopped status", async (ctx) => {
+  const { emit, start, posts, until } = ctx;
+  monitorFixture(ctx);
+  await start();
+  let n = 0;
+  const check = async (text: string, expected: string) => {
+    const ts = "940." + ++n;
+    emit({ channel: dm, ts, text });
+    await until(() => posts.some((p) => p["thread_ts"] === ts && p["text"]?.includes(expected)));
+  };
+  await check("monitors", "No monitors.");
+  for (const text of [
+    "watch github-run bad 1",
+    "watch github-deployment acme/app 1 extra",
+    "watch script missing",
+  ])
+    await check(text, "Not started:");
+  await check("watch script probe", "watching");
+  await check("monitors", "watching");
+  await check("stop monitor #m1", "Stopped");
+  await check("stop monitor m1", "already");
+  await check("stop monitor 7", "7");
+  await check("monitors", "stopped");
+  await check("watch the deploy please", "Private result");
+  await check("monitors please", "Private result");
+  expect(posts.filter((p) => p["thread_ts"] === "940.5").map((p) => p["text"])).toEqual([
+    expect.stringContaining("stopped"),
+  ]);
+  expect(posts.some((p) => p["reply_broadcast"])).toBeFalse();
+  coverage.checked("DM stop monitor");
+});
+
+for (const status of [true, false])
+  for (const fault of [
+    "refused",
+    "ambiguous",
+    "timeout",
+    "restart",
+    "thread_not_found",
+    "channel_not_found",
+  ] as const) {
+    if (status && fault.endsWith("not_found")) continue;
+    slackTest(
+      "Slack monitors s-5 s-12 " + (status ? "status " : "return ") + fault,
+      async (ctx) => {
+        const { start, stop, emit, posts, until, postErrors, writeAttempts } = ctx;
+        monitorFixture(ctx);
+        await start();
+        if (!status) {
+          emit(watchScript("pending"));
+          await until(() => posts.length === 1);
+          monitorFixture(ctx)('console.log(JSON.stringify({state:"succeeded",text:"ready"}))');
+        }
+        const held = fault === "restart" || fault === "timeout" ? ctx.hold("#m1") : null;
+        if (fault === "ambiguous") ctx.ambiguous();
+        else if (!held)
+          postErrors.push(fault === "refused" ? (status ? "ratelimited" : "http429") : fault);
+        if (status) emit(watchScript("pending"));
+        using db = monitorDb(ctx);
+        const column = status ? "status_state" : "return_state";
+        const state = () =>
+          db
+            .query<{ value: string }, []>("SELECT " + column + " AS value FROM monitor_deliveries")
+            .get()?.value;
+        if (held) {
+          await until(() => posts.length === (status ? 1 : 2));
+          expect(state()).toBe("posting");
+          if (fault === "timeout") {
+            try {
+              await until(() => state() === "ambiguous");
+            } finally {
+              held.release();
+            }
+          } else {
+            await stop("SIGKILL");
+            held.release();
+            await start();
+          }
+        }
+        if (fault === "refused") {
+          await until(() => postErrors.length === 0);
+          await Bun.sleep(28500);
+          expect(writeAttempts).toHaveLength(status ? 1 : 2);
+        }
+        const ambiguous = !!held || fault === "ambiguous";
+        await until(
+          () =>
+            state() === (ambiguous ? "ambiguous" : fault === "channel_not_found" ? "gone" : "sent"),
+        );
+        await stop();
+        await start();
+        await Bun.sleep(1600);
+        expect(writeAttempts.length).toBe(
+          (status ? 1 : 2) + Number(fault === "refused" || fault === "thread_not_found"),
+        );
+        if (fault === "thread_not_found") {
+          expect(posts.at(-1)?.["thread_ts"]).toBeUndefined();
+          expect(posts.at(-1)?.["reply_broadcast"]).toBeUndefined();
+        }
+        if (ambiguous && !status) {
+          emit({ channel: dm, ts: "950.1", text: "monitors" });
+          await until(() => posts.at(-1)?.["text"]?.includes("unconfirmed") === true);
+        }
+      },
+    );
+  }
+
+slackTest("Slack monitors s-8 s-6 slow delivery, capacity and long list", async (ctx) => {
+  const { start, emit, posts, until, s, writeAttempts } = ctx;
+  monitorFixture(ctx, 5000);
+  await start();
+  emit({ channel: dm, ts: "961.1", text: "investigate" });
+  await until(() => posts.some((p) => settled(p, 1)));
+  await ctx.stop();
+  const held = ctx.hold("#m");
+  try {
+    for (let i = 0; i < 20; i++)
+      s.json([
+        "monitor",
+        "add",
+        "script",
+        "probe",
+        "pending",
+        "x".repeat(200),
+        "--title",
+        "&".repeat(120),
+        "--task",
+        "1",
+      ]);
+    await start();
+    await until(() => posts.some((p) => p["text"]?.startsWith("#m") === true));
+    emit({ channel: dm, ts: "962.1", text: "watch script probe" });
+    emit({ channel: dm, ts: "963.1", text: "other work" });
+    await until(() => posts.some((p) => settled(p, 2)));
+    await until(() => posts.some((p) => p["text"]?.includes("Not started:")));
+    await Bun.sleep(1350);
+    expect(writeAttempts.filter((a) => a.payload["text"]?.startsWith("#m"))).toHaveLength(1);
+  } finally {
+    held.release();
+  }
+  emit({ channel: dm, ts: "964.1", text: "monitors" });
+  await until(() => posts.some((p) => p["text"]?.includes("omitted")));
+});
+
+slackTest("Slack monitors s-10 s-11 busy, unreadable and old entries", async (ctx) => {
+  const { s, start, posts, emit, until } = ctx;
+  monitorFixture(ctx);
+  for (let i = 0; i < 3; i++) s.json(["monitor", "add", "script", "probe", "succeeded"]);
+  using db = new Database(join(s.home, "monitors.db"));
+  db.exec("UPDATE monitors SET digest='' WHERE id=1");
+  const m = JSON.parse(
+    db.query<{ body: string }, []>("SELECT body FROM monitors WHERE id=2").get()!.body,
+  );
+  const old = new Date(Date.now() - 90000000).toISOString();
+  const body = JSON.stringify({ ...m, state: "failed", updatedAt: old, endedAt: old });
+  db.run("UPDATE monitors SET state='failed',body=?,digest=? WHERE id=2", [
+    body,
+    new Bun.CryptoHasher("sha256").update(body).digest("hex"),
+  ]);
+  expect(s.json(["monitor", "show", "2"]).state).toBe("failed");
+  db.exec("BEGIN EXCLUSIVE");
+  try {
+    await start();
+    emit({ channel: dm, ts: "970.1", text: "hello" });
+    await until(() => posts.some((p) => settled(p, 1)));
+  } finally {
+    db.exec("ROLLBACK");
+  }
+  await until(() => posts.some((p) => p["text"]?.includes("#m3")));
+  using slack = monitorDb(ctx);
+  // The sandbox records the post before the bridge receives its acknowledgement.
+  await until(() => probeRow(slack, 3)?.return_state === "sent");
+  expect(slack.query("SELECT id,return_state FROM monitor_deliveries ORDER BY id").all()).toEqual([
+    { id: 2, return_state: "skipped" },
+    { id: 3, return_state: "sent" },
+  ]);
+});
+
+slackTest(
+  "Slack monitors s-5c stop after each claim before Slack receives the post",
+  async (ctx) => {
+    const { command, start, stop, emit, posts, until, s, pauseInfoWhen } = ctx;
+    monitorFixture(ctx);
+    await command("slack", "bind", "C11", "alex", "--share-results");
+    await start();
+    emit({});
+    await until(() => posts.some((p) => settled(p, 1)));
+    using db = monitorDb(ctx);
+    for (const column of ["status_state", "return_state"] as const) {
+      const state = () =>
+        db
+          .query<{ value: string }, []>("SELECT " + column + " AS value FROM monitor_deliveries")
+          .get()?.value;
+      const gate = pauseInfoWhen(() => state() === "posting");
+      if (column === "status_state")
+        s.json(["monitor", "add", "script", "probe", "succeeded", "--task", "1"]);
+      else await start();
+      await gate.reached;
+      await stop("SIGKILL");
+      gate.release();
+    }
+    await start();
+    await until(
+      () =>
+        db
+          .query(
+            "SELECT 1 FROM monitor_deliveries WHERE status_state='ambiguous' AND return_state='ambiguous'",
+          )
+          .get() !== null,
+    );
+    await Bun.sleep(1300);
+    expect(posts.some((p) => p["text"]?.startsWith("#m"))).toBeFalse();
+  },
+);
+
+slackTest("Slack monitors D1 existing status reply holds the normal queue", async (ctx) => {
+  const { start, emit, hold, until, slackMessage, posts } = ctx;
+  await start();
+  const held = hold("");
+  try {
+    emit({ channel: dm, ts: "801.1", text: "status #999" });
+    await held.reached;
+    emit({ channel: dm, ts: "801.2", text: "my question" });
+    await until(() => !!slackMessage("801.2"));
+    await Bun.sleep(2200);
+    expect(slackMessage("801.2")?.state).toBe("queued");
+  } finally {
+    held.release();
+  }
+  await until(() => posts.some((p) => settled(p, 1)));
+});
+
+const installReview = (ctx: SlackContext) =>
+  writeFileSync(
+    join(ctx.s.home, "commands.yaml"),
+    "review: {description: Review, target: max, prompt: 'Check $ARGUMENTS'}\n",
+    { mode: 0o600 },
+  );
+const addProbe = (ctx: SlackContext, task?: number) =>
+  ctx.s.json([
+    "monitor",
+    "add",
+    "script",
+    "probe",
+    "succeeded",
+    "PRIVATE",
+    ...(task ? ["--task", String(task)] : []),
+  ]);
+const probeRow = (db: Database, id = 1) =>
+  db
+    .query<
+      {
+        status_state: string | null;
+        return_state: string | null;
+        shown: string | null;
+        channel: string | null;
+        thread: string | null;
+      },
+      [number]
+    >("SELECT * FROM monitor_deliveries WHERE id=?")
+    .get(id);
+const finishProbe = (ctx: SlackContext) =>
+  monitorFixture(ctx)('console.log(JSON.stringify({state:"succeeded",text:"PRIVATE"}))');
+
+for (const native of [false, true])
+  slackTest("Slack monitors C1 private channel answer native=" + native, async (ctx) => {
+    monitorFixture(ctx);
+    installReview(ctx);
+    await ctx.command("slack", "bind", "C11", "alex");
+    await ctx.start();
+    if (native) ctx.slash("/tomo", "review ok");
+    else ctx.emit({});
+    await ctx.until(() =>
+      native
+        ? ctx.ephemeral.some((p) => p["text"]?.includes("Private result"))
+        : ctx.posts.some((p) => settled(p, 1)),
+    );
+    addProbe(ctx, 1);
+    using db = monitorDb(ctx);
+    await ctx.until(() => probeRow(db)?.return_state === "sent");
+    expect(
+      ctx.posts
+        .filter((p) => p["text"]?.includes("PRIVATE"))
+        .map((p) => [p["channel"], p["thread_ts"]]),
+    ).toEqual([[dm, undefined]]);
+  });
+
+for (const missing of [false, true])
+  slackTest(
+    "Slack monitors C2 refuse all commands on unverified DM missing=" + missing,
+    async (ctx) => {
+      monitorFixture(ctx);
+      ctx.s.json(["monitor", "add", "script", "probe"]);
+      ctx.openGate.missing = missing;
+      await ctx.start();
+      const channel = missing ? dm : "D22";
+      for (const [i, text] of [
+        "watch script probe",
+        "/tomo stop monitor #m1",
+        "/monitors",
+        "/watch script probe",
+        "monitors",
+        "stop monitor 1",
+      ].entries()) {
+        const ts = "812." + i;
+        ctx.emit({ channel, text, ts });
+        await ctx.until(() => ctx.slackMessage(ts)?.state === "info");
+      }
+      expect(ctx.s.json(["monitor", "list"])).toMatchObject([{ state: "watching" }]);
+      expect(ctx.ephemeral).toHaveLength(6);
+      expect(ctx.posts).toHaveLength(0);
+    },
+  );
+slackTest("Slack monitors C2 status and stop accept the same text forms", async (ctx) => {
+  monitorFixture(ctx);
+  await ctx.start();
+  let n = 0;
+  for (const prefix of ["", "/", "/tomo ", "  /tomo  "]) {
+    for (const text of ["status   #99", "stop   monitor   #m99", "stop monitor #99"]) {
+      const ts = "813." + ++n;
+      ctx.emit({ channel: dm, ts, text: prefix + text + "  " });
+      await ctx.until(() => ctx.posts.some((p) => p["thread_ts"] === ts));
+      await ctx.until(() => ctx.slackMessage(ts)?.state === "info");
+      if (text.startsWith("stop")) expect(ctx.posts.at(-1)?.["text"]).toContain("No monitor #m99");
+    }
+  }
+  for (const name of ["status #99", "stop monitor #m99"]) {
+    const id = ctx.slash("/tomo", name, { channel_id: dm });
+    await ctx.until(() => ctx.slashAcks.has(id));
+    expect(ctx.slashAcks.get(id)?.["text"]).toContain("Unknown command");
+  }
+});
+slackTest("Slack monitors C3 held lookup cannot deny native owner prompt", async (ctx) => {
+  monitorFixture(ctx);
+  installReview(ctx);
+  addProbe(ctx);
+  const gate = Promise.withResolvers<void>();
+  ctx.openGate.wait = gate.promise;
+  await ctx.start();
+  try {
+    await ctx.until(() => ctx.openGate.count === 1);
+    const id = ctx.slash("/tomo", "review ok", { channel_id: dm });
+    await ctx.until(() => ctx.acks.includes(id));
+    expect(ctx.slashAcks.get(id)?.["text"]).toBeUndefined();
+    await ctx.until(() => ctx.posts.some((p) => settled(p, 1)));
+  } finally {
+    gate.resolve();
+  }
+});
+slackTest("Slack monitors C3 C4 missing DM is settled without polling", async (ctx) => {
+  monitorFixture(ctx);
+  addProbe(ctx);
+  ctx.openGate.missing = true;
+  await ctx.start();
+  using db = monitorDb(ctx);
+  await Bun.sleep(3600);
+  expect(ctx.openGate.count).toBe(1);
+  expect(probeRow(db)?.return_state).toBe("gone");
+  ctx.openGate.missing = false;
+  ctx.emit({ channel: dm, ts: "809.1", text: "monitors" });
+  await ctx.until(() => ctx.posts.some((p) => p["text"]?.includes("not delivered")));
+});
+
+slackTest(
+  "Slack monitors C4 unrelated queued message cannot delay a terminal task",
+  async (ctx) => {
+    monitorFixture(ctx);
+    await ctx.command("slack", "bind", "C11", "alex");
+    ctx.s.json(["ask", "alex", "question"]);
+    await ctx.start();
+    ctx.setChannelInfo("error");
+    ctx.emit({});
+    await ctx.until(() => ctx.infoRequests() > 0);
+    addProbe(ctx, 1);
+    await ctx.until(() =>
+      ctx.posts.some((p) => p["channel"] === dm && p["text"]?.includes("PRIVATE")),
+    );
+    expect(ctx.slackMessage("100.001")?.state).toBe("queued");
+  },
+);
+for (const revoke of ["unbind", "private", "gone", "unverified"] as const)
+  slackTest("Slack monitors C4 channel fallback " + revoke, async (ctx) => {
+    monitorFixture(ctx);
+    await ctx.command("slack", "bind", "C11", "alex", "--share-results");
+    await ctx.start();
+    ctx.emit({});
+    await ctx.until(() => ctx.posts.some((p) => settled(p, 1)));
+    ctx.s.json(["monitor", "add", "script", "probe", "--task", "1"]);
+    using db = monitorDb(ctx);
+    await ctx.until(() => probeRow(db)?.status_state === "sent");
+    if (revoke === "unbind") await ctx.command("slack", "unbind", "C11");
+    if (revoke === "private") await ctx.command("slack", "bind", "C11", "alex");
+    if (revoke === "gone") ctx.setChannelInfo({ is_member: false });
+    if (revoke === "unverified") ctx.setChannelInfo("error");
+    finishProbe(ctx);
+    await ctx.until(() => probeRow(db)?.return_state === "sent");
+    expect(
+      ctx.posts
+        .filter((p) => p["text"]?.includes("PRIVATE"))
+        .map((p) => [p["channel"], p["thread_ts"]]),
+    ).toEqual([[dm, undefined]]);
+  });
+for (const uncertain of [false, true])
+  slackTest(
+    "Slack monitors C4 disconnect keeps only settled outcome uncertain=" + uncertain,
+    async (ctx) => {
+      monitorFixture(ctx);
+      await ctx.start();
+      if (!uncertain) ctx.postErrors.push("channel_not_found");
+      ctx.emit(watchScript("pending"));
+      using db = monitorDb(ctx);
+      await ctx.until(() => probeRow(db)?.status_state === (uncertain ? "sent" : "gone"));
+      if (uncertain) {
+        ctx.ambiguous();
+        finishProbe(ctx);
+        await ctx.until(() => probeRow(db)?.return_state === "ambiguous");
+      } else expect(probeRow(db)?.return_state).toBeNull();
+      await ctx.stop();
+      await ctx.command("slack", "disconnect");
+      await ctx.command("slack", "connect", "--owner", "U1", "--dm", "alex");
+      finishProbe(ctx);
+      await ctx.start();
+      if (uncertain) {
+        ctx.emit({ channel: dm, text: "monitors", ts: "803.1" });
+        await ctx.until(() => ctx.posts.some((p) => p["thread_ts"] === "803.1"));
+        expect(ctx.posts.at(-1)?.["text"]).toContain("unconfirmed");
+      } else
+        await ctx.until(() =>
+          ctx.posts.some((p) => !p["thread_ts"] && p["text"]?.includes("PRIVATE")),
+        );
+    },
+  );
+for (const restart of [true, false])
+  slackTest(
+    "Slack monitors C5 lost edit restores alpha after retry delay restart=" + restart,
+    async (ctx) => {
+      const mode = (text: string) =>
+        monitorFixture(ctx)(`console.log(JSON.stringify({state:"pending",text:"${text}"}))`);
+      mode("alpha");
+      await ctx.start();
+      ctx.emit(watchScript("pending"));
+      using db = monitorDb(ctx);
+      await ctx.until(() => !!probeRow(db)?.shown?.includes("alpha"));
+      const gate = ctx.hold("bravo", { edit: true });
+      mode("bravo");
+      try {
+        await gate.reached;
+        mode("alpha");
+        await ctx.until(() => ctx.s.json(["monitor", "show", "1"]).lastText === "alpha");
+        if (restart) await ctx.stop("SIGKILL");
+        else await Bun.sleep(8200);
+      } finally {
+        gate.release();
+      }
+      expect(probeRow(db)?.shown).toBeNull();
+      if (restart) await ctx.start();
+      await Bun.sleep(2600);
+      expect(ctx.posts[0]?.["text"]).toContain("bravo");
+      await Bun.sleep(27500);
+      await ctx.until(() => !!ctx.posts[0]?.["text"]?.includes("alpha"));
+      expect(ctx.posts).toHaveLength(1);
+    },
+    60000,
+  );
+
+slackTest("Slack monitors C1 public native answer supplies the actual thread", async (ctx) => {
+  monitorFixture(ctx);
+  installReview(ctx);
+  await ctx.command("slack", "bind", "C11", "alex", "--share-results");
+  await ctx.start();
+  ctx.slash("/tomo", "review public");
+  await ctx.until(() => ctx.posts.some((p) => p["text"]?.includes("Private result")));
+  const stamp = "900." + (1 + ctx.posts.findIndex((p) => p["text"]?.includes("Private result")));
+  using db = monitorDb(ctx);
+  await ctx.until(() => !!db.query("SELECT 1 FROM messages WHERE task=1 AND anchor=?").get(stamp));
+  await ctx.stop();
+  // Upgrade a v8 store after publishing the native answer but before linking a monitor.
+  db.exec(`DROP TABLE monitor_deliveries;
+    CREATE TABLE monitor_deliveries(
+      id INTEGER PRIMARY KEY, pairing TEXT, channel TEXT, thread TEXT, revision TEXT,
+      status_state TEXT, status_stamp TEXT, shown TEXT, return_state TEXT,
+      return_stamp TEXT, retry_at INTEGER
+    ) STRICT;
+    PRAGMA user_version=8`);
+  await ctx.start();
+  expect(db.query("PRAGMA user_version").get()).toEqual({ user_version: 9 });
+  addProbe(ctx, 1);
+  const replies = () => ctx.posts.filter((p) => p["text"]?.startsWith("#m1 "));
+  await ctx.until(() => replies().length === 2);
+  expect(replies().map((p) => [p["channel"], p["thread_ts"], p["reply_broadcast"]])).toEqual([
+    ["C11", stamp, undefined],
+    ["C11", stamp, undefined],
+  ]);
+});
+slackTest("Slack monitors C1 ambiguous public answer leaves the result private", async (ctx) => {
+  monitorFixture(ctx);
+  installReview(ctx);
+  await ctx.command("slack", "bind", "C11", "alex", "--share-results");
+  await ctx.start();
+  ctx.ambiguous("Private result");
+  ctx.slash("/tomo", "review uncertain");
+  using db = monitorDb(ctx);
+  await ctx.until(() => !!db.query("SELECT 1 FROM chat_turns WHERE final_state='ambiguous'").get());
+  await ctx.stop();
+  addProbe(ctx, 1);
+  await ctx.start();
+  await ctx.until(() =>
+    ctx.posts.some((p) => p["channel"] === dm && p["text"]?.includes("PRIVATE")),
+  );
+  expect(ctx.posts.some((p) => p["channel"] === "C11" && p["text"]?.includes("#m1"))).toBeFalse();
+});
+slackTest("Slack monitors D3 unconfirmed auth errors are never reposted", async (ctx) => {
+  monitorFixture(ctx);
+  await ctx.start();
+  ctx.postErrors.push("not_authed", "token_expired");
+  ctx.emit(watchScript("succeeded"));
+  using db = monitorDb(ctx);
+  await ctx.until(() => probeRow(db)?.return_state === "ambiguous");
+  expect(probeRow(db)?.status_state).toBe("ambiguous");
+  await ctx.stop();
+  await ctx.start();
+  await Bun.sleep(1600);
+  expect(ctx.writeAttempts).toHaveLength(2);
+  ctx.emit({ channel: dm, text: "monitors", ts: "812.1" });
+  await ctx.until(() => ctx.posts.some((p) => p["text"]?.includes("return unconfirmed")));
+});
+
+slackTest(
+  "Slack monitors C4 own pending channel turn defers for at most ten minutes",
+  async (ctx) => {
+    monitorFixture(ctx);
+    ctx.s.setScenario({ faults: { await: "timeout" }, replies: [{ match: "", text: "Answer" }] });
+    await ctx.command("slack", "bind", "C11", "alex", "--share-results");
+    await ctx.start();
+    ctx.emit({});
+    await ctx.until(() => ctx.slackMessage("100.001")?.state === "waiting");
+    addProbe(ctx, 1);
+    using db = monitorDb(ctx);
+    await ctx.until(() => ctx.s.json(["monitor", "show", "1"]).state === "succeeded");
+    await Bun.sleep(1500);
+    expect(probeRow(db)).toBeNull();
+    ctx.emit({ channel: dm, ts: "814.1", text: "monitors" });
+    await ctx.until(() =>
+      ctx.posts.some(
+        (p) => p["thread_ts"] === "814.1" && p["text"]?.includes("return unconfirmed"),
+      ),
+    );
+    await ctx.stop();
+    // Age the valid fixture instead of sleeping ten minutes. Keep its original lifetime.
+    using engine = new Database(join(ctx.s.home, "monitors.db"));
+    const m = JSON.parse(
+      engine.query<{ body: string }, []>("SELECT body FROM monitors WHERE id=1").get()!.body,
+    );
+    const age = 610000;
+    const earlier = (stamp: string) => new Date(Date.parse(stamp) - age).toISOString();
+    const body = JSON.stringify({
+      ...m,
+      createdAt: earlier(m.createdAt),
+      deadline: earlier(m.deadline),
+    });
+    engine.run("UPDATE monitors SET body=?,digest=? WHERE id=1", [
+      body,
+      new Bun.CryptoHasher("sha256").update(body).digest("hex"),
+    ]);
+    await ctx.start();
+    await ctx.until(() => probeRow(db)?.return_state === "sent");
+    expect(probeRow(db)).toMatchObject({ channel: dm, thread: null });
+  },
+);
+
+for (const fault of [
+  "thread_not_found",
+  "no_permission",
+  "channel_not_found",
+  "not_in_channel",
+  "is_archived",
+  "missing_scope",
+  "invalid_auth",
+  "token_revoked",
+  "edit",
+  "status",
+] as const)
+  slackTest("Slack monitors E1 channel refusal " + fault, async (ctx) => {
+    monitorFixture(ctx);
+    await ctx.command("slack", "bind", "C11", "alex", "--share-results");
+    await ctx.start();
+    ctx.emit({});
+    await ctx.until(() => ctx.posts.some((p) => settled(p, 1)));
+    if (fault === "status") ctx.postErrors.push("missing_scope");
+    ctx.s.json(["monitor", "add", "script", "probe", "--task", "1"]);
+    using db = monitorDb(ctx);
+    if (fault === "status") await ctx.until(() => probeRow(db)?.status_state === "gone");
+    else {
+      await ctx.until(() => !!probeRow(db)?.shown?.includes("checking"));
+      if (fault === "edit") {
+        ctx.monitorFault.edit = "unknown_refusal";
+        monitorFixture(ctx)('console.log(JSON.stringify({state:"pending",text:"changed"}))');
+        await ctx.until(() => probeRow(db)?.status_state === "gone");
+      } else ctx.postErrors.push(fault);
+    }
+    const before = ctx.edits.length;
+    finishProbe(ctx);
+    await ctx.until(() => probeRow(db)?.return_state === "sent");
+    await Bun.sleep(1200);
+    const channel = ctx.writeAttempts
+      .map((a) => a.payload)
+      .filter((p) => p["channel"] === "C11" && p["text"]?.startsWith("#m"));
+    const refusedReturn = fault !== "edit" && fault !== "status";
+    expect(channel.map((p) => !!p["thread_ts"])).toEqual(refusedReturn ? [true, true] : [true]);
+    for (const attempt of channel) expect(attempt["reply_broadcast"]).toBeUndefined();
+    expect(ctx.edits.slice(before).filter((p) => p["text"]?.startsWith("#m"))).toHaveLength(
+      Number(refusedReturn),
+    );
+    expect(
+      ctx.posts
+        .filter((p) => p["text"]?.startsWith("#m") && !p["text"].includes("\n"))
+        .map((p) => [p["channel"], p["thread_ts"], p["reply_broadcast"]]),
+    ).toEqual([[dm, undefined, undefined]]);
+  });
+
+slackTest(
+  "Slack monitors E2a E2b repeated edit 429 waits once before the return",
+  async (ctx) => {
+    monitorFixture(ctx);
+    await ctx.start();
+    ctx.emit(watchScript("pending"));
+    using db = monitorDb(ctx);
+    await ctx.until(() => !!probeRow(db)?.shown?.includes("checking"));
+    ctx.monitorFault.edit = "http429";
+    finishProbe(ctx);
+    await ctx.until(() => ctx.monitorFault.times.length === 1);
+    const first = ctx.monitorFault.times[0]!;
+    await Bun.sleep(1400);
+    expect(ctx.writeAttempts).toHaveLength(1);
+    await Bun.sleep(27300);
+    expect(ctx.writeAttempts).toHaveLength(1);
+    expect(ctx.monitorFault.times).toHaveLength(1);
+    await ctx.until(() => probeRow(db)?.return_state === "sent");
+    expect(ctx.postTimes[1]! - first).toBeGreaterThanOrEqual(30000);
+    expect(ctx.posts[1]?.["text"]).toContain("PRIVATE");
+    await ctx.until(() => ctx.monitorFault.times.length === 2);
+    expect(ctx.monitorFault.times[1]! - first).toBeGreaterThanOrEqual(30000);
+    expect(ctx.writeAttempts).toHaveLength(2);
+  },
+  60000,
+);
+
+slackTest("Slack monitors E2c owner DM refuses an edit permanently", async (ctx) => {
+  monitorFixture(ctx);
+  await ctx.start();
+  ctx.emit(watchScript("pending"));
+  using db = monitorDb(ctx);
+  await ctx.until(() => !!probeRow(db)?.shown?.includes("checking"));
+  ctx.monitorFault.edit = "no_permission";
+  monitorFixture(ctx)('console.log(JSON.stringify({state:"pending",text:"changed"}))');
+  await ctx.until(() => probeRow(db)?.status_state === "gone");
+  finishProbe(ctx);
+  await ctx.until(() => probeRow(db)?.return_state === "sent");
+  expect(ctx.monitorFault.times).toHaveLength(1);
+  expect(String(ctx.posts[1]?.["reply_broadcast"])).toBe("true");
+});
+
+slackTest(
+  "Slack monitors E3 marked results first, short previews and omission counts",
+  async (ctx) => {
+    monitorFixture(ctx)('console.log(JSON.stringify({state:"succeeded",text:"&".repeat(500)}))');
+    await ctx.start();
+    using db = monitorDb(ctx);
+    const add = async (id: number, marked: boolean) => {
+      if (marked) ctx.postErrors.push("channel_not_found");
+      ctx.s.json(["monitor", "add", "script", "probe", "--title", "&".repeat(120)]);
+      await ctx.until(() => probeRow(db, id)?.return_state === (marked ? "gone" : "sent"));
+    };
+    const lines = async (ts: string) => {
+      ctx.emit({ channel: dm, ts, text: "monitors" });
+      await ctx.until(() => ctx.posts.some((p) => p["thread_ts"] === ts));
+      return ctx.posts.find((p) => p["thread_ts"] === ts)?.["text"]?.split("\n");
+    };
+    await add(1, true);
+    await add(2, false);
+    const data = "&amp;".repeat(120);
+    const preview = data + " · succeeded · " + data;
+    expect(await lines("980.1")).toEqual([
+      "#m1 " + preview + " (return not delivered)",
+      "#m2 " + preview,
+    ]);
+    expect(ctx.s.json(["monitor", "show", "1"]).lastText).toBe("&".repeat(500));
+    expect(ctx.posts[0]?.["text"]).toContain("&amp;".repeat(500));
+    await add(3, false);
+    expect(await lines("980.2")).toEqual([
+      "#m1 " + preview + " (return not delivered)",
+      "#m3 " + preview,
+      "1 omitted.",
+    ]);
+    for (const id of [4, 5, 6]) await add(id, true);
+    expect(await lines("980.3")).toEqual([
+      "#m6 " + preview + " (return not delivered)",
+      "#m5 " + preview + " (return not delivered)",
+      "4 omitted, 2 with an undelivered or unconfirmed return.",
+    ]);
+  },
+);
+
+for (const destination of ["C11", dm])
+  for (const kind of ["return", "status"] as const)
+    for (const reason of ["internal_error", "unlisted_failure", null])
+      slackTest(
+        `Slack monitors H1 accepted ${destination} ${kind} then ${reason ?? "no reason"}`,
+        async (ctx) => {
+          monitorFixture(ctx);
+          if (destination !== dm)
+            await ctx.command("slack", "bind", "C11", "alex", "--share-results");
+          await ctx.start();
+          if (destination !== dm) {
+            ctx.emit({});
+            await ctx.until(() => ctx.posts.some((p) => settled(p, 1)));
+          }
+          using db = monitorDb(ctx);
+          if (kind === "status") ctx.ambiguous("#m1", reason);
+          if (destination === dm) ctx.emit(watchScript("pending"));
+          else ctx.s.json(["monitor", "add", "script", "probe", "--task", "1"]);
+          await ctx.until(() => ctx.posts.some((p) => p["text"]?.startsWith("#m1 ")));
+          if (kind === "return") ctx.ambiguous("#m1", reason);
+          finishProbe(ctx);
+          await ctx.until(() =>
+            ctx.posts.some(
+              (p) =>
+                p["text"]?.startsWith("#m1 ") &&
+                p["text"].includes("PRIVATE") &&
+                !p["text"].includes("\n"),
+            ),
+          );
+          await Bun.sleep(2300);
+          const checkPosts = () => {
+            const attempts = ctx.writeAttempts
+              .map((a) => a.payload)
+              .filter((p) => p["text"]?.startsWith("#m1 ") && p["thread_ts"] !== "990.1");
+            expect(attempts.map((p) => [p["channel"], !!p["reply_broadcast"]])).toEqual([
+              [destination, false],
+              [destination, destination === dm],
+            ]);
+          };
+          checkPosts();
+          expect(probeRow(db)).toMatchObject({
+            channel: destination,
+            status_state: kind === "status" ? "ambiguous" : "sent",
+            return_state: kind === "return" ? "ambiguous" : "sent",
+          });
+          await ctx.stop();
+          await ctx.start();
+          await Bun.sleep(1500);
+          checkPosts();
+          await ctx.stop();
+          await ctx.command("slack", "disconnect");
+          await ctx.command("slack", "connect", "--owner", "U1", "--dm", "alex");
+          await ctx.start();
+          ctx.emit({ channel: dm, text: "monitors", ts: "990.1" });
+          await ctx.until(() => ctx.posts.some((p) => p["thread_ts"] === "990.1"));
+          const reply = ctx.posts.find((p) => p["thread_ts"] === "990.1")?.["text"];
+          expect(reply).toContain("PRIVATE");
+          expect(reply?.includes("(return unconfirmed)")).toBe(kind === "return");
+          await Bun.sleep(1500);
+          checkPosts();
+        },
+      );
+
+slackTest(
+  "v-8 Slack keeps plain monitor outcomes after a long DM and channel answer",
+  async ({ s, command, start, emit, posts, until }) => {
+    const title = "Deploy <!channel> <@U123> <https://example.com|x> `code` *bold*";
+    const recipe = monitorRecipe.script;
+    mkdirSync(join(s.home, "monitors"), { recursive: true });
+    writeFileSync(
+      join(s.home, "monitors/probe"),
+      "#!" + process.execPath + "\nconsole.log(JSON.stringify({state:'pending',text:'waiting'}))",
+      { mode: 0o700 },
+    );
+    const text = [
+      "x".repeat(12000),
+      "```friends-assignments",
+      JSON.stringify({
+        monitors: [
+          { recipe, args: { name: "probe", args: [] }, title },
+          { recipe: "unknown", args: {} },
+        ],
+      }),
+      "```",
+    ].join("\n");
+    s.setScenario({ replies: [{ match: "## Group @engineering", text }] });
+    await command("slack", "bind", "C11", "@engineering", "--share-results");
+    await start();
+    for (const [index, channel] of ["D11", "C11"].entries()) {
+      emit({
+        channel,
+        text: index === 0 ? "@engineering: watch" : "<@UBOT> watch",
+        ts: "808." + index,
+      });
+      const answer = () =>
+        posts.find((p) => p["channel"] === channel && p["text"]?.includes("Full output locally"))?.[
+          "text"
+        ];
+      await until(() => !!answer());
+      const output = answer()!;
+      expect(output.length).toBeLessThanOrEqual(3500);
+      expect(output).toContain("#m" + (index + 1) + " Deploy");
+      expect(output).toContain("— watching (every 60s)");
+      expect(output).toContain("Not started: Unknown monitor recipe");
+      expect(output.match(/&lt;!channel&gt;/g)).toHaveLength(2);
+      expect(output.match(/— watching/g)).toHaveLength(1);
+      expect(output).not.toMatch(/<!channel>|<@U123>|<https?:|`code`|\*bold\*/);
+      expect(output).not.toContain("friends-assignments");
+    }
+  },
+  undefined,
+  "Unknown monitor recipe <!channel> <@U123> <https://example.com|x> `code` *bold*",
+);
+for (const installed of [true, false])
+  slackTest(
+    "A3 Slack Stop omits outcomes and preserves requests, initially installed = " + installed,
+    async ({ s, start, emit, posts, edits, until, clickStop, command, stop }) => {
+      await command("slack", "bind", "C11", "@engineering", "--share-results");
+      mkdirSync(join(s.home, "monitors"), { recursive: true });
+      const install = () =>
+        writeFileSync(
+          join(s.home, "monitors/probe"),
+          "#!" +
+            process.execPath +
+            "\nconsole.log(JSON.stringify({state:'pending',text:'waiting'}))",
+          { mode: 0o700 },
+        );
+      if (installed) install();
+      const text = [
+        "Watching.",
+        "```friends-assignments",
+        JSON.stringify({
+          monitors: [
+            { recipe: monitorRecipe.script, args: { name: "probe", args: [] }, title: "Deploy" },
+          ],
+          synthesize: true,
+          assignments: [{ member: "max", instructions: "check" }],
+        }),
+        "```",
+      ].join("\n");
+      s.setScenario({
+        replies: [
+          { match: "## Group @engineering", text },
+          { match: "", text: "Worker." },
+        ],
+        faults: { awaitWorker: "timeout" },
+      });
+      await start();
+      emit({ ts: "700.1", text: "<@UBOT> review" });
+      const card = () =>
+        posts.find((p) => p["blocks"]?.includes("friends_stop") && p["text"]?.includes("Max"));
+      await until(() => !!card());
+      clickStop(card()!);
+      const stopped = () => edits.find((e) => e["text"]?.includes("Stopped by owner"));
+      await until(() => !!stopped());
+      expect(stopped()!["text"]).not.toContain("#m1");
+      expect(stopped()!["text"]).not.toContain("Not started:");
+      await stop();
+      if (!installed) {
+        expect(s.json(["monitor", "list"])).toEqual([]);
+        install();
+      }
+      expect(s.json(["resume", "1"]).monitors[0].state).toBe("watching");
+      expect(s.json(["monitor", "list"])).toHaveLength(1);
+      expect(s.json(["task", "1"]).task.result).toBe(text);
+    },
+  );
+
+slackTest(
+  "F2 custom team commands keep Slack monitor outcomes between the answer and status",
+  async ({ s, start, command, emit, slash, posts, until, ephemeral }) => {
+    writeFileSync(
+      join(s.home, "commands.yaml"),
+      "review: {description: Review, target: '@engineering', prompt: 'Check $ARGUMENTS'}\n",
+      { mode: 0o600 },
+    );
+    mkdirSync(join(s.home, "monitors"), { recursive: true });
+    writeFileSync(
+      join(s.home, "monitors/probe"),
+      "#!" + process.execPath + "\nconsole.log(JSON.stringify({state:'pending',text:'waiting'}))",
+      { mode: 0o700 },
+    );
+    const text = [
+      "Watching.",
+      "```friends-assignments",
+      JSON.stringify({
+        monitors: [
+          {
+            recipe: monitorRecipe.script,
+            args: { name: "probe", args: [] },
+            title: "Deploy <!channel> `x`",
+          },
+          { recipe: "unknown", args: {} },
+        ],
+      }),
+      "```",
+    ].join("\n");
+    const scenario = (reply: string) =>
+      s.setScenario({ replies: [{ match: "## Group @engineering", text: reply }] });
+    scenario(text);
+    await command("slack", "bind", "C11", "@engineering", "--share-results");
+    await start();
+    const answer = (id: number) =>
+      posts.find((p) => p["text"]?.includes("[alex] #" + id + " completed"))?.["text"];
+    for (const id of [1, 2]) {
+      if (id === 1) slash("/tomo", "review deploy");
+      else emit({ text: "<@UBOT> /review deploy", ts: "811.2" });
+      await until(() => !!answer(id));
+      expect(answer(id)).toBe(
+        "Watching.\n\n#m" +
+          id +
+          " Deploy &lt;!channel&gt; ｀x｀ — watching (every 60s)\nNot started: Unknown monitor recipe\n\n[alex] #" +
+          id +
+          " completed",
+      );
+    }
+    // Slack routes private commands to the owner with details. Exercise the
+    // status-only branch on the same CLI report without posting it.
+    const report = s.json(["resume", "1"]);
+    expect(promptReport(report, false)).toBe("[alex] #1 completed");
+    expect(promptReport({ ...report, assignmentProblem: "blocked" }, true)).toBe(
+      "[alex] #1 blocked",
+    );
+    scenario("Looks good.");
+    slash("/tomo", "review plain");
+    await until(() => !!answer(3));
+    expect(answer(3)).toBe("Looks good.\n\n[alex] #3 completed");
+    scenario(text);
+    await command("slack", "bind", "C11", "@engineering");
+    const before = posts.length;
+    slash("/tomo", "review private");
+    await until(() => ephemeral.some((p) => p["text"]?.includes("[alex] #4 completed")));
+    expect(posts.slice(before)).toEqual([]);
+  },
+);
+
+const monitorLines = "#m1 Deploy — watching (every 60s)\nNot started: Unknown monitor recipe";
+const completion = "[alex] #1 completed";
+for (const [name, answer, watch, expected] of [
+  ["plan only", "", true, monitorLines + "\n\n" + completion],
+  ["assignments only", "", false, completion],
+  ["visible answer", "Watching.", true, "Watching.\n\n" + monitorLines],
+] as const) {
+  slackTest(
+    "Slack shared team answer order — " + name,
+    async ({ s, command, start, emit, posts, until }) => {
+      mkdirSync(join(s.home, "monitors"), { recursive: true });
+      writeFileSync(
+        join(s.home, "monitors/probe"),
+        "#!" + process.execPath + "\nconsole.log(JSON.stringify({state:'pending',text:'waiting'}))",
+        { mode: 0o700 },
+      );
+      const monitors = watch
+        ? [
+            { recipe: monitorRecipe.script, args: { name: "probe", args: [] }, title: "Deploy" },
+            { recipe: "unknown", args: {} },
+          ]
+        : undefined;
+      const text = [
+        answer,
+        "```friends-assignments",
+        JSON.stringify({ assignments: [], monitors }),
+        "```",
+      ]
+        .filter(Boolean)
+        .join("\n");
+      s.setScenario({ replies: [{ match: "## Group @engineering", text }] });
+      await command("slack", "bind", "C11", "@engineering", "--share-results");
+      await start();
+      emit({ text: "<@UBOT> watch", ts: "816.1" });
+      const replies = () =>
+        posts
+          .filter((p) => p["thread_ts"] === "816.1" && !p["text"]?.startsWith("Team @engineering"))
+          .map((p) => p["text"]);
+      await until(() => replies().length > 0);
+      expect(replies()).toEqual([expected]);
+    },
+  );
+}
+
+for (const state of [monitorState.succeeded, monitorState.failed]) {
+  slackTest(
+    `journey: a team leader's monitor returns to the owner's DM thread (${state})`,
+    async (ctx) => {
+      const { s, start, stop, emit, until, posts, initialPosts, edits } = ctx;
+      const checks = join(s.dir, "checks");
+      const install = monitorFixture(ctx, 2000);
+      install(`import { appendFileSync, readFileSync } from "node:fs";
+        const file = ${JSON.stringify(checks)};
+        appendFileSync(file, "1");
+        const pending = readFileSync(file).length <= 2;
+        const state = pending ? "${checkState.pending}" : "${state}";
+        console.log(JSON.stringify({state, text: pending ? "still pending" : "done"}));`);
+
+      const request = {
+        recipe: monitorRecipe.script,
+        args: { name: "probe", args: [] },
+        title: "Deploy PR 12",
+      };
+      const text = [
+        "I'll watch PR 12.",
+        "```friends-assignments",
+        JSON.stringify({ monitors: [request] }),
+        "```",
+      ].join("\n");
+      const other = "new requirement: export orders as CSV";
+      s.setScenario({
+        replies: [
+          { match: "## Group @engineering", text },
+          { match: other, text: "CSV export noted." },
+        ],
+      });
+      await start();
+      const first = "940.1";
+      emit({
+        channel: dm,
+        ts: first,
+        text: "@engineering: deploy PR 12 and tell me when it is green",
+      });
+      const answer = (thread: string, task: number) =>
+        posts.find((p) => p["channel"] === dm && p["thread_ts"] === thread && settled(p, task))?.[
+          "text"
+        ];
+      await until(() => !!answer(first, 1));
+      expect(answer(first, 1)).toContain("I'll watch PR 12.");
+      expect(answer(first, 1)).toContain("#m1 Deploy PR 12 — watching (every 60s)");
+
+      const prefix = "#m1 Deploy PR 12 · ";
+      const messages = () => initialPosts.filter((p) => p["text"]?.startsWith(prefix));
+      const terminal = (p: Record<string, string>) => p["text"]?.startsWith(prefix + state);
+      await until(() => messages().length > 0);
+      expect(messages()).toHaveLength(1);
+      const status = messages()[0]!;
+      expect(status).toMatchObject({ channel: dm, thread_ts: first });
+      expect(status["reply_broadcast"]).toBeUndefined();
+      expect(status["text"]).toStartWith(prefix + monitorState.watching);
+      const index = initialPosts.indexOf(status);
+
+      emit({ channel: dm, ts: "940.2", text: other });
+      await until(() => !!answer("940.2", 2));
+      expect(answer("940.2", 2)).toContain("CSV export noted.");
+      expect(s.json(["monitor", "list"])).toMatchObject([
+        { id: 1, state: monitorState.watching, lastText: "still pending" },
+      ]);
+      expect(messages()).toHaveLength(1);
+      expect(edits.filter(terminal)).toHaveLength(0);
+
+      await until(() => messages().length >= 2 && edits.some(terminal));
+      expect(messages()).toHaveLength(2);
+      const result = messages()[1]!;
+      expect(result).toMatchObject({ channel: dm, thread_ts: first });
+      expect(String(result["reply_broadcast"])).toBe("true");
+      expect(result["text"]).toStartWith(prefix + state);
+      expect(posts[index]?.["text"]).toStartWith(prefix + state);
+      expect(edits.filter(terminal)).toHaveLength(1);
+      expect(readFileSync(checks, "utf8")).toBe("111");
+      expect(s.json(["monitor", "list"])).toMatchObject([
+        { id: 1, creator: monitorCreator.leader, task: 1, state },
+      ]);
+      expect(s.json(["task", "1"]).task.result).toBe(text);
+
+      await stop();
+      await start();
+      await Bun.sleep(2600); // Allow several delivery passes, as in s-1.
+      expect(messages()).toEqual([status, result]);
+      emit({ channel: dm, ts: "940.3", text: "monitors" });
+      const listing = () => posts.find((p) => p["channel"] === dm && p["thread_ts"] === "940.3");
+      await until(() => !!listing());
+      expect(listing()?.["text"]).toContain(prefix + state);
+      expect(listing()?.["text"]).not.toMatch(/return unconfirmed|return not delivered/);
+      expect(messages().filter((p) => p["thread_ts"] !== "940.3")).toEqual([status, result]);
+      expect(edits.filter(terminal)).toHaveLength(1);
+    },
+  );
+}
+
+slackTest(
+  "Slack monitors keep legacy receipts and deliver reused IDs after store resets",
+  async (ctx) => {
+    const { s, start, stop, posts, until, emit } = ctx;
+    monitorFixture(ctx);
+    const path = join(s.home, "monitors.db");
+    const returns = () => posts.filter((p) => !p["thread_ts"] && p["text"]?.startsWith("#m1 "));
+    expect(addProbe(ctx).id).toBe(1);
+    await start();
+    using db = monitorDb(ctx);
+    await until(() => probeRow(db)?.return_state === "sent");
+    await stop();
+    expect(returns()).toHaveLength(1);
+
+    // Reproduce a version 1 monitor store with an early version 8 Slack receipt.
+    {
+      using engine = new Database(path);
+      engine.exec("DROP TABLE monitor_generation; PRAGMA user_version=1");
+    }
+    db.exec(`CREATE TABLE old_receipts AS SELECT id,pairing,channel,thread,revision,
+    status_state,status_stamp,shown,return_state,return_stamp FROM monitor_deliveries;
+    DROP TABLE monitor_deliveries;
+    ALTER TABLE old_receipts RENAME TO monitor_deliveries;
+    PRAGMA user_version=8`);
+    expect(addProbe(ctx).id).toBe(2);
+    await start();
+    await until(() => probeRow(db, 2)?.return_state === "sent");
+    await stop();
+    expect(returns()).toHaveLength(1);
+
+    unlinkSync(path);
+    expect(addProbe(ctx).id).toBe(1);
+    await start();
+    await until(() => returns().length === 2);
+    await stop();
+
+    unlinkSync(path);
+    expect(addProbe(ctx).id).toBe(1);
+    ctx.openGate.missing = true;
+    await start();
+    await until(
+      () => !!db.query("SELECT 1 FROM monitor_deliveries WHERE id=1 AND return_state='gone'").get(),
+    );
+    ctx.openGate.missing = false;
+    emit({ channel: dm, ts: "995.1", text: "monitors" });
+    await until(() => posts.some((p) => p["text"]?.includes("return not delivered")));
+    expect(returns()).toHaveLength(2);
+  },
+);
+
+const monitorClose = { stop: "stop", timeout: "timeout", failure: "tick failure" } as const;
+for (const path of Object.values(monitorClose)) {
+  slackTest("Slack monitor drain on " + path, async (ctx) => {
+    monitorFixture(ctx);
+    ctx.s.json(["monitor", "add", monitorRecipe.script, "probe", monitorState.succeeded]);
+    const held = ctx.hold("#m1 probe");
+    using db = monitorDb(ctx);
+    await ctx.start();
+    await held.reached;
+    expect(probeRow(db)?.return_state).toBe("posting");
+    const timeout = path === monitorClose.timeout;
+    try {
+      if (path === monitorClose.failure) {
+        // Fail both the tick heartbeat and its attempt to record the error.
+        db.exec(`UPDATE pairing SET heartbeat=0;
+          CREATE TRIGGER fail_tick BEFORE UPDATE ON pairing BEGIN SELECT RAISE(ABORT,'tick'); END`);
+        await ctx.until(ctx.disconnected);
+        db.exec("DROP TRIGGER fail_tick");
+      } else {
+        const started = Date.now();
+        const stopping = ctx.stop();
+        await ctx.until(ctx.disconnected);
+        if (!timeout) held.release();
+        await stopping;
+        if (timeout) {
+          expect(Date.now() - started).toBeLessThan(9000);
+          expect(probeRow(db)?.return_state).toBe("posting");
+        }
+      }
+    } finally {
+      held.release();
+    }
+    if (path === monitorClose.failure) {
+      await ctx.until(() => probeRow(db)?.return_state === "sent");
+      await ctx.stop();
+    }
+    await ctx.start();
+    await Bun.sleep(2600);
+    ctx.emit({ channel: dm, ts: "941.1", text: "monitors" });
+    const listing = () => ctx.posts.find((p) => p["thread_ts"] === "941.1")?.["text"];
+    await ctx.until(() => !!listing());
+    expect(listing()).toContain("#m1 probe");
+    expect(listing()?.includes("(return unconfirmed)")).toBe(timeout);
+    expect(probeRow(db)?.return_state).toBe(timeout ? "ambiguous" : "sent");
+    expect(
+      ctx.posts.filter((p) => !p["thread_ts"] && p["text"]?.includes("#m1 probe")),
+    ).toHaveLength(1);
+  });
+}

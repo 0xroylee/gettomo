@@ -6,16 +6,14 @@ import { join } from "node:path";
 import { bin, buildCli, sandbox } from "./cli-sandbox.ts";
 
 beforeAll(buildCli);
-const telegramResponse = (result: unknown) => Response.json({ ok: true, result });
 
-for (const network of ["slack", "discord", "telegram"] as const) {
+for (const network of ["slack", "discord"] as const) {
   test(
     network + " setup verifies credentials before replacement and sends a welcome DM",
     async () => {
       const s = sandbox();
       s.setup();
       let reject = false;
-      let webhook = false;
       let socketUrl = "wss://wss-primary.slack.com/link/?ticket=1";
       let otherCredentials = false;
       let failDm = false;
@@ -42,16 +40,11 @@ for (const network of ["slack", "discord", "telegram"] as const) {
                 ok: true,
                 channels: [{ id: "C11", name: "engineering", is_member: true }],
               });
-            case "getMe":
-              return telegramResponse({ id: 123, username: "gettomo_bot", is_bot: true });
-            case "getWebhookInfo":
-              return telegramResponse({ url: webhook ? "https://unused.invalid/hook" : "" });
             case "chat.postMessage":
             case "messages":
-            case "sendMessage":
               if (failDm) return new Response(null, { status: 403 });
               sent++;
-              return telegramResponse({ id: "25" });
+              return Response.json({ ok: true, result: { id: "25" } });
             default:
               return new Response(null, { status: 404 });
           }
@@ -62,7 +55,6 @@ for (const network of ["slack", "discord", "telegram"] as const) {
         fixture,
         readFileSync(bin, "utf8")
           .replaceAll("https://slack.com/api/", server.url.href + "api/")
-          .replaceAll("https://api.telegram.org", server.url.origin)
           .replaceAll("https://discord.com/api/v10", server.url.origin),
       );
       const invoke = async (...args: string[]) => {
@@ -72,7 +64,6 @@ for (const network of ["slack", "discord", "telegram"] as const) {
             SLACK_APP_TOKEN: "xapp-fixture",
             SLACK_BOT_TOKEN: otherCredentials ? "xoxb-other" : "xoxb-fixture",
             DISCORD_BOT_TOKEN: otherCredentials ? "other.bot" : "fixture.bot",
-            TELEGRAM_BOT_TOKEN: otherCredentials ? "124:other" : "123:fixture",
           }),
           stdout: "pipe",
           stderr: "pipe",
@@ -86,8 +77,7 @@ for (const network of ["slack", "discord", "telegram"] as const) {
       };
       const owner = network === "slack" ? "UOWNER" : "234";
       const nextOwner = network === "slack" ? "UNEW" : "345";
-      const binding =
-        network === "slack" ? "#engineering" : network === "discord" ? "567" : "-1001234567890";
+      const binding = network === "slack" ? "#engineering" : "567";
       try {
         if (network === "discord") {
           const missing = s.run(["discord", "connect", "--owner", "234", "--dm", "off"], {
@@ -105,13 +95,7 @@ for (const network of ["slack", "discord", "telegram"] as const) {
           expect(sent).toBe(0);
           socketUrl = "wss://wss-primary.slack.com/link/?ticket=1";
         }
-        if (network === "telegram") {
-          webhook = true;
-          const refused = await invoke("--owner", owner);
-          expect(refused.status).toBe(2);
-          expect(refused.data.error.message).toContain("active webhook");
-          webhook = false;
-        }
+
         const paired = await invoke(
           "--owner",
           owner,
@@ -164,11 +148,7 @@ for (const network of ["slack", "discord", "telegram"] as const) {
           await refuseDamaged("UPDATE pairing SET bot=''");
           await refuseDamaged("UPDATE pairing SET team=' '");
         }
-        if (network === "telegram") {
-          await refuseDamaged("UPDATE pairing SET bot=''");
-          await refuseDamaged("UPDATE pairing SET team='124'");
-          await refuseDamaged("UPDATE bindings SET share=1", binding);
-        }
+
         if (network === "discord") {
           updateDb(`INSERT INTO discord_threads
             SELECT '12',p.id,b.channel,'13',b.revision,b.activity,'blocked'
@@ -243,7 +223,7 @@ for (const network of ["slack", "discord", "telegram"] as const) {
   );
 }
 
-test("interactive 2-prompt setup creates the starter team, and channel setup auto-creates Slack and binds Discord and Telegram", async () => {
+test("interactive 2-prompt setup creates the starter team, and Slack setup preserves Discord bindings", async () => {
   const s = sandbox();
   const server = Bun.serve({
     hostname: "127.0.0.1",
@@ -286,31 +266,6 @@ test("interactive 2-prompt setup creates the starter team, and channel setup aut
               return Response.json({ ok: true, channels: [] });
             case "chat.postMessage":
               return Response.json({ ok: true, channel: "D1", ts: "1.0" });
-            case "getMe":
-              return telegramResponse({ id: 901, username: "fixture_bot", is_bot: true });
-            case "getWebhookInfo":
-              return telegramResponse({ url: "" });
-            case "getUpdates":
-              return telegramResponse([
-                {
-                  message: { from: { id: 905 }, chat: { id: 905, type: "private" }, text: "hello" },
-                },
-                { message: { from: { id: 906 }, chat: { id: 906, type: "private" } } },
-                {
-                  message: {
-                    from: { id: 902, first_name: "Fixture Owner" },
-                    chat: { id: 902, type: "private" },
-                    text: "/start",
-                  },
-                },
-                {
-                  my_chat_member: {
-                    chat: { id: -1001234567890, type: "supergroup", title: "Fixture Group" },
-                  },
-                },
-              ]);
-            case "sendMessage":
-              return telegramResponse({ message_id: 1 });
             default:
               return new Response(null, { status: 404 });
           }
@@ -327,7 +282,6 @@ test("interactive 2-prompt setup creates the starter team, and channel setup aut
       fixture,
       bundle
         .replaceAll("https://slack.com/api/", server.url.href + "api/")
-        .replaceAll("https://api.telegram.org", server.url.origin)
         .replaceAll("https://discord.com/api/v10", server.url.origin)
         .replace(
           marker,
@@ -382,7 +336,6 @@ test("interactive 2-prompt setup creates the starter team, and channel setup aut
           SLACK_CONFIG_TOKEN: "xoxe.xoxp-1-fixture-config",
           SLACK_BOT_TOKEN: "xoxb-fixture-bot",
           DISCORD_BOT_TOKEN: "fixture.bot",
-          TELEGRAM_BOT_TOKEN: "901:fixture",
           ...extra,
         }),
       });
@@ -419,7 +372,7 @@ test("interactive 2-prompt setup creates the starter team, and channel setup aut
       bindings: [],
     });
 
-    // 3. Discord and Telegram setup bind discovered channels and default DM to @engineering on Enter.
+    // 3. Discord setup binds discovered channels and defaults DM to @engineering on Enter.
     const discordOut = await runInteractive("discord", "setup");
     expect(discordOut.stderr).toBe("");
     expect(discordOut.status).toBe(0);
@@ -477,19 +430,12 @@ test("interactive 2-prompt setup creates the starter team, and channel setup aut
     expect((await runInteractive("discord", "setup", "--dm", "off")).status).toBe(0);
     expect(discordStatus().dm).toBeNull();
 
-    const telegramOut = await runInteractive("telegram", "setup");
-    expect(telegramOut.stderr).toBe("");
-    expect(telegramOut.status).toBe(0);
-    expect(telegramOut.stdout).toContain("Channel bindings (status only) => Fixture Group");
-
-    expect(
-      s.json(["discord", "status"]).bindings.map((entry: { channel: string }) => entry.channel),
-    ).toEqual(["C666", "C777"]);
-    expect(s.json(["telegram", "status"])).toMatchObject({
-      owner: "902",
-      dm: "@engineering",
-      bindings: [{ channel: "C-1001234567890", target: "@engineering", share: 0 }],
-    });
+    const { bindings } = discordStatus();
+    expect(bindings.map((entry: { channel: string }) => entry.channel)).toEqual(["C666", "C777"]);
+    const slackUpdate = await runInteractive("slack", "setup", "--dm", "max");
+    expect(slackUpdate.status, slackUpdate.stderr).toBe(0);
+    expect(s.json(["slack", "status"]).dm).toBe("max");
+    expect(discordStatus().bindings).toEqual(bindings);
   } finally {
     server.stop(true);
     removeTestDir(s.dir);

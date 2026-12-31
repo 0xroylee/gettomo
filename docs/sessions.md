@@ -2,11 +2,11 @@
 
 ## From headquarters in chat
 
-In a connected [Slack](slack.md#continue-existing-work), [Telegram, or Discord](bots.md#continue-a-conversation) headquarters DM, send `suggest login redirect` to find the session that investigated the bug. If GetTomo suggests Max's task #12, send `resume #12 Which test failed?` as a new DM. Reply in the thread to continue. Use the task number from your own suggestion.
+In a connected [Slack](slack.md#continue-existing-work) or [Discord](bots.md#continue-a-conversation) headquarters DM, send `suggest login redirect` to find the session that investigated the bug. If GetTomo suggests Max's task #12, send `resume #12 Which test failed?` as a new DM. Reply in the thread to continue. Use the task number from your own suggestion.
 
 ## What needs you
 
-Send `/tomo inbox` as a new DM to your primary GetTomo bot in Slack, Discord or Telegram. The paired owner sees a **Needs you** card across projects on the connected runtime host, including sessions they haven't followed.
+Send `/tomo inbox` as a new DM to your primary GetTomo bot in Slack or Discord. The paired owner sees a **Needs you** card across projects on the connected runtime host, including sessions they haven't followed.
 
 ```text
 Needs you (2)

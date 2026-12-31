@@ -12,20 +12,23 @@ import {
   type api,
 } from "./bot-api.ts";
 import { verifyReadyDiscordThread } from "./discord-turn.ts";
-import { renderChecklist } from "./turn-ux.ts";
+import { renderChecklist, withMonitorFooter } from "./turn-ux.ts";
 import { active } from "./bridge-ingress.ts";
 
 export type LiveStatuses = Map<string, { channel: string; stamp: string; text: string }>;
+
+function replyFooter({ task }: TurnReport) {
+  return [
+    chatName(task.friend),
+    ...(task.target.startsWith("@") ? [task.target] : []),
+    "task #" + task.id + ", reply to continue",
+  ].join(" · ");
+}
 
 export async function dmStatus(report: TurnReport, state: string, label: string, execute: Execute) {
   const { task } = report;
   const name = chatName(task.friend);
   const role = await execute(chatRole(task.friend, task.target)).catch(() => "teammate");
-  const footer = [
-    name,
-    ...(task.target.startsWith("@") ? [task.target] : []),
-    "task #" + task.id + ", reply to continue",
-  ].join(" · ");
   if (state === "done") {
     const primary = report.synthesis?.task ?? task;
     const results = report.synthesis
@@ -35,7 +38,7 @@ export async function dmStatus(report: TurnReport, state: string, label: string,
       .map((t) => (t.result ? stripAssignmentBlocks(t.result) : ""))
       .filter(Boolean)
       .join("\n\n");
-    return [answer, footer].filter(Boolean).join("\n\n");
+    return withMonitorFooter(report, answer, replyFooter(report), 3);
   }
   if (state === "blocked")
     return (

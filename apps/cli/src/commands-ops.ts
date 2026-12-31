@@ -66,7 +66,6 @@ export const bridgeCommand = (first: "bridge" | "daemon"): Command => ({
           const plugins = pluginHost(home, io, parsed);
           const stops = [
             startSlack(home, execute, blockers, cachedBlockers, plugins),
-            startBot("telegram", home, execute, blockers, cachedBlockers, plugins),
             startBot("discord", home, execute, blockers, cachedBlockers, plugins),
           ];
           return async () => {
@@ -85,7 +84,7 @@ export const bridgeCommand = (first: "bridge" | "daemon"): Command => ({
     ).pipe(Effect.map((data) => ({ data, text: formatBridgeStatus(data) })));
   },
 });
-export const channelCommand = (network: "slack" | "telegram" | "discord"): Command => ({
+export const channelCommand = (network: "slack" | "discord"): Command => ({
   flags: {
     values: network === "discord" ? ["owner", "dm", "friend", "activity"] : ["owner", "dm"],
     booleans: ["share-results", "yes", "non-interactive", "replace", "space"],

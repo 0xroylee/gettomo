@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { nameProblem } from "@gettomo/core";
 import type { Tokens } from "./socket.ts";
 
-export type Network = "slack" | "telegram" | "discord";
+export type Network = "slack" | "discord";
 export const pathFor = (home: string, network: Network = "slack") => join(home, network + ".db");
 
 export const validTime = (time: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
@@ -53,14 +53,12 @@ export const readableBinding = (row: Binding, network: Network = "discord") => {
   const channel =
     network === "slack"
       ? /^[CG][A-Z0-9]+$/.test(row.channel)
-      : network === "telegram"
-        ? /^C-[1-9]\d{0,18}$/.test(row.channel)
-        : row.channel.startsWith("C") && discordId(row.channel.slice(1));
+      : row.channel.startsWith("C") && discordId(row.channel.slice(1));
   return (
     channel &&
     discordRevision(row.revision) &&
     validTarget(row.target) &&
-    (network === "telegram" ? row.share === 0 : row.share === 0 || row.share === 1) &&
+    (row.share === 0 || row.share === 1) &&
     (network !== "discord" || validActivity(row.activity))
   );
 };
@@ -82,10 +80,7 @@ export function channelAccess(
   return {
     revision: binding.revision,
     binding,
-    share:
-      network !== "telegram" &&
-      binding.share === 1 &&
-      (p.friend === undefined || binding.target === p.friend),
+    share: binding.share === 1 && (p.friend === undefined || binding.target === p.friend),
   };
 }
 export const readableSuggestions = (value: number) => value === 0 || value === 1;

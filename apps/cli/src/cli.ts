@@ -1,3 +1,4 @@
+import { monitorCommand } from "./commands-monitor.ts";
 import { pluginCommand } from "./plugins.ts";
 import { descriptor as channels } from "@gettomo/channels";
 import { type AdapterDescriptor, FriendsError } from "@gettomo/core";
@@ -62,11 +63,11 @@ const setupFlags: FlagSpec = {
 const commandTable: Record<string, Command> = {
   plugin: pluginCommand,
   slack: channelCommand("slack"),
-  telegram: channelCommand("telegram"),
   discord: channelCommand("discord"),
   panel: panelCommand,
   rpc: rpcCommand,
   mcp: { ...rpcCommand, help: "mcp" },
+  monitor: monitorCommand,
   bridge: bridgeCommand("bridge"),
   daemon: bridgeCommand("daemon"),
   activity: activityCommand,
@@ -98,6 +99,12 @@ const runCommand = async (
   }
 
   const [first, ...rest] = normalizedArgv;
+  if (first === "telegram")
+    return {
+      exitCode: 2,
+      stdout: "",
+      stderr: "Telegram support was removed in 0.7.0. Run gettomo slack setup.\n",
+    };
   if (
     first === undefined ||
     first === "-h" ||
@@ -309,6 +316,7 @@ const runCommand = async (
       undefined,
       first === "setup",
       first === "activity" || first === "optimize",
+      first === "bridge" || first === "daemon",
     );
     const exec = <A>(program: Effect.Effect<A, FriendsError, Services>) =>
       Effect.provide(program, context!.layer);

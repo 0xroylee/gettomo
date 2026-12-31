@@ -20,7 +20,7 @@
 
 Ask GetTomo, "Why does signing in take me back to the login page?" The team leader can send one AI coding agent to trace the redirect and another to check the tests. You get one reply, without copying answers between windows.
 
-The agents run on your computer. Ask them in the terminal, Slack, Discord or Telegram.
+The agents run on your computer. Ask them in the terminal, Slack or Discord.
 
 [Watch the 44-second demo](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [How the team works](docs/concepts.md)
 
@@ -102,11 +102,11 @@ The SDK calls the local CLI and can reuse your saved teams and teammates.
 
 [![GetTomo: your coding teammates in one thread. Watch the 44-second demo.](brand/applications/gettomo-readme.png)](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4)
 
-[44-second demo · 100+ sessions. One Headquarters.](brand/demo/README.md) · [Slack](docs/slack.md) · [Discord](docs/bots.md#discord) · [Telegram](docs/bots.md#telegram)
+[44-second demo · 100+ sessions. One Headquarters.](brand/demo/README.md) · [Slack](docs/slack.md) · [Discord](docs/bots.md#discord)
 
-<a name="slack"></a><a name="telegram-and-discord"></a>Run `npx gettomo@latest slack setup`, `npx gettomo@latest discord setup`, or `npx gettomo@latest telegram setup` and follow the pairing prompts. Start the [local chat bridge](docs/coordinator.md) with `npx gettomo@latest bridge start` in your project.
+<a name="slack"></a><a name="discord"></a>Run `npx gettomo@latest slack setup` or `npx gettomo@latest discord setup` and follow the pairing prompts. Start the [local chat bridge](docs/coordinator.md) with `npx gettomo@latest bridge start` in your project.
 
-**Choose who sees answers.** When you connect a channel from the terminal, everyone in it sees progress updates by default. In Slack and Discord, sending `@GetTomo bind` in chat shares answers with everyone in that channel. Use `@GetTomo bind status` for progress only. Telegram groups always show status only.
+**Choose who sees answers.** When you connect a channel from the terminal, everyone in it sees progress updates by default. In Slack and Discord, sending `@GetTomo bind` in chat shares answers with everyone in that channel. Use `@GetTomo bind status` for progress only.
 
 <a name="coordinate-a-group"></a><a name="find-and-continue-a-session"></a>DM `@engineering: What could block this release?` or ask Max directly with `max: Which tests are missing?` Use [`/tomo inbox`](docs/sessions.md#what-needs-you) to see replies and requests for your approval. [Continue a terminal session in chat](docs/sessions.md)
 
@@ -163,7 +163,7 @@ Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.6.0/docs/agent-setup.
 
 ## How it works and data boundaries
 
-![From Headquarters in Slack, Telegram, or Discord, Alex leads @engineering and assigns Max and Luna separate local sessions. Alex sends one summary back to chat.](brand/applications/gettomo-diagram.png)
+![From Headquarters in Slack or Discord, Alex leads @engineering and assigns Max and Luna separate local sessions. Alex sends one summary back to chat.](brand/applications/gettomo-diagram.png)
 
 The diagram shows an expanded team. Alex asks Max to trace a login redirect and Luna to review the screen, then combines their findings. The starter `@engineering` team has only Alex and Max. The [team guide](docs/groups.md) shows how to create a separate `@delivery` team with Luna and QA.
 
@@ -177,7 +177,7 @@ The diagram shows an expanded team. Alex asks Max to trace a login redirect and 
 
 [TypeScript SDK guide](docs/sdk.md) · [SDK quickstart and methods](packages/sdk/README.md) · [Migrate from SDK 0.2](docs/sdk.md#migrate-from-sdk-02)
 
-[All guides](docs/README.md) · [Glossary](GLOSSARY.md) · [Quick start](docs/quick-start.md) · [AI agent setup](docs/agent-setup.md) · <a name="find-the-right-friend" href="docs/sessions.md#find-the-right-friend">Suggestions</a> · [Session reuse](docs/sessions.md) · [Teams](docs/groups.md) · [Local chat bridge](docs/coordinator.md) · [Runtime scheduling](docs/coordinator.md#queue-work-explicitly) · [MCP tools](docs/mcp.md) · [Configuration](docs/configuration.md) · <a name="what-is-not-protected" href="docs/configuration.md#what-is-not-protected">Permissions and privacy</a> · [Slack](docs/slack.md) · [Telegram](docs/bots.md#telegram) · [Discord](docs/bots.md#discord) · [GitHub delivery](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [Changelog](CHANGELOG.md)
+[All guides](docs/README.md) · [Glossary](GLOSSARY.md) · [Quick start](docs/quick-start.md) · [AI agent setup](docs/agent-setup.md) · <a name="find-the-right-friend" href="docs/sessions.md#find-the-right-friend">Suggestions</a> · [Session reuse](docs/sessions.md) · [Teams](docs/groups.md) · [Local chat bridge](docs/coordinator.md) · [Runtime scheduling](docs/coordinator.md#queue-work-explicitly) · [MCP tools](docs/mcp.md) · [Configuration](docs/configuration.md) · <a name="what-is-not-protected" href="docs/configuration.md#what-is-not-protected">Permissions and privacy</a> · [Slack](docs/slack.md) · [Discord](docs/bots.md#discord) · [GitHub delivery](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [Changelog](CHANGELOG.md)
 
 ## Milestones
 

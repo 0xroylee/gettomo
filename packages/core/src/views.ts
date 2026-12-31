@@ -64,12 +64,11 @@ export const renderInstantView = ({
   view,
   includeDetails,
   blockers = [],
-  network,
 }: {
   view: InstantView;
   includeDetails: boolean;
   blockers?: readonly Blocker[];
-  network?: "slack" | "discord" | "telegram";
+  network?: "slack" | "discord";
 }) =>
   Effect.gen(function* () {
     if (view === "help") {
@@ -78,12 +77,7 @@ export const renderInstantView = ({
         "GetTomo commands",
         ...commands
           .filter((c) => c.enabled)
-          .map(
-            (c) =>
-              "/" +
-              (network === "telegram" ? c.name.replaceAll("-", "_") : c.name) +
-              (includeDetails ? " · " + c.description : ""),
-          ),
+          .map((c) => "/" + c.name + (includeDetails ? " · " + c.description : "")),
       ].join("\n");
     }
     const { friends, groups } = yield* roster;

@@ -161,7 +161,7 @@ test("setup bootstraps Rex, keeps existing memory and starts the daemon only on 
   }
 });
 
-test.each(["runs.db", "projects.db", "slack.db", "discord.db", "telegram.db"])(
+test.each(["runs.db", "projects.db", "slack.db", "discord.db"])(
   "setup refuses unreadable %s before writing defaults or profiles",
   (file) => {
     const s = sandbox();
@@ -250,7 +250,7 @@ test.each(["friends/alex/friend.yaml", "groups/engineering.yaml"])(
       writeFileSync(path, "name: [");
       for (const command of [
         ["setup", "--runtime", "rex"],
-        ["telegram", "setup", "--owner", "123"],
+        ["discord", "setup", "--owner", "123"],
       ]) {
         expect(s.json([...command, "--yes"], 4).error.code).toBe("blocked");
         expect(readFileSync(path, "utf8")).toBe("name: [");
@@ -292,7 +292,6 @@ test("damaged command settings block setup and stay intact", () => {
       ["setup", "--runtime", "rex"],
       ["slack", "setup"],
       ["discord", "setup"],
-      ["telegram", "setup"],
     ]) {
       expect(s.json([...command, "--yes"], 4).error.message).toContain("Unreadable commands.yaml");
     }
@@ -302,10 +301,110 @@ test("damaged command settings block setup and stay intact", () => {
       for (const mode of [0o700, 0o400]) {
         chmodSync(path, mode);
         expect(s.json(["setup", "--yes", "--runtime", "rex"], 4).error.code).toBe("blocked");
-        expect(s.json(["telegram", "setup", "--yes"], 4).error.code).toBe("blocked");
       }
     }
   } finally {
     removeTestDir(s.dir);
   }
+});
+
+test("removed Telegram command always directs owners to Slack", () => {
+  const s = sandbox();
+  for (const args of [["--help"], [], ["setup", "--yes"], ["--bad", "--json"], ["--version"]]) {
+    const result = s.run(["telegram", ...args]);
+    expect(result.stdout + result.stderr).toBe(
+      "Telegram support was removed in 0.7.0. Run gettomo slack setup.\n",
+    );
+    expect(result.status).toBe(2);
+  }
+  for (const args of [["--help"], ["setup", "--help"], ["plugin", "--help"]])
+    expect(s.run(args).stdout).not.toMatch(/telegram/i);
+});
+
+test("legacy Telegram pairing and plugin bindings stay untouched during setup and bridge startup", () => {
+  const s = sandbox();
+  const dir = join(s.home, "plugins", "team-manager");
+  mkdirSync(dir, { recursive: true });
+  const path = join(s.home, "telegram.db");
+  const record = join(dir, "installed.json");
+  const id = crypto.randomUUID();
+  writeFileSync(
+    record,
+    JSON.stringify({
+      name: "team-manager",
+      version: "0.1.0",
+      command: "today",
+      enabled: false,
+      generation: crypto.randomUUID(),
+      digest: "0".repeat(64),
+      bindings: { telegram: id },
+    }),
+  );
+  // Schema produced by the 0.6.0 channel migrations. Keep the WAL open during the upgrade.
+  using db = new Database(path);
+  chmodSync(path, 0o600);
+  db.exec(`PRAGMA journal_mode=WAL;
+CREATE TABLE pairing(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1),id TEXT NOT NULL, team TEXT NOT NULL,bot TEXT NOT NULL,
+ owner TEXT NOT NULL,botToken TEXT NOT NULL,appToken TEXT NOT NULL,dm TEXT,notify TEXT,
+ since INTEGER NOT NULL DEFAULT 0,cursor INTEGER NOT NULL DEFAULT 0,heartbeat INTEGER NOT NULL DEFAULT 0,problem TEXT
+, approvals INTEGER NOT NULL DEFAULT 0 CHECK(approvals IN(0,1)), suggestions INTEGER NOT NULL DEFAULT 0 CHECK(suggestions IN(0,1)), briefing TEXT, lastBriefing TEXT) STRICT;
+CREATE TABLE bindings(channel TEXT PRIMARY KEY,target TEXT NOT NULL,share INTEGER NOT NULL,revision TEXT NOT NULL) STRICT;
+CREATE TABLE messages(
+ id INTEGER PRIMARY KEY, pairing TEXT NOT NULL, channel TEXT NOT NULL, stamp TEXT NOT NULL,root TEXT NOT NULL,
+ target TEXT NOT NULL, revision TEXT NOT NULL,prompt TEXT NOT NULL,task INTEGER,previous INTEGER,
+ state TEXT NOT NULL DEFAULT 'queued',due INTEGER NOT NULL DEFAULT 0, command TEXT, anchor TEXT,
+ UNIQUE(pairing,channel,stamp)
+) STRICT;
+CREATE INDEX conversation ON messages(pairing,channel,root,id);
+CREATE INDEX pending ON messages(pairing,due) WHERE state IN ('queued','waiting','attention');
+CREATE TABLE retired(team TEXT NOT NULL, channel TEXT NOT NULL, stamp TEXT NOT NULL,
+          PRIMARY KEY(team,channel,stamp)) STRICT;
+CREATE TABLE notices(pairing TEXT NOT NULL,task INTEGER NOT NULL,at INTEGER NOT NULL,channel TEXT NOT NULL,
+          PRIMARY KEY(pairing,task)) STRICT;
+CREATE TABLE cards(
+          token TEXT PRIMARY KEY,pairing TEXT NOT NULL,host TEXT NOT NULL,agent TEXT NOT NULL,
+          task INTEGER NOT NULL,request TEXT NOT NULL,fingerprint TEXT NOT NULL,expires INTEGER NOT NULL,
+          channel TEXT,stamp TEXT,app TEXT,state TEXT NOT NULL,
+          UNIQUE(pairing,task,request)
+        ) STRICT;
+CREATE INDEX cards_state ON cards(state);
+CREATE TABLE replies(pairing TEXT,channel TEXT,stamp TEXT,root TEXT,PRIMARY KEY(pairing,channel,stamp)) STRICT;
+CREATE TABLE polling(bot TEXT PRIMARY KEY,offset INTEGER NOT NULL) STRICT;
+CREATE TABLE chat_turns(
+  message INTEGER PRIMARY KEY,
+  mid_thread INTEGER NOT NULL DEFAULT 0 CHECK(mid_thread IN (0, 1)),
+  stop_requested INTEGER NOT NULL DEFAULT 0 CHECK(stop_requested IN (0, 1)),
+  card_state TEXT CHECK(card_state IN ('posting', 'active', 'final', 'ambiguous')),
+  card_channel TEXT,
+  card_stamp TEXT,
+  card_app TEXT,
+  card_digest TEXT,
+  card_updated INTEGER NOT NULL DEFAULT 0,
+  final_state TEXT CHECK(final_state IN ('posting', 'sent', 'ambiguous')),
+  reaction TEXT,
+  CHECK((card_stamp IS NOT NULL) = (card_state IN ('active', 'final'))),
+  CHECK(card_digest IS NULL OR card_stamp IS NOT NULL)
+) STRICT;
+CREATE INDEX chat_cards ON chat_turns(card_stamp) WHERE card_stamp IS NOT NULL;
+PRAGMA user_version=6;`);
+  db.run(
+    "INSERT INTO pairing(singleton,id,team,bot,owner,botToken,appToken,dm) VALUES(1,?,'123456','123456','777','123456:fake-test-token','','max')",
+    [id],
+  );
+  db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+  const files = [path, path + "-wal", path + "-shm", record];
+  const before = files.map((f) => readFileSync(f));
+  expect(s.json(["plugin", "list"])[0].channels).toEqual([]);
+  expect(readFileSync(bin, "utf8").includes("api.telegram.org")).toBe(false);
+  const setup = s.run(["setup", "--yes", "--runtime", runtime.rex], rexEnv);
+  expect(setup.status, setup.stderr).toBe(0);
+  try {
+    s.json(["bridge", "start"]);
+    expect(s.json(["bridge", "status"]).running).toBe(true);
+    for (const name of ["slack", "discord"]) s.json([name, "status"]);
+  } finally {
+    s.json(["bridge", "stop"]);
+  }
+  expect(files.map((f) => readFileSync(f))).toEqual(before);
 });

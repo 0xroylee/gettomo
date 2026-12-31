@@ -10,3 +10,4 @@ export {
   openReadonlyDatabase,
   ReadonlyDatabaseChanged,
 } from "./sqlite.ts";
+export { boundedProcess } from "./bounded-process.ts";

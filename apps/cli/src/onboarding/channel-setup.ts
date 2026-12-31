@@ -4,7 +4,6 @@ import {
   createSlackAppFromManifest,
   discoverPairedChannels,
   generatePairingCode,
-  inspectTelegramUpdates,
   isSlackConfigToken,
   listDiscordChannels,
   listSlackChannels,
@@ -16,7 +15,6 @@ import {
   slackManifestCreateUrl,
   verifyDiscordCredentials,
   verifySlackCredentials,
-  verifyTelegramCredentials,
   WELCOME_DM,
   waitForDiscordOwnerDm,
   waitForSlackOwnerDm,
@@ -40,9 +38,9 @@ import {
   type Theme,
 } from "./theme.ts";
 
-export const networks = ["slack", "discord", "telegram"] as const;
+export const networks = ["slack", "discord"] as const;
 export type Network = (typeof networks)[number];
-export const networkLabels = { slack: "Slack", discord: "Discord", telegram: "Telegram" };
+export const networkLabels = { slack: "Slack", discord: "Discord" };
 export const nonInteractiveSetup = (parsed: Parsed, io: CliIo) => {
   const nonInteractive = parsed.booleans.has("non-interactive") || parsed.booleans.has("yes");
   if (parsed.booleans.has("json") && !nonInteractive)
@@ -169,12 +167,7 @@ export async function setupChannel(
   execute: Execute,
   prompts?: PromptDriver,
 ) {
-  const bindPattern =
-    network === "slack"
-      ? /^(?:#[^\s:=]+|[CG][A-Z0-9]+)$/
-      : network === "discord"
-        ? /^[1-9]\d{0,19}$/
-        : /^-[1-9]\d{0,18}$/;
+  const bindPattern = network === "slack" ? /^(?:#[^\s:=]+|[CG][A-Z0-9]+)$/ : /^[1-9]\d{0,19}$/;
   const bindings = (parsed.lists.get("bind") ?? []).map((binding) => {
     const [channel, target, ...extra] = binding.split("=");
     if (
@@ -294,7 +287,6 @@ export async function setupChannel(
   let inviteUrl: string | null = null;
   let warning: string | null = null;
   let welcomeDmSent = false;
-  let telegramChats: { id: string; label: string }[] | undefined;
   const action = updating ? "updated" : saved ? "replaced" : "connected";
   if (updating) {
     settle(ownerStep, saved.owner);
@@ -450,7 +442,7 @@ export async function setupChannel(
       const bot = await verifySlackCredentials({ appToken, botToken });
       botId = bot.bot;
       slackTeam = bot.team;
-    } else if (network === "discord") {
+    } else {
       write(
         railBlock(
           theme,
@@ -468,53 +460,9 @@ export async function setupChannel(
       botDisplayName = bot.username;
       inviteUrl = bot.inviteUrl;
       if (prompts) await openLink(inviteUrl, "Open Discord bot invite link in browser?");
-    } else {
-      write(
-        railBlock(
-          theme,
-          "1. Message @BotFather and send /newbot.\n2. Name the bot and copy its token.",
-        ),
-      );
-      botToken = await readToken(
-        "TELEGRAM_BOT_TOKEN",
-        "Paste the bot token from @BotFather.",
-        (v) => /^\d+:[A-Za-z0-9_-]+$/.test(v),
-      );
-      const bot = await verifyTelegramCredentials(botToken);
-      botId = bot.botId;
-      if (prompts) {
-        await openLink(bot.botUrl, "Open bot in Telegram / browser (press Start there first)?");
-        let updates = await inspectTelegramUpdates(botToken);
-        if (!owner)
-          while (
-            !updates.owners.length &&
-            !updates.conflict &&
-            (await prompts.select(ownerStep, [
-              { label: "Check again after sending /start", value: true },
-              { label: "Enter numeric ID manually", value: false },
-            ]))
-          )
-            updates = await inspectTelegramUpdates(botToken);
-        if (!owner && updates.owners.length)
-          owner = await prompts.select(ownerStep, [
-            ...updates.owners.map(({ id, label }) => ({
-              label: label + " (" + id + ")",
-              value: id,
-            })),
-            { label: "Enter numeric ID manually", value: undefined },
-          ]);
-        if (!owner)
-          write(
-            railLine(
-              theme,
-              theme.paint("dim", "Tip: press Start in @" + bot.username + " first."),
-            ) + "\n",
-          );
-        telegramChats = updates.chats.map(({ id, title }) => ({ id, label: title }));
-      }
     }
     let ownerDisplay: string | undefined;
-    if (!owner && prompts && network !== "telegram") {
+    if (!owner && prompts) {
       const detected = await pairOwner(
         prompts,
         ownerStep,
@@ -575,7 +523,7 @@ export async function setupChannel(
       const choice = await chooseDm();
       if (choice?.kind === "target") status = await saveDm(choice);
     }
-    if (prompts && network !== "telegram" && targets.length && !bindings.length) {
+    if (prompts && targets.length && !bindings.length) {
       const discover =
         network === "slack"
           ? async () =>
@@ -601,15 +549,14 @@ export async function setupChannel(
     }
   }
 
-  if (prompts && targets.length && !bindings.length && (updating || network === "telegram")) {
+  if (prompts && targets.length && !bindings.length && updating) {
     await chooseBindings(
       prompts,
       theme,
       write,
       targets,
       bindings,
-      () =>
-        telegramChats ? Promise.resolve(telegramChats) : discoverPairedChannels(network, execute),
+      () => discoverPairedChannels(network, execute),
       network,
       bindPattern,
     );
@@ -722,9 +669,7 @@ async function chooseBindings(
       network === "slack"
         ? "Tip: invite the app to a channel later (/invite @GetTomo), then run: gettomo slack bind '#channel' " +
           exampleTarget
-        : network === "discord"
-          ? "Tip: after inviting the bot to a server, run 'gettomo discord setup' to pick channels."
-          : "Tip: add the bot to a group and send a message there, then run 'gettomo telegram setup' to bind it.";
+        : "Tip: after inviting the bot to a server, run 'gettomo discord setup' to pick channels.";
     write(railLine(theme, theme.paint("dim", hint)) + "\n");
     return;
   }

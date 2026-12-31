@@ -6,7 +6,7 @@ import { clearTimeout as cancel, setTimeout as schedule } from "node:timers";
 import type { DmState, RenderedActivityCard, CardButton } from "./activity-control.ts";
 import { DeliveryPrecheckError, record } from "./bot-api.ts";
 import { isPairingCodeDmText } from "./pairing-code.ts";
-import { formatChat, slackMarkdown, splitChat } from "./format.ts";
+import { escapeSlack, formatChat, slackMarkdown, splitChat } from "./format.ts";
 import { sanitizeThreadContext, STOP_ACTION_ID } from "./turn-ux.ts";
 
 const slackApiUrl = "https://slack.com/api/";
@@ -130,6 +130,12 @@ export interface Transport {
   renewCard(channel: string, stamp: string, token: string, card: ApprovalCard): Promise<void>;
   approvalDetails(trigger: string, text: string): Promise<void>;
   direct(owner: string, text: string, authorized?: () => boolean): Promise<void>;
+  monitorText?(
+    channel: string,
+    text: string,
+    authorized: () => boolean,
+    options: { thread?: string; broadcast?: boolean; stamp?: string },
+  ): Promise<string | undefined>;
   post(
     channel: string,
     text: string,
@@ -190,6 +196,7 @@ export interface Transport {
     card: RenderedActivityCard,
     authorized: () => boolean,
   ): Promise<boolean>;
+  monitorOwnerDm?(owner: string): Promise<string>;
   ownerDmChannel?(owner: string): Promise<string | null>;
   disconnect(): Promise<void>;
 }
@@ -573,6 +580,12 @@ export class SlackSocket extends SlackAdapter implements Transport {
     this.ownerDms.set(owner, lookup);
     return lookup;
   }
+  async monitorOwnerDm(owner: string) {
+    const result = await this.ownerDm(owner);
+    if (typeof result === "string")
+      throw new DeliveryPrecheckError(result === "error" ? "transient" : "blocked");
+    return result.id;
+  }
   async ownerDmChannel(owner: string) {
     const result = await this.ownerDm(owner);
     return typeof result === "string" ? null : result.id;
@@ -707,6 +720,34 @@ export class SlackSocket extends SlackAdapter implements Transport {
       this.customizeUnsupported = true;
       return result;
     }
+  }
+  async monitorText(
+    channel: string,
+    text: string,
+    authorized: () => boolean,
+    options: { thread?: string; broadcast?: boolean; stamp?: string },
+  ) {
+    const access = await this.channelAccessState(channel);
+    if (access !== "private")
+      throw new DeliveryPrecheckError(access === "error" ? "transient" : "blocked");
+    if (!authorized()) throw new DeliveryPrecheckError("transient");
+    const payload = {
+      channel,
+      text: escapeSlack(text),
+      mrkdwn: false,
+      parse: "none" as const,
+      unfurl_links: false,
+      unfurl_media: false,
+    };
+    const { postMessage: send } = this.webClient.chat;
+    const result = options.stamp
+      ? await this.webClient.chat.update({ ...payload, ts: options.stamp })
+      : options.thread && options.broadcast && channel.startsWith("D")
+        ? await send({ ...payload, thread_ts: options.thread, reply_broadcast: true })
+        : await send(options.thread ? { ...payload, thread_ts: options.thread } : payload);
+    return result.channel === channel && result.ts && slackStampPattern.test(result.ts)
+      ? result.ts
+      : undefined;
   }
   async post(
     channel: string,

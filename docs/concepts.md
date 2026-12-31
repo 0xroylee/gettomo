@@ -58,7 +58,7 @@ A login bug is a better reason to ask the whole team. Max can trace the redirect
 
 ![Alex asks Max to trace a redirect and Luna to check the login screen, then sends their findings to chat.](../brand/applications/gettomo-diagram.png)
 
-The diagram shows a team working in chat. GetTomo calls the Slack, Discord or Telegram conversation your *headquarters*. The [chat bridge](coordinator.md) is a program on your computer that passes messages between the chat and your agents.
+The diagram shows a team working in chat. GetTomo calls the Slack or Discord conversation your *headquarters*. The [chat bridge](coordinator.md) is a program on your computer that passes messages between the chat and your agents.
 
 `ask` starts work right away. To queue a request for later, use `run add`. GetTomo calls a queued request a [team run](groups.md#queue-a-group-run). The bridge can work through the queue for you, or you can advance it yourself with `run step`.
 

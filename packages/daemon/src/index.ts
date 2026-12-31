@@ -1,6 +1,12 @@
 import { spawn } from "node:child_process";
 import { Effect } from "effect";
-import { FriendRegistry, FriendsError, HostEnv } from "@gettomo/core";
+import {
+  AgentRuntime,
+  FriendRegistry,
+  FriendsError,
+  HostEnv,
+  type MonitorTiming,
+} from "@gettomo/core";
 import { runCoordinator, type Execute, type StartChannels } from "./coordinator.ts";
 import { canonicalCwd, openState, validCwd, type BridgeStatus, type State } from "./state.ts";
 
@@ -56,6 +62,21 @@ async function requestStop(state: State, instance: string) {
   }
 }
 
+function monitorTiming(env: CommandOptions["env"], runtime: string): MonitorTiming {
+  const timing: MonitorTiming = {};
+  if (env && runtime === "scripted") {
+    for (const [field, key] of [
+      ["intervalMs", "INTERVAL"],
+      ["timeoutMs", "TIMEOUT"],
+      ["lifetimeMs", "LIFETIME"],
+    ] as const) {
+      const value = Number(env["GETTOMO_TEST_MONITOR_" + key + "_MS"]);
+      if (Number.isSafeInteger(value) && value > 0) timing[field] = value;
+    }
+  }
+  return timing;
+}
+
 async function command(options: CommandOptions, execute: Execute): Promise<BridgeStatus> {
   const [op, ...extra] = options.args;
   if (op !== "status" && op !== "start" && op !== "stop" && op !== "run")
@@ -80,6 +101,7 @@ async function command(options: CommandOptions, execute: Execute): Promise<Bridg
           options.reset,
           interval * 1000,
           options.startChannels,
+          monitorTiming(options.env, (await execute(AgentRuntime.use(Effect.succeed))).name),
         );
         return state.status();
       }
@@ -162,3 +184,4 @@ export const coordinator = (options: CommandOptions, execute: Execute) =>
 export { canonicalCwd } from "./state.ts";
 export type { BridgeStatus } from "./state.ts";
 export type { Execute } from "./coordinator.ts";
+export { makeCheckRunner } from "./check-runner.ts";

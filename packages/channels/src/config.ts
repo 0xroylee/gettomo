@@ -7,10 +7,12 @@ import {
   readTarget,
   nameProblem,
   type Ledger,
+  type MonitorStore,
+  type CheckRunner,
   type RunQueue,
 } from "@gettomo/core";
 import { sdkSpacePrefix } from "@gettomo/platform";
-import { inspectTelegramUpdates, listDiscordChannels, listSlackChannels } from "./discover.ts";
+import { listDiscordChannels, listSlackChannels } from "./discover.ts";
 import { identify } from "./bot-api.ts";
 import { openStore, readableBinding, type Network, validTime, validActivity } from "./state.ts";
 import type { Tokens, Transport } from "./socket.ts";
@@ -19,7 +21,7 @@ export type Execute = <A>(
   program: Effect.Effect<
     A,
     FriendsError,
-    AgentRuntime | Ledger | HostEnv | FriendRegistry | RunQueue
+    AgentRuntime | Ledger | HostEnv | FriendRegistry | RunQueue | MonitorStore | CheckRunner
   >,
 ) => Promise<A>;
 export const socket = async (tokens: Tokens): Promise<Transport> =>
@@ -83,12 +85,6 @@ export const CHANNEL_COMMANDS = {
     disconnect: { argc: 1, options: [] },
     bind: { argc: 3, options: ["--share-results"] },
     approvals: { argc: 2, options: [] },
-  },
-  telegram: {
-    ...commonCommands,
-    connect: { argc: 1, options: ["--owner", "--dm"] },
-    disconnect: { argc: 1, options: [] },
-    bind: { argc: 3, options: [] },
   },
   discord: {
     ...commonCommands,
@@ -210,19 +206,14 @@ async function configure(options: Options, execute: Execute) {
       if (network !== "slack") {
         if (!owner || !/^[1-9]\d{0,19}$/.test(owner))
           return invalid("Use --owner with your numeric user ID.");
-        const variable = network === "telegram" ? "TELEGRAM_BOT_TOKEN" : "DISCORD_BOT_TOKEN";
+        const variable = "DISCORD_BOT_TOKEN";
         const token = env[variable];
-        if (
-          !token ||
-          !(network === "telegram" ? /^\d+:[A-Za-z0-9_-]+$/ : /^[A-Za-z0-9_.-]+$/).test(token)
-        )
+        if (!token || !/^[A-Za-z0-9_.-]+$/.test(token))
           return invalid("Set " + variable + " before connecting.");
         if (dm !== undefined) await checkDmTarget(execute, dm);
         const me = await identify(network, token).catch(() => null);
         if (!me || me.id === owner)
-          return invalid(
-            "Verify the bot token, owner ID and connection. Telegram requires an unused webhook.",
-          );
+          return invalid("Verify the bot token, owner ID and connection.");
         db.transaction(() => {
           if (store.damagedPairing())
             return invalid("Unreadable Discord pairing. Repair discord.db.");
@@ -298,7 +289,7 @@ async function configure(options: Options, execute: Execute) {
     if (target && !reductionOnly) await checkTarget(execute, target);
     const id =
       network !== "slack"
-        ? (network === "telegram" ? /^-[1-9]\d{0,18}$/ : /^[1-9]\d{0,19}$/).test(channel)
+        ? /^[1-9]\d{0,19}$/.test(channel)
           ? "C" + channel
           : invalid("Choose a numeric group or channel ID.")
         : action === "unbind" && /^[CG][A-Z0-9]+$/.test(channel)
@@ -451,14 +442,8 @@ export async function discoverPairedChannels(network: Network, execute: Execute)
   if (!p) return [];
   if (network === "slack")
     return (await listSlackChannels(p)).map(({ id, name }) => ({ id, label: "#" + name }));
-  if (network === "discord")
-    return (await listDiscordChannels(p.botToken)).map(({ id, name, guildName }) => ({
-      id,
-      label: guildName + " / #" + name,
-    }));
-  if (p.heartbeat > Date.now() - 30000) return [];
-  return (await inspectTelegramUpdates(p.botToken)).chats.map(({ id, title }) => ({
+  return (await listDiscordChannels(p.botToken)).map(({ id, name, guildName }) => ({
     id,
-    label: title,
+    label: guildName + " / #" + name,
   }));
 }

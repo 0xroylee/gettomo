@@ -1,3 +1,5 @@
+import { chatDmRequired } from "./control.ts";
+import { runMonitorCommand } from "./slack-monitors.ts";
 import {
   AgentRuntime,
   resolveChannelTarget,
@@ -20,6 +22,7 @@ import { formatChat, splitChat } from "./format.ts";
 import { Effect } from "effect";
 import {
   parseCommand,
+  isMonitorCommand,
   resolveCommand,
   instantCommand,
   pendingSlash,
@@ -135,7 +138,7 @@ export async function drain(
     Transport,
     "post" | "edit" | "ephemeral" | "channelPrivate" | "channelAccessState" | "threadReplies"
   > &
-    Partial<Pick<Transport, "resolveCard" | "react">>,
+    Partial<Pick<Transport, "resolveCard" | "react" | "monitorText" | "ownerDmChannel">>,
   run: Execute,
   connection?: { call: ReturnType<typeof api>; dmChannel: () => Promise<string> },
   statuses?: LiveStatuses,
@@ -270,12 +273,27 @@ export async function drain(
     if (discord && !s.paired(p)) return;
     if (discord && route().state === "damaged") return damaged();
     if (text && !live()) return;
+    // Unlike ordinary channel turns, slash answers use this delivery path. Only a
+    // confirmed, public answer can supply a channel thread for a linked monitor.
+    const publicSlash =
+      s.network === "slack" &&
+      !dm &&
+      slash &&
+      !privateSlash &&
+      state === "done" &&
+      task !== null &&
+      sharing();
+    if (publicSlash)
+      s.db.run(
+        "INSERT INTO chat_turns(message,final_state) VALUES(?,'posting') ON CONFLICT(message) DO UPDATE SET final_state='posting'",
+        [m.id],
+      );
     if (!claimedInstant) setState(state, task);
     if (!text) return;
     if (thread) return postThread(state, text, false, verifyCompleted);
     // Discord splits full channel answers at the transport limit and rechecks the binding per post.
     const fullDiscord = s.network === "discord" && !dm && sharing();
-    const limit = s.network === "slack" ? 3500 : s.network === "telegram" ? 2000 : 1900;
+    const limit = s.network === "slack" ? 3500 : 1900;
     const parts = fullDiscord
       ? [text]
       : splitChat(
@@ -333,6 +351,21 @@ export async function drain(
           !fullDiscord,
           identity,
         );
+        if (
+          i === 0 &&
+          publicSlash &&
+          posted?.channel === m.channel &&
+          stampPattern.test(posted.stamp) &&
+          sharing()
+        ) {
+          if (native)
+            s.db.run("UPDATE messages SET anchor=? WHERE pairing=? AND id=?", [
+              posted.stamp,
+              p.id,
+              m.id,
+            ]);
+          s.db.run("UPDATE chat_turns SET final_state='sent' WHERE message=?", [m.id]);
+        }
         if (i === 0 && dm && posted?.channel === m.channel) {
           if (updating) statuses?.set(requestId, { ...posted, text: part });
           if (native && !reference && stampPattern.test(posted.stamp))
@@ -360,6 +393,11 @@ export async function drain(
     try {
       await deliver(...args);
     } finally {
+      if (s.network === "slack" && !dm && slash && args[0] === "done")
+        s.db.run(
+          "UPDATE chat_turns SET final_state='ambiguous' WHERE message=? AND final_state='posting'",
+          [m.id],
+        );
       if (claimedInstant)
         s.db.run(
           "UPDATE messages SET state='info',prompt='' WHERE id=? AND pairing=? AND state='posting'",
@@ -503,6 +541,24 @@ export async function drain(
         [m.id, p.id, m.command, m.prompt],
       ).changes === 1;
     if (!claimedInstant) return;
+    if (s.network === "slack" && isMonitorCommand(m.command)) {
+      try {
+        const verified = await client.ownerDmChannel?.(p.owner).catch(() => null);
+        if (!live()) return;
+        if (verified !== m.channel) {
+          await client.ephemeral?.(m.channel, p.owner, chatDmRequired, live).catch(() => undefined);
+          return;
+        }
+        const reply = await runMonitorCommand(s, p, m, execute);
+        if (reply)
+          await client
+            .monitorText?.(m.channel, reply, live, { thread: m.root })
+            .catch(() => undefined);
+      } finally {
+        await finish("info", "");
+      }
+      return;
+    }
     if (!queuedSlash) {
       const text = await inspectCommand(m.command!, m.prompt, execute).catch(() => commandFailure);
       return finish("info", text ?? commandFailure);
@@ -649,7 +705,7 @@ export async function drain(
       return finish("info", resolved.text);
     }
     if (resolved.command.kind === "builtin") {
-      const detail = dm || (s.network !== "telegram" && (sharing() || privateSlash));
+      const detail = dm || sharing() || privateSlash;
       const text = await instantCommand(execute, resolved.command, s.network, detail, blockers);
       return finish("info", text, null, "", detail);
     }
@@ -763,7 +819,7 @@ export async function drain(
   )
     return finish(
       "blocked",
-      dm && (s.network === "discord" || s.network === "telegram")
+      dm && s.network === "discord"
         ? "Previous turn blocked. Check GetTomo locally, or start a fresh session with /new or new: <request>."
         : "Previous turn blocked. Check GetTomo locally and start a new thread.",
     );
@@ -1396,7 +1452,7 @@ export async function drain(
         state === "done" && share && (s.network === "slack" || report.task.target.startsWith("@"));
       const rawFinal =
         state === "blocked" ? text : useSharedAnswer ? sharedTurnAnswer(report) : text;
-      const limit = s.network === "slack" ? 3500 : s.network === "telegram" ? 2000 : 1900;
+      const limit = s.network === "slack" ? 3500 : 1900;
       const parts = fullDiscord
         ? [rawFinal]
         : splitChat(

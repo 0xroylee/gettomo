@@ -398,15 +398,11 @@ test.each(
   [
     ["slack", "status", "--non-interactive"],
     ["discord", "status", "-y"],
-    ["telegram", "status", "--yes"],
     ["slack", "status", "--replace"],
-    ["telegram", "status", "--bind", "-1001234567890=@engineering"],
     ["slack", "setup", "--yes", "--owner", "UOWNER", "--share-results"],
     ["discord", "setup", "--yes", "--owner", "123", "--activity", "summary"],
     ["discord", "setup", "--yes", "--owner", "123", "--friend", "max"],
-    ["telegram", "setup", "--yes", "extra"],
     ["list", "-y"],
-    ["telegram", "setup", "--yes", "--owner", "123", "--bind", "-1001234567890=@engineering:share"],
   ].map((args) => [args] as const),
 )("rejects setup flags outside their supported commands (%p)", async (args) => {
   const home = testDir("gettomo-setup-flags-");
@@ -415,7 +411,6 @@ test.each(
       cwd: home,
       env: {
         GETTOMO_HOME: home,
-        TELEGRAM_BOT_TOKEN: "123:fixture",
         SLACK_BOT_TOKEN: "xoxb-fixture",
         SLACK_APP_TOKEN: "xapp-fixture",
         DISCORD_BOT_TOKEN: "fixture.bot",

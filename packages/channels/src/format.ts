@@ -1,6 +1,6 @@
 import type { Network } from "./state.ts";
 
-const escapeSlack = (text: string) =>
+export const escapeSlack = (text: string) =>
   text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
 function fileReference(url: string) {

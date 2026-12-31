@@ -2,8 +2,17 @@
 
 ## [Unreleased]
 
+- [Watch checks in Slack](docs/slack.md#monitors-in-slack) with one updating thread reply, a final result in the main conversation, and DM commands to list or stop monitors.
+- [Ask a team leader to watch a deployment or check](docs/monitors.md#ask-a-team-leader). Terminal and Slack answers include current outcomes. CLI JSON adds an optional `monitors` array to team turn reports. Leaders see active and recently ended monitors on each new coordinator prompt.
+- [Monitor GitHub runs, PR checks, deployments or owner scripts](docs/monitors.md) with the local bridge and inspect or stop checks with `gettomo monitor`.
 - [Find an earlier session](docs/sessions.md#recover-an-earlier-topic) by its original goal after several generic follow-ups. The live directory shows the goal and latest objective for eligible local sessions. Topic matching uses no model calls.
 - When [memory or project notes](docs/configuration.md#limit-the-context-in-a-new-session) exceed the prompt budget, GetTomo prefers relevant whole entries and skips oversized ones. The originals stay intact.
+
+### Removed
+
+- **Breaking change in 0.7.0** — Telegram is no longer supported as a chat headquarters.
+
+**Upgrade note for paired Telegram owners** — Before upgrading, run `gettomo bridge stop` in the original project directory. Otherwise the old bridge keeps polling Telegram. After upgrading, run `gettomo slack setup` to pair Slack, then `gettomo bridge start` in the same directory. GetTomo ignores existing Telegram settings and leaves the local `telegram.db` and its sidecars in place. You can delete those files by hand when you no longer need them.
 
 ## [0.6.0] - 2026-12-30
 

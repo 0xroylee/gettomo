@@ -8,7 +8,6 @@ import {
   runsCapability,
   skip,
   slackOnlyRefusals,
-  telegramShareRefusal,
   trackScenario,
 } from "./channel-test-plan.ts";
 
@@ -71,13 +70,13 @@ test("the plan rejects a stale run after removing canonical Slack approvals", ()
   ]);
 });
 
-test("the plan rejects a stale refusal after adding canonical Telegram approvals", () => {
+test("the plan rejects a stale refusal after adding canonical Discord approvals", () => {
   expect(
     planProblems({
       ...CHANNEL_COMMANDS,
-      telegram: { ...CHANNEL_COMMANDS.telegram, approvals: { options: [] } },
+      discord: { ...CHANNEL_COMMANDS.discord, approvals: { options: [] } },
     }),
-  ).toEqual(["Canonical command must run telegram approvals"]);
+  ).toEqual(["Canonical command must run discord approvals"]);
 });
 
 test("command observation requires execution of the specific option", () => {
@@ -91,32 +90,36 @@ test("command observation requires execution of the specific option", () => {
 });
 
 test.each([
-  { check: "approvals", problem: "telegram approvals must return error 2 but ran successfully" },
-  { check: { entry: "bind", error: 2 }, problem: "telegram bind must run but returned error 2" },
+  { check: "approvals", problem: "discord approvals must return error 2 but ran successfully" },
+  { check: { entry: "bind", error: 2 }, problem: "discord bind must run but returned error 2" },
   {
     check: { entry: "approvals", error: 4 },
-    problem: "telegram approvals must return error 2 but returned 4",
+    problem: "discord approvals must return error 2 but returned 4",
   },
   {
     check: "live human owner mention",
-    problem: "Observed skipped entry telegram live human owner mention",
+    problem: "Observed skipped entry discord live human owner mention",
   },
-  { check: "unknown", problem: "Observed undeclared entry telegram unknown" },
+  { check: "unknown", problem: "Observed undeclared entry discord unknown" },
 ])("runtime coverage reports $problem even after complete coverage", ({ check, problem }) => {
-  const coverage = trackScenario(cliScenarios.telegram);
+  const coverage = trackScenario(cliScenarios.discord);
   for (const args of [
     ["connect", "--owner", "777", "--dm", "max"],
     ["disconnect"],
     ["status"],
-    ["bind", "-222", "max"],
-    ["unbind", "-222"],
+    ["bind", "222", "max"],
+    ["unbind", "222"],
+    ["connect", "--friend", "max"],
+    ["disconnect", "--friend", "max"],
+    ["bind", "222", "max", "--activity", "summary"],
+    ["bind", "222", "max", "--share-results"],
     ["suggestions", "off"],
     ["briefing", "00:00", "--space"],
     ["briefing", "off"],
   ])
-    coverage.command(["telegram", ...args]);
-  for (const step of [...slackOnlyRefusals, telegramShareRefusal])
-    coverage.command(["telegram", ...step.args], step.error, "refusal");
+    coverage.command(["discord", ...args]);
+  for (const step of slackOnlyRefusals)
+    coverage.command(["discord", ...step.args], step.error, "refusal");
   expect(coverage.problems("full")).toEqual([]);
 
   coverage.checked(check);
@@ -130,17 +133,17 @@ test.each([
 ] as const)(
   "coverage uses $scope scope after $executed of two tests run",
   ({ executed, scope }) => {
-    const status = "telegram status";
-    const coverage = trackScenario({ ...cliScenarios.telegram, steps: [status] });
+    const status = "discord status";
+    const coverage = trackScenario({ ...cliScenarios.discord, steps: [status] });
     coverage.register();
     coverage.register();
     for (let index = 0; index < executed; index++) coverage.executed();
     expect(coverage.scope()).toBe(scope);
     const missing = scope === "full" ? ["Missing " + status] : [];
     expect(coverage.problems(coverage.scope())).toEqual(missing);
-    coverage.command(["telegram", "status"]);
+    coverage.command(["discord", "status"]);
     expect(coverage.problems(coverage.scope())).toEqual([]);
-    coverage.command(["telegram", "status"], 2);
+    coverage.command(["discord", "status"], 2);
     expect(coverage.problems(coverage.scope())).toEqual([
       status + " must run but returned error 2",
     ]);
@@ -148,10 +151,13 @@ test.each([
 );
 
 test("a CLI usage error credits only the executed refusal entry", () => {
-  const expected = { entry: "telegram bind --share-results", error: 2 };
-  const coverage = trackScenario({ ...cliScenarios.telegram, steps: [expected] });
-  coverage.command(["telegram", "approvals", "off"], 2, "refusal");
-  expect(coverage.problems("full")).toEqual(["Missing telegram bind --share-results refusal 2"]);
-  coverage.command(["telegram", ...telegramShareRefusal.args], 2, "refusal");
-  expect(coverage.problems("full")).toEqual([]);
+  const expected = { entry: "discord approvals", error: 2 };
+  const coverage = trackScenario({ ...cliScenarios.discord, steps: [expected] });
+  coverage.command(["discord", "bind", "222", "max"], 2, "refusal");
+  expect(coverage.problems("full")).toEqual([
+    "discord bind must run but returned error 2",
+    "Missing discord approvals refusal 2",
+  ]);
+  coverage.command(["discord", ...slackOnlyRefusals[0]!.args], 2, "refusal");
+  expect(coverage.problems("full")).toEqual(["discord bind must run but returned error 2"]);
 });

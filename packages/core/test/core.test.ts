@@ -1,7 +1,19 @@
+import { monitorContext, settleMonitors, monitorLine } from "../src/leader-monitors.ts";
+import { monitorRecipe } from "../src/monitor-recipes.ts";
 import { describe, expect, test } from "bun:test";
 import { Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
 import {
   ADAPTER_REQUEST_PREFIXES,
+  CheckRunner,
+  MonitorStore,
+  monitorCreator,
+  monitorState,
+  type Monitor,
+  monitorOutcome,
+  monitorRequestOutcome,
+  type MonitorOutcome,
+  type MonitorRequestOutcome,
   AgentRuntime,
   AVATAR_REQUIREMENT,
   BUILTIN_FRIEND_AVATARS,
@@ -983,4 +995,172 @@ test("resume only enforces caller cwd when explicitly requested", async () => {
       expect(writes).toEqual(["receipt", "session", "task"]);
     }
   }
+});
+
+test("l-8 without monitor services the original leader prompt and per-request refusals are stable", async () => {
+  const [context, lines] = await Effect.runPromise(
+    Effect.all([
+      monitorContext(8192),
+      settleMonitors(
+        1,
+        Array.from({ length: 2 }, () => ({
+          recipe: monitorRecipe.script,
+          args: { name: "probe", args: [] },
+        })),
+      ),
+    ]).pipe(Effect.provideService(HostEnv, { cwd: "/", now: () => "", newId: () => "" })),
+  );
+  const prompt = coordinatorPrompt(
+    { ...friend("alex", ""), role: "Lead" },
+    { name: "eng", lead: "alex", members: ["alex"], createdAt: "" },
+    [],
+    "Go",
+    [],
+    4,
+    [],
+    8192,
+    false,
+    context,
+  );
+  // Same input at 67d2369, before monitor support.
+  expect(Bun.hash(prompt)).toBe(826637246618018299n);
+  expect(lines.map(monitorLine)).toEqual(
+    Array(2).fill("Not started: monitors are not available here"),
+  );
+});
+
+// The CLI does not exercise the public barrel's type and value names.
+test("A4 the engine and request outcome exports remain distinct", () => {
+  const engine: MonitorOutcome = { _tag: monitorOutcome.notStored };
+  const request: MonitorRequestOutcome = {
+    kind: monitorRequestOutcome.notStarted,
+    reason: "unavailable",
+  };
+  expect(engine._tag).toBe("NotStored");
+  expect(monitorLine(request)).toBe("Not started: unavailable");
+});
+
+// The CLI cannot deterministically change the store at the final read or fail only that read.
+describe("F1 monitor report snapshot", () => {
+  const request = { recipe: monitorRecipe.script, args: { name: "probe", args: [] } } as const;
+  const now = "2026-12-31T00:00:00Z";
+  const row = (id: number): Monitor => ({
+    ...request,
+    id,
+    task: 7,
+    run: null,
+    requestId: "leader:7:" + id,
+    creator: monitorCreator.leader,
+    title: "Deploy " + id,
+    interval: 60,
+    lifetime: 7200,
+    state: monitorState.watching,
+    createdAt: now,
+    updatedAt: now,
+    deadline: "2026-12-31T02:00:00Z",
+    endedAt: null,
+    lastCheckedAt: null,
+    lastText: null,
+    revision: 1,
+    consecutiveErrors: 0,
+  });
+  const busy = new FriendsError({ code: "storage", message: "Monitor store busy. Retry." });
+  const collect = (
+    list: typeof MonitorStore.Service.list,
+    add: typeof MonitorStore.Service.add,
+    rejection?: string,
+  ) =>
+    Effect.runPromise(
+      settleMonitors(
+        7,
+        [1, 2, 3].map((id) => ({ ...request, title: "Deploy " + id })),
+        rejection,
+      ).pipe(
+        Effect.provideService(HostEnv, { now: () => now, cwd: "/", newId: () => "" }),
+        Effect.provideService(CheckRunner, {
+          validate: () => Effect.void,
+          run: () => Effect.die("unexpected run"),
+          cancelAll: () => {},
+        }),
+        Effect.provideService(MonitorStore, {
+          list,
+          add,
+          get: () => Effect.die("unexpected get"),
+          stop: () => Effect.die("unexpected stop"),
+          update: () => Effect.die("unexpected update"),
+        }),
+        Effect.provide(TestClock.layer()),
+      ),
+    );
+  for (const failRead of [false, true])
+    test("busy first request, final read fails = " + failRead, async () => {
+      const adds: string[] = [];
+      let finalReads = 0;
+      const outcomes = await collect(
+        () =>
+          Effect.suspend(() => {
+            if (!adds.includes("leader:7:3")) return Effect.succeed([row(2)]);
+            finalReads++;
+            return failRead
+              ? Effect.fail(busy)
+              : Effect.succeed([
+                  row(3),
+                  { ...row(2), state: monitorState.stopped, endedAt: now },
+                  row(1),
+                ]);
+          }),
+        (input) =>
+          Effect.gen(function* () {
+            adds.push(input.requestId);
+            if (input.requestId === "leader:7:1") {
+              yield* TestClock.adjust("2 seconds");
+              return yield* Effect.fail(busy);
+            }
+            return row(3);
+          }),
+      );
+      expect(outcomes.map(monitorLine)).toEqual([
+        failRead
+          ? "Not started: Monitor store busy. Retry."
+          : "#m1 Deploy 1 — watching (every 60s)",
+        failRead ? "#m2 Deploy 2 — watching (every 60s)" : "#m2 Deploy 2 — stopped",
+        "#m3 Deploy 3 — watching (every 60s)",
+      ]);
+      expect(adds).toEqual(["leader:7:1", "leader:7:3"]);
+      expect(finalReads).toBe(1);
+    });
+  for (const late of [false, true])
+    test("reject a different task, creator or check, late collision = " + late, async () => {
+      let reads = 0;
+      const mismatched: Monitor[] = [
+        { ...row(1), task: 8 },
+        { ...row(2), creator: monitorCreator.cli },
+        { ...row(3), recipe: monitorRecipe.script, args: { name: "probe", args: ["other"] } },
+      ];
+      const outcomes = await collect(
+        () => {
+          const final = ++reads === 4;
+          if (final && !late) return Effect.fail(busy);
+          return Effect.succeed(!late || final ? mismatched : [row(1), row(2), row(3)]);
+        },
+        () => Effect.die("unexpected creation"),
+      );
+      expect(outcomes.map(monitorLine)).toEqual(
+        Array(3).fill("Not started: Monitor request ID already used for different inputs"),
+      );
+    });
+  test("cancelled pass reports late arrivals and refuses only missing requests", async () => {
+    let reads = 0;
+    const outcomes = await collect(
+      () => Effect.sync(() => (++reads === 4 ? [row(2)] : [])),
+      () => Effect.die("unexpected creation"),
+      "the run was cancelled",
+    );
+    expect(outcomes.map(monitorLine)).toEqual([
+      "Not started: the run was cancelled",
+      "#m2 Deploy 2 — watching (every 60s)",
+      "Not started: the run was cancelled",
+    ]);
+    expect(reads).toBe(4);
+  });
 });

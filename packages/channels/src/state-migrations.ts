@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { nameProblem } from "@gettomo/core";
-import { taskLinkReference, validStoredCommand } from "./commands.ts";
+import { pendingSlash, promptSlash, taskLinkReference, validStoredCommand } from "./commands.ts";
 import {
   type Binding,
   type ChatTurn,
@@ -47,7 +47,7 @@ const slackIngressStamp = /^(?:\d{1,16}\.\d{1,9}|native:[a-f0-9]{64})$/;
 const slackChannel = /^[DCG][A-Z0-9]+$/;
 const counter = (value: number) => Number.isSafeInteger(value) && value >= 0;
 const positiveId = (value: number) => counter(value) && value > 0;
-const validSlackMigrationAnchor = (
+const validLinkOnlyAnchor = (
   command: string | null,
   dm: boolean,
   target: string,
@@ -55,7 +55,6 @@ const validSlackMigrationAnchor = (
 ) => {
   if (anchor === null) return true;
   if (!dm || !command) return false;
-  if (command.startsWith("native-prompt:")) return slackStamp.test(anchor);
   const ref = taskLinkReference(command);
   if (!ref) return false;
   try {
@@ -82,8 +81,6 @@ const validSlackMigrationAnchor = (
     return false;
   }
 };
-
-const telegramChannel = /^(?:D[1-9]\d{0,19}|C-[1-9]\d{0,18})$/;
 
 function validateBaseTables(
   db: Database,
@@ -120,15 +117,19 @@ function validateBaseTables(
   }
 }
 
-const validLinkOnlyAnchor = (
+const validSlackMigrationAnchor = (
   command: string | null,
   dm: boolean,
   target: string,
   anchor: string | null,
+  root: string,
 ) =>
-  anchor === null ||
-  (!command?.startsWith("native-prompt:") &&
-    validSlackMigrationAnchor(command, dm, target, anchor));
+  // A DM can post an informational reply before a native command resolves to a prompt.
+  // Public anchors are written only for completed prompt answers.
+  anchor !== null &&
+  (promptSlash(command)?.[1] === "native" || (dm && pendingSlash(command)?.[1] === "native"))
+    ? root.startsWith("native:") && slackStamp.test(anchor)
+    : validLinkOnlyAnchor(command, dm, target, anchor);
 
 function validNetworkPairing(network: Network, p: Pairing, version: number): boolean {
   if (network === "slack") {
@@ -138,7 +139,7 @@ function validNetworkPairing(network: Network, p: Pairing, version: number): boo
       (version < 3 || readableSuggestions(p.approvals))
     );
   }
-  const tokenPattern = network === "telegram" ? /^\d+:[A-Za-z0-9_-]+$/ : /^[A-Za-z0-9_.-]+$/;
+  const tokenPattern = /^[A-Za-z0-9_.-]+$/;
   return (
     tokenPattern.test(p.botToken) &&
     discordId(p.bot) &&
@@ -232,7 +233,7 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
     ...(network === "slack" && version >= 6
       ? ([
           [
-            "slack_turns",
+            version >= 7 ? "chat_turns" : "slack_turns",
             [
               "message",
               "mid_thread",
@@ -244,6 +245,7 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
               "card_updated",
               "final_state",
               "reaction",
+              ...(version >= 7 ? ["card_channel"] : []),
             ],
           ],
         ] as const)
@@ -272,9 +274,25 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
       ? ([["discord_intents", ["message", "envelope", "prompt"]]] as const)
       : []),
   ]);
+  if (network === "slack" && version === 8)
+    expectedTables.set("monitor_deliveries", [
+      "id",
+      "pairing",
+      "channel",
+      "thread",
+      "revision",
+      "status_state",
+      "status_stamp",
+      "shown",
+      "return_state",
+      "return_stamp",
+      "retry_at",
+    ]);
   const optionalTables =
     network === "slack"
-      ? new Map<string, readonly string[]>()
+      ? new Map<string, readonly string[]>([
+          ["space_briefings", ["pairing", "scope", "time", "lastBriefing"]],
+        ])
       : new Map<string, readonly string[]>([
           ["replies", ["pairing", "channel", "stamp", "root"]],
           ["polling", ["bot", "offset"]],
@@ -347,7 +365,9 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
     network === "slack" && version >= 6
       ? new Map(
           db
-            .query<ChatTurn, []>("SELECT * FROM slack_turns")
+            .query<ChatTurn, []>(
+              version >= 7 ? "SELECT * FROM chat_turns" : "SELECT * FROM slack_turns",
+            )
             .all()
             .map((row) => [row.message, row]),
         )
@@ -384,18 +404,12 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
       : null;
 
   const validChannel = (channel: string) =>
-    network === "slack"
-      ? slackChannel.test(channel)
-      : network === "telegram"
-        ? telegramChannel.test(channel)
-        : discordChannel(channel);
+    network === "slack" ? slackChannel.test(channel) : discordChannel(channel);
   const validStamp = (stamp: string) =>
     network === "slack" ? slackIngressStamp.test(stamp) : discordId(stamp);
   const validAnchor = network === "slack" ? validSlackMigrationAnchor : validLinkOnlyAnchor;
   const allowChannelOverride =
-    (network === "slack" && version >= 6) ||
-    (network === "telegram" && version >= 5) ||
-    (network === "discord" && version >= 12);
+    (network === "slack" && version >= 6) || (network === "discord" && version >= 12);
   const allowStopped = network === "slack" && version >= 6;
   const allowedStates = [
     "queued",
@@ -446,7 +460,7 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
         (command === "channel-address" || command === "channel-override")) ||
       (!validStoredCommand(command, dm, network) &&
         !/^view:(whats-going-on|daily-review|team|tasks|help)$/.test(command ?? "")) ||
-      !validAnchor(command, dm, row.target, anchor) ||
+      !validAnchor(command, dm, row.target, anchor, row.root) ||
       !counter(row.due) ||
       !allowedStates.includes(row.state) ||
       (row.task !== null && !positiveId(row.task)) ||
@@ -585,15 +599,6 @@ function validateChannelMigrationState(db: Database, network: Network, version: 
         )
     )
       throw new Error("Invalid " + network + " reply");
-    if (
-      network === "telegram" &&
-      db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='polling'").get() &&
-      db
-        .query<{ bot: string; offset: number }, []>("SELECT * FROM polling")
-        .all()
-        .some((row) => !discordId(row.bot) || !counter(row.offset))
-    )
-      throw new Error("Invalid telegram polling cursor");
   }
 }
 
@@ -615,8 +620,7 @@ CREATE TABLE chat_turns(
 ) STRICT;
 CREATE INDEX chat_cards ON chat_turns(card_stamp) WHERE card_stamp IS NOT NULL;`;
 
-export const latestChannelVersion = (network: Network) =>
-  network === "discord" ? 13 : network === "slack" ? 7 : 6;
+export const latestChannelVersion = (network: Network) => (network === "discord" ? 13 : 9);
 
 // Install only on first use, after migration. Previous CLIs accept the current
 // version and write pairing.briefing even for "off". Honor those writes too.
@@ -644,7 +648,18 @@ export function migrateChannelStore(db: Database, network: Network) {
       db.exec(schema);
     else if (!version || version < 1 || version > latest)
       throw new Error("Unknown " + network + " store");
-    else if (version < latest) validateChannelMigrationState(db, network, version);
+    else if (version < latest) {
+      // Early version 8 stores predate the persistent retry delay.
+      if (
+        network === "slack" &&
+        version === 8 &&
+        !db
+          .query("SELECT 1 FROM pragma_table_info('monitor_deliveries') WHERE name='retry_at'")
+          .get()
+      )
+        db.exec("ALTER TABLE monitor_deliveries ADD COLUMN retry_at INTEGER");
+      validateChannelMigrationState(db, network, version);
+    }
     if (version === 0 || version === 1)
       db.exec(`
         CREATE TABLE retired(team TEXT NOT NULL, channel TEXT NOT NULL, stamp TEXT NOT NULL,
@@ -699,12 +714,27 @@ export function migrateChannelStore(db: Database, network: Network) {
         ALTER TABLE chat_turns ADD COLUMN card_channel TEXT;
         CREATE INDEX chat_cards ON chat_turns(card_stamp) WHERE card_stamp IS NOT NULL;
         PRAGMA user_version=7;`);
+    if (network === "slack" && version < 9) {
+      if (version === 8) db.exec("ALTER TABLE monitor_deliveries RENAME TO legacy_deliveries");
+      db.exec(`
+      CREATE TABLE monitor_deliveries(
+        id INTEGER NOT NULL, pairing TEXT, channel TEXT, thread TEXT, revision TEXT,
+        status_state TEXT CHECK(status_state IN ('posting','sent','ambiguous','gone')),
+        status_stamp TEXT, shown TEXT,
+        return_state TEXT CHECK(return_state IN ('posting','sent','ambiguous','gone','skipped','closed')),
+        return_stamp TEXT, retry_at INTEGER, generation TEXT NOT NULL,
+        PRIMARY KEY(id,generation)
+      ) STRICT;
+      PRAGMA user_version=9;`);
+      // Pre-upgrade monitor stores and receipts share the legacy generation.
+      if (version === 8)
+        db.exec(`INSERT INTO monitor_deliveries SELECT *,'' FROM legacy_deliveries;
+          DROP TABLE legacy_deliveries;`);
+    }
     if (network !== "slack")
       db.exec(`
         CREATE TABLE IF NOT EXISTS replies(pairing TEXT,channel TEXT,stamp TEXT,root TEXT,PRIMARY KEY(pairing,channel,stamp)) STRICT;
         CREATE TABLE IF NOT EXISTS polling(bot TEXT PRIMARY KEY,offset INTEGER NOT NULL) STRICT;`);
-    if (network === "telegram" && version < 6)
-      db.exec(`${chatTurnsSchema}\nPRAGMA user_version=6;`);
     if (network === "discord" && version < 6)
       db.exec(`
         ALTER TABLE bindings ADD COLUMN activity TEXT NOT NULL DEFAULT 'detailed'

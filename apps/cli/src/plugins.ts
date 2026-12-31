@@ -173,11 +173,10 @@ function install(
 }
 function bind(home: string, selected: string[]) {
   const bindings: Installation["bindings"] = {};
-  if (!selected.length) invalid("Choose paired owner DMs with --channels slack,telegram,discord.");
+  if (!selected.length) invalid("Choose paired owner DMs with --channels slack,discord.");
   for (const id of selected) {
     const network =
-      networks.find((n) => n === id) ??
-      invalid("Unknown channel. Choose slack, telegram or discord.");
+      networks.find((n) => n === id) ?? invalid("Unknown channel. Choose slack or discord.");
     const store = openStore(home, network, true);
     try {
       const current = store.current();
@@ -190,8 +189,13 @@ function bind(home: string, selected: string[]) {
   }
   return bindings;
 }
-function summary({ name, version, enabled, bindings }: Installation) {
-  return { name, version, enabled, channels: Object.keys(bindings) };
+export function summary({ name, version, enabled, bindings }: Installation) {
+  return {
+    name,
+    version,
+    enabled,
+    channels: Object.keys(bindings).filter((key) => networks.some((network) => network === key)),
+  };
 }
 export const pluginCommand: Command = {
   help: "plugin",
@@ -320,10 +324,13 @@ export const pluginCommand: Command = {
                       ". Rename it before enabling this plugin.",
                   );
                 workerPath(dir, entry);
-                entry.bindings = bind(home, channels?.split(",") ?? Object.keys(entry.bindings));
+                entry.bindings = bind(home, channels?.split(",") ?? summary(entry).channels);
                 const supported: readonly string[] = official[name].channels;
                 if (Object.keys(entry.bindings).some((n) => !supported.includes(n)))
                   invalid(name + " supports " + supported.join(", ") + ".");
+                // Preserve retired bindings when changing the active channels.
+                if ("telegram" in current.bindings)
+                  Object.assign(entry.bindings, { telegram: current.bindings.telegram });
               }
               writePrivateFileAtomic(file, JSON.stringify(entry));
             }

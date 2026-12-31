@@ -36,7 +36,7 @@ For scripts, export `SLACK_APP_TOKEN` and `SLACK_BOT_TOKEN`, then run `gettomo s
 )
 ```
 
-Invite the app to each channel you want to use. From the project directory, start the local chat bridge with `gettomo bridge start`. The `gettomo daemon` command also works as an alias. Restart an older GetTomo build with `gettomo bridge stop` followed by `gettomo bridge start`. The current build detects pairing changes automatically.
+Invite the app to each channel you want to use. From the project directory, start the local chat bridge with `gettomo bridge start`. The `gettomo daemon` command also works as an alias. Run `gettomo bridge stop` before upgrading and `gettomo bridge start` afterwards in the same directory. The current build detects pairing changes automatically.
 
 ```sh
 gettomo bridge start
@@ -62,6 +62,40 @@ Use a quoted channel name or its ID. Connect checks the bot identity and app tok
 In a bound channel, GetTomo reacts on the request with `:eyes:` while active, `:white_check_mark:` when completed, `:octagonal_sign:` when stopped, and `:warning:` when needing attention or blocked, posts a live checklist card in the thread, edits that checklist in place as a team leader delegates to teammates, and posts the synthesized answer under the leader's Slack identity. Click **Stop** on an active checklist card to cancel unsent teammates, silence queued replies and pending DM approval cards for that turn, and end that thread chain. Mention `@GetTomo` again in the same thread to start a fresh turn. Individual teammate results remain available with `gettomo task <id>`. The Slack worker continues after a permission pause clears.
 
 Each ordinary top-level prompt starts fresh. Replies follow the original teammate or team leader across restarts. The worker processes distinct replies in arrival order. Changing a binding invalidates old threads. Start a new thread after a change. A blocked turn needs local inspection. Use `gettomo task <id>` for details and `gettomo resume <id>` for uncertain deliveries.
+
+## Monitors in Slack
+
+Send a new message in your paired owner DM while the bridge is running. For example, send `watch github-pr-checks acme/app 12` and keep working in another thread. Monitor commands work only in a new top-level owner DM. Anywhere else the text is an ordinary prompt.
+
+- Monitor details appear only in your verified owner DM or in the thread of a publicly answered turn in a channel where GetTomo still has access and result sharing is on. They never appear at the top level of a channel.
+- Each monitor gets at most one status message and one return message. For every return due in the past 24 hours, you get the message or a delivery marker in `monitors`.
+- After a failure, GetTomo retries in place later, switches to your owner DM or leaves a delivery marker. It never switches to a channel or goes back to a destination it left.
+- Turns, commands and briefings never wait for monitor delivery.
+
+GetTomo handles temporary failures and schedules retries on a best-effort basis.
+
+| Command | Result |
+| --- | --- |
+| `watch github-run OWNER/REPO RUN` | Follow a GitHub Actions run. |
+| `watch github-pr-checks OWNER/REPO PR` | Wait for a pull request’s checks. |
+| `watch github-deployment OWNER/REPO DEPLOYMENT` | Follow a deployment. |
+| `watch script NAME [ARG...]` | Run an [installed monitor script](monitors.md#install-a-script) with whitespace-separated arguments. |
+| `monitors` | List active monitors and those ended in the past 24 hours, marked entries first and newest first within each group. Each result preview shows up to 120 characters. |
+| `stop monitor #m3` | Stop the monitor. You can also use `m3` or `3`. |
+
+Checks default to every 60 seconds for up to two hours. GetTomo can post one status reply under the command or a linked Slack turn, including follow-ups. It edits that reply when the state, result text or error count changes. The reply includes the deadline and the check time at the last update. The status message is best effort and can lag or miss an update. Check the return message or `monitors` for the final result. Stopping a monitor requests a final status edit without a separate announcement.
+
+GetTomo waits up to about 10 minutes for a linked turn to publish its answer. It verifies access when choosing the thread and before each request.
+
+On success, failure, expiry or a broken check, GetTomo replies in the linked thread. Only replies in the verified owner DM request a broadcast. Channel results stay in the thread. If a DM thread disappeared, it tries the top level of the owner DM. If GetTomo loses channel access or result sharing is turned off, status updates stop and any pending return goes to the top level of your owner DM. The same happens if GetTomo cannot verify the channel (even temporarily), Slack confirms it refused a post (for example, the thread is gone or the app lacks permission), or Slack returns an error other than rate limiting on a status edit. Monitors without an eligible thread, including those linked to ephemeral answers, get only a top-level delivery attempt in that DM. Results already more than 24 hours old at first discovery stay silent.
+
+Stopping the bridge waits up to 7 seconds for a monitor post in progress, and a return still unanswered after that shows `(return unconfirmed)` in `monitors`.
+
+A pending or uncertain return shows `(return unconfirmed)` in `monitors`. A definite failure to reach the owner DM shows `(return not delivered)`. If entries are omitted, the note counts them and says how many carry a marker when any do. Use `gettomo monitor list` for the full list and `gettomo monitor show 3` for full result text. Slack delivery markers appear only in Slack.
+
+GetTomo treats a post as unconfirmed if Slack gives no answer, reports a server-side error or sends an HTTP 429 without a retry time. Owner DM errors such as `not_authed` and `token_expired` can have the same effect. GetTomo never repeats an unconfirmed post, even after restart. When Slack supplies a retry time, GetTomo normally pauses before trying again. If Slack refuses a DM status edit for a reason other than rate limiting, edits stop.
+
+Disconnecting forgets thread destinations and pending waits. Unsettled results can reach a newly paired owner, so keep secrets out of titles and output. A slow reply to an instant command such as `monitors` or `status #12` can hold later prompts in the queue. The cost of each background pass grows with the number of stored monitors.
 
 ## Suggestions and daily briefings
 
@@ -122,7 +156,7 @@ Owner DMs in headquarters can follow and control [queued team runs](groups.md#qu
 
 GetTomo checks a followed run about every 2 seconds. It retries the final reply only if Slack definitely refused it, for example with a rate limit. When a post is cut off and the outcome is unknown, it is not sent again, so that reply can be missing but is never duplicated. A retry DM uses its Slack message as the request ID, so a redelivered DM returns the same attempt. Slack advances a run with the same `--limit` as the CLI.
 
-Replies show states, teammates, and task numbers only, never prompts, notes, or results. Team work stays read-only, so no message can grant edits or publish anything. These commands act only as new top-level DMs; in a thread they do nothing. They are available in Slack only. Telegram and Discord treat the same text as a prompt.
+Replies show states, teammates, and task numbers only, never prompts, notes, or results. Team work stays read-only, so no message can grant edits or publish anything. These commands act only as new top-level DMs; in a thread they do nothing. They are available in Slack only. Discord treats the same text as a prompt.
 
 ## Permissions
 

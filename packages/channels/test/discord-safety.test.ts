@@ -9,6 +9,8 @@ import {
   HostEnv,
   Ledger,
   RunQueue,
+  MonitorStore,
+  CheckRunner,
   type Decision,
   type DeliveryReceipt,
   type SessionLink,
@@ -40,6 +42,14 @@ async function withDiscord(use: (fixture: ReturnType<typeof discordFixture>) => 
 }
 
 const slotKey = (task: number, ordinal: number) => `${task}:${ordinal}`;
+
+const unavailable = () =>
+  Effect.fail(
+    new FriendsError({
+      code: "blocked",
+      message: "Monitor writes and checks are unavailable in this fixture.",
+    }),
+  );
 
 function discordFixture(home: string) {
   const store = openStore(home, "discord");
@@ -306,6 +316,18 @@ function discordFixture(home: string) {
         Effect.provideService(FriendRegistry, registry as unknown as typeof FriendRegistry.Service),
         Effect.provideService(HostEnv, { cwd: home, now: () => "", newId: () => "test-id" }),
         Effect.provideService(RunQueue, {} as typeof RunQueue.Service),
+        Effect.provideService(MonitorStore, {
+          list: () => Effect.succeed([]),
+          get: unavailable,
+          add: unavailable,
+          stop: unavailable,
+          update: unavailable,
+        }),
+        Effect.provideService(CheckRunner, {
+          validate: unavailable,
+          run: () => Effect.succeed(null),
+          cancelAll: () => {},
+        }),
       ),
     );
   const seedCompleted = (

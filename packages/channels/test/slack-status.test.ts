@@ -106,7 +106,7 @@ test("short Slack summaries preserve the full status list and the hint is channe
       hint(4),
     ].join("\n"),
   );
-  for (const network of ["discord", "telegram", undefined] as const) {
+  for (const network of ["discord", undefined] as const) {
     expect(summarize(report, false, "Paseo", network).text).not.toContain("Status-only channel");
   }
   expect(summarize(report, true, "Paseo", "slack").text).not.toContain("Status-only channel");
