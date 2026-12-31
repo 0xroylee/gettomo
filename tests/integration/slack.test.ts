@@ -1,3 +1,4 @@
+import { removeTestDir } from "../support/tmp.ts";
 import { demoPlugin } from "./plugin-fixture.ts";
 import { Database } from "bun:sqlite";
 import { afterAll, beforeEach, beforeAll, describe, expect, test as bunTest } from "bun:test";
@@ -7,7 +8,6 @@ import {
   mkdirSync,
   readFileSync,
   renameSync,
-  rmSync,
   unlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -449,7 +449,8 @@ const slackSandbox = () => {
   };
   const close = async () => {
     await stop();
-    server.stop(true);
+    await server.stop(true);
+    removeTestDir(s.dir);
   };
   return {
     s,
@@ -722,7 +723,7 @@ describe("Slack CLI", () => {
         ]);
       } finally {
         await daemon.server.stop(true);
-        rmSync(terminal.dir, { recursive: true, force: true });
+        removeTestDir(terminal.dir);
       }
     },
   );

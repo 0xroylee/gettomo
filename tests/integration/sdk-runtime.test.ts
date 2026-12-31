@@ -1,5 +1,5 @@
+import { removeTestDir } from "../support/tmp.ts";
 import { beforeAll, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
 import GetTomo, { runtime, status } from "../../packages/sdk/src/index.ts";
 import { bin, buildCli } from "./cli-sandbox.ts";
 import { paseoDaemon } from "./paseo-daemon.ts";
@@ -40,7 +40,7 @@ for (const host of [runtime.orca, runtime.paseo]) {
       expect(daemon?.calls ?? fixture.calls()).toHaveLength(1);
     } finally {
       await daemon?.server.stop(true);
-      rmSync(fixture.dir, { recursive: true, force: true });
+      removeTestDir(fixture.dir);
     }
   }, 30000);
 }

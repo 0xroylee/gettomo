@@ -1,6 +1,7 @@
+import { removeTestDir } from "../support/tmp.ts";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createTomoClient } from "../../packages/sdk/src/client.ts";
 import { extractTurnAnswer, renderTurnChecklist, TomoError } from "../../packages/sdk/src/index.ts";
@@ -27,7 +28,7 @@ beforeAll(() => {
 });
 
 afterAll(() => {
-  for (const dir of cleanups) rmSync(dir, { recursive: true, force: true });
+  for (const dir of cleanups) removeTestDir(dir);
 });
 
 describe("@gettomo/sdk and gettomo rpc e2e", () => {

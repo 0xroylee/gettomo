@@ -19,5 +19,8 @@
     "build": "rm -rf dist && bun build ./src/index.ts --outdir dist --target=node --format=esm && tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json",
     "test": "bun test ./test"
+  },
+  "devDependencies": {
+    "gettomo-test-support": "link:../../tests/support"
   }
 }

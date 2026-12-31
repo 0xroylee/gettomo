@@ -26,5 +26,8 @@
     "@gettomo/storage": "workspace:*",
     "effect": "4.2.1",
     "@gettomo/daemon": "workspace:*"
+  },
+  "devDependencies": {
+    "gettomo-test-support": "link:../../tests/support"
   }
 }

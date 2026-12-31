@@ -1,6 +1,7 @@
+import { removeTestDir } from "../support/tmp.ts";
 import { Database } from "bun:sqlite";
 import { beforeAll, expect, test } from "bun:test";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bin, buildCli, sandbox } from "./cli-sandbox.ts";
 
@@ -236,7 +237,7 @@ for (const network of ["slack", "discord", "telegram"] as const) {
         );
       } finally {
         server.stop(true);
-        rmSync(s.dir, { recursive: true, force: true });
+        removeTestDir(s.dir);
       }
     },
   );
@@ -491,7 +492,7 @@ test("interactive 2-prompt setup creates the starter team, and channel setup aut
     });
   } finally {
     server.stop(true);
-    rmSync(s.dir, { recursive: true, force: true });
+    removeTestDir(s.dir);
   }
 });
 
@@ -794,7 +795,7 @@ for (const [network, manual] of [
       if (worker && worker.exitCode === null) worker.kill();
       await Promise.all([child?.exited, worker?.exited]);
       server.stop(true);
-      rmSync(s.dir, { recursive: true, force: true });
+      removeTestDir(s.dir);
     }
   }, 20000);
 }

@@ -1,6 +1,5 @@
+import { testDir, removeTestDir } from "gettomo-test-support";
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect, Layer } from "effect";
 import { Ledger } from "@gettomo/core";
@@ -28,7 +27,7 @@ function withStore(
     all: (channel: string, pairingId?: string) => Message[];
   }) => void | Promise<void>,
 ) {
-  const dir = mkdtempSync(join(tmpdir(), `gettomo-dm-continue-${network}-`));
+  const dir = testDir(`gettomo-dm-continue-${network}-`);
   const store = openStore(join(dir, `${network}.db`), network);
   try {
     const primaryId = "00000000-0000-4000-8000-000000000001";
@@ -56,11 +55,11 @@ function withStore(
         .all(pairingId, channel);
     return Promise.resolve(fn({ store, primary, friend, all })).finally(() => {
       store.db.close();
-      rmSync(dir, { recursive: true, force: true });
+      removeTestDir(dir);
     });
   } catch (error) {
     store.db.close();
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
     throw error;
   }
 }

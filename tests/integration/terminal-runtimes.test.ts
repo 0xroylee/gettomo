@@ -1,3 +1,4 @@
+import { removeTestDir } from "../support/tmp.ts";
 import { COORDINATOR_REPLY, sandbox } from "./cli-sandbox.ts";
 import { beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
@@ -169,7 +170,7 @@ test("orca panel shows an unclaimed handoff in its workspace until the same requ
     expect(s.ok(panel)).not.toHaveProperty("dispatchFailures");
     expect(s.calls()).toHaveLength(1);
   } finally {
-    rmSync(s.dir, { recursive: true, force: true });
+    removeTestDir(s.dir);
   }
 }, 45000);
 
@@ -541,7 +542,7 @@ test("Orca keeps overlapping cross-project asks, resumes and replays separate", 
     rmSync(gate, { force: true });
     const results = await Promise.allSettled(cleanup);
     expect(results.filter((result) => result.status === "rejected")).toEqual([]);
-    rmSync(s.dir, { recursive: true, force: true });
+    removeTestDir(s.dir);
   }
 }, 120000);
 
@@ -590,7 +591,7 @@ test("bench checks distinct worktrees from one commit and leaves the source unto
     expect(new Set(p.calls().map((c) => c.cwd)).size).toBe(2);
     p.untouched();
   } finally {
-    rmSync(p.dir, { recursive: true, force: true });
+    removeTestDir(p.dir);
   }
 }, 30000);
 
@@ -1086,7 +1087,7 @@ test("a bound reviewer receives the verified diff before the owner previews deli
     expect(f.branches()).toHaveLength(1);
     f.untouched();
   } finally {
-    rmSync(f.dir, { recursive: true, force: true });
+    removeTestDir(f.dir);
   }
 }, 60000);
 
@@ -1392,7 +1393,7 @@ function localPaseoFixture(reply?: Parameters<typeof paseoDaemon>[1]) {
   const run = paseoRunner(f, daemon, { GETTOMO_RUNTIME: factoryRuntime.paseo });
   async function close() {
     await daemon.server.stop(true);
-    rmSync(f.dir, { recursive: true, force: true });
+    removeTestDir(f.dir);
   }
   return { f, daemon, run, close };
 }

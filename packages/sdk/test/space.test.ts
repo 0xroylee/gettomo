@@ -1,7 +1,5 @@
+import { testDir, removeTestDir } from "gettomo-test-support";
 import { expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { rpcMethod } from "../src/choices.ts";
 import { bot, space } from "../src/space.ts";
 import { preset, runtime, status } from "../src/index.ts";
@@ -114,13 +112,13 @@ test.each(["inherited", "explicit"])(
 test.each(["unit", "integration"])(
   "serializes repeated %s handles through failure while a same-Bot peer completes",
   async (failedThread) => {
-    const cwd = mkdtempSync(join(tmpdir(), "gettomo-space-"));
+    const cwd = testDir("gettomo-space-");
     const scoped = await space({
       cwd,
       command: [process.execPath, "-e", worker, "--"],
       runtime: runtime.scripted,
     }).catch((error: unknown) => {
-      rmSync(cwd, { recursive: true, force: true });
+      removeTestDir(cwd);
       throw error;
     });
     try {
@@ -166,7 +164,7 @@ test.each(["unit", "integration"])(
       });
     } finally {
       await scoped.close();
-      rmSync(cwd, { recursive: true, force: true });
+      removeTestDir(cwd);
     }
   },
 );

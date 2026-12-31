@@ -1,6 +1,6 @@
+import { testDir, removeTestDir } from "../support/tmp.ts";
 import { afterAll, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { checkArchitecture, type ViolationRule } from "../../scripts/architecture.ts";
 
@@ -8,7 +8,7 @@ const repoRoot = join(import.meta.dir, "..", "..");
 const fixtures: string[] = [];
 
 afterAll(() => {
-  for (const dir of fixtures) rmSync(dir, { recursive: true, force: true });
+  for (const dir of fixtures) removeTestDir(dir);
 });
 
 type Files = Record<string, string>;
@@ -53,7 +53,7 @@ const validRepo = (): Files => ({
 });
 
 const check = (overrides: Files, remove: string[] = []) => {
-  const root = mkdtempSync(join(tmpdir(), "uaf-arch-"));
+  const root = testDir("uaf-arch-");
   fixtures.push(root);
   const files = { ...validRepo(), ...overrides };
   for (const path of remove) delete files[path];

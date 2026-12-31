@@ -1,14 +1,14 @@
+import { testDir, removeTestDir } from "../support/tmp.ts";
 import { afterAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { classifyPaths, diffChangedPaths } from "../../scripts/classify-changes.ts";
 
 const repos: string[] = [];
 
 afterAll(() => {
-  for (const dir of repos) rmSync(dir, { recursive: true, force: true });
+  for (const dir of repos) removeTestDir(dir);
 });
 
 const git = (repo: string, args: ReadonlyArray<string>): string => {
@@ -41,7 +41,7 @@ const commitAll = (repo: string, message: string): string => {
 };
 
 const initRepo = (initialFiles: Record<string, string>): { repo: string; baseSha: string } => {
-  const repo = mkdtempSync(join(tmpdir(), "gettomo-ci-changes-"));
+  const repo = testDir("gettomo-ci-changes-");
   repos.push(repo);
   git(repo, ["init", "-b", "develop"]);
   for (const [relPath, content] of Object.entries(initialFiles)) {

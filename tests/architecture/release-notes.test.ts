@@ -1,7 +1,6 @@
+import { testDir, removeTestDir } from "../support/tmp.ts";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import cli from "../../apps/cli/package.json" with { type: "json" };
 import {
@@ -187,7 +186,7 @@ test("check CLI accepts the real release tag and rejects a mismatch", () => {
 });
 
 test("render CLI writes verified notes and rejects tarball size or digest mismatches", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "gettomo-release-notes-"));
+  const dir = testDir("gettomo-release-notes-");
   try {
     const meta = join(dir, "metadata.json");
     const output = join(dir, "notes.md");
@@ -223,7 +222,7 @@ test("render CLI writes verified notes and rejects tarball size or digest mismat
     expect(mismatch.code).toBe(1);
     expect(mismatch.stderr).toContain("Tarball SHA-256 does not match");
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    removeTestDir(dir);
   }
 });
 

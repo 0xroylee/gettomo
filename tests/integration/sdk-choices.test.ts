@@ -1,5 +1,5 @@
+import { removeTestDir } from "../support/tmp.ts";
 import { expect, expectTypeOf, test } from "bun:test";
-import { rmSync } from "node:fs";
 import { join } from "node:path";
 import {
   avatarChoice,
@@ -59,6 +59,6 @@ test("SDK accepts the named runtime and rejects invalid external runtime values"
       );
     }
   } finally {
-    rmSync(sb.dir, { recursive: true, force: true });
+    removeTestDir(sb.dir);
   }
 });

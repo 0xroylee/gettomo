@@ -19,5 +19,8 @@
     "@winkfold/avatars": "2.6.1",
     "chat": "4.49.0",
     "effect": "4.2.1"
+  },
+  "devDependencies": {
+    "gettomo-test-support": "link:../../tests/support"
   }
 }
