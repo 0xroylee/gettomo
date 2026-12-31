@@ -823,7 +823,7 @@ test("K2 a long interval still expires at the deadline after a pending check", a
 test("K3 only LF and CRLF terminate script result lines", async () => {
   const s = fixture();
   s.install(`const json=JSON.stringify({state:"succeeded",text:"ok"});
- const lines=[json+"\\f\\n","noise\\r\\n"+json+" \\t\\r\\n\\r\\n","\\ufeff"+json+"\\n",json+"\\n  \\n"];
+ const lines=[json+"\\f\\n","noise\\r\\n"+json+" \\t\\r\\n\\r\\n","noise\\n\\ufeff"+json+"\\n",json+"\\n  \\n"];
  process.stdout.write(lines[Number(args[0])])`);
   for (let i = 0; i < 4; i++) s.add(...script, String(i));
   try {
@@ -838,6 +838,26 @@ test("K3 only LF and CRLF terminate script result lines", async () => {
       error,
       error,
     ]);
+  } finally {
+    s.stop();
+  }
+});
+
+test("a leading UTF-8 BOM is accepted for GitHub runs and script results", async () => {
+  const s = fixture();
+  s.install(
+    `if(args[0]!=="run" || args[1]!=="view" || args.at(-1)!=="status,conclusion") process.exit(1);
+console.log("\\ufeff"+JSON.stringify({status:"completed",conclusion:"success"}))`,
+    join(s.dir, "gh"),
+  );
+  s.install('process.stdout.write("\\ufeff");report("succeeded")');
+  s.add(recipe.run, "a/b", "2");
+  s.add(...script);
+  try {
+    s.start(1500, 10000);
+    const github = await s.wait(1, { revision: 2 });
+    const probe = await s.wait(2, { revision: 2 });
+    expect([github.state, probe.state]).toEqual([state.succeeded, state.succeeded]);
   } finally {
     s.stop();
   }
