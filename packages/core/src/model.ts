@@ -453,12 +453,19 @@ export const taskOrigin = (requestId: string): string =>
 
 export const isAdapterRequestId = (requestId: string): boolean => taskOrigin(requestId) !== "local";
 
-export const runtimeName = { paseo: "paseo", orca: "orca", herdr: "herdr", rex: "rex" } as const;
+export const runtimeName = {
+  paseo: "paseo",
+  orca: "orca",
+  herdr: "herdr",
+  rex: "rex",
+  alma: "alma",
+} as const;
 export const runtimeNames = [
   runtimeName.paseo,
   runtimeName.orca,
   runtimeName.herdr,
   runtimeName.rex,
+  runtimeName.alma,
 ] as const;
 export type RuntimeName = (typeof runtimeNames)[number];
 export const isRuntimeName = (value: string): value is RuntimeName =>

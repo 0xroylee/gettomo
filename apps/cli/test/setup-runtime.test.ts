@@ -168,9 +168,9 @@ test("runtime menu lists detected runtimes first in runtimeNames order", async (
   try {
     await s.waitFor("Enter selects");
     const order = [
-      ...s.screen().matchAll(/(Paseo|Orca|Herdr|Rex) \[(?:reachable|installed|not found)\]/g),
+      ...s.screen().matchAll(/(Paseo|Orca|Herdr|Rex|Alma) \[(?:reachable|installed|not found)\]/g),
     ].map((match) => match[1]);
-    expect(order).toEqual(["Orca", "Rex", "Paseo", "Herdr"]);
+    expect(order).toEqual(["Orca", "Rex", "Paseo", "Herdr", "Alma"]);
     expect(s.screen()).toContain("› Orca");
     s.send("\x03");
     expect((await s.result).exitCode).toBe(1);
@@ -340,9 +340,9 @@ test("saved installed runtime remains focused in the Runtime menu", async () => 
     await s.waitFor("Enter selects");
     expect(s.screen()).toContain("› Rex");
     const order = [
-      ...s.screen().matchAll(/(Paseo|Orca|Herdr|Rex) \[(?:reachable|installed|not found)\]/g),
+      ...s.screen().matchAll(/(Paseo|Orca|Herdr|Rex|Alma) \[(?:reachable|installed|not found)\]/g),
     ].map((match) => match[1]);
-    expect(order).toEqual(["Rex", "Paseo", "Orca", "Herdr"]);
+    expect(order).toEqual(["Rex", "Paseo", "Orca", "Herdr", "Alma"]);
     s.send("\x03");
     expect((await s.result).exitCode).toBe(1);
   } finally {
@@ -360,9 +360,9 @@ test("environment runtime remains focused when installed", async () => {
     await s.waitFor("Enter selects");
     expect(s.screen()).toContain("› Herdr");
     const order = [
-      ...s.screen().matchAll(/(Paseo|Orca|Herdr|Rex) \[(?:reachable|installed|not found)\]/g),
+      ...s.screen().matchAll(/(Paseo|Orca|Herdr|Rex|Alma) \[(?:reachable|installed|not found)\]/g),
     ].map((match) => match[1]);
-    expect(order).toEqual(["Herdr", "Paseo", "Orca", "Rex"]);
+    expect(order).toEqual(["Herdr", "Paseo", "Orca", "Rex", "Alma"]);
     s.send("\x03");
     expect((await s.result).exitCode).toBe(1);
   } finally {

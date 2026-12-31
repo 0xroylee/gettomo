@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { FriendsError } from "@gettomo/core";
+import { runtimeName, type FriendsError } from "@gettomo/core";
 import { DaemonRpcError } from "@getpaseo/client";
 import { Effect } from "effect";
 import {
@@ -48,7 +48,14 @@ const flip = <A>(effect: Effect.Effect<A, FriendsError>) => Effect.runPromise(Ef
 test("exports a runtime adapter descriptor through the public entry point", () => {
   expect(descriptor.kind).toBe("runtime");
   expect(descriptor.package).toBe("@gettomo/runtimes");
-  expect(descriptor.adapters).toEqual(["paseo", "orca", "herdr", "rex", "scripted"]);
+  expect(descriptor.adapters).toEqual([
+    "paseo",
+    "orca",
+    "herdr",
+    "rex",
+    runtimeName.alma,
+    "scripted",
+  ]);
 });
 
 const shellRequest = (id: string, command: string) => ({

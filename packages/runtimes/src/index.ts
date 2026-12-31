@@ -1,4 +1,4 @@
-import { type AdapterDescriptor, defineAdapterPackage } from "@gettomo/core";
+import { runtimeNames, type AdapterDescriptor, defineAdapterPackage } from "@gettomo/core";
 
 export {
   type DeliveryPreview,
@@ -12,6 +12,7 @@ export {
   publishedDelivery,
 } from "./delivery.ts";
 export { isTerminalHost, probeTerminalHost, type TerminalHostProbe } from "./terminal-host.ts";
+export { makeAlmaRuntime } from "./alma-runtime.ts";
 export { makeTerminalRuntime } from "./terminal-runtime.ts";
 export { runTerminalWorker } from "./terminal-worker.ts";
 export {
@@ -33,5 +34,5 @@ export {
 export const descriptor: AdapterDescriptor = defineAdapterPackage({
   kind: "runtime",
   package: "@gettomo/runtimes",
-  adapters: ["paseo", "orca", "herdr", "rex", "scripted"],
+  adapters: [...runtimeNames, "scripted"],
 });

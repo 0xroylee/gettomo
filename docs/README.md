@@ -13,6 +13,7 @@
 | Share context across teammates in a repository | [Project notes](configuration.md#share-project-notes) |
 | Connect a personal agent to a workspace | [MCP tools](mcp.md) |
 | Keep the background chat bridge running | [Background daemon](coordinator.md) |
+| Start a read-only teammate chat in Alma | [Alma setup and recovery](alma.md) |
 | Run a model CLI in a terminal runtime | [Orca, Herdr and Rex](terminal-runtimes.md) |
 | Review edits and open a pull request | [Isolated worktrees](terminal-runtimes.md#worktrees) · [GitHub delivery](terminal-runtimes.md#deliver-edits-as-a-pull-request) |
 

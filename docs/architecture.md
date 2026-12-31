@@ -25,12 +25,16 @@ Core defines ports as Effect services and implements the orchestration (`Friends
 | ---------------- | ---------------------------------------------------------------------------------- | ---------------------------------------------- |
 | `FriendRegistry` | Friend directories (`friend.yaml`, `ROLE.md`, `MEMORY.md`) and group files          | `makeFileRegistry` in `packages/storage`       |
 | `Ledger`         | Tasks, delivery receipts, session links and leader assignment decisions            | `makeSqliteLedger` (`bun:sqlite`)              |
-| `AgentRuntime`   | Host identity, provider catalog, start, send, await a turn, inspect a session      | `makePaseoRuntime`, `makeTerminalRuntime`, `makeScriptedRuntime`      |
+| `AgentRuntime`   | Host identity, provider catalog, start, send, await a turn, inspect a session      | `makePaseoRuntime`, `makeTerminalRuntime`, `makeAlmaRuntime`, `makeScriptedRuntime`      |
 | `RunQueue`       | Queued group runs pinned to a runtime, host and lead (`runs.db`)                   | `makeRunQueue` (`bun:sqlite`)                  |
 | `ProjectNotes`   | Project identity of a checkout and its owner notes (`projects.db`)                 | `makeProjectNotes` (`bun:sqlite`)              |
 | `HostEnv`        | Working directory, clock and ID generation, which core cannot read itself          | provided by the CLI                            |
 
 Paseo is the default. The CLI selects one runtime per process. `--runtime` overrides `GETTOMO_RUNTIME`. The scripted runtime is only for explicit tests and demos.
+
+## Alma threads
+
+The [Alma adapter](alma.md) verifies the native thread with `alma thread info --json` and uses the local API for the model catalog, project and message history. The ordinary `thread send` command can grant shell tools. GetTomo uses Alma’s composer WebSocket to supply `readOnly: true` on each turn and records the GetTomo message ID as Alma’s `optimisticId`. The adapter checks the active conversation path and the final reply ID before reporting completion.
 
 ## Terminal execution
 

@@ -8,6 +8,7 @@ const GLOBAL = [
   "Global options:",
   "  --home <dir>        Data directory (default: $GETTOMO_HOME or ~/.gettomo, reuses ~/.agent-friends)",
   `  --runtime <name>    ${runtimeNames.join(", ")}. Flags override environment and config.yaml.`,
+  "                      Alma is read-only and requires a registered local project and alma on PATH.",
   "  --paseo-url <url>   Paseo daemon (default: $GETTOMO_PASEO_URL or ws://127.0.0.1:6767/ws)",
   "  --color <mode>      Color output: auto, always or never",
   "  --json              Print machine-readable JSON on stdout",
