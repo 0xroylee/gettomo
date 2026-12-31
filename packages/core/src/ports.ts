@@ -201,7 +201,7 @@ export class Ledger extends Context.Service<
       patch: TaskPatch,
       now: string,
       /** Compare and update atomically. Return the current row if a concurrent caller advanced it. */
-      expected?: Pick<Task, "status" | "agentId">,
+      expected?: Pick<Task, "status" | "agentId"> & { expectedResult?: string | null },
     ) => Effect.Effect<Task, FriendsError>;
     /** Read-only snapshot with tasks in ascending ID order. Prompt, answer and error bodies are redacted. */
     readonly evaluationHistory: () => Effect.Effect<
