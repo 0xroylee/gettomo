@@ -1,10 +1,22 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { paseoCodexEditMode } from "../../packages/core/src/index.ts";
+
+const modes = new Map([
+  ["codex", paseoCodexEditMode.full],
+  ["claude", "bypassPermissions"],
+]);
 
 // Only the wire operations used by the built CLI. Sessions outlive each CLI process.
-export function paseoDaemon(home: string, reply?: string) {
+export function paseoDaemon(
+  home: string,
+  reply?: string | ((prompt: string, cwd: string, editable: boolean) => string),
+) {
+  const modeDirectories: string[] = [];
   const calls: {
     id: string;
+    provider: string;
+    model: string;
     cwd: string;
     prompt: string;
     clientMessageId: string;
@@ -30,8 +42,8 @@ export function paseoDaemon(home: string, reply?: string) {
       id: call.id,
       cwd: call.cwd,
       labels: call.labels,
-      provider,
-      model,
+      provider: call.provider,
+      model: call.model,
       title: null,
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -47,10 +59,10 @@ export function paseoDaemon(home: string, reply?: string) {
         supportsToolInvocations: true,
       },
       availableModes: [],
-      currentModeId: null,
+      currentModeId: call.modeId ?? null,
       persistence: null,
       pendingPermissions: permission
-        ? [{ id: "permission", name: "edit", provider, kind: "tool" }]
+        ? [{ id: "permission", name: "edit", provider: call.provider, kind: "tool" }]
         : [],
     };
     return { agent, turnId, active, permission };
@@ -82,6 +94,16 @@ export function paseoDaemon(home: string, reply?: string) {
             serverId,
             features: { connectedHosts: true, creationLifecycle: true, wholeTurnTimeline: true },
           });
+        if (m.type === "list_provider_modes_request") {
+          modeDirectories.push(m.cwd);
+          const id = modes.get(m.provider);
+          return send("list_provider_modes_response", {
+            provider: m.provider,
+            modes: id ? [{ id, label: id, isUnattended: true }] : [],
+            fetchedAt: timestamp,
+            error: null,
+          });
+        }
         if (m.type === "get_providers_snapshot_request")
           return send("get_providers_snapshot_response", {
             entries: [
@@ -112,14 +134,20 @@ export function paseoDaemon(home: string, reply?: string) {
           )
             throw Error("Builder outside test home");
           const tree = /Review candidate ([a-f0-9]{40,64})/.exec(prompt)?.[1];
+          const answer =
+            typeof reply === "function"
+              ? reply(prompt, m.config.cwd, m.labels?.["gettomo.edit"] === "true")
+              : reply;
           calls.push({
             id: agentId,
+            provider: m.config.provider,
+            model: m.config.model,
             cwd: m.config.cwd,
             prompt,
             labels: m.labels ?? {},
             clientMessageId: m.clientMessageId,
             modeId: m.config.modeId,
-            ...(tree ? { reply: "PASS " + tree } : reply ? { reply } : {}),
+            ...(tree ? { reply: "PASS " + tree } : answer ? { reply: answer } : {}),
           });
         }
         const call = calls.find((c) => c.id === agentId);
@@ -170,7 +198,7 @@ export function paseoDaemon(home: string, reply?: string) {
               hasOlder: false,
               hasNewer: false,
               entries: items.map((item, i) => ({
-                provider,
+                provider: call.provider,
                 item,
                 turnId,
                 timestamp,
@@ -190,6 +218,7 @@ export function paseoDaemon(home: string, reply?: string) {
   return {
     server,
     calls,
+    modeDirectories,
     GETTOMO_PASEO_URL: "ws://127.0.0.1:" + server.port + "/ws",
     releaseLateWrite() {
       gate.resolve();

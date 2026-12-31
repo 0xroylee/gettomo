@@ -229,6 +229,7 @@ export async function setupHome(
   const config: HomeConfig = {
     promptContextChars: saved?.promptContextChars,
     runtime,
+    paseoEditModes: runtime === runtimeName.paseo ? saved?.paseoEditModes : undefined,
     paseoCodexEditMode: runtime === runtimeName.paseo ? saved?.paseoCodexEditMode : undefined,
     paseoUrl: runtime === "paseo" && paseoUrl !== DEFAULT_PASEO_URL ? paseoUrl : undefined,
     herdrSession,

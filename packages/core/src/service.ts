@@ -9,7 +9,9 @@ import {
   isGroupTarget,
   isSkillName,
   isSdkSpaceScope,
+  EDIT_WORKERS_MESSAGE_PREFIX,
   SKILL_MESSAGE_PREFIX,
+  taskKind,
   type SessionLink,
   type Task,
 } from "./model.ts";
@@ -34,6 +36,7 @@ import {
   requireHost,
   sameAccess,
   type SpaceCollect,
+  resumeInstruction,
   unsettledMessage,
   type WaitOptions,
   withWorkspace,
@@ -141,6 +144,7 @@ const askBinding = (input: AskInput, friend: FriendConfig, requestId: string) =>
       // --reuse cannot select a skill and can return here before the atomic claim.
       if (
         prior.messageId.startsWith(SKILL_MESSAGE_PREFIX) ||
+        prior.messageId.startsWith(EDIT_WORKERS_MESSAGE_PREFIX) ||
         old.prompt !== input.prompt ||
         old.friend !== friend.name ||
         old.target !== input.target
@@ -213,6 +217,23 @@ export const ask = (input: AskInput) =>
       if (!isSkillName(input.skill))
         return yield* failWith("invalid", "--skill requires a lowercase skill name.");
     }
+    if (input.editWorkers) {
+      if (
+        !isGroupTarget(input.target) ||
+        input.edit ||
+        input.reuse ||
+        input.queued ||
+        input.threadAppend ||
+        input.threadContext ||
+        (input.requestId && isAdapterRequestId(input.requestId))
+      )
+        return yield* failWith("usage", "--edit-workers requires a fresh local team ask.");
+      if (!(yield* AgentRuntime).editing)
+        return yield* failWith(
+          "unavailable",
+          "--edit-workers requires a local runtime with editable worktrees.",
+        );
+    }
     if (input.edit && isGroupTarget(input.target))
       return yield* failWith("usage", "--edit starts one Friend's session, not a group's");
     if (input.edit && input.reuse)
@@ -252,6 +273,7 @@ export const ask = (input: AskInput) =>
         target: `@${name}`,
         friend: lead,
         prompt: input.prompt,
+        ...(input.editWorkers ? { messageId: EDIT_WORKERS_MESSAGE_PREFIX + host.newId() } : {}),
         wire: coordinatorPrompt(
           lead,
           group,
@@ -261,6 +283,7 @@ export const ask = (input: AskInput) =>
           input.limit ?? DEFAULT_LIMIT,
           input.threadContext,
           budget,
+          input.editWorkers,
         ),
         access: "read-only",
         ...binding,
@@ -326,6 +349,29 @@ const resumeTurn = (input: ResumeInput, spaceCollect?: SpaceCollect) =>
     // Integrity guard: the whole conversation must be readable before any runtime call.
     yield* ledger.conversation(input.taskId);
     const base = yield* ledger.getTask(input.taskId);
+    if (
+      input.editWorkers &&
+      (input.prompt !== undefined ||
+        input.edit ||
+        base.kind !== taskKind.group ||
+        input.threadAppend ||
+        spaceCollect)
+    )
+      return yield* failWith(
+        "usage",
+        "--edit-workers only collects the original team leader task.",
+      );
+    if (base.kind === taskKind.group && input.prompt === undefined) {
+      const receipt = yield* ledger.receipt(base.requestScope, base.requestId);
+      if (
+        Boolean(receipt?.messageId.startsWith(EDIT_WORKERS_MESSAGE_PREFIX)) !==
+        Boolean(input.editWorkers)
+      )
+        return yield* failWith(
+          "conflict",
+          "Repeat the original --edit-workers setting to collect this team request.",
+        );
+    }
     if (input.prompt === undefined) {
       if (input.edit) return yield* failWith("usage", "--edit needs a follow-up prompt");
       let task = base;
@@ -339,7 +385,7 @@ const resumeTurn = (input: ResumeInput, spaceCollect?: SpaceCollect) =>
     if (base.status === "dispatching" || base.status === "uncertain") {
       return yield* failWith(
         "uncertain",
-        `task #${base.id} has unconfirmed delivery. Run 'gettomo resume ${base.id}' without a prompt first.`,
+        `task #${base.id} has unconfirmed delivery. Run '${yield* resumeInstruction(base)}' without a prompt first.`,
       );
     }
     const session = yield* ledger.session(base.agentId);
@@ -380,7 +426,8 @@ export const resumeSpaceTurn = (
 export const route = (input: AskInput) =>
   Effect.gen(function* () {
     if (!input.prompt.trim()) return yield* failWith("usage", "the prompt is empty");
-    if (input.edit) return yield* failWith("usage", "routing never starts an editable session");
+    if (input.edit || input.editWorkers)
+      return yield* failWith("usage", "routing never starts an editable session");
     const ledger = yield* Ledger;
     const env = yield* HostEnv;
     const registry = yield* FriendRegistry;
@@ -509,7 +556,7 @@ export const link = (taskId: number, agentId: string) =>
     const runtimeHost = yield* requireHost(task.host, `task #${task.id}`);
     if (existing !== null) yield* requireHost(existing.host, `session ${agentId}`);
     const other = yield* ledger.unsettledOn(agentId, task.id);
-    if (other !== null) return yield* failWith("conflict", unsettledMessage(other));
+    if (other !== null) return yield* failWith("conflict", yield* unsettledMessage(other));
     const state = yield* runtime.inspect(agentId);
     if (state === null) {
       return yield* failWith("not-found", `no session ${agentId} exists on host ${runtimeHost}`);
@@ -609,7 +656,7 @@ export const attach = (friendName: string, agentId: string) =>
       );
     }
     if (claim._tag === "SessionBusy")
-      return yield* failWith("conflict", unsettledMessage(claim.task));
+      return yield* failWith("conflict", yield* unsettledMessage(claim.task));
     if (claim._tag === "Cancelled" || claim._tag === "AtCapacity")
       return yield* Effect.fail(cancelledError());
     if (claim._tag === "Existing") {

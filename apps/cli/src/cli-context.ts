@@ -152,12 +152,14 @@ export const makeContext = (
   } else if (runtimeKind === "paseo") {
     const url = selected?.paseoUrl ?? resolvePaseoUrl(parsed, io, homeConfig);
     if (!isValidPaseoUrl(url)) throw new UsageError(PASEO_URL_REQUIREMENT);
+    const editing = parsed.booleans.has("edit") || parsed.booleans.has("edit-workers");
     runtime = makePaseoRuntime({
       url,
       home,
       env: runtimeEnv,
       readonly,
-      codexEditMode: parsed.booleans.has("edit") ? homeConfig?.paseoCodexEditMode : undefined,
+      codexEditMode: editing ? homeConfig?.paseoCodexEditMode : undefined,
+      editModes: editing ? homeConfig?.paseoEditModes : undefined,
     });
   } else {
     throw new UsageError(

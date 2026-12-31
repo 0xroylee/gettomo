@@ -123,6 +123,7 @@ interface ActivityEntry {
   readonly projectPath: string | null;
   readonly observedAt: string | null;
   readonly editable: boolean;
+  readonly resume: string | undefined;
 }
 
 type ActivityView = "watchlist" | "find" | "inbox";
@@ -233,6 +234,7 @@ const scanActivity = (view: ActivityView, taskId?: number) =>
         projectPath: live?.workspace?.source ?? live?.cwd ?? null,
         observedAt: live?.updatedAt ?? null,
         editable: !!live?.workspace,
+        resume: resolved?.resume,
         handle: {
           host,
           agentId,
@@ -299,16 +301,17 @@ const watchCard = activityCard(false);
 const candidateCard = activityCard(true);
 export const readActivityCard = (find: boolean) => (find ? candidateCard : watchCard);
 
-const inboxNextSteps: Partial<Record<Reason, (id: number) => string>> = {
-  permission: () => "Resolve permission in the runtime.",
-  unavailable: () => "Runtime unavailable. Check the provider.",
-  error: (id: number) => `Session error. Inspect with gettomo task ${id}.`,
-  attention: () => "Review the session in the runtime.",
-  "delivery-unconfirmed": (id: number) => `Delivery unconfirmed. Check with gettomo resume ${id}.`,
-  failed: (id: number) => `Task failed. Inspect with gettomo task ${id}.`,
-  blocked: (id: number) => `Task blocked. Inspect with gettomo task ${id}.`,
-  uncollected: (id: number) => `Collect reply with gettomo resume ${id}.`,
-};
+const inboxNextSteps: Partial<Record<Reason, (id: number, resume: string | undefined) => string>> =
+  {
+    permission: () => "Resolve permission in the runtime.",
+    unavailable: () => "Runtime unavailable. Check the provider.",
+    error: (id: number) => `Session error. Inspect with gettomo task ${id}.`,
+    attention: () => "Review the session in the runtime.",
+    "delivery-unconfirmed": (_id, resume) => `Delivery unconfirmed. Check with ${resume}.`,
+    failed: (id: number) => `Task failed. Inspect with gettomo task ${id}.`,
+    blocked: (id: number) => `Task blocked. Inspect with gettomo task ${id}.`,
+    uncollected: (_id, resume) => `Collect reply with ${resume}.`,
+  };
 
 const projectBasename = (path: string | null) => {
   const name = path
@@ -359,7 +362,7 @@ const inboxCards = (recent: boolean) =>
         ? row.editable
           ? "Review changes"
           : "Completed"
-        : inboxNextSteps[item.reason]?.(item.taskId);
+        : inboxNextSteps[item.reason]?.(item.taskId, row.resume);
       if (!nextStep) continue;
       const tasks = projects.get(path) ?? [];
       if (!projects.has(path)) projects.set(path, tasks);
@@ -444,7 +447,7 @@ export const inboxDetail = (ref: InboxSelection, action: InboxAction, authorized
       status: task.status,
       reason: row.item.reason,
       result: task.result ? stripAssignmentBlocks(task.result) : null,
-      nextStep: inboxNextSteps[row.item.reason]?.(task.id),
+      nextStep: inboxNextSteps[row.item.reason]?.(task.id, row.resume),
       collectable: collectable && row.item.reason === "uncollected",
       editable: row.editable,
       changes,

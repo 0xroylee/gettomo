@@ -243,10 +243,10 @@ const statusLine = (task: Task): string => {
   return `Task #${task.id} → ${who}: ${task.status}`;
 };
 
-const taskBody = (task: Task): Array<string> => {
+const taskBody = (task: Task, suffix = ""): Array<string> => {
   if (task.status === "completed" && task.result !== null) return [indent(task.result.trim())];
   if (task.status === "running") {
-    return [`    No reply yet. Run 'gettomo resume ${task.id}' to wait again.`];
+    return [`    No reply yet. Run 'gettomo resume ${task.id}${suffix}' to wait again.`];
   }
   if (task.error !== null) return [indent(task.error)];
   return [];
@@ -307,13 +307,21 @@ const richTaskHeader = (task: Task, theme: Theme, suffix = ""): string => {
   return `${dot(task.status, theme)} ${who} ${theme.paint("dim", `#${task.id}`)}${sep(theme)}${paintStatus(task.status, theme)}${suffix}`;
 };
 
-const richTaskOutcome = (task: Task, theme: Theme, replyIndent = "  "): Array<string> => {
+const richTaskOutcome = (
+  task: Task,
+  theme: Theme,
+  replyIndent = "  ",
+  suffix = "",
+): Array<string> => {
   if (task.status === "completed" && task.result !== null) {
     const clean = sanitizeTerminalText(task.result).trim();
     return clean ? [indent(clean, replyIndent)] : [];
   }
   if (task.status === "running") {
-    const hint = theme.paint("dim", `No reply yet. Run 'gettomo resume ${task.id}' to wait again.`);
+    const hint = theme.paint(
+      "dim",
+      `No reply yet. Run 'gettomo resume ${task.id}${suffix}' to wait again.`,
+    );
     return [replyIndent === "  " ? subRow(hint, theme) : `${replyIndent}${hint}`];
   }
   if (task.error !== null) {
@@ -361,6 +369,7 @@ const richWorkspaceRow = (w: Workspace, taskId: number, theme: Theme): string =>
 };
 
 export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): string => {
+  const suffix = report.editWorkers ? " --edit-workers" : "";
   if (!theme.rich) {
     if (report.synthesisRequested) {
       const final = report.synthesis?.task;
@@ -377,7 +386,7 @@ export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): strin
                 ...taskBody(final),
               ]
             : [
-                `No final report yet. Check the assignments and run 'gettomo resume ${report.task.id}' to continue.`,
+                `No final report yet. Check the assignments and run 'gettomo resume ${report.task.id}${suffix}' to continue.`,
               ]),
         ].join("\n") + "\n"
       );
@@ -388,7 +397,7 @@ export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): strin
         ? [`  Reused the session from task #${report.task.parentId}.`]
         : []),
       ...(report.workspace ? workspaceLines(report.workspace, report.task.id) : []),
-      ...taskBody(report.task),
+      ...taskBody(report.task, suffix),
     ];
     if (report.assignmentProblem !== null) {
       lines.push("", `Assignments ignored: ${report.assignmentProblem}`);
@@ -418,7 +427,7 @@ export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): strin
               subRow(
                 theme.paint(
                   "dim",
-                  `No final report yet. Check the assignments and run 'gettomo resume ${report.task.id}' to continue.`,
+                  `No final report yet. Check the assignments and run 'gettomo resume ${report.task.id}${suffix}' to continue.`,
                 ),
                 theme,
               ),
@@ -438,7 +447,7 @@ export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): strin
         ]
       : []),
     ...(report.workspace ? [richWorkspaceRow(report.workspace, report.task.id, theme)] : []),
-    ...richTaskOutcome(report.task, theme),
+    ...richTaskOutcome(report.task, theme, "  ", suffix),
   ];
   if (report.assignmentProblem !== null) {
     lines.push(

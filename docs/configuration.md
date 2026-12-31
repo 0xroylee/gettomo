@@ -2,7 +2,7 @@
 
 ## Saved runtime defaults
 
-`gettomo setup` writes `$GETTOMO_HOME/config.yaml` with the selected runtime and its optional `paseoUrl`, `paseoCodexEditMode`, `herdrSession`, or `avatarStyle`. CLI flags take precedence over `GETTOMO_*` variables, followed by legacy `FRIENDS_*` variables, the YAML values, and built-in defaults. Paseo URLs must use WebSockets and omit credentials, query strings, and fragments. A damaged config blocks commands with exit status 4. Repair the file before rerunning setup.
+`gettomo setup` writes `$GETTOMO_HOME/config.yaml` with the selected runtime and its optional `paseoUrl`, `paseoEditModes`, `paseoCodexEditMode`, `herdrSession`, or `avatarStyle`. CLI flags take precedence over `GETTOMO_*` variables, followed by legacy `FRIENDS_*` variables, the YAML values, and built-in defaults. Paseo URLs must use WebSockets and omit credentials, query strings, and fragments. A damaged config blocks commands with exit status 4. Repair the file before rerunning setup.
 
 New installations use `~/.gettomo`. GetTomo reuses an existing `~/.agent-friends` directory, including Slack pairing and session links. To override the location, use `--home`, `GETTOMO_HOME` or `FRIENDS_HOME`, in that order. See [upgrade and rollback](release.md#upgrade-and-roll-back).
 
@@ -55,18 +55,24 @@ This starts a new task. The original session, worktree and permissions stay on t
 
 ### Local Paseo edit permissions
 
-To save the Codex mode across CLI upgrades, edit the private `config.yaml` in your GetTomo home. Keep existing settings. For example, a dedicated Factory home can use the following settings.
+To choose a mode for new editable sessions, set `paseoEditModes` in your GetTomo home's `config.yaml`. Keep your other settings. The file must belong to you and have mode `0600` (`chmod 600`). Omit a provider to keep Paseo's default.
+
+**Only grant broad access to trusted agents and projects.** Modes such as `full-access` and `bypassPermissions` can let a worker change files outside its worktree without asking. Worktrees separate Git changes and provide no filesystem sandbox.
+
+For example, a dedicated home for trusted work could select these modes if the daemon offers them.
 
 ```yaml
 runtime: paseo
-paseoCodexEditMode: auto-review
+paseoEditModes:
+  codex: auto-review
+  claude: bypassPermissions
 ```
 
-The file must belong to you and have mode `0600` (`chmod 600`). Omit the key to use Paseo’s default. Set `auto` for default permissions or `auto-review` to let Codex review approval requests. Some actions may still need you.
+Use exact provider and mode IDs. For example, a daemon may offer `full-access` for Codex, `allow-all` for Copilot or `full` for OMP. GetTomo checks each configured mode with the local daemon before creating that provider's editable session. If the lookup fails or the mode is missing, the session does not start. The prepared worktree can remain for a retry. Check the provider's available modes and correct or remove the entry.
 
-**Full Access** (`full-access`) gives the agent broad access to your machine, including files outside its worktree. Use it only in a separate, trusted home for trusted tasks. Every new local Paseo Codex `ask --edit` in that home, including Factory builders, inherits the setting. A worktree isolates Git changes only.
-
-Rerunning setup for Paseo preserves the setting. Switching the saved runtime removes it. Changes apply to new sessions only. Reviewers without `--edit`, other providers, and other runtimes keep their usual permissions. Factory still requires local authorization to publish a PR.
+- A local `ask --edit`, including a Factory builder, uses the selected provider mode. So do workers started with [`--edit-workers`](groups.md#let-team-workers-edit). The team leader, ordinary reviewers and existing sessions keep their usual permissions. Factory still requires owner authorization to publish.
+- Existing `paseoCodexEditMode` settings keep working. Choose one place to configure Codex. Setting both that key and `paseoEditModes.codex` blocks the configuration. Codex `auto-review` can still prompt for some actions.
+- Rerunning setup for Paseo preserves both settings. Switching the saved runtime removes them. Other runtimes ignore Paseo modes.
 
 ## How it works
 

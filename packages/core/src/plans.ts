@@ -1,8 +1,18 @@
 import { Effect, Option, Result, Semaphore } from "effect";
 import { delivered } from "./directory.ts";
 import { FriendsError, failWith } from "./errors.ts";
-import { type Decision, type GroupConfig, type GroupRun, type Task } from "./model.ts";
-import { type AgentRuntime, FriendRegistry, HostEnv, Ledger, RunQueue } from "./ports.ts";
+import {
+  EDIT_WORKERS_MESSAGE_PREFIX,
+  isAdapterRequestId,
+  sessionAccess,
+  sessionLinkOrigin,
+  taskKind,
+  type Decision,
+  type GroupConfig,
+  type GroupRun,
+  type Task,
+} from "./model.ts";
+import { AgentRuntime, FriendRegistry, HostEnv, Ledger, RunQueue } from "./ports.ts";
 import {
   type Assignment,
   assignmentKey,
@@ -563,6 +573,42 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
       owner === null ? requested : { ...requested, limit: owner.limit, synthesize: true };
     // Members' sessions start on the host that owns the lead's session, never another one.
     yield* requireHost(turn.host, `task #${turn.id}`);
+    // Neither a recorded grant nor a caller flag alone may authorize an editable dispatch.
+    const leadReceipt = yield* ledger.receipt(turn.requestScope, turn.requestId);
+    const editable = leadReceipt?.messageId.startsWith(EDIT_WORKERS_MESSAGE_PREFIX) ?? false;
+    if (editable !== Boolean(requested.editWorkers))
+      return yield* failWith(
+        "conflict",
+        "Repeat the original --edit-workers setting to collect this team request.",
+      );
+    if (editable) {
+      const runtime = yield* AgentRuntime;
+      const session = yield* ledger.session(turn.agentId);
+      if (
+        owner ||
+        root.id !== turn.id ||
+        turn.kind !== taskKind.group ||
+        turn.requestScope !== "ask:" + turn.target ||
+        isAdapterRequestId(turn.requestId) ||
+        !delivered(turn, leadReceipt) ||
+        !runtime.editing ||
+        session?.origin !== sessionLinkOrigin.created ||
+        session.taskId !== turn.id ||
+        session.host !== turn.host ||
+        session.friend !== turn.friend
+      )
+        return yield* failWith("blocked", "Cannot verify the original local team request.");
+      const state = yield* runtime.inspect(turn.agentId);
+      if (
+        state?.agentId !== turn.agentId ||
+        state.cwd !== host.cwd ||
+        state.access === sessionAccess.edit
+      )
+        return yield* failWith(
+          "conflict",
+          "Collect editable workers from the leader's original directory.",
+        );
+    }
     // A stored decision is authoritative: settling the turn again reports the same outcome.
     const stored = yield* recordedDecisions(turn.id);
     const plan = yield* resolvePlan(
@@ -702,7 +748,8 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
               notes,
               budget,
             ),
-            access: "read-only",
+            access: editable ? sessionAccess.edit : sessionAccess.readOnly,
+            ...(editable ? { messageId: EDIT_WORKERS_MESSAGE_PREFIX + host.newId() } : {}),
             session: { mode: "new" },
             guard: {
               taskId: turn.id,
@@ -754,8 +801,9 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
 
 export const finishTurn = (dispatched: DispatchResult, options: WaitOptions) =>
   Effect.gen(function* () {
+    const report = options.editWorkers ? { ...dispatched, editWorkers: true as const } : dispatched;
     if (dispatched.error !== null) {
-      return { ...dispatched, assignments: [], assignmentProblem: null } satisfies TurnReport;
+      return { ...report, assignments: [], assignmentProblem: null } satisfies TurnReport;
     }
     const timed = options;
     const task = yield* collectDispatch(dispatched, remaining(timed));
@@ -766,7 +814,7 @@ export const finishTurn = (dispatched: DispatchResult, options: WaitOptions) =>
     ) {
       const settled = yield* settleAssignments(task, timed);
       return {
-        ...dispatched,
+        ...report,
         task,
         ...("synthesis" in settled ? { synthesis: settled.synthesis } : {}),
         ...("synthesisRequested" in settled
@@ -776,7 +824,7 @@ export const finishTurn = (dispatched: DispatchResult, options: WaitOptions) =>
         assignmentProblem: settled.problem,
       } satisfies TurnReport;
     }
-    return { ...dispatched, task, assignments: [], assignmentProblem: null } satisfies TurnReport;
+    return { ...report, task, assignments: [], assignmentProblem: null } satisfies TurnReport;
   });
 
 // ---------------------------------------------------------------------------
@@ -1012,6 +1060,9 @@ export const retryPlan = (leadId: number, key: string, to?: string, options: Ret
     const ledger = yield* Ledger;
     const registry = yield* FriendRegistry;
     const view = yield* planView(leadId);
+    const leadReceipt = yield* ledger.receipt(view.lead.requestScope, view.lead.requestId);
+    if (leadReceipt?.messageId.startsWith(EDIT_WORKERS_MESSAGE_PREFIX))
+      return yield* failWith("conflict", "Start a new team request to replace an editable worker.");
     const marker =
       options.requestId === undefined
         ? undefined

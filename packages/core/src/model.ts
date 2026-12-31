@@ -117,6 +117,8 @@ export function resolveFriendAvatar(name: string, preset?: FriendPreset, avatar?
 
 /** The receipt retains this identifier on failed retries. Literal prompts can match a skill label. */
 export const SKILL_MESSAGE_PREFIX = "friends-skill-";
+/** Internal delivery identity for a local team lead and its isolated editable workers. */
+export const EDIT_WORKERS_MESSAGE_PREFIX = "friends-edit-workers-";
 
 export const isSkillName = (value: unknown): value is string =>
   typeof value === "string" && value.length <= 64 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value);
@@ -482,7 +484,11 @@ export const paseoCodexEditMode = {
 } as const;
 export type PaseoCodexEditMode = (typeof paseoCodexEditMode)[keyof typeof paseoCodexEditMode];
 
+/** Exact Paseo provider IDs mapped to owner-selected permission modes for new edit sessions. */
+export type PaseoEditModes = Readonly<Record<string, string>>;
+
 export interface HomeConfig {
+  readonly paseoEditModes?: PaseoEditModes | undefined;
   readonly promptContextChars?: number | undefined;
   readonly paseoCodexEditMode?: PaseoCodexEditMode | undefined;
   readonly runtime: RuntimeName;

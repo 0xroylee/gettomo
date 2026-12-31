@@ -9,6 +9,7 @@ import {
   paseoCodexEditMode,
   runtimeName,
   type HomeConfig,
+  type PaseoEditModes,
 } from "@gettomo/core";
 import { PRIVATE_DIR_MODE, writePrivateFileAtomic } from "@gettomo/platform";
 import { Effect } from "effect";
@@ -18,6 +19,21 @@ import { rejectDuplicateKeys } from "./yaml-guard.ts";
 const header =
   "# GetTomo home defaults. Flags and GETTOMO_* environment variables override these values.\n";
 export const homeConfigPath = (home: string): string => join(home, "config.yaml");
+
+function isEditModes(value: unknown): value is PaseoEditModes {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const entries = Object.entries(value);
+  return (
+    entries.length > 0 &&
+    entries.every(
+      ([provider, mode]) =>
+        /^[a-zA-Z][a-zA-Z0-9_.-]*$/.test(provider) &&
+        !Object.hasOwn(Object.prototype, provider) &&
+        typeof mode === "string" &&
+        /^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/.test(mode),
+    )
+  );
+}
 
 function validate(data: unknown): HomeConfig {
   if (
@@ -33,6 +49,7 @@ function validate(data: unknown): HomeConfig {
           "herdrSession",
           "avatarStyle",
           "paseoCodexEditMode",
+          "paseoEditModes",
         ].includes(key),
     )
   ) {
@@ -44,6 +61,7 @@ function validate(data: unknown): HomeConfig {
     herdrSession,
     avatarStyle,
     paseoCodexEditMode: mode,
+    paseoEditModes,
     promptContextChars,
   } = data as Record<string, unknown>;
   if (
@@ -53,6 +71,13 @@ function validate(data: unknown): HomeConfig {
       promptContextChars < 1)
   )
     throw new Error("Invalid prompt context budget");
+  if (
+    paseoEditModes !== undefined &&
+    (runtime !== runtimeName.paseo ||
+      !isEditModes(paseoEditModes) ||
+      (mode !== undefined && Object.hasOwn(paseoEditModes, "codex")))
+  )
+    throw new Error("Invalid Paseo edit modes");
   const editMode = Object.values(paseoCodexEditMode).find((value) => value === mode);
   if (mode !== undefined && (runtime !== runtimeName.paseo || !editMode))
     throw new Error("Invalid Paseo Codex edit mode");
@@ -82,6 +107,7 @@ function validate(data: unknown): HomeConfig {
     runtime,
     ...(promptContextChars !== undefined ? { promptContextChars } : {}),
     ...(editMode !== undefined ? { paseoCodexEditMode: editMode } : {}),
+    ...(paseoEditModes !== undefined ? { paseoEditModes } : {}),
     ...(paseoUrl !== undefined ? { paseoUrl } : {}),
     ...(herdrSession !== undefined ? { herdrSession } : {}),
     ...(avatarStyle !== undefined ? { avatarStyle } : {}),
@@ -95,10 +121,10 @@ export function readHomeConfigSync(home: string): HomeConfig | null {
     if (!stat) return null;
     if (!stat.isFile()) throw new Error("Expected a regular file");
     const source = new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path));
-    rejectDuplicateKeys(source);
+    rejectDuplicateKeys(source, "paseoEditModes");
     const config = validate(Bun.YAML.parse(source));
     if (
-      config.paseoCodexEditMode &&
+      (config.paseoCodexEditMode || config.paseoEditModes) &&
       (stat.uid !== process.getuid?.() || (stat.mode & 0o7777) !== 0o600)
     )
       throw new Error("Expected private edit settings");
@@ -124,6 +150,9 @@ export const writeHomeConfig = (
         runtime,
         ...(config.promptContextChars !== undefined
           ? { promptContextChars: config.promptContextChars }
+          : {}),
+        ...(runtime === runtimeName.paseo && config.paseoEditModes !== undefined
+          ? { paseoEditModes: config.paseoEditModes }
           : {}),
         ...(runtime === runtimeName.paseo && config.paseoCodexEditMode !== undefined
           ? { paseoCodexEditMode: config.paseoCodexEditMode }

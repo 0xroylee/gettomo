@@ -2,6 +2,8 @@ import { sessionRuntime } from "./model.ts";
 import { Duration, Effect, Option } from "effect";
 import { FriendsError, failWith, type ErrorCode } from "./errors.ts";
 import {
+  EDIT_WORKERS_MESSAGE_PREFIX,
+  taskKind,
   type DeliveryReceipt,
   isGroupTarget,
   isSdkSpaceScope,
@@ -49,6 +51,7 @@ export interface AssignmentReport extends Assignment {
 }
 
 export interface TurnReport extends DispatchResult {
+  readonly editWorkers?: true;
   /** Where an editable session keeps its changes. */
   readonly workspace?: Workspace;
   readonly synthesis?: DispatchResult;
@@ -58,6 +61,8 @@ export interface TurnReport extends DispatchResult {
 }
 
 export interface WaitOptions {
+  /** Local owner opt-in for a fresh team plan or collection of that same plan. */
+  readonly editWorkers?: boolean;
   readonly wait: boolean;
   readonly timeoutMs: number;
   readonly deadlineMs?: number | undefined;
@@ -145,11 +150,31 @@ interface DispatchInput {
       };
 }
 
-const resumeHint = (id: number) => `Run 'gettomo resume ${id}' to check.`;
+export const resumeCommand = (task: Task, receipt: DeliveryReceipt | null) => {
+  const workers =
+    task.kind === taskKind.group &&
+    receipt?.taskId === task.id &&
+    receipt.messageId.startsWith(EDIT_WORKERS_MESSAGE_PREFIX);
+  return `gettomo resume ${task.id}${workers ? " --edit-workers" : ""}`;
+};
+
+/** Recovery instructions follow the receipt, never the caller's prompt or request ID. */
+export const resumeInstruction = (task: Task) =>
+  task.kind === taskKind.group
+    ? Ledger.use((ledger) =>
+        Effect.map(ledger.receipt(task.requestScope, task.requestId), (receipt) =>
+          resumeCommand(task, receipt),
+        ),
+      )
+    : Effect.succeed(resumeCommand(task, null));
 
 /** One reply per turn: a session's next turn waits until the previous task's reply is recorded. */
 export const unsettledMessage = (task: Task) =>
-  `task #${task.id} on session ${task.agentId} has no recorded reply yet (${task.status}); nothing was sent. Run 'gettomo resume ${task.id}' first so each reply stays with its own task.`;
+  Effect.map(
+    resumeInstruction(task),
+    (command) =>
+      `task #${task.id} on session ${task.agentId} has no recorded reply yet (${task.status}); nothing was sent. Run '${command}' first so each reply stays with its own task.`,
+  );
 
 /** Refuses to resolve a stored session ID on a different runtime host. */
 export const requireHost = (expected: string, what: string) =>
@@ -182,7 +207,7 @@ export const existingOutcome = (task: Task, receipt: DeliveryReceipt): DispatchR
       delivery: "in-progress",
       error: new FriendsError({
         code: "conflict",
-        message: `request "${receipt.requestId}" is already being delivered as task #${task.id}; it was not sent again. ${resumeHint(task.id)}`,
+        message: `request "${receipt.requestId}" is already being delivered as task #${task.id}; it was not sent again. Run '${resumeCommand(task, receipt)}' to check.`,
       }),
     };
   }
@@ -191,7 +216,7 @@ export const existingOutcome = (task: Task, receipt: DeliveryReceipt): DispatchR
     delivery: "uncertain",
     error: new FriendsError({
       code: "uncertain",
-      message: `delivery of task #${task.id} is unconfirmed; it was not sent again. ${resumeHint(task.id)}`,
+      message: `delivery of task #${task.id} is unconfirmed; it was not sent again. Run '${resumeCommand(task, receipt)}' to check.`,
     }),
   };
 };
@@ -271,7 +296,7 @@ export const dispatch = (
           return yield* failWith("blocked", "Missing or inconsistent session receipt.");
         if (previous.status === "failed") continue;
         if (previous.status !== "delivered")
-          return yield* failWith("conflict", unsettledMessage(row.task));
+          return yield* failWith("conflict", yield* unsettledMessage(row.task));
         messages.push(previous.messageId);
       }
       if (!messages.length)
@@ -318,7 +343,7 @@ export const dispatch = (
       );
     }
     if (claim._tag === "SessionBusy")
-      return yield* failWith("conflict", unsettledMessage(claim.task));
+      return yield* failWith("conflict", yield* unsettledMessage(claim.task));
     if (claim._tag === "Existing") return existingOutcome(claim.task, claim.receipt);
     const { task, receipt } = claim;
     const send =
@@ -396,7 +421,7 @@ export const dispatch = (
           return existingOutcome(outcome.task, outcome.receipt);
         const reported = new FriendsError({
           code: "uncertain",
-          message: `delivery of task #${task.id} is unconfirmed (${error.message}); it will not be sent again automatically. ${resumeHint(task.id)}`,
+          message: `delivery of task #${task.id} is unconfirmed (${error.message}); it will not be sent again automatically. Run '${resumeCommand(task, receipt)}' to check.`,
         });
         return {
           task: outcome.task,
@@ -497,7 +522,7 @@ export const awaitTask = (
             message:
               error.code === unverifiedTurn
                 ? `${error.message} Inspect 'gettomo task ${task.id}' before continuing. Do not resend the prompt.`
-                : `${error.message}. Task #${task.id} was delivered; run 'gettomo resume ${task.id}' later.`,
+                : `${error.message}. Task #${task.id} was delivered; run '${resumeCommand(task, receipt)}' later.`,
           }),
       ),
     );

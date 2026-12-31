@@ -1,3 +1,4 @@
+import { resumeCommand, resumeInstruction } from "./dispatch.ts";
 import { readTarget } from "./target.ts";
 import { Effect } from "effect";
 import { failWith, FriendsError } from "./errors.ts";
@@ -104,16 +105,21 @@ const summarize = (ordered: readonly VerifiedTurn[]) => {
   };
 };
 
-const actionFor = (session: LiveSession, label: string, task?: Task): string | null => {
+const actionFor = (
+  session: LiveSession,
+  label: string,
+  task: Task | undefined,
+  resume: string | undefined,
+): string | null => {
   if (session.status === "permission") return `Answer in ${label}`;
   if (session.status === "unavailable") return `Check provider in ${label}`;
   if (task?.status === "uncertain" || task?.status === "dispatching")
-    return `Check delivery: gettomo resume ${task.id}`;
+    return `Check delivery: ${resume}`;
   if (session.status === "running") return null;
   if (session.status === "error" || task?.status === "failed")
     return task ? `Inspect: gettomo task ${task.id}` : `Inspect error in ${label}`;
   if (task?.status === "needs-attention" || task?.status === "running")
-    return `Collect reply: gettomo resume ${task.id}`;
+    return `Collect reply: ${resume}`;
   return session.attention ? `Review in ${label}` : null;
 };
 
@@ -214,6 +220,12 @@ const directory = (all: boolean, routing = false) =>
         (task?.status === taskState.completed || (routing && task && unsettled(task)))
           ? summarize(verified.ordered)
           : undefined;
+      const resume =
+        task &&
+        (task.id === verified?.latest.id
+          ? verified.resume
+          : ((yield* recoverUnreadableSession(resumeInstruction(task))) ??
+            resumeCommand(task, null)));
       const session: SessionSummary = {
         ...live,
         host,
@@ -222,7 +234,7 @@ const directory = (all: boolean, routing = false) =>
         taskStatus: task?.status ?? null,
         summary: context?.summary ?? (compact(prompts[0] || live.title) || "Untitled session"),
         ...(context?.episode ? { episode: context.episode } : {}),
-        action: actionFor(live, label, task),
+        action: actionFor(live, label, task, resume),
       };
       rows.push({
         session,
@@ -401,7 +413,7 @@ const select = (
     if (pending)
       return result(
         "blocked",
-        `Task #${pending.id} has unsettled work. Run gettomo resume ${pending.id} first.`,
+        `Task #${pending.id} has unsettled work. Run ${yield* resumeInstruction(pending)} first.`,
         s,
       );
     if (s.status !== "idle" && (!allowClosed || s.status !== "closed"))
@@ -575,10 +587,12 @@ const verifiedHistory = (link: SessionLink, recent: readonly SessionTask[]) =>
         Number(b.delivered) - Number(a.delivered) ||
         b.task.id - a.task.id,
     );
+    const latest = ordered[0]?.task ?? origin.task;
     return {
       origin: origin.task,
       root: origin.root,
-      latest: ordered[0]?.task ?? origin.task,
+      latest,
+      resume: resumeCommand(latest, origin.receipt),
       ordered,
     };
   });
