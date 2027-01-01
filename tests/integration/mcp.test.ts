@@ -5,6 +5,7 @@ import { createInterface } from "node:readline";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { assignmentPlan, bin, buildCli, COORDINATOR_REPLY, sandbox } from "./cli-sandbox.ts";
+import { rpcMethod } from "../../packages/sdk/src/choices.ts";
 import { call, initialize, initialized, mcp } from "./mcp-sandbox.ts";
 import { scriptedCli } from "./scripted-cli.ts";
 
@@ -275,7 +276,7 @@ test("MCP receipts round-trip the caller ID once, even for a literal mcp: prefix
 });
 test("MCP replays an ask ending in a lone surrogate", () => {
   const sb = setup();
-  const request = call("ask", { ...ask, prompt: "hello\ud83d" });
+  const request = call(rpcMethod.ask, { ...ask, prompt: "hello\ud83d" });
   const [first, replay] = sb.runMcp([request, request]);
   expect(value(first).taskId).toBe(1);
   expect(value(replay).taskId).toBe(1);
@@ -285,7 +286,7 @@ test("MCP replays an ask ending in a lone surrogate", () => {
 test("MCP replays a route with a lone surrogate", () => {
   const sb = setup();
   const route = call("route", { ...ask, prompt: ask.prompt + "\ud83d", requestId: "follow" });
-  const [base, first, replay] = sb.runMcp([call("ask", ask), route, route]);
+  const [base, first, replay] = sb.runMcp([call(rpcMethod.ask, ask), route, route]);
   expect(value(base).taskId).toBe(1);
   expect(value(first).taskId).toBe(2);
   expect(value(replay).taskId).toBe(2);
@@ -619,7 +620,7 @@ for (const source of Object.values(sender)) {
 test("MCP identifies an uncertain ask with a lone surrogate before inspection", () => {
   const sb = setup();
   sb.setScenario({ faults: { start: fault.after, inspect: fault.unavailable } });
-  const request = call("ask", { ...ask, prompt: "hello\ud83d" });
+  const request = call(rpcMethod.ask, { ...ask, prompt: "hello\ud83d" });
   const [first, replay] = sb.runMcp([request, request]);
   uncertain(first, 1);
   uncertain(replay, 1);

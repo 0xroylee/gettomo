@@ -2,8 +2,7 @@
 
 ## [Unreleased]
 
-- Retrying a prompt with an unpaired UTF-16 surrogate now returns the original task or run when you use the same request ID. MCP also identifies the task when delivery is unconfirmed and the runtime is unavailable.
-
+- Retrying a prompt with an unpaired UTF-16 surrogate now returns the original task or run when you use the same request ID. MCP recognizes its own unconfirmed delivery on an identical replay even when the runtime cannot be inspected.
 - Official TypeScript MCP SDK 1.x clients previously could not read GetTomo tool errors. [Read the code and remedy](docs/mcp.md#read-a-result) in the first text block. An `uncertain` error includes the task ID for `collect` when the MCP server recorded its own unconfirmed dispatch in this working directory and omits it otherwise.
 - MCP dispatch and collection now wait 45 seconds by default so the server can reply before common 60-second client timeouts. The RPC and GetTomo SDK defaults remain 60 seconds.
 - [Watch checks in Slack](docs/slack.md#monitors-in-slack) with one updating thread reply, a final result in the main conversation, and DM commands to list or stop monitors.

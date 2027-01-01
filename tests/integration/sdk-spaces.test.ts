@@ -108,6 +108,16 @@ test("Space creates preset and custom Bots on first use in a fresh home and reje
   }
 }, 20_000);
 
+test("Space replays a prompt ending in a lone surrogate", async () => {
+  const { sb, options } = fixture();
+  const client = await open(options);
+  const thread = client.thread({ id: "review", bot: reviewer });
+  const request = { requestId: "first", prompt: "hello\ud83d" };
+  const first = await thread.ask(request);
+  expect((await thread.ask(request)).id).toBe(first.id);
+  expect(sb.state().messages).toHaveLength(1);
+});
+
 test("Space isolates repeated request IDs, operations, and briefings by checkout and host", async () => {
   const { sb, options } = fixture({ host: "east" });
   const { options: westOptions } = fixture({ host: "west" });

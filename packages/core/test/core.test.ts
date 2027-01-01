@@ -31,6 +31,11 @@ import {
   type PlanView,
   renderInstantView,
   stripAssignmentBlocks,
+  RunQueue,
+  Runs,
+  runState,
+  runtimeName,
+  sessionLinkOrigin,
   status as taskStatus,
   taskKind,
   type Task,
@@ -926,7 +931,7 @@ const deliveryTask = (status: Task["status"]): Task => ({
 });
 
 // RPC normalizes before core and process arguments cannot preserve lone surrogates.
-test.each([
+const surrogateCases = [
   ["\ud83dabc", "�abc"],
   ["a\ud83dbc", "a�bc"],
   ["hello\ud83d", "hello�"],
@@ -937,74 +942,128 @@ test.each([
   ["\ud83dA\ude00😀\ud83d", "�A�😀�"],
   ["hello😀", "hello😀"],
   ["hello", "hello"],
-] as const)(
-  "ask reuse replays surrogate input %j against stored text and rejects changes",
+] as const;
+
+const root = deliveryTask(taskStatus.completed);
+const replayServices = Layer.mergeAll(
+  Layer.succeed(HostEnv, { cwd: "/job", now: () => "now", newId: () => "id" }),
+  Layer.succeed(
+    FriendRegistry,
+    FriendRegistry.of({
+      ...({} as typeof FriendRegistry.Service),
+      readFriend: () => Effect.succeed(friend(root.friend, "")),
+      readGroup: (name) =>
+        Effect.succeed({ name, lead: root.friend, members: [root.friend], createdAt: "now" }),
+    }),
+  ),
+  Layer.succeed(
+    AgentRuntime,
+    AgentRuntime.of({
+      ...({} as typeof AgentRuntime.Service),
+      name: runtimeName.paseo,
+      host: () => Effect.succeed(root.host),
+    }),
+  ),
+);
+
+const follow = { requestId: "follow", wait: false, timeoutMs: 1000 };
+const replayTurns = {
+  [root.requestScope]: (prompt: string) =>
+    Friends.ask({ ...follow, target: root.target, prompt, reuse: true }),
+  [Friends.resumeScope(root.id)]: (prompt: string) =>
+    Friends.resume({ ...follow, taskId: root.id, prompt }),
+  ["route:" + root.target]: (prompt: string) =>
+    Friends.route({ ...follow, target: root.target, prompt }),
+};
+
+for (const [requestScope, turn] of Object.entries(replayTurns)) {
+  test.each(surrogateCases)(
+    requestScope + " replays surrogate input %j against stored text and rejects changes",
+    async (raw, stored) => {
+      const task: Task = {
+        ...root,
+        id: 2,
+        requestId: follow.requestId,
+        requestScope,
+        kind: taskKind.followup,
+        parentId: root.id,
+        sessionMode: "existing",
+        prompt: stored,
+      };
+      const receipt: DeliveryReceipt = {
+        requestScope: task.requestScope,
+        requestId: task.requestId,
+        taskId: task.id,
+        agentId: task.agentId,
+        messageId: "message",
+        attempts: 1,
+        status: "delivered",
+        detail: null,
+        updatedAt: "now",
+      };
+      const ledger = Ledger.of({
+        ...({} as typeof Ledger.Service),
+        receipt: (scope, id) =>
+          Effect.succeed(scope === task.requestScope && id === task.requestId ? receipt : null),
+        conversation: () => Effect.succeed({ root, tasks: [root, task] }),
+        getTask: (id) => Effect.succeed(id === root.id ? root : task),
+        session: () =>
+          Effect.succeed({
+            agentId: root.agentId,
+            host: root.host,
+            friend: root.friend,
+            model: friend(root.friend, "").model,
+            taskId: root.id,
+            origin: sessionLinkOrigin.created,
+            createdAt: "now",
+          }),
+        claim: (input) =>
+          Effect.succeed(
+            input.task.prompt === stored
+              ? { _tag: "Existing", task, receipt }
+              : { _tag: "Mismatch", task, field: "request" },
+          ),
+      });
+      const replay = (prompt: string) =>
+        Effect.runPromise(
+          turn(prompt).pipe(Effect.provideService(Ledger, ledger), Effect.provide(replayServices)),
+        );
+      expect((await replay(raw)).task).toEqual(task);
+      expect((await replay(stored)).task).toEqual(task);
+      await expect(replay(raw + "!")).rejects.toMatchObject({ code: "conflict" });
+    },
+  );
+}
+
+test.each(surrogateCases)(
+  "submitRun replays surrogate input %j against queued text and rejects changes",
   async (raw, stored) => {
-    const root = deliveryTask(taskStatus.completed);
-    const task: Task = {
-      ...root,
-      id: 2,
-      requestId: "follow",
-      kind: taskKind.followup,
-      parentId: root.id,
-      sessionMode: "existing",
-      prompt: stored,
-    };
+    const queue = RunQueue.of({
+      ...({} as typeof RunQueue.Service),
+      add: (input, now) =>
+        Effect.succeed({
+          _tag: input.prompt === stored ? "Existing" : "Mismatch",
+          run: {
+            ...input,
+            id: 1,
+            prompt: stored,
+            state: runState.queued,
+            leadTask: null,
+            note: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        }),
+    });
     const replay = (prompt: string) =>
       Effect.runPromise(
-        Friends.ask({
-          target: task.target,
-          requestId: task.requestId,
-          prompt,
-          reuse: true,
-          wait: false,
-          timeoutMs: 1000,
-        }).pipe(
-          Effect.provideService(
-            HostEnv,
-            HostEnv.of({ cwd: "/job", now: () => "now", newId: () => "id" }),
-          ),
-          Effect.provideService(
-            FriendRegistry,
-            FriendRegistry.of({
-              ...({} as typeof FriendRegistry.Service),
-              readFriend: () => Effect.succeed(friend(task.friend, "")),
-            }),
-          ),
-          Effect.provideService(
-            AgentRuntime,
-            AgentRuntime.of({
-              ...({} as typeof AgentRuntime.Service),
-              host: () => Effect.succeed(task.host),
-            }),
-          ),
-          Effect.provideService(
-            Ledger,
-            Ledger.of({
-              ...({} as typeof Ledger.Service),
-              receipt: () =>
-                Effect.succeed({
-                  requestScope: task.requestScope,
-                  requestId: task.requestId,
-                  taskId: task.id,
-                  agentId: task.agentId,
-                  messageId: "message",
-                  attempts: 1,
-                  status: "delivered" as const,
-                  detail: null,
-                  updatedAt: "now",
-                }),
-              conversation: () => Effect.succeed({ root, tasks: [root, task] }),
-              getTask: () => Effect.succeed(task),
-            }),
-          ),
+        Runs.submitRun({ group: "@team", requestId: "retry", prompt }).pipe(
+          Effect.provideService(RunQueue, queue),
+          Effect.provide(replayServices),
         ),
       );
-    expect((await replay(raw)).task).toEqual(task);
-    expect((await replay(stored)).task).toEqual(task);
-    await expect(replay(raw + "!")).rejects.toThrow(
-      "Request ID already belongs to different work.",
-    );
+    expect(await replay(raw)).toEqual(await replay(stored));
+    await expect(replay(raw + "!")).rejects.toMatchObject({ code: "conflict" });
   },
 );
 
