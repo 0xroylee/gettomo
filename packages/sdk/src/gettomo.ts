@@ -179,7 +179,7 @@ export default class GetTomo {
           reply(
             await rpc.spaceAsk({
               target: profile.name,
-              threadId: threadId ?? idempotencyKey,
+              threadId,
               requestId: idempotencyKey,
               prompt,
               wait,

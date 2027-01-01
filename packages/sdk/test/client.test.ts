@@ -524,6 +524,7 @@ test("a lost SDK response retains the generated key for exact replay", async () 
  import {writeFileSync} from "node:fs";
  for await(const line of createInterface({input:process.stdin})){
  const {id,method,params}=JSON.parse(line);
+ if(method==="spaceAsk")writeFileSync("legacy-thread",params.threadId ?? "");
  if(method==="runCreate" || method==="spaceAsk"){
  writeFileSync("accepted",params.requestId);
  process.exit(1);
@@ -536,10 +537,10 @@ test("a lost SDK response retains the generated key for exact replay", async () 
   const max = await tomo.agents.retrieve("max");
   for (const send of [team.run, max.ask]) {
     const error = await send("Review").catch((e: unknown) => e);
-    expect(error).toMatchObject({
-      code: "uncertain",
-      idempotencyKey: readFileSync(join(dir, "accepted"), "utf8"),
-    });
+    const idempotencyKey = readFileSync(join(dir, "accepted"), "utf8");
+    expect(error).toMatchObject({ code: "uncertain", idempotencyKey });
+    if (send === max.ask)
+      expect(readFileSync(join(dir, "legacy-thread"), "utf8")).toBe(idempotencyKey);
   }
 });
 
