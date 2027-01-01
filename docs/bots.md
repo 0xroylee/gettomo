@@ -1,5 +1,7 @@
 # Discord setup and controls
 
+**Experimental and off by default since 0.7.0.** Run `export GETTOMO_EXPERIMENTAL=discord` before `gettomo discord setup`. Keep it set for Discord commands and in the environment that starts the bridge. Restart a running bridge to apply the change. Existing pairings stay on disk while Discord is off.
+
 Pair a dedicated Discord bot with your numeric owner ID to use that chat app as headquarters. Each bot token configures a chat bridge between headquarters and your local GetTomo daemon, separate from your teammates, models, and runtime. Discord also supports optional separate bot accounts for individual teammates via `--friend` under the same owner. An owner can start work in the directory where the GetTomo daemon runs. These requests can run local tools and consume provider credits. Keep bot tokens in your shell's secret store and out of chat, shell history, and the repository. See the [glossary](../GLOSSARY.md).
 
 ## Guided pairing

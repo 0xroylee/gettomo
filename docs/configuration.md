@@ -8,6 +8,12 @@ New installations use `~/.gettomo`. GetTomo reuses an existing `~/.agent-friends
 
 The default runtime is Paseo at `ws://127.0.0.1:6767/ws`. Use `--paseo-url` or `GETTOMO_PASEO_URL` to select a different daemon. Use `--runtime` or `GETTOMO_RUNTIME` to [choose another runtime host](terminal-runtimes.md#choose-a-host). The corresponding `GETTOMO_*` settings take precedence over legacy `FRIENDS_*` variables.
 
+### Experimental features
+
+Since 0.7.0, [MCP](mcp.md) and [Discord](bots.md) are off by default. Set `GETTOMO_EXPERIMENTAL=mcp` in the MCP client's server environment or `GETTOMO_EXPERIMENTAL=discord` for Discord commands and the bridge. Restart the server or bridge after changing its environment. To enable both in one environment, use `GETTOMO_EXPERIMENTAL=mcp,discord`.
+
+Names are case-sensitive. GetTomo trims spaces around each name and ignores empty and unknown entries. An empty value disables both features and takes precedence over the legacy `FRIENDS_EXPERIMENTAL`. Leave this setting out of `config.yaml`.
+
 ### Limit the context in a new session
 
 Add `promptContextChars` to your existing `$GETTOMO_HOME/config.yaml` to change how much background material GetTomo sends when opening a session. Keep your runtime and other settings.

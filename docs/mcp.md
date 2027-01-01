@@ -1,5 +1,7 @@
 # Connect a personal agent to GetTomo
 
+**Experimental and off by default since 0.7.0.** Set `GETTOMO_EXPERIMENTAL=mcp` in your MCP client’s server environment and restart the server.
+
 Start `gettomo mcp` from the project the agent may work in. The client launches the process and communicates over stdin and stdout. No chat pairing or background bridge is required. Use a trusted local client. It can spend model credits, read recorded conversations and receive model output containing private project context.
 
 Here is a client configuration for Paseo. Set the client's working directory separately. Choose `herdr` or `rex` for a [terminal runtime](terminal-runtimes.md), or omit `--runtime` to use the configured runtime.
@@ -9,6 +11,7 @@ Here is a client configuration for Paseo. Set the client's working directory sep
   "mcpServers": {
     "gettomo": {
       "command": "gettomo",
+      "env": { "GETTOMO_EXPERIMENTAL": "mcp" },
       "args": ["mcp", "--runtime", "paseo"]
     }
   }
