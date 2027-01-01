@@ -529,7 +529,8 @@ export function delivery(
         /^\d+$/.test(record.id)
       )
         throw Error(
-          `Builder task ${build.task.id} (needs-attention). Inspect with paseo inspect ${build.task.agentId}. ` +
+          `Builder task ${build.task.id} (needs-attention). Open session ${build.task.agentId} in the Paseo app. ` +
+            `If you have the Paseo CLI, you can also run paseo inspect ${build.task.agentId}. ` +
             "Resolve the permission in that session without sending a new prompt. " +
             `Run vb tasks unblock ${record.id}, then gettomo plugin run vercel-factory --resume ${record.id}.`,
         );

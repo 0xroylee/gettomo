@@ -1974,7 +1974,13 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
       const resume = [...command, "--resume", fix.id];
       const paused = (await run(once, 1)).error.message;
       expect(paused).toContain("needs-attention");
-      expect(paused).toContain("paseo inspect " + daemon.calls[0]!.id);
+      expect(paused).toContain(`Open session ${daemon.calls[0]!.id} in the Paseo app`);
+      expect(paused).toContain(
+        "If you have the Paseo CLI, you can also run paseo inspect " + daemon.calls[0]!.id,
+      );
+      expect(paused).toContain(
+        "Resolve the permission in that session without sending a new prompt.",
+      );
       expect(paused).toContain("vb tasks unblock " + fix.id);
       expect(paused).toContain("gettomo plugin run vercel-factory --resume " + fix.id);
       expect(paused).not.toContain("--approve");
