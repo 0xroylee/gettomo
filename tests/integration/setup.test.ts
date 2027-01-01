@@ -433,10 +433,36 @@ test("an explicit Orca session stays frozen even when a scripted host has the sa
   const sent = s.state().messages;
   for (const args of [
     ["resume", "1", "more"],
+    ["link", "max", "--agent", task.agentId],
+    ["link", "1", "--agent", task.agentId],
     replay,
     ["deliver", "preview", "1", "--check", "true"],
   ])
     expect(s.json(args, 5).error.message).toBe(orcaWorkRemoved);
+  expect(s.state().messages).toEqual(sent);
+  expect(s.json(["tasks"])).toHaveLength(1);
+});
+
+test("link cannot move a failed Orca task to a new session on the same host", () => {
+  const host = retiredRuntime.orca + ":qa";
+  const sessions = [{ id: "replacement", lastMessage: "Ready" }];
+  const s = sandbox({ host, sessions, faults: { await: "error" } });
+  s.setup();
+  expect(s.run(["ask", "max", "old work"]).status).toBe(1);
+  const before = s.json(["task", "1"]);
+  expect(before.task.status).toBe(taskStatus.failed);
+  {
+    using db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE sessions SET runtime=? WHERE agent_id=?", [
+      retiredRuntime.orca,
+      before.task.agentId,
+    ]);
+  }
+  s.setScenario({ host, sessions });
+  const sent = s.state().messages;
+  expect(s.json(["link", "1", "--agent", "replacement"], 5).error.message).toBe(orcaWorkRemoved);
+  expect(s.json(["task", "1"])).toEqual(before);
+  expect(s.json(["resume", "1", "more"], 5).error.message).toBe(orcaWorkRemoved);
   expect(s.state().messages).toEqual(sent);
 });
 

@@ -37,6 +37,7 @@ import {
   reconcile,
   checkTaskHost,
   requireHost,
+  requireSessionRuntime,
   sameAccess,
   type SpaceCollect,
   resumeInstruction,
@@ -534,6 +535,7 @@ const manualLinkTarget = (agentId: string) =>
       if (isSdkSpaceScope(root.requestScope))
         return yield* Effect.fail(sdkThreadOwnershipConflict());
     }
+    if (existing !== null) yield* requireSessionRuntime(agentId);
     return existing;
   });
 
@@ -558,6 +560,7 @@ export const link = (taskId: number, agentId: string) =>
         `task #${task.id} is already linked to session ${task.agentId}; follow up there with 'gettomo resume ${task.id} <prompt>'`,
       );
     }
+    if (task.agentId !== agentId) yield* requireSessionRuntime(task.agentId);
     const existing = yield* manualLinkTarget(agentId);
     if (task.agentId !== agentId && (isGroupTarget(task.target) || existing !== null))
       return yield* failWith(
