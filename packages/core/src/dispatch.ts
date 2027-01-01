@@ -61,6 +61,8 @@ export interface TurnReport extends DispatchResult {
 }
 
 export interface WaitOptions {
+  /** Best-effort notification once per new or reclaimed delivery, before sending. */
+  readonly onClaimed?: ((task: Task) => Effect.Effect<void>) | undefined;
   /** Local owner opt-in for a fresh team plan or collection of that same plan. */
   readonly editWorkers?: boolean;
   readonly wait: boolean;
@@ -123,7 +125,7 @@ export const promptContextChars = Effect.gen(function* () {
     : undefined;
 });
 
-interface DispatchInput {
+interface DispatchInput extends Pick<WaitOptions, "onClaimed"> {
   readonly scope: string;
   readonly requestId: string;
   readonly kind: TaskKind;
@@ -346,6 +348,8 @@ export const dispatch = (
       return yield* failWith("conflict", yield* unsettledMessage(claim.task));
     if (claim._tag === "Existing") return existingOutcome(claim.task, claim.receipt);
     const { task, receipt } = claim;
+    const { onClaimed } = input;
+    if (onClaimed) yield* Effect.ignoreCause(Effect.suspend(() => onClaimed(task)));
     const send =
       input.session.mode === "new"
         ? runtime.start({

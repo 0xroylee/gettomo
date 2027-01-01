@@ -35,6 +35,7 @@ import {
   spaceBriefing,
   status,
   stripAssignmentBlocks,
+  type DeliveryReceipt,
   type Task,
   type ThreadContextMessage,
   type ThreadTurn,
@@ -70,6 +71,7 @@ interface RpcErrorPayload {
     readonly code: ErrorCode;
     readonly exitCode: number;
     readonly reason?: RpcReason;
+    readonly taskId?: number;
   };
 }
 
@@ -117,13 +119,19 @@ export const errorResponse = (
   message: string,
   code: ErrorCode,
   reason?: RpcReason,
+  taskId?: number,
 ): RpcResponse => ({
   jsonrpc: "2.0",
   id,
   error: {
     code: rpcCode,
     message,
-    data: { code, exitCode: exitCodeFor(code), ...(reason ? { reason } : {}) },
+    data: {
+      code,
+      exitCode: exitCodeFor(code),
+      ...(reason ? { reason } : {}),
+      ...(taskId !== undefined ? { taskId } : {}),
+    },
   },
 });
 
@@ -547,6 +555,47 @@ const reportAgentIds = (report: TurnReport): ReadonlyArray<string> => [
   ...(report.synthesis !== undefined ? [report.synthesis.task.agentId] : []),
   ...report.assignments.flatMap((a) => (a.child !== null ? [a.child.task.agentId] : [])),
 ];
+
+// Only this checked error can expose a task ID on the wire.
+class McpDeliveryError extends FriendsError {}
+
+// A request reservation can precede a competing CLI claim. Only the ledger
+// claimant records delivery ownership, independently of that reservation.
+const deliveryScope = (task: Task) => `mcp-delivery:${task.id}:${task.agentId}`;
+
+const mcpDeliveryObserver = Effect.map(HostEnv, (env) => ({
+  onClaimed: (task: Task) =>
+    provenance(deliveryScope(task), task.requestId, true).pipe(
+      Effect.provideService(HostEnv, env),
+      Effect.ignore,
+    ),
+}));
+
+const failIfOwnedMcpDelivery = (task: Task) =>
+  Effect.gen(function* () {
+    if (
+      yield* provenance(deliveryScope(task), task.requestId, false).pipe(
+        Effect.orElseSucceed(() => false),
+      )
+    )
+      return yield* Effect.fail(
+        new McpDeliveryError({
+          code: "uncertain",
+          taskId: task.id,
+          message: "Delivery is unconfirmed.",
+        }),
+      );
+  });
+
+const checkMcpReplay = (
+  receipt: DeliveryReceipt | null,
+  tasks: readonly Task[],
+  prompt: string,
+) => {
+  if (receipt?.status !== "uncertain") return Effect.void;
+  const task = tasks.find((t) => t.id === receipt.taskId);
+  return task?.prompt === prompt ? failIfOwnedMcpDelivery(task) : Effect.void;
+};
 
 const reportFailure = (report: TurnReport) => {
   if (report.error !== null)
@@ -1263,6 +1312,7 @@ export const dispatchRpcMethod = (
           if (conv.root.host !== runtimeHost || conv.tasks.some((t) => t.host !== runtimeHost)) {
             return yield* failWith("conflict", `${runtimeLabel(runtime.name)} host mismatch.`);
           }
+          if (adapter.source === "mcp") yield* checkMcpReplay(prior, conv.tasks, prompt);
           const convAgentIds = [...new Set(conv.tasks.map((t) => t.agentId))];
           preflightDirectory = yield* boundedVisibility(
             checkRpcVisibility(
@@ -1290,6 +1340,7 @@ export const dispatchRpcMethod = (
           reuse: false,
           edit: false,
           requireSameCwd: true,
+          ...(adapter.source === "mcp" ? yield* mcpDeliveryObserver : {}),
           wait,
           timeoutMs,
           ...(deadlineMs !== undefined ? { deadlineMs } : {}),
@@ -1297,6 +1348,8 @@ export const dispatchRpcMethod = (
           ...(threadContext !== undefined ? { threadContext } : {}),
         });
 
+        if (adapter.source === "mcp" && report.delivery === "uncertain")
+          yield* failIfOwnedMcpDelivery(report.task);
         const failure = reportFailure(report);
         if (failure !== null) return yield* Effect.fail(failure);
         if (report.delivery !== "sent") {
@@ -1367,6 +1420,14 @@ export const dispatchRpcMethod = (
         }
         const convAgentIds = [...new Set(conv.tasks.map((t) => t.agentId))];
         const unconfirmed = base.status === "dispatching" || base.status === "uncertain";
+        const adapterId = requestId === undefined ? undefined : `${adapter.source}:${requestId}`;
+        if (adapter.source === "mcp" && prompt !== undefined) {
+          if (unconfirmed) yield* failIfOwnedMcpDelivery(base);
+          if (adapterId !== undefined) {
+            const prior = yield* ledger.receipt(Friends.resumeScope(taskId), adapterId);
+            yield* checkMcpReplay(prior, conv.tasks, prompt);
+          }
+        }
         const directory = yield* boundedVisibility(
           checkRpcVisibility(
             conv.root,
@@ -1388,17 +1449,33 @@ export const dispatchRpcMethod = (
             !(yield* provenance(conv.root.requestScope, conv.root.requestId, false)))
         )
           return yield* failWith("conflict", "Session no longer visible in this workspace.");
-        const report = yield* Friends.resume({
-          taskId,
-          requireSameCwd: true,
-          ...(prompt !== undefined ? { prompt, edit: false } : {}),
-          ...(requestId !== undefined ? { requestId: `${adapter.source}:${requestId}` } : {}),
-          wait,
-          timeoutMs,
-          ...(deadlineMs !== undefined ? { deadlineMs } : {}),
-          ...(limit !== undefined ? { limit } : {}),
-        });
-
+        const outcome = yield* Effect.result(
+          Friends.resume({
+            taskId,
+            requireSameCwd: true,
+            ...(adapter.source === "mcp" ? yield* mcpDeliveryObserver : {}),
+            ...(prompt !== undefined ? { prompt, edit: false } : {}),
+            ...(adapterId !== undefined ? { requestId: adapterId } : {}),
+            wait,
+            timeoutMs,
+            ...(deadlineMs !== undefined ? { deadlineMs } : {}),
+            ...(limit !== undefined ? { limit } : {}),
+          }),
+        );
+        if (outcome._tag === "Failure") {
+          // Reconciliation can fail directly, without returning a turn report.
+          if (
+            adapter.source === "mcp" &&
+            prompt === undefined &&
+            unconfirmed &&
+            outcome.failure.code === "uncertain"
+          )
+            yield* failIfOwnedMcpDelivery(base);
+          return yield* Effect.fail(outcome.failure);
+        }
+        const report = outcome.success;
+        if (adapter.source === "mcp" && report.delivery === "uncertain")
+          yield* failIfOwnedMcpDelivery(report.task);
         const failure = reportFailure(report);
         if (failure !== null) return yield* Effect.fail(failure);
         if (unconfirmed) {
@@ -1585,6 +1662,7 @@ export async function executeRpc(
         safe.message,
         safe.code,
         outcome.failure.reason,
+        outcome.failure instanceof McpDeliveryError ? outcome.failure.taskId : undefined,
       );
     }
     if (

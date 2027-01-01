@@ -18,7 +18,6 @@ import packageJson from "../package.json" with { type: "json" };
 import type { CliIo, Services } from "./cli-context.ts";
 import { checkWorkspaceVisibility, inspectWorkspaceSessions } from "./panel.ts";
 import {
-  DEFAULT_TIMEOUT_MS,
   MAX_TIMEOUT_MS,
   MAX_RPC_LINE_BYTES,
   dispatchRpcMethod,
@@ -49,9 +48,20 @@ const requestId = {
   pattern: RPC_REQUEST_ID.source,
   description: "Stable across retries of this turn",
 };
+const MCP_DEFAULT_TIMEOUT_MS = 45_000;
+export const mcpWaitArgs = (args: Record<string, unknown>): Record<string, unknown> => ({
+  timeoutMs: MCP_DEFAULT_TIMEOUT_MS,
+  ...args,
+});
+
 const waitOptions = {
   wait: { type: "boolean", default: true },
-  timeoutMs: { type: "integer", minimum: 1, maximum: MAX_TIMEOUT_MS, default: DEFAULT_TIMEOUT_MS },
+  timeoutMs: {
+    type: "integer",
+    minimum: 1,
+    maximum: MAX_TIMEOUT_MS,
+    default: MCP_DEFAULT_TIMEOUT_MS,
+  },
   limit: { type: "integer", minimum: 1, maximum: 8, description: "Concurrent team assignments" },
 };
 const dispatch = { target, prompt, requestId, ...waitOptions };
@@ -259,12 +269,17 @@ function toolProgram(
 ): Effect.Effect<unknown, FriendsError, Services> {
   switch (name) {
     case "catalog":
+      return dispatchRpcMethod(name, args, pin, adapter);
     case "ask":
     case "route":
     case "resume":
-      return dispatchRpcMethod(name, args, pin, adapter);
     case "collect":
-      return dispatchRpcMethod("resume", args, pin, adapter);
+      return dispatchRpcMethod(
+        name === "collect" ? "resume" : name,
+        mcpWaitArgs(args),
+        pin,
+        adapter,
+      );
     case "readThread":
       return dispatchRpcMethod("thread", args, pin, adapter);
     case "suggest": {
@@ -369,7 +384,7 @@ const remedies = {
   invalid_arguments: "Check the tool input schema and remove unsupported fields.",
   read_only: "MCP cannot edit. Ask the owner to start an editable task locally.",
   configuration: "Check the local GetTomo runtime and home configuration.",
-  uncertain: "Delivery is unconfirmed. Inspect sessions first. Never retry with a fresh ID.",
+  uncertain: "Delivery is unconfirmed. Never retry with a fresh ID.",
 } as const;
 
 export function runMcp(options: StdioOptions): Promise<void> {
@@ -433,7 +448,6 @@ export function runMcp(options: StdioOptions): Promise<void> {
     const failure = (code: string, message: string) =>
       ok({
         isError: true,
-        ...(structured ? { structuredContent: { error: { code, message } } } : {}),
         content: [{ type: "text", text: code + ": " + message }],
       });
     const reject = (code: keyof typeof remedies) => failure(code, remedies[code]);
@@ -454,7 +468,16 @@ export function runMcp(options: StdioOptions): Promise<void> {
     if ("error" in response) {
       const { code, reason } = response.error.data;
       if (reason) return reject(reason);
-      if (code === "uncertain") return reject(code);
+      if (code === "uncertain") {
+        const pendingId = response.error.data.taskId;
+        if (typeof pendingId !== "number") return reject(code);
+        return failure(
+          code,
+          tool.name === "collect"
+            ? `Delivery is still unconfirmed for taskId ${pendingId}. Ask the owner to check locally. Never retry with a fresh ID.`
+            : `Delivery is unconfirmed. Call collect with taskId ${pendingId} first. Never retry with a fresh ID.`,
+        );
+      }
       if (code === "usage" || code === "invalid")
         return failure("invalid_arguments", response.error.message);
       return failure(code, response.error.message);
