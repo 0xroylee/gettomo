@@ -6,15 +6,16 @@
 
 ## Installed results on 2027-01-01
 
-Six clean consumer runs used Node 24.24.0, Bun 1.4.4 and a scripted provider. Each pairing ran once CLI first and once SDK first, with fresh homes and separate CLI processes and SDK instances. Local archives came from [`0e8b7ea`](https://github.com/0xroylee/gettomo/commit/0e8b7ea171f83bd22d45fa4c671751790547e95c) and retained the published version labels. None is the [#177](https://github.com/0xroylee/gettomo/issues/177) release.
+Eight clean consumer runs used Node 24.24.0, Bun 1.4.4 and a scripted provider. Each pairing ran once CLI first and once SDK first, with fresh homes and separate CLI processes and SDK instances. Local archives came from [`0e8b7ea`](https://github.com/0xroylee/gettomo/commit/0e8b7ea171f83bd22d45fa4c671751790547e95c) and retained the published version labels. None is the [#177](https://github.com/0xroylee/gettomo/issues/177) release.
 
 | Installed CLI / SDK | Cross-client warning in `ask --help` | SDK conflict and history errors |
 | --- | --- | --- |
 | Published 0.6.0 / published 0.3.2 | Absent | Generic |
 | Local CLI / published 0.3.2 | Present | Generic |
+| Published 0.6.0 / local SDK | Absent | Recovery hints for direct conflicts and history lookup. Generic team conflict. |
 | Local CLI / local SDK | Present | Recovery hints for direct and team conflicts and history lookup |
 
-In all six runs, the first client got task 1 and the other got task 2. Both returned `running`, inspection found the right ID and collection returned `completed`. Each exact retry recovered its own ID. The runtime recorded two sends total, including after changed-input and wrong-history checks. Missing and out-of-scope history produced identical `not-found` errors with exit code 3. **Upgrading only the CLI leaves SDK error wording unchanged.**
+In all eight runs, the first client got task 1 and the other got task 2. Both returned `running`, inspection found the right ID and collection returned `completed`. Each exact retry recovered its own ID. The runtime recorded two sends total, including after changed-input and wrong-history checks. Missing and out-of-scope history produced identical `not-found` errors with exit code 3. **Upgrading only the CLI leaves SDK error wording unchanged.**
 
 To identify the tested builds, compare SHA-256 digests after `bun run package:cli` and `bun run package:sdk` on the recorded revision.
 
@@ -63,9 +64,9 @@ The equivalent wait flags are CLI `--no-wait --timeout 10` and SDK `{ wait: fals
 
 ## Team recovery in the same consumer
 
-Create `eng` with `tomo.teams.create({ name: "eng", lead: "alex", agents: { alex: "Lead", qa: "Test" } })`. Call `team.run("Review", { wait: false, limit: 2, idempotencyKey: "queue42" })`. Retrieve the team with a new client and replay. Verify the same ID via `tomo.runs.list()` and `tomo.runs.retrieve(id)`. Changing only the limit to 3 must return `conflict` with exit code 5. Only the local SDK named the original team, goal, limit and key as inputs to preserve.
+Create `eng` with `tomo.teams.create({ name: "eng", lead: "alex", agents: { alex: "Lead", qa: "Test" } })`. Call `team.run("Review", { wait: false, limit: 2, idempotencyKey: "queue42" })`. Retrieve the team with a new client and replay. Verify the same ID via `tomo.runs.list()` and `tomo.runs.retrieve(id)`. Changing only the limit to 3 must return `conflict` with exit code 5. Only the local CLI and SDK together named the original team, goal, limit and key as inputs to preserve.
 
-Add `"faults":{"await":"permission"}` to the top level of the scenario before `tomo.runs.resume(id)`. In all six runs, resume and a subsequent lookup returned `needs-attention`. Removing the fault and resuming returned `completed` with unchanged task IDs and one additional send for the entire team exercise. This simulates an owner resolving a runtime prompt.
+Add `"faults":{"await":"permission"}` to the top level of the scenario before `tomo.runs.resume(id)`. In all eight runs, resume and a subsequent lookup returned `needs-attention`. Removing the fault and resuming returned `completed` with unchanged task IDs and one additional send for the entire team exercise. This simulates an owner resolving a runtime prompt.
 
 ## Highest priority · unintended thread continuation
 
@@ -78,7 +79,7 @@ const again = await new GetTomo().agents.retrieve("max");
 await again.ask("independent", { idempotencyKey: "ticket-42" });
 ```
 
-With published SDK 0.3.2 and either CLI, the second task silently had `report.task.parentId === 1` and the runtime saw two sends. An unrelated request can inherit earlier conversation context. The local pair returned `conflict` with key `ticket-42`, suggested an unused key or explicit thread and kept the count at one.
+In all three pairings with at least one published component, the second task silently had `report.task.parentId === 1` and the runtime saw two sends. An unrelated request can inherit earlier conversation context. The local pair returned `conflict` with key `ticket-42`, suggested an unused key or explicit thread and kept the count at one.
 
 Ship the [#196 guard](https://github.com/0xroylee/gettomo/pull/196) in both components. Until then use distinct values for new request keys and existing thread names. Require the one-send rejection above on the upgraded pair. Then specify `threadId: "ticket-42"` on the second call to continue deliberately. Replaying the recorded request must return its original ID without a third send. See the [compatibility regression](../../tests/integration/sdk-teams.test.ts#L109).
 
@@ -98,6 +99,6 @@ Ship the [#196 guard](https://github.com/0xroylee/gettomo/pull/196) in both comp
 
 ## Pending release checks
 
-Repeat the public cases in a clean consumer outside the repository with the CLI 0.7.0 candidate and the **published** SDK 0.3.2. Record the occupied-thread behavior separately. The published SDK can still join the old conversation with an upgraded CLI. Require the one-send guard and new error hints only when both installed packages contain the fixes. Keep legacy SDK error text acceptable on the published pairing and require stable codes, successful recovery and identical treatment of missing and out-of-scope IDs. Require the CLI cross-client warning in the candidate's installed help. The source archive CI check exercises a different SDK build despite the same version number.
+Repeat the public cases in a clean consumer outside the repository with the CLI 0.7.0 candidate and the **published** SDK 0.3.2. Record the occupied-thread behavior separately. Upgrading either component alone still allowed the unintended continuation. Require the one-send guard and team conflict hint with both fixes installed. Check the updated SDK’s direct conflict and history hints with both the old and new CLI. Keep legacy SDK error text acceptable on the published pairing and require stable codes, successful recovery and identical treatment of missing and out-of-scope IDs. Require the CLI cross-client warning in the candidate's installed help. The source archive CI check exercises a different SDK build despite the same version number.
 
 Record the candidate commit, archive digest and results of `bun run check:release`, then verify the candidate with the CLI 0.6.0 archive and the unchanged SDK across clean install, upgrade and rollback. Release and post-publication checks belong to [#177](https://github.com/0xroylee/gettomo/issues/177). See [release verification](../release.md#verify-and-install).
