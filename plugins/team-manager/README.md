@@ -12,7 +12,27 @@ gettomo plugin install team-manager
 gettomo plugin list
 ```
 
-To replace an older installation, stop the bridge and run `gettomo plugin uninstall team-manager` before installing again. Your local plugin data stays in place. Installation leaves Team Manager disabled. To build it from a checkout instead, run `bun install --frozen-lockfile`, `npm ci --prefix plugins/team-manager --workspaces=false --ignore-scripts` and `npm --prefix plugins/team-manager run build` at the repository root. Then use `gettomo plugin install team-manager --from "$PWD/plugins/team-manager/dist"`.
+### Build from a checkout
+
+Stop the bridge before replacing an older installation. From the repository root, build both the CLI and the plugin from the same checkout.
+
+```sh
+bun install --frozen-lockfile
+bun run --filter @gettomo/cli build
+npm ci --prefix plugins/team-manager --workspaces=false --ignore-scripts
+npm --prefix plugins/team-manager run build
+cli="$PWD/apps/cli/dist/gettomo.js"
+bun "$cli" plugin list
+```
+
+If Team Manager is already installed, run `bun "$cli" plugin uninstall team-manager` first. Your local plugin data stays in place. The new version drops retired tasks and reminders when the bridge starts. Request a fresh report if an old button expires.
+
+```sh
+bun "$cli" plugin install team-manager --from "$PWD/plugins/team-manager/dist"
+bun "$cli" plugin list
+```
+
+Installation leaves Team Manager disabled. Keep this shell open and use `bun "$cli"` in place of `gettomo` throughout the steps below, including `bun "$cli" bridge start`.
 
 ## Choose your private chats
 

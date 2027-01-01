@@ -31,6 +31,8 @@ import {
   digest,
   key,
   phase,
+  retiredHost,
+  retiredRuntime,
   revision,
   type Work,
   type Setup,
@@ -49,6 +51,50 @@ type State = {
   priorities: string[];
   backlog: Plan["items"];
 };
+function retireSavedWork(state: State) {
+  const retired = new Set<string>();
+  const keep = ({ work }: Plan["items"][number]) => {
+    if (work.source !== retiredRuntime && !work.host.startsWith(retiredHost)) return true;
+    retired.add(key(work));
+    return false;
+  };
+  state.backlog = state.backlog.filter(keep);
+  const plan = state.plan;
+  let changed = false;
+  if (plan) {
+    const numbers = new Map<number, number>();
+    const items = plan.items.filter((item, index) => {
+      if (!keep(item)) return false;
+      numbers.set(index + 1, numbers.size + 1);
+      return true;
+    });
+    if (items.length !== plan.items.length) {
+      // Replies and card buttons address the old plan by position.
+      plan.id = crypto.randomUUID();
+      plan.items = items;
+      if (plan.pinned) plan.pinned = plan.pinned.flatMap((n) => numbers.get(n) ?? []);
+      if (plan.focus)
+        plan.focus = plan.focus.flatMap((pick) => {
+          const number = numbers.get(pick.number);
+          return number ? [{ ...pick, number }] : [];
+        });
+      delete plan.changes;
+    }
+    const missing = plan.missing.filter((label) => !/^orca\b/i.test(label));
+    changed = missing.length !== plan.missing.length;
+    plan.missing = missing;
+  }
+  if (state.pendingSlack)
+    state.pendingSlack = state.pendingSlack.filter((item) => {
+      const id = item.id.split(":")[0]!;
+      if (item.source === retiredRuntime) retired.add(id);
+      return !retired.has(id);
+    });
+  if (retired.size)
+    for (const [network, ids] of Object.entries(state.alerts))
+      state.alerts[network] = ids.filter((id) => !retired.has(id.split(":")[0]!));
+  return changed || retired.size > 0;
+}
 const hongKong = (now: number) => new Date(now + 8 * 3600000);
 const today = (now: number) => hongKong(now).toISOString().slice(0, 10);
 const nextMonday = (now: number) =>
@@ -117,6 +163,7 @@ export function manager(s: Setup, deliver: Deliver, coverage?: (work: Work) => P
     writeFileSync(next, JSON.stringify(state), { mode: 0o600, flag: "wx" });
     renameSync(next, file);
   };
+  if (retireSavedWork(state)) save();
   const hidden = (w: Work) =>
     state.reviewed.includes(revision(w)) ||
     !!state.started[revision(w)] ||

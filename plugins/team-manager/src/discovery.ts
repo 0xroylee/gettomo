@@ -8,6 +8,7 @@ import {
   json,
   key,
   phase,
+  retiredHost,
   rows,
   type Inventory,
   type Setup,
@@ -30,7 +31,6 @@ const states: Record<string, Work["phase"]> = {
   error: phase.failed,
   failed: phase.failed,
 };
-const retiredHost = "orca:";
 const terminal = [runtime.herdr, runtime.rex] as const;
 type Terminal = (typeof terminal)[number];
 const bins: Record<Terminal, string> = {

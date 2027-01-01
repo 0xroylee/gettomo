@@ -3,6 +3,8 @@ import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { basename } from "node:path";
+export const retiredRuntime = "orca";
+export const retiredHost = retiredRuntime + ":";
 export const service = { slack: "slack", discord: "discord" } as const;
 export type Receipt = "offline" | "uncertain" | "sent";
 export type Network = (typeof service)[keyof typeof service];

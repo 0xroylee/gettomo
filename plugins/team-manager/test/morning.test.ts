@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runtime, runStatus, status } from "@gettomo/sdk";
+import { category } from "../src/report.ts";
 import { manager } from "../src/manager.ts";
 import { discover } from "../src/discovery.ts";
 import { service, phase, key, type Setup } from "../src/work.ts";
@@ -135,6 +136,77 @@ test("discovery excludes retired sessions, tasks and queued runs from the mornin
   const snapshot = await discover(s, Date.now());
   expect(snapshot.items.map((item) => item.id)).toEqual(["current"]);
   expect(snapshot.missing).toEqual([]);
+});
+
+test("upgrade retires cached work before replies, alert navigation and refresh", async () => {
+  const { s, sessions } = setup();
+  sessions([]);
+  const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  const work = {
+    source: runtime.scripted,
+    host: "test-host",
+    id: "current",
+    cwd: s.cwd,
+    title: "Current",
+    reply: "",
+    updated: day,
+    phase: phase.finished,
+  };
+  const current = { work, action: "Current", category: category.decision, reason: "", priority: 1 };
+  const old = {
+    ...current,
+    work: { ...work, source: runtime.orca },
+    category: category.ready,
+    action: "Retired",
+  };
+  const alert = key({ ...old.work, id: "pending" });
+  const file = join(s.dataDir, "state.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      sent: { slack: day },
+      alerts: { slack: [alert + ":request", key(work) + ":request"] },
+      pendingSlack: [
+        { id: alert, source: runtime.orca, title: "Retired" },
+        { id: key(work), source: work.source, title: "Current" },
+      ],
+      plan: {
+        id: "before",
+        day,
+        items: [old, current],
+        missing: ["orca live status"],
+        other: "",
+        pinned: [2],
+        focus: [{ number: 1, why: "Retired" }],
+      },
+      started: {},
+      reviewed: [],
+      deferred: {},
+      priorities: [key(work)],
+      backlog: [{ ...old, work: { ...work, host: "orca:local" } }],
+    }),
+  );
+  const messages: string[] = [];
+  const open = () =>
+    manager(s, async (_network, text, _context, buttons) => {
+      messages.push([text, ...(buttons ?? [])].join("\n"));
+    });
+  const m = open();
+  await m.reply(service.discord, "");
+  expect(messages[0]).toContain("Current");
+  expect(messages[0]).not.toMatch(/Retired|orca|Start all ready work/);
+  await m.interact({ replace: "1" }, "before", JSON.stringify({ command: "reviewed 1" }));
+  expect(messages.at(-1)).toContain("No action taken");
+  await m.interact({ replace: "1" }, "alert", "{}");
+  expect(messages.at(-1)).toContain("Current");
+  const saved = await Bun.file(file).json();
+  expect(saved.plan.pinned).toEqual([1]);
+  expect(saved.plan.focus).toEqual([]);
+  expect(saved.alerts.slack).toEqual([key(work) + ":request"]);
+  expect(saved.sent.slack).toBe(day);
+  await open().reply(service.discord, "refresh");
+  expect(messages.at(-1)).toContain("Current");
+  expect(messages.at(-1)).not.toMatch(/Retired|orca|Start all ready work/);
 });
 
 test("offline delivery retries but an uncertain delivery stays claimed", async () => {
