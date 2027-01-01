@@ -2,7 +2,7 @@ import { test, expect, afterEach } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runtime } from "@gettomo/sdk";
+import { runtime, runStatus, status } from "@gettomo/sdk";
 import { manager } from "../src/manager.ts";
 import { discover } from "../src/discovery.ts";
 import { service, phase, key, type Setup } from "../src/work.ts";
@@ -119,8 +119,12 @@ test("discovery excludes retired sessions, tasks and queued runs from the mornin
       { host, agentId: "old", updatedAt },
       { host: "current", agentId: "current", updatedAt },
     ],
-    tasks: [{ task: { host, agentId: "other", id: 2, status: "completed", updatedAt } }],
-    run: [{ run: { host, id: 3, runtime: "orca", state: "queued", createdAt: updatedAt } }],
+    tasks: [{ task: { host, agentId: "other", id: 2, status: status.completed, updatedAt } }],
+    run: [
+      {
+        run: { host, id: 3, runtime: runtime.orca, state: runStatus.queued, createdAt: updatedAt },
+      },
+    ],
   };
   writeFileSync(
     s.entry,
