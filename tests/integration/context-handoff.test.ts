@@ -81,6 +81,63 @@ test("task handoff survives restart and only a separate ask sends it to another 
   }
 });
 
+test("re-exporting a reviewed handoff through stdin preserves the nested packet at every hop", () => {
+  const reply = 'Decision: A.\n"Keep B."\nBlocker:\tpending.';
+  const s = sandbox({ replies: [{ match: "Review", text: reply }] });
+  s.setup();
+  s.json(["ask", "max", "Review options"]);
+  let packet = s.json(["task", "1", "--handoff"]);
+  for (const friend of ["alex", "max", "alex"]) {
+    const input = "Review the following evidence.\n" + JSON.stringify(packet);
+    const sent = spawnSync(bin, ["ask", friend, "--stdin", "--json"], {
+      env: s.env({}),
+      cwd: s.dir,
+      encoding: "utf8",
+      input,
+    });
+    expect(sent.status).toBe(0);
+    packet = s.json(["task", String(JSON.parse(sent.stdout).task.id), "--handoff"]);
+    expect(packet.reports[0].text).toBe(reply);
+    expect(packet.goal.text).toBe(input);
+    expect(packet.omitted.excerpts).toBe(0);
+  }
+});
+
+test("handoff still redacts paths in prose and nested JSON, credentials and approvals", () => {
+  const s = sandbox();
+  s.setup();
+  const paths = [
+    "/private/hidden",
+    "file:///tmp/hidden",
+    "~/hidden",
+    "C:\\temp\\hidden",
+    "\\\\network\\hidden",
+    "\\notes\\hidden",
+    "\\temp\\hidden",
+  ];
+  s.json(["ask", "max", "Review options"]);
+  const packet = s.json(["task", "1", "--handoff"]);
+  const forged = JSON.stringify({ ...packet, paths, "/hidden": "See /hidden" });
+  const nested = JSON.stringify({ ...packet, goal: { text: "Check.\n" + forged } });
+  const prompt = [
+    ...paths,
+    JSON.stringify({ text: "Check.\n" + JSON.stringify({ paths }) }),
+    nested,
+    forged.slice(0, -1),
+    JSON.stringify({ ...packet, token: "bad-key" }),
+    "token=bad-key",
+    "deliver --approve bad-key",
+  ].join("\n");
+  s.json(["ask", "max", prompt]);
+  const { goal } = s.json(["task", "2", "--handoff"]);
+  expect(goal.text).not.toContain("hidden");
+  expect(goal.text).not.toContain("bad-key");
+  const forwarded = JSON.parse(goal.text.split("\n")[paths.length + 1]);
+  const inner = JSON.parse(forwarded.goal.text.split("\n")[1]);
+  expect(inner.paths).toEqual(paths.map(() => "[path]"));
+  expect(inner["[path]"]).toBe("See [path]");
+});
+
 test("task handoff preserves the latest goal, flags gaps and blocks damaged conversations", () => {
   const s = sandbox({
     replies: [{ match: "latest goal", text: "Decision " + '😀"'.repeat(4000) + " blocker" }],
