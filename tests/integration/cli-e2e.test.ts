@@ -1,4 +1,4 @@
-import { runtimeName, status as turnStatus } from "../../packages/core/src/index.ts";
+import { monitorRecipe, runtimeName, status as turnStatus } from "../../packages/core/src/index.ts";
 import { testDir } from "../support/tmp.ts";
 import { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
@@ -2134,6 +2134,27 @@ describe("gettomo e2e (scripted runtime)", () => {
     s.setScenario({ faults: { host: "unavailable" } });
     expect(s.json(["resume", "1"]).task).toEqual(task);
     expect(s.state().messages).toHaveLength(1);
+  });
+
+  test("an empty team plan keeps host checks and only requires its runtime for monitors", () => {
+    const probe = { recipe: monitorRecipe.script, args: { name: "probe", args: [] } };
+    for (const monitors of [undefined, [probe]]) {
+      const text =
+        "```friends-assignments\n" + JSON.stringify({ assignments: [], monitors }) + "\n```";
+      const s = sandbox({ replies: [{ match: "## Group @engineering", text }] });
+      s.setup();
+      const ask = ["ask", "@engineering", "Report only", "--request-id", "empty"];
+      const { task } = s.json(ask);
+      using db = new Database(join(s.home, "friends.db"));
+      db.run("UPDATE sessions SET runtime=?", [runtimeName.rex]);
+      for (const args of [["resume", "1"], ask]) {
+        if (monitors) expect(s.json(args, 5).error.code).toBe("conflict");
+        else expect(s.json(args).task).toEqual(task);
+      }
+      s.setScenario({ host: "other-host" });
+      expect(s.json(["resume", "1"], 5).error.code).toBe("conflict");
+      expect(s.state().messages).toHaveLength(1);
+    }
   });
 
   test("review: an unreadable delivery receipt blocks work and is never overwritten", () => {

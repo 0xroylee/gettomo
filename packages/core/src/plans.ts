@@ -578,7 +578,8 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
     const options: WaitOptions =
       owner === null ? requested : { ...requested, limit: owner.limit, synthesize: true };
     // Both resume and request replay can dispatch new work for a recorded plan.
-    yield* requireSessionRuntime(turn.agentId);
+    if (parsed.assignments.length || parsed.monitors?.length)
+      yield* requireSessionRuntime(turn.agentId);
     yield* requireHost(turn.host, `task #${turn.id}`);
     // Neither a recorded grant nor a caller flag alone may authorize an editable dispatch.
     const leadReceipt = yield* ledger.receipt(turn.requestScope, turn.requestId);
