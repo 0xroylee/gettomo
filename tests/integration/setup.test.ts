@@ -443,6 +443,22 @@ test("a scripted host named orca:qa still owns its tasks and queued runs", () =>
   expect(s.json(["run", "cancel", "1"]).run.state).toBe(runState.cancelled);
 });
 
+for (const scenario of [{ host: "other" }, { host: "orca:qa", faults: { host: "unavailable" } }]) {
+  test(
+    "recorded follow-up survives " + (scenario.faults ? "host discovery failure" : "a host change"),
+    () => {
+      const s = sandbox({ host: "orca:qa" });
+      s.setup();
+      s.json(["ask", "max", "hi"]);
+      const { task } = s.json(["resume", "1", "more"]);
+      expect(task.status).toBe(taskStatus.completed);
+      s.setScenario(scenario);
+      expect(s.json(["resume", "2"]).task).toEqual(task);
+      expect(s.state().messages).toHaveLength(2);
+    },
+  );
+}
+
 test("unattended setup with no ready models fails identically on fresh and retired homes", () => {
   for (const args of [[], ["--runtime", runtimeName.paseo]]) {
     const outcomes = [false, true].map((retired) => {
@@ -551,15 +567,21 @@ test("mixed Orca history stays readable and frozen through setup and bridge scan
     ["route", "max", "login redirect"],
   ])
     s.json(args);
+  expect(s.json(["resume", "1"]).task).toMatchObject({
+    host,
+    status: taskStatus.completed,
+    result: old.result,
+  });
+  const sent = s.state().messages;
   for (const args of [
     replay,
-    ["resume", "1"],
     ["resume", "1", "more"],
     ["deliver", "preview", "1", "--check", "true"],
     ["run", "step", "1"],
     ["run", "cancel", "1"],
   ])
     expect(s.json(args, 5).error.message).toBe(orcaWorkRemoved);
+  expect(s.state().messages).toEqual(sent);
   try {
     s.json(["bridge", "start", "--interval", "1"]);
     let status = s.json(["bridge", "status"]);

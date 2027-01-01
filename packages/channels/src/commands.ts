@@ -313,7 +313,15 @@ async function runCommand(
     };
   }
   if (verb === "cancel run") {
-    const result = await execute(Runs.cancelRun(id, member));
+    const result = await execute(
+      Runs.cancelRun(id, member).pipe(
+        Effect.catchIf(
+          (error) => error.message === orcaWorkRemoved,
+          () => Effect.succeed(null),
+        ),
+      ),
+    );
+    if (!result) return { text: orcaWorkRemoved, follow: false };
     const running = result.kept.filter((k) => k.state !== "cancelled");
     const lines = [
       `Run #${id}: ${result.run.state}.`,

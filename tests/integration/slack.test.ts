@@ -14,6 +14,7 @@ import {
 import { join } from "node:path";
 
 import {
+  runState,
   orcaWorkRemoved,
   retiredRuntime,
   sessionAccess,
@@ -3760,6 +3761,11 @@ describe("group run controls in Slack", () => {
       const reply = () => posts.find((p) => p["thread_ts"] === "400.1");
       await until(() => !!reply());
       expect(reply()?.["text"]).toBe(orcaWorkRemoved);
+      emit({ channel: "D11", ts: "400.2", text: "cancel run #1" });
+      const cancel = () => posts.find((p) => p["thread_ts"] === "400.2");
+      await until(() => !!cancel());
+      expect(cancel()?.["text"]).toBe(orcaWorkRemoved);
+      expect(s.json(["run", "list"])[0].run.state).toBe(runState.queued);
     },
   );
   slackTest(

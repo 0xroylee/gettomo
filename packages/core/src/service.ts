@@ -361,7 +361,6 @@ const resumeTurn = (input: ResumeInput, spaceCollect?: SpaceCollect): TurnEffect
     // Integrity guard: the whole conversation must be readable before any runtime call.
     yield* ledger.conversation(input.taskId);
     const base = yield* ledger.getTask(input.taskId);
-    yield* checkTaskHost(base.host);
     if (
       input.editWorkers &&
       (input.prompt !== undefined ||
@@ -397,6 +396,7 @@ const resumeTurn = (input: ResumeInput, spaceCollect?: SpaceCollect): TurnEffect
       const { delivery } = existingOutcome(task, receipt);
       return yield* withWorkspace(yield* finishTurn({ task, delivery, error: null }, timed));
     }
+    yield* checkTaskHost(base.host);
     if (input.prompt.trim() === "") return yield* failWith("usage", "the prompt is empty");
     if (base.status === "dispatching" || base.status === "uncertain") {
       return yield* failWith(
