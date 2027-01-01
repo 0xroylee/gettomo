@@ -22,7 +22,7 @@ Ask GetTomo, "Why does signing in take me back to the login page?" The team lead
 
 The agents run on your computer. Ask them in the terminal, Slack or Discord.
 
-[Watch the 44-second demo](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [How the team works](docs/concepts.md)
+[Watch the 44-second demo](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [How the team works](docs/concepts.md) · [Case studies](docs/case-studies.md)
 
 ## <a name="install"></a><a name="terminal"></a><a name="or-set-up-from-your-terminal"></a>Quick start
 
@@ -189,7 +189,7 @@ Track progress on [GitHub milestones](https://github.com/0xroylee/gettomo/milest
 - [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0) — Local runtimes, worktree edits, team queues and chat bridges.
 - [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5). Stable SDK, headless entry points, and runtime contracts, plus versioned SQLite migrations. [#54](https://github.com/0xroylee/gettomo/issues/54)
 - [x] **Local memory cleanup** (unreleased). [Preview duplicates and remove old entries](docs/configuration.md#clean-up-teammate-memory) with explicit approval.
-- [ ] **Context and session recovery.** Track prompt budgets, context selection and session summaries in [#51](https://github.com/0xroylee/gettomo/issues/51).
+- [x] **Context and session recovery** (unreleased). GetTomo [selects relevant context within each section’s character limit](docs/configuration.md#limit-the-context-in-a-new-session) and rebuilds session summaries from local task history. [#51](https://github.com/0xroylee/gettomo/issues/51)
 
 ## Thanks
 

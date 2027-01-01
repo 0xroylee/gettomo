@@ -22,7 +22,7 @@
 
 这些助手在你的电脑上运行。你可以在终端、Slack 或 Discord 里提问。
 
-[观看 44 秒演示](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [团队如何协作（英文）](docs/concepts.md)
+[观看 44 秒演示](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [团队如何协作（英文）](docs/concepts.md) · [使用案例（英文）](docs/case-studies.md)
 
 ## <a name="quick-start"></a><a name="install"></a><a name="安装"></a><a name="terminal"></a><a name="终端命令行"></a><a name="或在终端手动安装"></a>快速开始
 
@@ -186,7 +186,8 @@ console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(B
 - [x] [**v0.4.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.4.0) — [SDK 0.2 的 Space 和工作流](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md)、[MCP 工具](docs/mcp.md)和 Slack 每日简报。
 - [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0) — 本地运行环境、独立工作树编辑、团队队列和聊天桥接。
 - [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5)。稳定 SDK、无界面入口与运行环境契约，并提供带版本号的 SQLite 迁移保障。[#54](https://github.com/0xroylee/gettomo/issues/54)
-- [ ] **后续计划。** 按 token 预算组装上下文、自动会话摘要和 `MEMORY.md` 压缩。[#51](https://github.com/0xroylee/gettomo/issues/51)
+- [x] **清理本地记忆**（尚未发布）。[预览重复或过期的条目](docs/configuration.md#clean-up-teammate-memory)，确认后再删除。
+- [x] **上下文与会话恢复**（尚未发布）。GetTomo [按各部分的字符上限选取相关内容](docs/configuration.md#limit-the-context-in-a-new-session)，并根据本地任务记录按需重建会话摘要。[#51](https://github.com/0xroylee/gettomo/issues/51)
 
 ## <a name="thanks"></a>致谢
 

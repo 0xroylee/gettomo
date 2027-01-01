@@ -1,6 +1,6 @@
 # GetTomo docs
 
-[Glossary](../GLOSSARY.md) · [Quick start](quick-start.md) · [AI agent setup](agent-setup.md) · [Install or upgrade](release.md) · [Configuration and local data](configuration.md)
+[Glossary](../GLOSSARY.md) · [Quick start](quick-start.md) · [Case studies](case-studies.md) · [AI agent setup](agent-setup.md) · [Install or upgrade](release.md) · [Configuration and local data](configuration.md)
 
 ## Work with teammates and teams
 
