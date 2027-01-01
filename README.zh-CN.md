@@ -133,7 +133,7 @@ npx gettomo@latest plugin install github-review
 在刚才的项目中安装 SDK 和 CLI，即可用代码让同一个团队审查发版风险。即使用 Node.js 20 或更高版本运行应用，也要确保 `PATH` 中有 Bun 1.4.4 或更高版本。
 
 ```sh
-bun add @gettomo/sdk@0.3.2 gettomo@0.6.0
+bun add @gettomo/sdk@0.3.2 gettomo@0.7.0
 ```
 
 将以下代码保存为 `review.mjs`，运行 `bun review.mjs` 或 `node review.mjs`。
@@ -156,7 +156,7 @@ console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(B
 也可以让编程助手引导你完成配置。在项目中打开 Claude Code、Codex、Cursor、Windsurf 或 Paseo，粘贴以下提示词。
 
 ```text
-请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.6.0/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。所有 CLI 命令都用 npx gettomo@latest 运行，跳过全局安装。
+请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.7.0/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。所有 CLI 命令都用 npx gettomo@latest 运行，跳过全局安装。
 ```
 
 ## <a name="how-it-works-and-data-boundaries"></a>工作方式与数据边界
@@ -181,6 +181,7 @@ console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(B
 
 在 [GitHub 里程碑](https://github.com/0xroylee/gettomo/milestones)跟踪开发进度，在 [CHANGELOG.md](CHANGELOG.md) 查看各版本完整变更记录。
 
+- [x] [**v0.7.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.7.0)。用[监控](docs/monitors.md)盯 GitHub 运行、PR 检查、部署和自定义脚本，结果发到 Slack 或 [webhook](docs/monitors.md#send-results-to-a-webhook)；支持[清理记忆](docs/configuration.md#clean-up-teammate-memory)和[找回之前的话题](docs/sessions.md#recover-an-earlier-topic)。移除 Orca 和 Telegram 支持。
 - [x] [**v0.6.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.6.0)。限制团队报告长度、导出任务摘要，并按需安装和使用[成员技能](docs/teammate-skills.md)。
 - [x] [**v0.5.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.5.0) — [SDK 0.3.0](docs/sdk.md) 与 CLI 共用本地团队。通过 `team.run(goal)` 交给团队一个目标，随后可以查看、继续或取消任务。[SDK 不兼容变更与迁移指南](docs/sdk.md#migrate-from-sdk-02)
 - [x] [**v0.4.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.4.0) — [SDK 0.2 的 Space 和工作流](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md)、[MCP 工具](docs/mcp.md)和 Slack 每日简报。

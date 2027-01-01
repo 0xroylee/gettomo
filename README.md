@@ -135,7 +135,7 @@ npx gettomo@latest plugin install github-review
 Install the SDK and CLI in the same project to run a release review with your saved team. Keep Bun 1.4.4+ on your `PATH` even if your app runs on Node.js 20+.
 
 ```sh
-bun add @gettomo/sdk@0.3.2 gettomo@0.6.0
+bun add @gettomo/sdk@0.3.2 gettomo@0.7.0
 ```
 
 Save this as `review.mjs` and run `bun review.mjs` or `node review.mjs`.
@@ -158,7 +158,7 @@ The script prints the final report when ready. Otherwise, it shows the run ID, s
 For guided setup, paste this prompt into Claude Code, Codex, Cursor, Windsurf, or Paseo inside your project.
 
 ```text
-Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.6.0/docs/agent-setup.md and follow it to set up GetTomo for this project. Use npx gettomo@latest for every CLI command and skip the global install.
+Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.7.0/docs/agent-setup.md and follow it to set up GetTomo for this project. Use npx gettomo@latest for every CLI command and skip the global install.
 ```
 
 ## How it works and data boundaries
@@ -183,12 +183,12 @@ The diagram shows an expanded team. Alex asks Max to trace a login redirect and 
 
 Track progress on [GitHub milestones](https://github.com/0xroylee/gettomo/milestones) and read full release notes in [CHANGELOG.md](CHANGELOG.md).
 
+- [x] [**v0.7.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.7.0) — [Monitors](docs/monitors.md) for GitHub runs, PR checks, deployments and owner scripts, with results in Slack or a [webhook](docs/monitors.md#send-results-to-a-webhook). [Memory cleanup](docs/configuration.md#clean-up-teammate-memory) and [topic recovery](docs/sessions.md#recover-an-earlier-topic). Orca and Telegram support removed.
 - [x] [**v0.6.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.6.0) — Bounded team reports, task handoffs and [on-demand teammate skills](docs/teammate-skills.md).
 - [x] [**v0.5.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.5.0) — [SDK 0.3.0](docs/sdk.md) shares saved teams with the CLI. Use `team.run(goal)` to delegate a goal, then inspect, resume or cancel the run. [Breaking SDK changes and migration](docs/sdk.md#migrate-from-sdk-02)
 - [x] [**v0.4.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.4.0) — [SDK 0.2 Spaces and workflows](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md), [MCP tools](docs/mcp.md) and Slack briefings.
 - [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0) — Local runtimes, worktree edits, team queues and chat bridges.
 - [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5). Stable SDK, headless entry points, and runtime contracts, plus versioned SQLite migrations. [#54](https://github.com/0xroylee/gettomo/issues/54)
-- [x] **Local memory cleanup** (unreleased). [Preview duplicates and remove old entries](docs/configuration.md#clean-up-teammate-memory) with explicit approval.
 - [ ] **Context and session recovery.** Track prompt budgets, context selection and session summaries in [#51](https://github.com/0xroylee/gettomo/issues/51).
 
 ## Thanks

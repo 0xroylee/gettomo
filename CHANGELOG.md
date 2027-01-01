@@ -2,23 +2,33 @@
 
 ## [Unreleased]
 
-- [Send Monitor results to a webhook](docs/monitors.md#send-results-to-a-webhook) with the local Chat bridge, even without Slack or Discord pairing.
-- Official TypeScript MCP SDK 1.x clients previously could not read GetTomo tool errors. [Read the code and remedy](docs/mcp.md#read-a-result) in the first text block. An `uncertain` error includes the task ID for `collect` when the MCP server recorded its own unconfirmed dispatch in this working directory and omits it otherwise.
+## [0.7.0] - 2027-01-01
+
+### Added
+
+- [Send Monitor results to a webhook](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/monitors.md#send-results-to-a-webhook) with the local Chat bridge, even without Slack or Discord pairing.
+- Official TypeScript MCP SDK 1.x clients previously could not read GetTomo tool errors. [Read the code and remedy](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/mcp.md#read-a-result) in the first text block. An `uncertain` error includes the task ID for `collect` when the MCP server recorded its own unconfirmed dispatch in this working directory and omits it otherwise.
 - MCP dispatch and collection now wait 45 seconds by default so the server can reply before common 60-second client timeouts. The RPC and GetTomo SDK defaults remain 60 seconds.
-- [Watch checks in Slack](docs/slack.md#monitors-in-slack) with one updating thread reply, a final result in the main conversation, and DM commands to list or stop monitors.
-- [Ask a team leader to watch a deployment or check](docs/monitors.md#ask-a-team-leader). Terminal and Slack answers include current outcomes. CLI JSON adds an optional `monitors` array to team turn reports. Leaders see active and recently ended monitors on each new coordinator prompt.
-- [Monitor GitHub runs, PR checks, deployments or owner scripts](docs/monitors.md) with the local bridge and inspect or stop checks with `gettomo monitor`.
-- [Find an earlier session](docs/sessions.md#recover-an-earlier-topic) by its original goal after several generic follow-ups. The live directory shows the goal and latest objective for eligible local sessions. Topic matching uses no model calls.
-- When [memory or project notes](docs/configuration.md#limit-the-context-in-a-new-session) exceed the prompt budget, GetTomo prefers relevant whole entries and skips oversized ones. The originals stay intact.
+- [Watch checks in Slack](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/slack.md#monitors-in-slack) with one updating thread reply, a final result in the main conversation, and DM commands to list or stop monitors.
+- [Ask a team leader to watch a deployment or check](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/monitors.md#ask-a-team-leader). Terminal and Slack answers include current outcomes. CLI JSON adds an optional `monitors` array to team turn reports. Leaders see active and recently ended monitors on each new coordinator prompt.
+- [Monitor GitHub runs, PR checks, deployments or owner scripts](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/monitors.md) with the local bridge and inspect or stop checks with `gettomo monitor`.
+- [Find an earlier session](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/sessions.md#recover-an-earlier-topic) by its original goal after several generic follow-ups. The live directory shows the goal and latest objective for eligible local sessions. Topic matching uses no model calls.
+- When [memory or project notes](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/configuration.md#limit-the-context-in-a-new-session) exceed the prompt budget, GetTomo prefers relevant whole entries and skips oversized ones. The originals stay intact.
+- [Preview and approve memory cleanup](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/configuration.md#clean-up-teammate-memory) with `gettomo memory compact <teammate>`. Add `--before YYYY-MM-DD` to include older dated entries. Previews leave `MEMORY.md` unchanged. Apply only with the printed `--approve` code.
+- Run a read-only teammate in a native [Alma](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/alma.md) chat with `gettomo setup --runtime alma`. Paseo remains the default.
+- [Compare teammates](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/bench.md) on one request with `gettomo bench --friends max,alex` and review suggested profile changes from local task history with `gettomo optimize`. Each bench turn can incur provider charges.
+- [Let team workers edit](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/groups.md#let-team-workers-edit) in separate worktrees with `gettomo ask @team "…" --edit-workers`. Set [Paseo modes](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/configuration.md#local-paseo-edit-permissions) for new editable sessions with `paseoEditModes`.
 
 ### Removed
 
 - **Breaking change in 0.7.0** — GetTomo no longer supports the Orca runtime. Vercel Factory runs on local Paseo only. Team Manager no longer scans Orca.
 - **Breaking change in 0.7.0** — Telegram is no longer supported as a chat headquarters.
 
-**Upgrade note for Orca users** — Before upgrading, collect running Orca tasks, publish pending edits, finish or cancel queued runs and Factory tasks on Orca, then run `gettomo bridge stop` in the original project directory. After upgrading, clear any Orca override in `GETTOMO_RUNTIME` or `FRIENDS_RUNTIME` and choose another runtime with `gettomo setup` (for example, `gettomo setup --runtime paseo`). A saved Orca default blocks even read-only commands such as `gettomo tasks` until setup saves a supported runtime or you override the default. Run `gettomo plugin list` to identify older installations. The new CLI blocks older Orca-capable workers. Once the matching packages are published, [upgrade Factory](plugins/vercel-factory/README.md#install-with-gettomo) to 0.3.x and [replace Team Manager](plugins/team-manager/README.md#build-from-a-checkout) with 0.2.0 before restarting the bridge. Existing tasks remain readable, but you cannot continue them on another host. GetTomo leaves `orca.db` and queued Orca runs in place.
+### Upgrade
 
-**Upgrade note for paired Telegram owners** — Before upgrading, run `gettomo bridge stop` in the original project directory. Otherwise the old bridge keeps polling Telegram. After upgrading, run `gettomo slack setup` to pair Slack, then `gettomo bridge start` in the same directory. GetTomo ignores existing Telegram settings and leaves the local `telegram.db` and its sidecars in place. You can delete those files by hand when you no longer need them.
+- Install `gettomo@0.7.0`. SDK 0.3.2 stays compatible. Run `gettomo bridge stop` in the original project directory before upgrading. A running bridge keeps using the old code.
+- **Upgrade note for Orca users.** Before upgrading, collect running Orca tasks, publish pending edits, finish or cancel queued runs and Factory tasks on Orca, then run `gettomo bridge stop` in the original project directory. After upgrading, clear any Orca override in `GETTOMO_RUNTIME` or `FRIENDS_RUNTIME` and choose another runtime with `gettomo setup` (for example, `gettomo setup --runtime paseo`). A saved Orca default blocks even read-only commands such as `gettomo tasks` until setup saves a supported runtime or you override the default. Run `gettomo plugin list` to identify older installations. The new CLI blocks older Orca-capable workers. Once the matching packages are published, [upgrade Factory](https://github.com/0xroylee/gettomo/blob/v0.7.0/plugins/vercel-factory/README.md#install-with-gettomo) to 0.3.x and [replace Team Manager](https://github.com/0xroylee/gettomo/blob/v0.7.0/plugins/team-manager/README.md#build-from-a-checkout) with 0.2.0 before restarting the bridge. Existing tasks remain readable, but you cannot continue them on another host. GetTomo leaves `orca.db` and queued Orca runs in place.
+- **Upgrade note for paired Telegram owners.** Before upgrading, run `gettomo bridge stop` in the original project directory. Otherwise the old bridge keeps polling Telegram. After upgrading, run `gettomo slack setup` to pair Slack, then `gettomo bridge start` in the same directory. GetTomo ignores existing Telegram settings and leaves the local `telegram.db` and its sidecars in place. You can delete those files by hand when you no longer need them.
 
 ## [0.6.0] - 2026-12-30
 
