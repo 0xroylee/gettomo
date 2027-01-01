@@ -178,14 +178,14 @@ After the user finishes in their terminal, check status in JSON mode without rea
 
 ```bash
 gettomo slack status --json
-gettomo discord status --json
+GETTOMO_EXPERIMENTAL=discord gettomo discord status --json
 gettomo daemon status --json
 ```
 
 Verify the returned fields carefully:
 
 - In the chosen network's `status --json`, check `configured`, `active`, and `problem`, and confirm healthy storage indicators: `damagedPairing` is `false`, `damaged` is `0`, `damagedBindings` is `[]`, and `damagedPreferences` is `[]`. On Discord, also check that `damagedItems` and `damagedReplies` are `[]` and `damagedThreads` is `0`.
-- In `daemon status --json`, check `running`, `pid`, and `problem`.
+- In `daemon status --json`, check `running`, `pid`, and `problem`. If the bridge started without `GETTOMO_EXPERIMENTAL=discord`, explain that the user must stop it and start it again with the setting to connect Discord.
 - **Respect the user's daemon choice.** When the daemon was stopped, the setup wizard already asked whether to start it, and any running daemon is shared across the entire GetTomo home. Do not run `gettomo daemon start` automatically when `running` is `false`. Report **paired, background daemon stopped** as a valid outcome, or ask explicit permission before running `gettomo daemon start`.
 - `configured: true` and `running: true` alone do not prove healthy chat delivery. Check that `problem` is `null` on both commands and `active` becomes `true` once the worker writes its heartbeat, then invite the user to send a harmless DM such as `tasks` or `briefing` to confirm round-trip delivery.
 

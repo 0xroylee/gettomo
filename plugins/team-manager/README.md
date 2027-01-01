@@ -40,7 +40,7 @@ Use a home with an existing `@engineering` team and at least one [paired bot](ht
 
 Enabling the plugin lets the team leader's configured model process session titles and recent answers from your runtimes, including work started outside GetTomo. The model may use quota. Review the model's tool permissions first. Your runtime controls those permissions. Reports can include private project details. Protect the local plugin data directory.
 
-From the trusted project you use for the bridge, select one or more destinations. Omit services you don't use.
+From the trusted project you use for the bridge, select one or more destinations. Omit services you don't use. Discord is experimental. Run `export GETTOMO_EXPERIMENTAL=discord` before pairing or enabling Discord and keep it set when starting the bridge. If the bridge started without that setting, run `gettomo bridge stop` before the commands below.
 
 ```sh
 gettomo plugin enable team-manager --channels slack,discord

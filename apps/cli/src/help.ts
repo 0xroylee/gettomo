@@ -1,4 +1,4 @@
-import { experimental, experimentalMessage } from "./experimental.ts";
+import { discordOptIn, experimental, experimentalMessage } from "./experimental.ts";
 import { runtimeNames } from "@gettomo/core";
 import { bundledSkills } from "./bundled-skills.ts";
 import type { Theme } from "./theme.ts";
@@ -48,7 +48,7 @@ export const mainHelp = (version: string): string =>
     "  monitor add | list | show | stop | notify  Track a bounded deployment or script check",
     "  plugin install|setup|run|list|enable|disable|uninstall   Manage optional plugins",
     "  slack setup                             Pair a bot and bind channels",
-    `  discord setup                           Pair a bot (experimental, GETTOMO_EXPERIMENTAL=${experimental.discord})`,
+    `  discord setup                           Pair a bot (experimental, ${discordOptIn})`,
     "  slack connect | status | bind           Set up Slack DMs and channel threads",
     "  bridge start | status | stop | run      Run the local chat bridge (alias: daemon)",
     '  run add @team "<prompt>" [--limit N]   Queue a team run for the local bridge',
@@ -105,6 +105,7 @@ const bridgeHelp = (cmd: "bridge" | "daemon", summary: string): ReadonlyArray<st
   "and switches folders if already running elsewhere.",
   "Holds paired Slack and Discord connections open, refreshes live permission",
   "blockers every 15s by default, and advances queued @team runs. Stop leaves agents running.",
+  experimentalMessage.discord,
 ];
 
 const commandHelp: Record<string, ReadonlyArray<string>> = {
@@ -126,6 +127,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "                                     [--observed <text>] [--limits <text>]",
     "       gettomo plugin enable <name> [--channels slack,discord]",
     "       gettomo plugin disable|uninstall <name>",
+    experimentalMessage.discord,
     "",
     "Plugins:",
     "  vercel-factory  Standalone Board worker. No chat account or plugin enable required.",
@@ -149,6 +151,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "Use --avatar-style builtin|winkfold|winkfold:<doodles|blocks|profiles|bloom|stamps|pixels|blots|bauhaus> to choose a team avatar style.",
     "Use -y or --yes to skip prompts, and --start-daemon to launch the local chat bridge.",
     "Pair chat apps anytime with gettomo <slack|discord> setup.",
+    experimentalMessage.discord,
   ],
   init: [
     `Usage: ${NAME} init`,

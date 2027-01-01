@@ -16,6 +16,19 @@ import { assignmentPlan, bin, buildCli, sandbox } from "./cli-sandbox.ts";
 
 beforeAll(buildCli);
 
+test("setup, plugin and bridge help explain the Discord opt-in", () => {
+  const s = sandbox();
+  try {
+    for (const command of ["setup", "plugin", "bridge", "daemon"]) {
+      const help = s.run([command, "--help"]);
+      expect(help.status).toBe(0);
+      expect(help.stdout).toContain("GETTOMO_EXPERIMENTAL=" + experimental.discord);
+    }
+  } finally {
+    removeTestDir(s.dir);
+  }
+});
+
 test("setup guards non-TTY, JSON, and damaged config before changing it", () => {
   const s = sandbox();
   try {
@@ -389,10 +402,11 @@ PRAGMA user_version=6;`);
     s.json(["bridge", "start"]);
     expect(s.json(["bridge", "status"]).running).toBe(true);
     s.json(["slack", "status"]);
-    expect(
-      s.run([experimental.discord, "status"], { GETTOMO_EXPERIMENTAL: experimental.discord })
-        .status,
-    ).toBe(0);
+    const discordStatus = s.run([experimental.discord, "status", "--json"], {
+      GETTOMO_EXPERIMENTAL: experimental.discord,
+    });
+    expect(discordStatus.status, discordStatus.stderr).toBe(0);
+    expect(JSON.parse(discordStatus.stdout)).toMatchObject({ configured: false });
   } finally {
     s.json(["bridge", "stop"]);
   }

@@ -1,3 +1,4 @@
+import { discordOptIn, experimental } from "../experimental.ts";
 import { readSetupTeam } from "./team-state.ts";
 import {
   configureChannel,
@@ -589,6 +590,9 @@ export async function setupChannel(
             ...(daemonStatus?.running ? ["Daemon: running (PID " + daemonStatus.pid + ")"] : []),
             "",
             "Next steps:",
+            ...(network === experimental.discord
+              ? [`Keep ${discordOptIn} set for Discord commands and the bridge.`]
+              : []),
             "gettomo " + network + " status",
             ...(daemonStatus?.running ? [] : ["gettomo bridge start"]),
           ],
@@ -669,7 +673,7 @@ async function chooseBindings(
       network === "slack"
         ? "Tip: invite the app to a channel later (/invite @GetTomo), then run: gettomo slack bind '#channel' " +
           exampleTarget
-        : "Tip: after inviting the bot to a server, run 'gettomo discord setup' to pick channels.";
+        : `Tip: after inviting the bot to a server, run '${discordOptIn} gettomo discord setup' to pick channels.`;
     write(railLine(theme, theme.paint("dim", hint)) + "\n");
     return;
   }

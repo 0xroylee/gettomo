@@ -1,4 +1,9 @@
-import { experimentalEnabled, experimental, experimentalMessage } from "./experimental.ts";
+import {
+  discordOptIn,
+  experimentalEnabled,
+  experimental,
+  experimentalMessage,
+} from "./experimental.ts";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -184,10 +189,14 @@ function install(
 }
 function bind(home: string, selected: string[]) {
   const bindings: Installation["bindings"] = {};
-  if (!selected.length) invalid("Choose paired owner DMs with --channels slack,discord.");
+  if (!selected.length)
+    invalid(
+      `Choose paired owner DMs with --channels slack,discord. Discord requires ${discordOptIn}.`,
+    );
   for (const id of selected) {
     const network =
-      networks.find((n) => n === id) ?? invalid("Unknown channel. Choose slack or discord.");
+      networks.find((n) => n === id) ??
+      invalid(`Unknown channel. Choose slack or discord. Discord requires ${discordOptIn}.`);
     const store = openStore(home, network, true);
     try {
       const current = store.current();
@@ -335,18 +344,23 @@ export const pluginCommand: Command = {
                       ". Rename it before enabling this plugin.",
                   );
                 workerPath(dir, entry);
-                const selected = channels?.split(",") ?? summary(entry).channels;
-                if (
-                  channels === undefined &&
-                  selected.includes(experimental.discord) &&
-                  !experimentalEnabled(io.env, experimental.discord)
-                )
+                const keepDiscord =
+                  !experimentalEnabled(io.env, experimental.discord) &&
+                  experimental.discord in current.bindings;
+                const selected =
+                  channels?.split(",") ??
+                  summary(current).channels.filter(
+                    (network) => !keepDiscord || network !== experimental.discord,
+                  );
+                if (keepDiscord && !selected.length)
                   throw new FriendsError({ code: "usage", message: experimentalMessage.discord });
                 entry.bindings = bind(home, selected);
                 const supported: readonly string[] = official[name].channels;
                 if (Object.keys(entry.bindings).some((n) => !supported.includes(n)))
                   invalid(name + " supports " + supported.join(", ") + ".");
-                // Preserve retired bindings when changing the active channels.
+                // Carry inactive bindings unchanged without opening their stores.
+                if (keepDiscord)
+                  Object.assign(entry.bindings, { discord: current.bindings.discord });
                 if ("telegram" in current.bindings)
                   Object.assign(entry.bindings, { telegram: current.bindings.telegram });
               }

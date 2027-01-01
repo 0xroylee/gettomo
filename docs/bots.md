@@ -112,9 +112,15 @@ Mention the bot partway through a conversation to give GetTomo the messages befo
 
 GetTomo keeps up to the newest 20 messages from people, within 8 KB, and leaves out bot messages. It marks them as untrusted background, sends them with the first prompt only and does not save them. Discord hides the text of messages that do not mention the bot unless the app has the Message Content intent, which GetTomo does not request. The background may therefore contain only messages that mention the bot.
 
+## Plugin bindings
+
+While Discord is off, `gettomo plugin enable` keeps a saved Discord binding, so to remove it, turn Discord on and run `gettomo plugin enable <name> --channels slack`.
+
 ## Continue a conversation
 
-Start `gettomo daemon start` in your trusted project directory. An already running daemon picks up new pairings. Each chat bridge accepts messages only from its configured owner. The optional `--dm` names the default teammate or `@team`. In a headquarters DM, send `max: investigate the login issue` or `@engineering: plan the fix`. Normal follow-up DMs continue your current conversation automatically. Start a fresh session explicitly with `new: <request>`, `/new <request>`, or bare `/new` before your next message. Replying directly to an earlier bot message continues that specific session. An unrelated reply does not start work.
+Run `gettomo daemon start` in your trusted project directory. A running bridge picks up new Discord pairings only if it started with `GETTOMO_EXPERIMENTAL=discord`. If it started without that setting, run `gettomo bridge stop`, then `GETTOMO_EXPERIMENTAL=discord gettomo bridge start` in the same directory. Repeating `start` alone keeps the original environment.
+
+Each chat bridge accepts messages only from its configured owner. The optional `--dm` names the default teammate or `@team`. In a headquarters DM, send `max: investigate the login issue` or `@engineering: plan the fix`. Normal follow-up DMs continue your current conversation automatically. Start a fresh session explicitly with `new: <request>`, `/new <request>`, or bare `/new` before your next message. Replying directly to an earlier bot message continues that specific session. An unrelated reply does not start work.
 
 Send `tasks`, `sessions`, `status #12`, `suggest login redirect`, or `briefing` as a fresh DM. To move work from another channel, send `link #12` and reply to its confirmation, or send `resume #12 check the fix`. Use a completed task on the same host. A link sends no prompt. It continues the session with its current history, including work done elsewhere. Discord team continuations in the bot's verified DM include the leader's final report after successful assignments. DM results may include private project context. Discord channels can [opt into full answers](#show-answers-in-a-trusted-discord-channel). Handle permissions in the configured runtime.
 

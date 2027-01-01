@@ -4247,35 +4247,46 @@ slackTest(
 
 slackTest(
   "Disabled Discord leaves paired files and plugin intact while Slack answers",
-  async ({ s, monitorEnv, command, spawn, discordRequests, start, stop, slash, until, posts }) => {
+  async ({
+    s,
+    monitorEnv,
+    command,
+    spawn,
+    discordDm,
+    discordPosts,
+    discordRequests,
+    start,
+    stop,
+    slash,
+    until,
+    posts,
+  }) => {
     const { discord } = experimental;
     monitorEnv["GETTOMO_EXPERIMENTAL"] = discord;
     await command(discord, "connect", "--owner", "777", "--dm", "max");
     s.json(["plugin", "install", "team-manager", "--from", demoPlugin(s.dir)]);
-    const enable = ["plugin", "enable", "team-manager", "--channels"];
-    await command(...enable, "slack," + discord);
+    const enable = ["plugin", "enable", "team-manager"];
+    const channels = [...enable, "--channels"];
+    await command(...channels, "slack," + discord);
     delete monitorEnv["GETTOMO_EXPERIMENTAL"];
     discordRequests.length = 0;
     // Keep real WAL sidecars present throughout the disabled commands and bridge runs.
     using paired = new Database(join(s.home, "discord.db"), { readwrite: true });
     paired.run("PRAGMA journal_mode=WAL");
     paired.query("SELECT count(*) FROM sqlite_master").get();
+    const record = () => readFileSync(join(s.home, "plugins/team-manager/installed.json"));
+    const bindings = () => JSON.parse(record().toString()).bindings;
     const snapshot = () =>
       Object.fromEntries(
-        [
-          ...readdirSync(s.home).filter((f) => f.startsWith("discord.db")),
-          "plugins/team-manager/installed.json",
-        ].map((f) => [f, readFileSync(join(s.home, f))]),
+        readdirSync(s.home)
+          .filter((f) => f.startsWith("discord.db"))
+          .map((f) => [f, readFileSync(join(s.home, f))]),
       );
     const before = snapshot();
     for (const file of ["discord.db", "discord.db-wal", "discord.db-shm"])
       expect(before[file]).toBeDefined();
-    for (const args of [
-      ...[...Object.keys(CHANNEL_COMMANDS.discord), "setup"].map((action) => [discord, action]),
-      [...enable, discord],
-      [...enable, "slack," + discord],
-      enable.slice(0, -1),
-    ]) {
+    const refuse = async (args: string[], files = before) => {
+      const originalRecord = record();
       const child = spawn(...args, "--json");
       const [status, out, err] = await Promise.all([
         child.exited,
@@ -4287,8 +4298,24 @@ slackTest(
         code: "usage",
         message: experimentalMessage.discord,
       });
+      expect(record()).toEqual(originalRecord);
+      expect(snapshot()).toEqual(files);
+    };
+    for (const action of [...Object.keys(CHANNEL_COMMANDS.discord), "setup"])
+      await refuse([discord, action]);
+    await refuse([...channels, discord]);
+    await refuse([...channels, "slack," + discord]);
+
+    const saved = bindings();
+    expect(saved.discord).toBeTruthy();
+    expect(saved.slack).toBeTruthy();
+    for (const args of [[...channels, "slack"], enable]) {
+      await command(...args);
+      expect(bindings()).toEqual(saved);
       expect(snapshot()).toEqual(before);
+      expect(discordRequests).toEqual([]);
     }
+    const rebound = record();
     await start();
     slash("/tomo", "today", { channel_id: "D11" });
     await until(() => posts.some((p) => p["text"] === "Demo "));
@@ -4296,23 +4323,37 @@ slackTest(
     await stop();
     expect(discordRequests).toEqual([]);
     expect(snapshot()).toEqual(before);
+    expect(record()).toEqual(rebound);
     try {
-      await command("bridge", "start", "--interval", "1");
+      const running = await command("bridge", "start", "--interval", "1");
+      // Starting again in the same directory keeps the original environment.
+      monitorEnv["GETTOMO_EXPERIMENTAL"] = discord;
+      expect((await command("bridge", "start")).pid).toBe(running.pid);
       await Bun.sleep(3200);
     } finally {
       await command("bridge", "stop");
     }
     expect(discordRequests).toEqual([]);
     expect(snapshot()).toEqual(before);
+    expect(record()).toEqual(rebound);
 
-    // Prove the same child and fixture can reach the Gateway when opted in.
-    monitorEnv["GETTOMO_EXPERIMENTAL"] = discord;
+    // The carried pairing still routes plugin replies after a restart.
     try {
       await command("bridge", "start", "--interval", "1");
-      await until(() => discordRequests.includes("/discord/gateway/"));
+      await discordDm("/tomo today carried");
+      await until(() => discordPosts.some((post) => post.content.includes("Demo carried")));
     } finally {
       await command("bridge", "stop");
     }
+
+    await command(...channels, "slack");
+    expect(bindings()).toEqual({ slack: saved.slack });
+    await command(...channels, discord);
+    expect(bindings()).toEqual({ discord: saved.discord });
+    delete monitorEnv["GETTOMO_EXPERIMENTAL"];
+    discordRequests.length = 0;
+    await refuse(enable, snapshot());
+    expect(discordRequests).toEqual([]);
   },
 );
 
