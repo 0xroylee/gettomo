@@ -12,6 +12,7 @@
 | Let a team leader assign tasks, manage sessions, and summarize results | [Teams](groups.md) · [Queue, cancel and retry](groups.md#queue-a-group-run) |
 | Share context across teammates in a repository | [Project notes](configuration.md#share-project-notes) |
 | Connect a personal agent to a workspace | [MCP tools](mcp.md) |
+| Control GetTomo from Grok Bot on my phone | [Use GetTomo from Grok Bot](grok-bot.md) |
 | Track a deployment or script result | [Monitors](monitors.md) |
 | Keep the background chat bridge running | [Background daemon](coordinator.md) |
 | Start a read-only teammate chat in Alma | [Alma setup and recovery](alma.md) |

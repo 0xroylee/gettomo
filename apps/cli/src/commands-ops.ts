@@ -1,5 +1,6 @@
+import packageJson from "../package.json" with { type: "json" };
 import { pluginHost } from "./plugin-host.ts";
-import { configureChannel, startBot, startSlack } from "@gettomo/channels";
+import { configureChannel, startBot, startSlack, startWebhook } from "@gettomo/channels";
 import { AgentRuntime, discoverSessions, Friends, readActivity } from "@gettomo/core";
 import { coordinator } from "@gettomo/daemon";
 import { Effect } from "effect";
@@ -65,6 +66,7 @@ export const bridgeCommand = (first: "bridge" | "daemon"): Command => ({
         startChannels: (home, blockers, cachedBlockers) => {
           const plugins = pluginHost(home, io, parsed);
           const stops = [
+            startWebhook(home, execute, packageJson.version),
             startSlack(home, execute, blockers, cachedBlockers, plugins),
             startBot("discord", home, execute, blockers, cachedBlockers, plugins),
           ];
