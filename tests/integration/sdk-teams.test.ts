@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { FriendConfig } from "../../packages/core/src/index.ts";
+import { type FriendConfig, Runs } from "../../packages/core/src/index.ts";
 import GetTomo, {
   type AgentAvatar,
   avatar,
@@ -524,6 +524,35 @@ test("run add reserves sdk: for exact replays without creating or changing queue
   expect(sb.state().messages).toHaveLength(0);
 });
 
+test("a team run with a lone surrogate replays through RPC and its reserved CLI ID", async () => {
+  const { sb, tomo } = fixture({});
+  sb.setup();
+  const saved = await tomo.teams.retrieve(team.name);
+  const prompt = "hello\ud83d";
+  const options = { idempotencyKey: "retry" };
+  const first = await saved.run(prompt, options);
+  expect((await saved.run(prompt, options)).id).toBe(first.id);
+  // Process arguments carry the replacement character already stored by SQLite.
+  const requestId = Runs.SDK_PREFIX + options.idempotencyKey;
+  const add = ["run", "add", "@" + team.name, "hello\ufffd", "--request-id", requestId];
+  expect(sb.json(add)).toMatchObject({ _tag: "Existing", run: { id: first.id, requestId } });
+  await expect(saved.run(prompt + "!", options)).rejects.toMatchObject({
+    code: "conflict",
+    message:
+      "This key was used for different work. Retry with the original team, goal, limit and key.",
+  });
+
+  // A roster change alone must not be explained as a different prompt.
+  const file = join(sb.home, "groups", team.name + ".yaml");
+  const roster = readFileSync(file, "utf8");
+  writeFileSync(file, roster.replace("lead: alex", "lead: max"));
+  await expect(saved.run(prompt, options)).rejects.toMatchObject({
+    code: "conflict",
+    message: "Request conflicts with current state.",
+  });
+  expect(sb.state().messages).toHaveLength(1);
+});
+
 test("team replay hints identify changed inputs only for a visible run", async () => {
   const { sb, tomo } = fixture();
   const engineering = await tomo.teams.create(team);
@@ -644,16 +673,6 @@ test("reconnect, lookup and replay a paused final report without resending tasks
     code: "conflict",
   });
   expect(sb.state().messages).toHaveLength(4);
-});
-
-test("a team run with a lone surrogate replays through RPC", async () => {
-  const { sb, tomo } = fixture({});
-  sb.setup();
-  const saved = await tomo.teams.retrieve(team.name);
-  const submit = () => saved.run("hello\ud83d", { idempotencyKey: "retry" });
-  const first = await submit();
-  expect((await submit()).id).toBe(first.id);
-  expect(sb.state().messages).toHaveLength(1);
 });
 
 test("a CLI team can answer directly or start in the background and cancel before delegation", async () => {

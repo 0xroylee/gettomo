@@ -20,6 +20,7 @@ import {
   BUILTIN_FRIEND_AVATARS,
   type Blocker,
   type DeliveryReceipt,
+  type NewRun,
   CANCELLED,
   expandCommandPrompt,
   FriendRegistry,
@@ -1035,14 +1036,15 @@ for (const [requestScope, turn] of Object.entries(replayTurns)) {
   );
 }
 
-test.each(surrogateCases)(
-  "submitRun replays surrogate input %j against queued text and rejects changes",
-  async (raw, stored) => {
-    const queue = RunQueue.of({
-      ...({} as typeof RunQueue.Service),
-      add: (input, now) =>
+// CLI arguments cannot carry lone surrogates into the reserved-prefix replay path.
+for (const reservedPrefix of [undefined, Runs.SDK_PREFIX]) {
+  const path = reservedPrefix ? "queue.replay" : "queue.add";
+  test.each(surrogateCases)(
+    "submitRun via " + path + " replays surrogate input %j against queued text and rejects changes",
+    async (raw, stored) => {
+      const prior = (input: NewRun) =>
         Effect.succeed({
-          _tag: input.prompt === stored ? "Existing" : "Mismatch",
+          _tag: input.prompt === stored ? ("Existing" as const) : ("Mismatch" as const),
           run: {
             ...input,
             id: 1,
@@ -1050,22 +1052,28 @@ test.each(surrogateCases)(
             state: runState.queued,
             leadTask: null,
             note: null,
-            createdAt: now,
-            updatedAt: now,
+            createdAt: "now",
+            updatedAt: "now",
           },
-        }),
-    });
-    const replay = (prompt: string) =>
-      Effect.runPromise(
-        Runs.submitRun({ group: "@team", requestId: "retry", prompt }).pipe(
-          Effect.provideService(RunQueue, queue),
-          Effect.provide(replayServices),
-        ),
-      );
-    expect(await replay(raw)).toEqual(await replay(stored));
-    await expect(replay(raw + "!")).rejects.toMatchObject({ code: "conflict" });
-  },
-);
+        });
+      const queue = RunQueue.of({
+        ...({} as typeof RunQueue.Service),
+        ...(reservedPrefix ? { replay: prior } : { add: prior }),
+      });
+      const replay = (prompt: string) =>
+        Effect.runPromise(
+          Runs.submitRun({
+            group: "@team",
+            requestId: Runs.SDK_PREFIX + "retry",
+            ...(reservedPrefix ? { reservedPrefix } : {}),
+            prompt,
+          }).pipe(Effect.provideService(RunQueue, queue), Effect.provide(replayServices)),
+        );
+      expect(await replay(raw)).toEqual(await replay(stored));
+      await expect(replay(raw + "!")).rejects.toMatchObject({ code: "conflict" });
+    },
+  );
+}
 
 // CLI scheduling cannot deterministically put a competing claim between receipt and claim.
 test("dispatch observes only Claimed before start and isolates observer failures", async () => {
