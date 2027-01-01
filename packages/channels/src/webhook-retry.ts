@@ -29,10 +29,14 @@ function httpDate(value: string, now: number) {
   const fields = imf.exec(value);
   if (!fields) return;
   const [, , day, month, year, hour, minute, second] = fields;
+  if (Number(year) < 1900) return;
+  // Validate the leap second against its own weekday before rolling over.
+  const leap = second === "60";
+  if (leap) value = value.replace(/:60 GMT$/, ":59 GMT");
   const date = new Date(0);
   date.setUTCFullYear(Number(year), months.indexOf(month!), Number(day));
-  date.setUTCHours(Number(hour), Number(minute), Number(second));
-  return date.toUTCString() === value ? date.getTime() : undefined;
+  date.setUTCHours(Number(hour), Number(minute), leap ? 59 : Number(second));
+  return date.toUTCString() === value ? date.getTime() + (leap ? 1000 : 0) : undefined;
 }
 
 export const maxRetryDelay = 3600000;

@@ -16,7 +16,7 @@ import {
   type State,
   type Target,
 } from "./webhook-store.ts";
-import { retryAfter } from "./webhook-retry.ts";
+import { maxRetryDelay, retryAfter } from "./webhook-retry.ts";
 
 interface Outcome {
   state: State;
@@ -34,6 +34,7 @@ async function post(m: Monitor, t: Target, version: string, stop: AbortSignal): 
     const response = await fetch(t.url, {
       method: "POST",
       redirect: "manual",
+      verbose: false,
       signal,
       headers: {
         "Content-Type": "application/json",
@@ -96,7 +97,7 @@ function recover(db: Database) {
   const time = Date.now();
   const rows = db
     .query<Receipt, [number]>(
-      "SELECT * FROM deliveries WHERE state='posting' OR (state='pending' AND deadline<?)",
+      "SELECT * FROM deliveries WHERE state='posting' OR (state='pending' AND deadline<=?)",
     )
     .all(time);
   for (const row of rows) {
@@ -114,7 +115,7 @@ function claim(db: Database, m: Monitor, generation: string) {
   const deadline = Date.parse(m.endedAt) + 86400000;
   if (row) {
     if (!validReceipt(row) || row.state !== delivery.pending) return;
-    if (row.deadline < time || !recent(m)) {
+    if (row.deadline <= time || !recent(m)) {
       saveReceipt(db, { ...row, time, state: delivery.expired, retry_at: null });
       return;
     }
@@ -132,7 +133,9 @@ function settle(db: Database, id: number, generation: string, result: Outcome) {
   if (!row || !validReceipt(row) || row.state !== delivery.posting) return;
   const time = Date.now();
   const retry_at =
-    result.state === delivery.pending ? Math.max(time, result.retry ?? time + unsentDelay) : null;
+    result.state === delivery.pending
+      ? Math.min(time + maxRetryDelay, Math.max(time, result.retry ?? time + unsentDelay))
+      : null;
   saveReceipt(db, { ...row, time, state: result.state, detail: result.detail, retry_at });
 }
 

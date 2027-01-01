@@ -619,3 +619,72 @@ test("pending receipts expire after monitor store replacement even without a tar
     server.stop(true);
   }
 }, 30000);
+
+test("verbose fetch cannot print the bearer key from the foreground bridge", async () => {
+  const s = fixture();
+  let authenticated = false;
+  const server = Bun.serve({
+    ...loopback,
+    fetch(req) {
+      authenticated = req.headers.get("authorization") === "Bearer " + key;
+      return new Response();
+    },
+  });
+  try {
+    s.set(server.url.href);
+    s.add();
+    const child = Bun.spawn([bin, "bridge", "run", "--interval", "1"], {
+      cwd: s.dir,
+      env: s.env({ BUN_CONFIG_VERBOSE_FETCH: "curl" }),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const output = Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    try {
+      await until(() => authenticated);
+      s.stop();
+      expect(await child.exited).toBe(0);
+      const [stdout, stderr] = await output;
+      // Assert on booleans so a regression doesn't echo even the synthetic token.
+      expect(stdout.includes(key)).toBe(false);
+      expect(stderr.includes(key)).toBe(false);
+      expect(s.show().deliveries[0].state).toBe(sent);
+    } finally {
+      if (child.exitCode === null) child.kill();
+      await child.exited;
+    }
+  } finally {
+    server.stop(true);
+  }
+}, 30000);
+
+test("a pre-1900 Retry-After on 503 stays unconfirmed after one POST", async () => {
+  const s = fixture();
+  let calls = 0;
+  const server = Bun.serve({
+    ...loopback,
+    fetch() {
+      calls++;
+      return new Response(null, {
+        status: 503,
+        headers: { "Retry-After": "Sun Dec 31 23:59:59 1899" },
+      });
+    },
+  });
+  try {
+    s.set(server.url.href);
+    s.add();
+    s.start();
+    await until(() => calls > 0);
+    await Bun.sleep(1600);
+    s.stop();
+    expect(calls).toBe(1);
+    expect(s.show().deliveries[0].state).toBe(state.unconfirmed);
+  } finally {
+    s.stop();
+    server.stop(true);
+  }
+}, 30000);
