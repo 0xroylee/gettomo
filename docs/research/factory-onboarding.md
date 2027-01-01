@@ -22,9 +22,20 @@ To reproduce the setup boundary, follow [Install with GetTomo](../../plugins/ver
 
 At [`0e8b7ea`](https://github.com/0xroylee/gettomo/commit/0e8b7ea171f83bd22d45fa4c671751790547e95c), [source verification](../../plugins/vercel-factory/README.md#verify-a-build) passed two lease tests and 35 Board integration tests with 1,441 integration assertions. These use local Board and Git with simulated hosts, providers and GitHub. Repair after a failed check is a separate fixture from the two clean installs.
 
-A disposable copy of the integration suite also ran the [Paseo permission case](../../tests/integration/terminal-runtimes.test.ts#L1889) and [Orca restart case](../../tests/integration/terminal-runtimes.test.ts#L2770) with the published CLI JavaScript substituted for the build and rebuilding disabled. The local worker matched the published worker byte for byte (SHA-256 `fdee5feb2a081b0e8bdad990e0ed621c9b13723ca723629eb41e6495120902b3`). Both passed, with 198 assertions. Each case used a separate reviewer session that saw the correction. Resuming before approval recovered the preview with zero PRs. After interrupted creation, recovery found one matching PR and one link on the original Board thread without repeating the build.
+A disposable copy of the integration suite also ran the [Paseo permission case](https://github.com/0xroylee/gettomo/blob/0e8b7ea171f83bd22d45fa4c671751790547e95c/tests/integration/terminal-runtimes.test.ts#L1889) and [Orca restart case](https://github.com/0xroylee/gettomo/blob/0e8b7ea171f83bd22d45fa4c671751790547e95c/tests/integration/terminal-runtimes.test.ts#L2770) with the published CLI JavaScript substituted for the build and rebuilding disabled. The local worker matched the published worker byte for byte (SHA-256 `fdee5feb2a081b0e8bdad990e0ed621c9b13723ca723629eb41e6495120902b3`). Both passed, with 198 assertions. Each case used a separate reviewer session that saw the correction. Resuming before approval recovered the preview with zero PRs. After interrupted creation, recovery found one matching PR and one link on the original Board thread without repeating the build.
 
-A second run added two assertions to the disposable Orca fixture. Running `grep -q 'WRITE fixed'` on the committed `a.txt` failed before dispatch. The reviewer prompt included `Review candidate <tree>` with the exact tree returned at approval. Both host cases passed again. The existing publication checks compare that tree with the simulated PR head.
+A second run against the published CLI added two assertions to the disposable Orca fixture. Running `grep -q 'WRITE fixed'` on the committed `a.txt` failed before dispatch. The reviewer prompt included `Review candidate <tree>` with the exact tree shown for approval. Both host cases passed again.
+
+The [repository integration suite](../../tests/integration/terminal-runtimes.test.ts) now includes those Orca assertions. It records the Git tree inside each successful check and compares the tree from initial verification and the tree from the final check with the candidate named to the independent reviewer, the approval preview and the simulated PR head. It also verifies that the original HEAD and local edits are intact before approval and after recovery. The Paseo permission case already checks the failing baseline, independent review of the exact candidate and the matching PR tree.
+
+To rerun both cases from the repository root, install the dependencies via [Install from source](../../plugins/vercel-factory/README.md#install-from-source) and run the following commands. The tests build the CLI from the current checkout and start their own local Board. The host daemons or launchers, providers and GitHub are simulated.
+
+```sh
+bun run --cwd plugins/vercel-factory build
+GETTOMO_TEST_FACTORY=1 bun test --timeout 120000 \
+  -t 'Board factory (setup on Paseo resumes permission and recovers one reviewed PR|delivers the reviewed change once across restarts)' \
+  ./tests/integration/terminal-runtimes.test.ts
+```
 
 ## Priorities
 

@@ -2753,12 +2753,37 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
   }, 60000);
 
   test("Board factory delivers the reviewed change once across restarts", async () => {
-    const { f, vb, extra, server, board, task, unrelated, dir, config, command, once } =
-      await boardFixture();
+    const {
+      f,
+      vb,
+      extra: boardEnv,
+      server,
+      board,
+      task,
+      unrelated,
+      dir,
+      config,
+      command,
+      once,
+    } = await boardFixture();
     try {
       const fix = task("WRITE fixed");
       const resume = [...command, "--resume", fix.id];
-      expect(git(f.repo, "show", "HEAD:a.txt")).toBe("committed");
+      const originalHead = git(f.repo, "rev-parse", "HEAD");
+      const committed = git(f.repo, "show", originalHead + ":a.txt");
+      expect(
+        Bun.spawnSync(["grep", "-q", "WRITE fixed"], { stdin: Buffer.from(committed) }).exitCode,
+      ).toBe(1);
+
+      const checkedTrees = join(f.dir, "checked-trees");
+      const extra = { ...boardEnv, CHECKED_TREES: checkedTrees };
+      writeFileSync(
+        join(dir, "config.json"),
+        JSON.stringify({
+          ...config,
+          checks: [config.checks[0] + ` && git rev-parse 'HEAD^{tree}' >> "$CHECKED_TREES"`],
+        }),
+      );
       const start = f.ok(once, extra);
       expect(start.status).toBe("awaiting_approval");
       expect(start.message).toContain("--resume " + fix.id);
@@ -2768,14 +2793,19 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
       const progress = board("read", fix.id).replies[0];
       expect(progress.labels["gettomo.run"]).toBeTruthy();
       expect(progress.text).not.toContain(start.approval);
+      expect(f.calls()[1].prompt).toContain("Review candidate " + start.tree);
       expect(f.calls()[1].prompt).toContain("+WRITE fixed");
       expect(f.ok(["task", "2"]).task.requestId).toStartWith("factory:");
       expect(board("read", unrelated.id).message.task.state).toBe("ready");
       expect(board("read", fix.id).message.task.state).toBe("blocked");
-      expect(f.ok(resume, extra).approval).toBe(start.approval);
+      expect(f.ok(resume, extra)).toMatchObject({ approval: start.approval, tree: start.tree });
       expect(f.run([...resume, "--approve", "bad"], extra).exitCode).not.toBe(0);
       expect(f.prs()).toHaveLength(0);
+      expect(f.branches()).toHaveLength(1);
       expect(f.ok(once, extra).status).toBe("idle");
+      expect(readFileSync(checkedTrees, "utf8").trimEnd().split("\n")).toEqual([start.tree]);
+      expect(git(f.repo, "rev-parse", "HEAD")).toBe(originalHead);
+      f.untouched();
       // A second process takes the lease after a pause, then releases it without doing work.
       // The original worker must check its start marker and continue across the skipped epoch.
       board("tasks", "unblock", fix.id);
@@ -2810,6 +2840,10 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
       expect(f.prs()).toHaveLength(1);
       expect(f.prs()[0].url).toBe(done.url);
       expect(git(f.bare, "rev-parse", f.prs()[0].headRefOid + "^{tree}")).toBe(start.tree);
+      expect(readFileSync(checkedTrees, "utf8").trimEnd().split("\n")).toEqual([
+        start.tree,
+        start.tree,
+      ]);
       expect(f.calls()).toHaveLength(2);
       const thread = board("read", fix.id);
       expect(thread.message.task.state).toBe("completed");
@@ -2860,6 +2894,7 @@ if (process.env["GETTOMO_TEST_FACTORY"] === "1") {
       expect(f.branches()).toEqual(branches);
       expect(f.prs()).toHaveLength(1);
       expect(board("read", updated.id).message.task.state).toBe("blocked");
+      expect(git(f.repo, "rev-parse", "HEAD")).toBe(originalHead);
       f.untouched();
     } finally {
       server.kill();
