@@ -621,6 +621,8 @@ export const withWorkspace = (report: TurnReport) =>
     const runtime = yield* AgentRuntime;
     if (!runtime.editing || report.task.kind === "attached") return report;
     if (yield* runtimeMismatch(report.task.agentId)) return report;
+    const checked = yield* Effect.result(requireHost(report.task.host, `task #${report.task.id}`));
+    if (checked._tag === "Failure") return report;
     const state = yield* runtime
       .inspect(report.task.agentId)
       .pipe(Effect.orElseSucceed(() => null));
