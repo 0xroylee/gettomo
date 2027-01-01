@@ -40,7 +40,9 @@ import {
   type Receipt,
 } from "./work.ts";
 
+const stateVersion = 2;
 type State = {
+  version?: number;
   plan?: Plan;
   sent: Record<string, string>;
   alerts: Record<string, string[]>;
@@ -52,6 +54,8 @@ type State = {
   backlog: Plan["items"];
 };
 function retireSavedWork(state: State) {
+  if ((state.version ?? 1) >= stateVersion) return false;
+  state.version = stateVersion;
   const retired = new Set<string>();
   const keep = ({ work }: Plan["items"][number]) => {
     if (work.source !== retiredRuntime && !work.host.startsWith(retiredHost)) return true;
@@ -60,8 +64,10 @@ function retireSavedWork(state: State) {
   };
   state.backlog = state.backlog.filter(keep);
   const plan = state.plan;
-  let changed = false;
   if (plan) {
+    // Legacy totals have no source attribution, even when the task list is empty.
+    plan.other = "Refresh the plan for current runtime counts.";
+    delete plan.changes;
     const numbers = new Map<number, number>();
     const items = plan.items.filter((item, index) => {
       if (!keep(item)) return false;
@@ -78,11 +84,8 @@ function retireSavedWork(state: State) {
           const number = numbers.get(pick.number);
           return number ? [{ ...pick, number }] : [];
         });
-      delete plan.changes;
     }
-    const missing = plan.missing.filter((label) => !/^orca\b/i.test(label));
-    changed = missing.length !== plan.missing.length;
-    plan.missing = missing;
+    plan.missing = plan.missing.filter((label) => !/^orca\b/i.test(label));
   }
   if (state.pendingSlack)
     state.pendingSlack = state.pendingSlack.filter((item) => {
@@ -93,13 +96,14 @@ function retireSavedWork(state: State) {
   if (retired.size)
     for (const [network, ids] of Object.entries(state.alerts))
       state.alerts[network] = ids.filter((id) => !retired.has(id.split(":")[0]!));
-  return changed || retired.size > 0;
+  return true;
 }
 const hongKong = (now: number) => new Date(now + 8 * 3600000);
 const today = (now: number) => hongKong(now).toISOString().slice(0, 10);
 const nextMonday = (now: number) =>
   Date.parse(today(now) + "T00:00:00+08:00") + (7 - ((hongKong(now).getUTCDay() + 6) % 7)) * dayMs;
 const fresh = (): State => ({
+  version: stateVersion,
   sent: {},
   alerts: {},
   deferred: {},

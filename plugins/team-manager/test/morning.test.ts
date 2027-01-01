@@ -175,7 +175,7 @@ test("upgrade retires cached work before replies, alert navigation and refresh",
         day,
         items: [old, current],
         missing: ["orca live status"],
-        other: "",
+        other: "1 running · 0 queued · 0 status unknown",
         pinned: [2],
         focus: [{ number: 1, why: "Retired" }],
       },
@@ -194,6 +194,7 @@ test("upgrade retires cached work before replies, alert navigation and refresh",
   const m = open();
   await m.reply(service.discord, "");
   expect(messages[0]).toContain("Current");
+  expect(messages[0]).not.toContain("1 running");
   expect(messages[0]).not.toMatch(/Retired|orca|Start all ready work/);
   await m.interact({ replace: "1" }, "before", JSON.stringify({ command: "reviewed 1" }));
   expect(messages.at(-1)).toContain("No action taken");
@@ -207,6 +208,37 @@ test("upgrade retires cached work before replies, alert navigation and refresh",
   await open().reply(service.discord, "refresh");
   expect(messages.at(-1)).toContain("Current");
   expect(messages.at(-1)).not.toMatch(/Retired|orca|Start all ready work/);
+});
+
+test("upgrade discards unattributed counts once even without any cached tasks", async () => {
+  const { s, sessions } = setup();
+  sessions([]);
+  const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  const other = "1 running · 0 queued · 0 status unknown";
+  writeFileSync(
+    join(s.dataDir, "state.json"),
+    JSON.stringify({
+      plan: { day, id: "legacy", items: [], missing: [], other },
+      sent: {},
+      alerts: {},
+      started: {},
+      reviewed: [],
+      deferred: {},
+      priorities: [],
+      backlog: [],
+    }),
+  );
+  let body = "";
+  const open = () =>
+    manager(s, async (_network, text) => {
+      body = text;
+    });
+  const m = open();
+  await m.reply(service.discord, "");
+  expect(body).not.toContain("1 running");
+  await m.reply(service.discord, "refresh");
+  await open().reply(service.discord, "");
+  expect(body).toContain("0 running · 0 queued · 0 status unknown");
 });
 
 test("offline delivery retries but an uncertain delivery stays claimed", async () => {
