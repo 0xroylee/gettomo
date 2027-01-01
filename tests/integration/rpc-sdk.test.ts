@@ -4,7 +4,12 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createTomoClient } from "../../packages/sdk/src/client.ts";
-import { extractTurnAnswer, renderTurnChecklist, TomoError } from "../../packages/sdk/src/index.ts";
+import GetTomo, {
+  status,
+  extractTurnAnswer,
+  renderTurnChecklist,
+  TomoError,
+} from "../../packages/sdk/src/index.ts";
 import { assignmentPlan, bin, buildCli, sandbox } from "./cli-sandbox.ts";
 
 const repoRoot = join(import.meta.dir, "..", "..");
@@ -32,6 +37,34 @@ afterAll(() => {
 });
 
 describe("@gettomo/sdk and gettomo rpc e2e", () => {
+  test("CLI and SDK clear permission errors when collection returns to running", async () => {
+    const awaitFault = { permission: "permission", pending: "timeout" } as const;
+    const sb = sandbox({ faults: { await: awaitFault.permission } });
+    cleanups.push(sb.dir);
+    sb.setup();
+    const tomo = new GetTomo({ cwd: sb.dir, command: [process.execPath, bin], env: sb.env({}) });
+    const max = await tomo.agents.retrieve("max");
+    const cli = sb.json(["ask", "max", "ping", "--request-id", "pause-cli"]).task;
+    const sdk = await max.ask("ping", { idempotencyKey: "pause-sdk" });
+    for (const task of [cli, sdk.report.task]) {
+      expect(task).toMatchObject({
+        status: status.needsAttention,
+        error: expect.stringContaining("permission"),
+      });
+    }
+
+    const resume = ["resume", String(cli.id)];
+    sb.setScenario({ faults: { await: awaitFault.pending } });
+    const running = { status: status.running, error: null };
+    expect(sb.json(resume).task).toMatchObject(running);
+    expect((await tomo.agents.resume(sdk.id)).report.task).toMatchObject(running);
+
+    sb.setScenario({});
+    expect(sb.json(resume).task.status).toBe(status.completed);
+    expect((await tomo.agents.resume(sdk.id)).status).toBe(status.completed);
+    expect(sb.state().messages).toHaveLength(2);
+  });
+
   test("drives catalog, ask, resume, thread, and mid-settlement stop in Bun and isolates --reuse and workspaces", async () => {
     const baseScenario = {
       host: "e2e-host-1",

@@ -372,25 +372,26 @@ const resumeTurn = (input: ResumeInput, spaceCollect?: SpaceCollect): TurnEffect
         "usage",
         "--edit-workers only collects the original team leader task.",
       );
-    if (base.kind === taskKind.group && input.prompt === undefined) {
-      const receipt = yield* ledger.receipt(base.requestScope, base.requestId);
+    if (input.prompt === undefined) {
+      let receipt = yield* ledger.receipt(base.requestScope, base.requestId);
       if (
+        base.kind === taskKind.group &&
         Boolean(receipt?.messageId.startsWith(EDIT_WORKERS_MESSAGE_PREFIX)) !==
-        Boolean(input.editWorkers)
+          Boolean(input.editWorkers)
       )
         return yield* failWith(
           "conflict",
           "Repeat the original --edit-workers setting to collect this team request.",
         );
-    }
-    if (input.prompt === undefined) {
       if (input.edit) return yield* failWith("usage", "--edit needs a follow-up prompt");
       let task = base;
-      if (task.status === "dispatching" || task.status === "uncertain")
+      if (task.status === "dispatching" || task.status === "uncertain") {
         task = yield* reconcile(task, { requireSameCwd: input.requireSameCwd, spaceCollect });
-      return yield* withWorkspace(
-        yield* finishTurn({ task, delivery: "already-sent", error: null }, timed),
-      );
+        receipt = yield* ledger.receipt(task.requestScope, task.requestId);
+      }
+      if (receipt?.taskId !== task.id)
+        return yield* failWith("blocked", `Task #${task.id} has no matching delivery receipt.`);
+      return yield* withWorkspace(yield* finishTurn(existingOutcome(task, receipt), timed));
     }
     if (input.prompt.trim() === "") return yield* failWith("usage", "the prompt is empty");
     if (base.status === "dispatching" || base.status === "uncertain") {

@@ -19,6 +19,7 @@ import {
   AVATAR_REQUIREMENT,
   BUILTIN_FRIEND_AVATARS,
   type Blocker,
+  type DeliveryReceipt,
   CANCELLED,
   expandCommandPrompt,
   FriendRegistry,
@@ -1005,27 +1006,32 @@ test("resume only enforces caller cwd when explicitly requested", async () => {
   for (const requireSameCwd of [false, true]) {
     const task = deliveryTask("uncertain");
     const writes: string[] = [];
+    let receipt: DeliveryReceipt = {
+      requestScope: task.requestScope,
+      requestId: task.requestId,
+      taskId: task.id,
+      agentId: task.agentId,
+      messageId: "message",
+      attempts: 1,
+      status: "uncertain",
+      detail: null,
+      updatedAt: task.updatedAt,
+    };
     const ledger = Ledger.of({
       ...({} as (typeof Ledger)["Service"]),
       conversation: () => Effect.succeed({ root: task, tasks: [task] }),
       getTask: () => Effect.succeed(task),
+      receipt: () => Effect.succeed(receipt),
       settleReceipt: (input) =>
         Effect.sync(() => {
           writes.push("receipt");
-          return {
-            task,
-            receipt: {
-              requestScope: input.scope,
-              requestId: input.requestId,
-              taskId: task.id,
-              agentId: task.agentId,
-              messageId: "message",
-              attempts: 1,
-              status: input.status,
-              detail: input.detail,
-              updatedAt: input.now,
-            },
+          receipt = {
+            ...receipt,
+            status: input.status,
+            detail: input.detail,
+            updatedAt: input.now,
           };
+          return { task, receipt };
         }),
       sessionWatch: () => Effect.succeed(null),
       listSessionWatches: () => Effect.succeed([]),
@@ -1073,7 +1079,7 @@ test("resume only enforces caller cwd when explicitly requested", async () => {
       expect(outcome._tag === "Failure" && outcome.failure.code).toBe("conflict");
       expect(writes).toEqual([]);
     } else {
-      expect(outcome._tag).toBe("Success");
+      expect(outcome._tag === "Success" && outcome.success.error).toBeNull();
       expect(writes).toEqual(["receipt", "session", "task"]);
     }
   }
