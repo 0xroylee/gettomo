@@ -151,6 +151,11 @@ export function paseoDaemon(
           });
         }
         const call = calls.find((c) => c.id === agentId);
+        if (m.type === "fetch_agent_request")
+          return send("fetch_agent_response", {
+            agent: call ? snapshot(call).agent : null,
+            error: null,
+          });
         if (!call) throw Error("Unexpected Paseo request " + JSON.stringify(m));
         if (m.type === "refresh_agent_request") {
           call.stopped = true;
@@ -160,8 +165,6 @@ export function paseoDaemon(
         switch (m.type) {
           case "agent.create.request":
             return send("agent.create.response", { agent, error: null });
-          case "fetch_agent_request":
-            return send("fetch_agent_response", { agent, error: null });
           case "wait_for_finish_request":
             if (active && !permission && call.labels["gettomo.edit"] === "true") {
               writeFileSync(join(call.cwd, "a.txt"), "WRITE early");

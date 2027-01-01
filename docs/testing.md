@@ -89,6 +89,8 @@ Use a dedicated server text channel. Grant the primary bot **View Channel**, **S
 
 ## Terminal hosts
 
+Use a Git version that supports `worktree.useRelativePaths` to run the terminal integration suite. The relative worktree test checks that Git writes a relative link in the worktree’s `.git` file.
+
 `tests/integration/terminal-runtimes.test.ts` runs the built executable and the real background worker with disposable terminal and provider CLIs. It checks native launch arguments, quoting, worker claims, cross-process continuity, host mismatches, provider identity drift and damaged data. Editable sessions use real temporary Git repositories. The tests cover both providers on all three hosts, the access and working directory of every provider call, refused access mismatches, simultaneous and overlapping sessions, upgrade of version 1 stores, and missing, moved, replaced, borrowed or damaged worktrees. They also check that the source checkout is left alone. For live checks, use a private test home, dedicated local host resources and a short prompt that asks for no tools. Confirm a new process can recall the first turn's test value. Keep credentials and raw provider output outside the repository.
 
 ## Architecture tests
