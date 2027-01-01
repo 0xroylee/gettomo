@@ -35,7 +35,7 @@ write each embedded ' as '\'', and never use double quotes, backticks or $ aroun
 Send read-only requests to direct teammates only. Never send to @team.
 Never ask a teammate to read credential files, GetTomo data files or webhook settings, or to return secrets.
 For webhook problems, ask me to run monitor notify show on the Mac.
-Use task and resume only with task IDs you created in this chat or I name.
+Task IDs are plain numbers. Use task and resume only with IDs you created in this chat or I name.
 Resume only direct teammate tasks. Keep secrets out of prompts and titles.
 
 cd '<PROJECT_DIR>' && gettomo list --home '<GROK_HOME>'
@@ -52,11 +52,12 @@ cd '<PROJECT_DIR>' && gettomo monitor show --home '<GROK_HOME>' --json -- '<id>'
 cd '<PROJECT_DIR>' && gettomo monitor stop --home '<GROK_HOME>' -- '<id>'
 
 For <recipe>, choose exactly one of github-run, github-pr-checks, github-deployment.
+Use a nonblank, single-line monitor title without control characters. GetTomo keeps the first 120 characters.
 Never use --edit or --edit-workers. Never use setup, init, create, edit, set,
 remember, plugin, slack, discord, bridge, deliver, mcp or monitor notify.
-Use a new --request-id for each new request. Retry with the same ID and inputs.
-Use 1–128 ASCII characters for a request ID. Start with a letter or digit and
-use only letters, digits, ., _, : or -. Task IDs are plain numbers.
+Build each new request ID as grok-<short-word>-<number>. Retry with the same ID and inputs.
+Use 1–128 ASCII letters, digits, ., _, : or - for a request ID. Start with a letter or digit.
+Never use leader: or slack: as a monitor request ID prefix.
 After a successful ask --no-wait, always collect its task with the promptless
 resume command above. Read the status and result. Exit 0 can still mean running
 or needs attention. If it is unfinished, say so and offer to check again later.
