@@ -69,11 +69,10 @@ export const bridgeCommand = (first: "bridge" | "daemon"): Command => ({
           const stops = [
             startWebhook(home, execute, packageJson.version),
             startSlack(home, execute, blockers, cachedBlockers, plugins),
+            ...(experimentalEnabled(io.env, experimental.discord)
+              ? [startBot(experimental.discord, home, execute, blockers, cachedBlockers, plugins)]
+              : []),
           ];
-          if (experimentalEnabled(io.env, experimental.discord))
-            stops.push(
-              startBot(experimental.discord, home, execute, blockers, cachedBlockers, plugins),
-            );
           return async () => {
             plugins.stop();
             await Promise.all(stops.map((stop) => stop()));
