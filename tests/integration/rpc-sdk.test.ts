@@ -85,6 +85,32 @@ describe("@gettomo/sdk and gettomo rpc e2e", () => {
     expect(sb.state().messages).toHaveLength(2);
   });
 
+  test("RPC replays a resume follow-up with a lone surrogate", async () => {
+    const sb = sandbox({});
+    cleanups.push(sb.dir);
+    sb.setup();
+    const client = createTomoClient({
+      cwd: sb.dir,
+      command: [process.execPath, bin],
+      env: sb.env({}),
+    });
+    try {
+      const base = await client.ask({ target: "max", prompt: "hello", requestId: "initial" });
+      const follow = () =>
+        client.resume({
+          taskId: base.task.id,
+          prompt: "more\ud83d",
+          requestId: "follow",
+        });
+      const first = await follow();
+      expect(first.task.id).not.toBe(base.task.id);
+      expect((await follow()).task.id).toBe(first.task.id);
+      expect(sb.state().messages).toHaveLength(2);
+    } finally {
+      await client.close();
+    }
+  });
+
   test("drives catalog, ask, resume, thread, and mid-settlement stop in Bun and isolates --reuse and workspaces", async () => {
     const baseScenario = {
       host: "e2e-host-1",

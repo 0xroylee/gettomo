@@ -31,6 +31,7 @@ import {
   isPresetId,
   isValidAvatar,
   nameProblem,
+  normalizePrompt,
   runtimeLabel,
   spaceBriefing,
   status,
@@ -306,7 +307,7 @@ export const parsePrompt = (raw: unknown): string => {
   if (typeof raw !== "string" || raw.trim() === "" || raw.includes("\0")) {
     throw new RpcParamError("invalid", "Prompt must be a non-empty string.");
   }
-  return raw;
+  return normalizePrompt(raw);
 };
 
 const parseWait = (raw: unknown): boolean => {

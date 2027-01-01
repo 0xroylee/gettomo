@@ -2,6 +2,9 @@ import type { FriendProfile, GroupConfig, ProjectNote } from "./model.ts";
 import { isMonitorRequest, maxRequests, type MonitorRequest } from "./leader-monitors.ts";
 import { tokens } from "./topics.ts";
 
+// Match the text persisted by UTF-8 storage so retries compare equal.
+export const normalizePrompt = (prompt: string): string => prompt.toWellFormed();
+
 // Each optional payload gets its own allowance. Instructions and retrieval hints stay outside it.
 export const DEFAULT_CONTEXT_CHARS = 8192;
 

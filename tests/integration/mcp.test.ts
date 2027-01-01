@@ -273,6 +273,25 @@ test("MCP receipts round-trip the caller ID once, even for a literal mcp: prefix
   }
   expect(sb.state().messages).toHaveLength(2);
 });
+test("MCP replays an ask ending in a lone surrogate", () => {
+  const sb = setup();
+  const request = call("ask", { ...ask, prompt: "hello\ud83d" });
+  const [first, replay] = sb.runMcp([request, request]);
+  expect(value(first).taskId).toBe(1);
+  expect(value(replay).taskId).toBe(1);
+  expect(sb.state().messages).toHaveLength(1);
+});
+
+test("MCP replays a route with a lone surrogate", () => {
+  const sb = setup();
+  const route = call("route", { ...ask, prompt: ask.prompt + "\ud83d", requestId: "follow" });
+  const [base, first, replay] = sb.runMcp([call("ask", ask), route, route]);
+  expect(value(base).taskId).toBe(1);
+  expect(value(first).taskId).toBe(2);
+  expect(value(replay).taskId).toBe(2);
+  expect(sb.state().messages).toHaveLength(2);
+});
+
 test("MCP proposes observation only on a unique match, with separate safe failure reasons", () => {
   const sb = setup();
   const [missing, started, suggestion, mismatch, badId, editing, unknown] = sb.runMcp([
@@ -596,6 +615,16 @@ for (const source of Object.values(sender)) {
     expect(sb.state().messages).toHaveLength(2);
   });
 }
+
+test("MCP identifies an uncertain ask with a lone surrogate before inspection", () => {
+  const sb = setup();
+  sb.setScenario({ faults: { start: fault.after, inspect: fault.unavailable } });
+  const request = call("ask", { ...ask, prompt: "hello\ud83d" });
+  const [first, replay] = sb.runMcp([request, request]);
+  uncertain(first, 1);
+  uncertain(replay, 1);
+  expect(sb.state().messages).toHaveLength(1);
+});
 
 for (const tool of ["route", "resume"] as const) {
   test(`MCP replays an uncertain ${tool} before runtime discovery`, () => {

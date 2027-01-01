@@ -646,6 +646,16 @@ test("reconnect, lookup and replay a paused final report without resending tasks
   expect(sb.state().messages).toHaveLength(4);
 });
 
+test("a team run with a lone surrogate replays through RPC", async () => {
+  const { sb, tomo } = fixture({});
+  sb.setup();
+  const saved = await tomo.teams.retrieve(team.name);
+  const submit = () => saved.run("hello\ud83d", { idempotencyKey: "retry" });
+  const first = await submit();
+  expect((await submit()).id).toBe(first.id);
+  expect(sb.state().messages).toHaveLength(1);
+});
+
 test("a CLI team can answer directly or start in the background and cancel before delegation", async () => {
   const { sb, tomo } = fixture({});
   sb.setup();

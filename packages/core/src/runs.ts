@@ -5,7 +5,7 @@ import { Effect } from "effect";
 import { failWith } from "./errors.ts";
 import { type GroupRun, type RunState } from "./model.ts";
 import { AgentRuntime, FriendRegistry, HostEnv, Ledger, RunQueue } from "./ports.ts";
-import { DEFAULT_LIMIT } from "./prompts.ts";
+import { DEFAULT_LIMIT, normalizePrompt } from "./prompts.ts";
 import {
   ask,
   cancelPlan,
@@ -51,7 +51,8 @@ export const trySubmitRun = (input: SubmitRun) =>
       return yield* failWith("usage", "Queue a group run with @group, for example @delivery.");
     const { name, problem } = target;
     if (problem) return yield* failWith("invalid", problem);
-    if (!input.prompt.trim()) return yield* failWith("usage", "the prompt is empty");
+    const prompt = normalizePrompt(input.prompt);
+    if (!prompt.trim()) return yield* failWith("usage", "the prompt is empty");
     yield* checkLimit(input.limit);
     const requestId = input.requestId ?? env.newId();
     if (!REQUEST_ID.test(requestId))
@@ -66,7 +67,7 @@ export const trySubmitRun = (input: SubmitRun) =>
     const host = yield* runtime.host();
     const run = {
       group: name,
-      prompt: input.prompt,
+      prompt,
       cwd: env.cwd,
       limit: input.limit ?? DEFAULT_LIMIT,
       requestId,

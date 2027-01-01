@@ -23,6 +23,7 @@ import {
   type ThreadContextMessage,
   coordinatorPrompt,
   directPrompt,
+  normalizePrompt,
 } from "./prompts.ts";
 import { readTarget } from "./target.ts";
 import {
@@ -208,8 +209,9 @@ const askBinding = (input: AskInput, friend: FriendConfig, requestId: string) =>
   });
 
 /** Sends a prompt to a friend, or to a group's coordinator, under a scoped request ID. */
-export const ask = (input: AskInput): TurnEffect =>
+export const ask = (raw: AskInput): TurnEffect =>
   Effect.gen(function* () {
+    const input = { ...raw, prompt: normalizePrompt(raw.prompt) };
     const timed = input;
     const registry = yield* FriendRegistry;
     const host = yield* HostEnv;
@@ -395,7 +397,8 @@ const resumeTurn = (input: ResumeInput, spaceCollect?: SpaceCollect): TurnEffect
       const { delivery } = existingOutcome(task, receipt);
       return yield* withWorkspace(yield* finishTurn({ task, delivery, error: null }, timed));
     }
-    if (input.prompt.trim() === "") return yield* failWith("usage", "the prompt is empty");
+    const prompt = normalizePrompt(input.prompt);
+    if (prompt.trim() === "") return yield* failWith("usage", "the prompt is empty");
     if (base.status === "dispatching" || base.status === "uncertain") {
       return yield* failWith(
         "uncertain",
@@ -418,8 +421,8 @@ const resumeTurn = (input: ResumeInput, spaceCollect?: SpaceCollect): TurnEffect
       target: base.target,
       friend,
       parentId: base.id,
-      prompt: input.prompt,
-      wire: input.prompt,
+      prompt,
+      wire: prompt,
       access: input.edit ? "edit" : "read-only",
       requireSameCwd: input.requireSameCwd,
       expectedHost: input.threadAppend?.host,
@@ -438,8 +441,9 @@ export const resumeSpaceTurn = (
 ) => resumeTurn(input, { ...binding, wait: input.wait, deadlineMs: input.deadlineMs });
 
 /** Pin retries to their original task, even if newer sessions now rank higher. */
-export const route = (input: AskInput): TurnEffect =>
+export const route = (raw: AskInput): TurnEffect =>
   Effect.gen(function* () {
+    const input = { ...raw, prompt: normalizePrompt(raw.prompt) };
     if (!input.prompt.trim()) return yield* failWith("usage", "the prompt is empty");
     if (input.edit || input.editWorkers)
       return yield* failWith("usage", "routing never starts an editable session");

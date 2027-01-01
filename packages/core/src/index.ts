@@ -55,6 +55,7 @@ export {
   coordinatorPrompt,
   delegatedPrompt,
   directPrompt,
+  normalizePrompt,
   memoryEntries,
   memoryHeader,
   parseAssignments,

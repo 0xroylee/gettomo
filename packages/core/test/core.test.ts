@@ -31,6 +31,8 @@ import {
   type PlanView,
   renderInstantView,
   stripAssignmentBlocks,
+  status as taskStatus,
+  taskKind,
   type Task,
   type TaskEntry,
   turnReportFromPlan,
@@ -922,6 +924,89 @@ const deliveryTask = (status: Task["status"]): Task => ({
   createdAt: "now",
   updatedAt: "now",
 });
+
+// RPC normalizes before core and process arguments cannot preserve lone surrogates.
+test.each([
+  ["\ud83dabc", "�abc"],
+  ["a\ud83dbc", "a�bc"],
+  ["hello\ud83d", "hello�"],
+  ["\ude00abc", "�abc"],
+  ["a\ude00bc", "a�bc"],
+  ["abc\ude00", "abc�"],
+  ["\ude00\ud83d", "��"],
+  ["\ud83dA\ude00😀\ud83d", "�A�😀�"],
+  ["hello😀", "hello😀"],
+  ["hello", "hello"],
+] as const)(
+  "ask reuse replays surrogate input %j against stored text and rejects changes",
+  async (raw, stored) => {
+    const root = deliveryTask(taskStatus.completed);
+    const task: Task = {
+      ...root,
+      id: 2,
+      requestId: "follow",
+      kind: taskKind.followup,
+      parentId: root.id,
+      sessionMode: "existing",
+      prompt: stored,
+    };
+    const replay = (prompt: string) =>
+      Effect.runPromise(
+        Friends.ask({
+          target: task.target,
+          requestId: task.requestId,
+          prompt,
+          reuse: true,
+          wait: false,
+          timeoutMs: 1000,
+        }).pipe(
+          Effect.provideService(
+            HostEnv,
+            HostEnv.of({ cwd: "/job", now: () => "now", newId: () => "id" }),
+          ),
+          Effect.provideService(
+            FriendRegistry,
+            FriendRegistry.of({
+              ...({} as typeof FriendRegistry.Service),
+              readFriend: () => Effect.succeed(friend(task.friend, "")),
+            }),
+          ),
+          Effect.provideService(
+            AgentRuntime,
+            AgentRuntime.of({
+              ...({} as typeof AgentRuntime.Service),
+              host: () => Effect.succeed(task.host),
+            }),
+          ),
+          Effect.provideService(
+            Ledger,
+            Ledger.of({
+              ...({} as typeof Ledger.Service),
+              receipt: () =>
+                Effect.succeed({
+                  requestScope: task.requestScope,
+                  requestId: task.requestId,
+                  taskId: task.id,
+                  agentId: task.agentId,
+                  messageId: "message",
+                  attempts: 1,
+                  status: "delivered" as const,
+                  detail: null,
+                  updatedAt: "now",
+                }),
+              conversation: () => Effect.succeed({ root, tasks: [root, task] }),
+              getTask: () => Effect.succeed(task),
+            }),
+          ),
+        ),
+      );
+    expect((await replay(raw)).task).toEqual(task);
+    expect((await replay(stored)).task).toEqual(task);
+    await expect(replay(raw + "!")).rejects.toThrow(
+      "Request ID already belongs to different work.",
+    );
+  },
+);
 
 // CLI scheduling cannot deterministically put a competing claim between receipt and claim.
 test("dispatch observes only Claimed before start and isolates observer failures", async () => {
