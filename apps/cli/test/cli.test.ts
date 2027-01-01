@@ -1,3 +1,4 @@
+import { experimental } from "../src/experimental.ts";
 import { testDir, removeTestDir } from "gettomo-test-support";
 import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -413,6 +414,7 @@ test.each(
         GETTOMO_HOME: home,
         SLACK_BOT_TOKEN: "xoxb-fixture",
         SLACK_APP_TOKEN: "xapp-fixture",
+        ...(args[0] === experimental.discord ? { GETTOMO_EXPERIMENTAL: experimental.discord } : {}),
         DISCORD_BOT_TOKEN: "fixture.bot",
       },
     });

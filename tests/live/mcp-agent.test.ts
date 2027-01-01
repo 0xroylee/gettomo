@@ -1,3 +1,4 @@
+import { experimental } from "../../apps/cli/src/experimental.ts";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { readFileSync, rmSync } from "node:fs";
@@ -15,7 +16,7 @@ function evaluate(sb: ReturnType<typeof sandbox>, prompt: string) {
     'args=["mcp"]',
     "cwd=" + JSON.stringify(sb.dir),
     "env={" +
-      Object.entries(sb.env({}))
+      Object.entries(sb.env({ GETTOMO_EXPERIMENTAL: experimental.mcp }))
         .map(([key, v]) => key + "=" + JSON.stringify(v))
         .join(",") +
       "}",
@@ -99,7 +100,7 @@ describe.skipIf(!enabled)("GetTomo live MCP client", () => {
       try {
         sb.setup();
         const seed = (id: string, wait: boolean) =>
-          mcp(sb.dir, sb.env({}), [
+          mcp(sb.dir, sb.env({ GETTOMO_EXPERIMENTAL: experimental.mcp }), [
             initialize,
             initialized,
             call("ask", { target: "max", requestId: id, prompt: topic, wait }),

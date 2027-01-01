@@ -1,3 +1,4 @@
+import { experimentalEnabled, experimental, experimentalMessage } from "./experimental.ts";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
@@ -13,7 +14,7 @@ import { official } from "./official-plugins.ts";
 
 type Name = keyof typeof official;
 export const pluginNames = Object.keys(official) as Name[];
-const action = {
+export const action = {
   run: "run",
   setup: "setup",
   list: "list",
@@ -334,7 +335,14 @@ export const pluginCommand: Command = {
                       ". Rename it before enabling this plugin.",
                   );
                 workerPath(dir, entry);
-                entry.bindings = bind(home, channels?.split(",") ?? summary(entry).channels);
+                const selected = channels?.split(",") ?? summary(entry).channels;
+                if (
+                  channels === undefined &&
+                  selected.includes(experimental.discord) &&
+                  !experimentalEnabled(io.env, experimental.discord)
+                )
+                  throw new FriendsError({ code: "usage", message: experimentalMessage.discord });
+                entry.bindings = bind(home, selected);
                 const supported: readonly string[] = official[name].channels;
                 if (Object.keys(entry.bindings).some((n) => !supported.includes(n)))
                   invalid(name + " supports " + supported.join(", ") + ".");

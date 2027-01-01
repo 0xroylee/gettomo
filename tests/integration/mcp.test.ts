@@ -1,3 +1,4 @@
+import { experimental } from "../../apps/cli/src/experimental.ts";
 import { orcaRemoved, retiredRuntime } from "../../packages/core/src/index.ts";
 import { removeTestDir } from "../support/tmp.ts";
 import { afterEach, beforeAll, expect, test } from "bun:test";
@@ -10,13 +11,14 @@ import { call, initialize, initialized, mcp } from "./mcp-sandbox.ts";
 import { scriptedCli } from "./scripted-cli.ts";
 
 beforeAll(buildCli);
+const mcpEnv = { GETTOMO_EXPERIMENTAL: experimental.mcp };
 const dirs: string[] = [];
 afterEach(() => {
   for (const dir of dirs.splice(0)) removeTestDir(dir);
 });
 
 function setup() {
-  const sb = sandbox({ replies: [{ match: "cobalt telescope", text: "Checked optics." }] });
+  const sb = sandbox({ replies: [{ match: "cobalt telescope", text: "Checked optics." }] }, mcpEnv);
   dirs.push(sb.dir);
   sb.setup();
   const run = (messages: object[], cwd = sb.dir, flags: string[] = []) => {
@@ -198,7 +200,11 @@ test("MCP rejects edit and unknown fields and redacts configuration, validation 
 
 test("MCP pins the first connected host for the entire stdio session", async () => {
   const sb = setup();
-  const child = spawn(bin, ["mcp"], { cwd: sb.dir, env: sb.env({}), timeout: 10000 });
+  const child = spawn(bin, ["mcp"], {
+    cwd: sb.dir,
+    env: sb.env({}),
+    timeout: 10000,
+  });
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const read = async () => {
     const line = await lines.next();
@@ -533,7 +539,7 @@ for (const { start, keepFault } of [
   { start: fault.before, keepFault: false },
 ] as const) {
   test(`MCP failed ask cannot claim a CLI task in another workspace (${start}, keepFault=${keepFault})`, () => {
-    const sb = scriptedCli(bin, {});
+    const sb = scriptedCli(bin, {}, mcpEnv);
     dirs.push(sb.dir);
     const other = join(sb.dir, "other");
     mkdirSync(other);
