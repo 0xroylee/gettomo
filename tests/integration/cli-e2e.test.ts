@@ -1,4 +1,4 @@
-import { status as turnStatus } from "../../packages/core/src/index.ts";
+import { monitorRecipe, runtimeName, status as turnStatus } from "../../packages/core/src/index.ts";
 import { testDir } from "../support/tmp.ts";
 import { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
@@ -2086,15 +2086,14 @@ describe("gettomo e2e (scripted runtime)", () => {
     );
   });
 
-  test("review: a completed lead turn settles assignments only on its own host", () => {
+  test("review: a completed lead turn settles assignments only on its own host and runtime", () => {
     const s = sandbox({
       host: "host-a",
       replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }],
     });
     s.setup();
-    expect(s.run(["ask", "@engineering", "Investigate the login issue", "--no-wait"]).status).toBe(
-      0,
-    );
+    const ask = ["ask", "@engineering", "Investigate the login issue", "--request-id", "lead"];
+    expect(s.run([...ask, "--no-wait"]).status).toBe(0);
     const group = join(s.home, "groups", "engineering.yaml");
     const original = readFileSync(group);
     writeFileSync(group, "name: [broken\n");
@@ -2113,7 +2112,49 @@ describe("gettomo e2e (scripted runtime)", () => {
       host: "host-a",
       replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }],
     });
+    using db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE sessions SET runtime=?", [runtimeName.rex]);
+    expect(s.json(["resume", "1"], 5).error.code).toBe("conflict");
+    expect(s.json(ask, 5).error.code).toBe("conflict");
+    expect(s.state().agents).toHaveLength(1);
+    db.run("UPDATE sessions SET runtime=NULL");
     expect(s.json(["resume", "1"]).assignments[0].child.task.host).toBe("host-a");
+    expect(s.json(ask).assignments[0].child.task.id).toBe(2);
+    expect(s.state().messages).toHaveLength(2);
+  });
+
+  test("a recorded team reply without assignments stays readable across runtimes", () => {
+    const s = sandbox();
+    s.setup();
+    const ask = ["ask", "@engineering", "Report only", "--request-id", "report"];
+    const { task } = s.json(ask);
+    using db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE sessions SET runtime=?", [runtimeName.rex]);
+    expect(s.json(ask).task).toEqual(task);
+    s.setScenario({ faults: { host: "unavailable" } });
+    expect(s.json(["resume", "1"]).task).toEqual(task);
+    expect(s.state().messages).toHaveLength(1);
+  });
+
+  test("an empty team plan keeps host checks and only requires its runtime for monitors", () => {
+    const probe = { recipe: monitorRecipe.script, args: { name: "probe", args: [] } };
+    for (const monitors of [undefined, [probe]]) {
+      const text =
+        "```friends-assignments\n" + JSON.stringify({ assignments: [], monitors }) + "\n```";
+      const s = sandbox({ replies: [{ match: "## Group @engineering", text }] });
+      s.setup();
+      const ask = ["ask", "@engineering", "Report only", "--request-id", "empty"];
+      const { task } = s.json(ask);
+      using db = new Database(join(s.home, "friends.db"));
+      db.run("UPDATE sessions SET runtime=?", [runtimeName.rex]);
+      for (const args of [["resume", "1"], ask]) {
+        if (monitors) expect(s.json(args, 5).error.code).toBe("conflict");
+        else expect(s.json(args).task).toEqual(task);
+      }
+      s.setScenario({ host: "other-host" });
+      expect(s.json(["resume", "1"], 5).error.code).toBe("conflict");
+      expect(s.state().messages).toHaveLength(1);
+    }
   });
 
   test("review: an unreadable delivery receipt blocks work and is never overwritten", () => {
@@ -2537,6 +2578,40 @@ describe("live session management", () => {
 });
 
 describe("session routing protections", () => {
+  test("resume refuses another runtime on the same host while keeping recorded results readable", () => {
+    const s = sandbox({ host: "orca:qa" });
+    s.setup();
+    s.json(["ask", "max", "first"]);
+    const args = ["resume", "1", "second", "--request-id", "follow"];
+    const second = s.json(args);
+    expect(s.json(args).task.id).toBe(second.task.id);
+    expect(s.state().messages).toHaveLength(2);
+    const packet = s.json(["task", "1", "--handoff"]);
+    using db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE sessions SET runtime=?", [runtimeName.rex]);
+    const before = s.state();
+    expect(s.json(["resume", "1", "third"], 5).error.code).toBe("conflict");
+    s.setScenario({ faults: { host: "unavailable" } });
+    expect(s.json(["resume", "2"]).task.result).toBe(second.task.result);
+    expect(s.json(["task", "1", "--handoff"])).toEqual(packet);
+    expect(s.state()).toEqual(before);
+    db.run("UPDATE sessions SET runtime=NULL");
+    s.setScenario({ host: "orca:qa" });
+    expect(s.json(["resume", "1", "third"]).task.id).toBe(3);
+  });
+
+  test("resume refuses to collect from another runtime on the same host", () => {
+    const s = sandbox({ host: "opaque-host" });
+    s.setup();
+    s.json(["ask", "max", "first", "--no-wait"]);
+    using db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE sessions SET runtime=?", [runtimeName.rex]);
+    expect(s.json(["resume", "1"], 5).error.code).toBe("conflict");
+    expect(s.json(["task", "1"]).task.status).toBe(turnStatus.running);
+    db.run("UPDATE sessions SET runtime=NULL");
+    expect(s.json(["resume", "1"]).task.status).toBe(turnStatus.completed);
+  });
+
   test("search finds the end of a long assignment but never searches another Friend's memory", () => {
     const s = sandbox();
     s.setup();

@@ -193,6 +193,22 @@ export const requireHost = (expected: string, what: string) =>
     return current;
   });
 
+// Host IDs are opaque and can coincide across runtimes. Legacy links have only a host.
+export const runtimeMismatch = (agentId: string) =>
+  Effect.gen(function* () {
+    const session = yield* (yield* Ledger).session(agentId);
+    const runtime = yield* AgentRuntime;
+    return session?.runtime != null && session.runtime !== sessionRuntime(runtime.name)
+      ? `session ${agentId} belongs to runtime ${session.runtime}, but the connected runtime is ${runtime.name}`
+      : null;
+  });
+
+export const requireSessionRuntime = (agentId: string) =>
+  Effect.gen(function* () {
+    const mismatch = yield* runtimeMismatch(agentId);
+    if (mismatch) return yield* failWith("conflict", mismatch);
+  });
+
 export const existingOutcome = (task: Task, receipt: DeliveryReceipt): DispatchResult => {
   if (receipt.status === "delivered") return { task, delivery: "already-sent", error: null };
   if (receipt.status === "failed")
@@ -229,6 +245,9 @@ export const sameAccess = (prior: DeliveryReceipt, access: SessionAccess) =>
   Effect.gen(function* () {
     const runtime = yield* AgentRuntime;
     if (!runtime.editing) return;
+    yield* requireSessionRuntime(prior.agentId);
+    const task = yield* (yield* Ledger).getTask(prior.taskId);
+    yield* requireHost(task.host, `task #${task.id}`);
     const state = yield* runtime.inspect(prior.agentId);
     if (state !== null && (state.access ?? "read-only") !== access)
       return yield* failWith(
@@ -267,6 +286,7 @@ export const dispatch = (
     const prior = yield* ledger.receipt(input.scope, input.requestId);
     if (prior !== null) yield* ledger.conversation(prior.taskId);
     else if (input.parentId !== null) yield* ledger.conversation(input.parentId);
+    if (input.session.mode === "existing") yield* requireSessionRuntime(input.session.agentId);
     if (prior !== null) yield* sameAccess(prior, input.access);
     const runtimeHost =
       input.session.mode === "existing"
@@ -507,6 +527,7 @@ export const awaitTask = (
         return yield* failWith("blocked", "The receipt does not identify this session.");
       messageId = null;
     }
+    yield* requireSessionRuntime(task.agentId);
     if (deadlineMs === undefined) {
       yield* requireHost(task.host, `task #${task.id}`);
     } else {
@@ -602,6 +623,9 @@ export const withWorkspace = (report: TurnReport) =>
   Effect.gen(function* () {
     const runtime = yield* AgentRuntime;
     if (!runtime.editing || report.task.kind === "attached") return report;
+    if (yield* runtimeMismatch(report.task.agentId)) return report;
+    const checked = yield* Effect.result(requireHost(report.task.host, `task #${report.task.id}`));
+    if (checked._tag === "Failure") return report;
     const state = yield* runtime
       .inspect(report.task.agentId)
       .pipe(Effect.orElseSucceed(() => null));
@@ -700,6 +724,7 @@ export const reconcile = (
     const runtime = yield* AgentRuntime;
     const registry = yield* FriendRegistry;
     const host = yield* HostEnv;
+    yield* requireSessionRuntime(task.agentId);
     if (task.sessionMode === "existing") {
       let receipt = yield* ledger.receipt(task.requestScope, task.requestId);
       const collect = options?.spaceCollect;
