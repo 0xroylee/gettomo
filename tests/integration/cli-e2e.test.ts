@@ -1732,12 +1732,13 @@ describe("gettomo e2e (scripted runtime)", () => {
     expect(s.json(["task", id]).receipt.status).toBe(delivery.failed);
     expect(s.json(["resume", id], 1)).toMatchObject({
       delivery: delivery.failed,
+      error: null,
       task: { id: failed.id, status: turnStatus.failed },
     });
     const plain = s.run(["resume", id]);
     expect(plain.status).toBe(1);
     expect(plain.stdout).not.toContain("already delivered");
-    expect(plain.stderr).toContain("was not delivered");
+    expect(plain.stdout).toContain("(not delivered)");
     expect(s.state().agents).toHaveLength(0);
     expect(s.state().messages).toHaveLength(0);
 

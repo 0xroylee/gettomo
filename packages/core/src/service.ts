@@ -391,7 +391,9 @@ const resumeTurn = (input: ResumeInput, spaceCollect?: SpaceCollect): TurnEffect
       }
       if (receipt?.taskId !== task.id)
         return yield* failWith("blocked", `Task #${task.id} has no matching delivery receipt.`);
-      return yield* withWorkspace(yield* finishTurn(existingOutcome(task, receipt), timed));
+      // The receipt records delivery, not the original failure code. Collection did not send.
+      const { delivery } = existingOutcome(task, receipt);
+      return yield* withWorkspace(yield* finishTurn({ task, delivery, error: null }, timed));
     }
     if (input.prompt.trim() === "") return yield* failWith("usage", "the prompt is empty");
     if (base.status === "dispatching" || base.status === "uncertain") {

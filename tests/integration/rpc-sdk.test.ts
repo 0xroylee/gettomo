@@ -37,6 +37,26 @@ afterAll(() => {
 });
 
 describe("@gettomo/sdk and gettomo rpc e2e", () => {
+  test("SDK resume and replay do not invent a rejection for a failed delivery", async () => {
+    const fault = { unavailable: "unavailable" } as const;
+    const sb = sandbox({ faults: { start: fault.unavailable } });
+    cleanups.push(sb.dir);
+    sb.setup();
+    const tomo = new GetTomo({ cwd: sb.dir, command: [process.execPath, bin], env: sb.env({}) });
+    const max = await tomo.agents.retrieve("max");
+    const ask = () => max.ask("ping", { idempotencyKey: "failed-start" });
+    const first = await ask();
+    expect(first.report.error?.code).toBe(fault.unavailable);
+    const collected = {
+      id: first.id,
+      status: status.failed,
+      report: { delivery: status.failed, error: null },
+    };
+    expect(await tomo.agents.resume(first.id)).toMatchObject(collected);
+    expect(await ask()).toMatchObject(collected);
+    expect(sb.state().messages).toHaveLength(0);
+  });
+
   test("CLI and SDK clear permission errors when collection returns to running", async () => {
     const awaitFault = { permission: "permission", pending: "timeout" } as const;
     const sb = sandbox({ faults: { await: awaitFault.permission } });
