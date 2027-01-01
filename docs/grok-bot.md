@@ -16,37 +16,39 @@ Use a dedicated GetTomo home for Grok, such as `~/.gettomo-grok`. Replace `<GROK
 - [ ] You have a Premium, Super or Ultra plan on [The X Subscription](https://docs.grok.com/x-subscription/pricing.md).
 - [ ] You are signed in to Grok Bot on your phone and in the desktop app on your Mac.
 - [ ] Your Mac is awake and online.
-- [ ] You installed GetTomo and ran `gettomo setup --home "<GROK_HOME>"` in a trusted project.
-- [ ] `gettomo tasks --home "<GROK_HOME>"` works in Terminal from that project.
+- [ ] You installed GetTomo and ran `gettomo setup --home '<GROK_HOME>'` in a trusted project.
+- [ ] `gettomo tasks --home '<GROK_HOME>'` works in Terminal from that project.
 - [ ] The dedicated home has no `monitors/` script directory.
 - [ ] Your runtime runs teammates read-only. Orca, Herdr and Rex default to read-only. Paseo uses its own permissions. Check them before you send requests. See `gettomo ask --help` and [Models and permissions](terminal-runtimes.md#models-and-permissions).
 
 ## Give your Bot the instructions
 
-Replace `<PROJECT_DIR>` and `<GROK_HOME>` with full paths and paste this into a new private Bot conversation. If your app offers a Bot skill or saved instruction, you can save it there too. The location is not documented here. Use the monitor commands with GetTomo 0.7.0 or later.
+Fill in `<PROJECT_DIR>` and `<GROK_HOME>` with absolute paths. Keep the single quotes and write any apostrophe in a path as `'\''`. Paste the block into a new private Bot conversation. If your app offers a Bot skill or saved instruction, you can save it there too. The location is not documented here. Use the monitor commands with GetTomo 0.7.0 or later.
 
 Send requests to direct teammates. Team leaders can start monitors from their plans, including script monitors.
 
 ```text
 Run every command through the Grok Bot desktop app on my Mac. Never run
 commands on the Bot's cloud computer. If my Mac is offline, stop and tell me.
-Use only the commands below. Pass substituted values as literal arguments.
+Use only the commands below. Write each substituted value as a single-quoted
+shell literal, write each embedded ' as '\'', and never use double quotes,
+backticks or $ around substituted text.
 Send read-only requests to direct teammates only. Never send to @team.
 Use task and resume only with task IDs you created in this chat or I name.
 Resume only direct teammate tasks. Keep secrets out of prompts and titles.
 
-cd "<PROJECT_DIR>" && gettomo list --home "<GROK_HOME>"
-cd "<PROJECT_DIR>" && gettomo group list --home "<GROK_HOME>"
-cd "<PROJECT_DIR>" && gettomo tasks --home "<GROK_HOME>" --json
-cd "<PROJECT_DIR>" && gettomo task <task-id> --home "<GROK_HOME>" --json
-cd "<PROJECT_DIR>" && gettomo briefing --home "<GROK_HOME>" --json
-cd "<PROJECT_DIR>" && gettomo ask <teammate> "<prompt>" --home "<GROK_HOME>" --no-wait --request-id <id> --json
-cd "<PROJECT_DIR>" && gettomo resume <task-id> --home "<GROK_HOME>" --timeout 120 --json
-cd "<PROJECT_DIR>" && gettomo resume <task-id> "<follow-up>" --home "<GROK_HOME>" --request-id <id> --json
-cd "<PROJECT_DIR>" && gettomo monitor add <recipe> <owner/repo> <number> --home "<GROK_HOME>" --title "<title>" --request-id <id> --json
-cd "<PROJECT_DIR>" && gettomo monitor list --home "<GROK_HOME>" --json
-cd "<PROJECT_DIR>" && gettomo monitor show <id> --home "<GROK_HOME>" --json
-cd "<PROJECT_DIR>" && gettomo monitor stop <id> --home "<GROK_HOME>"
+cd '<PROJECT_DIR>' && gettomo list --home '<GROK_HOME>'
+cd '<PROJECT_DIR>' && gettomo group list --home '<GROK_HOME>'
+cd '<PROJECT_DIR>' && gettomo tasks --home '<GROK_HOME>' --json
+cd '<PROJECT_DIR>' && gettomo task --home '<GROK_HOME>' --json -- '<task-id>'
+cd '<PROJECT_DIR>' && gettomo briefing --home '<GROK_HOME>' --json
+cd '<PROJECT_DIR>' && gettomo ask --home '<GROK_HOME>' --no-wait --request-id '<id>' --json -- '<teammate>' '<prompt>'
+cd '<PROJECT_DIR>' && gettomo resume --home '<GROK_HOME>' --timeout 120 --json -- '<task-id>'
+cd '<PROJECT_DIR>' && gettomo resume --home '<GROK_HOME>' --request-id '<id>' --json -- '<task-id>' '<follow-up>'
+cd '<PROJECT_DIR>' && gettomo monitor add --home '<GROK_HOME>' --title '<title>' --request-id '<id>' --json -- '<recipe>' '<owner/repo>' '<number>'
+cd '<PROJECT_DIR>' && gettomo monitor list --home '<GROK_HOME>' --json
+cd '<PROJECT_DIR>' && gettomo monitor show --home '<GROK_HOME>' --json -- '<id>'
+cd '<PROJECT_DIR>' && gettomo monitor stop --home '<GROK_HOME>' -- '<id>'
 
 For <recipe>, choose exactly one of github-run, github-pr-checks, github-deployment.
 Never use --edit or --edit-workers. Never use setup, init, create, edit, set,
@@ -78,11 +80,11 @@ The bridge checks monitors only while it runs on your Mac. Install GitHub CLI on
 2. Open the routine's **Webhook** section and put its URL in place of `<url>` in the command below. Copy only the key to the clipboard. Run both lines in Terminal on your Mac.
 
    ```sh
-   pbpaste | gettomo monitor notify set "<url>" --home "<GROK_HOME>" --key-stdin
+   pbpaste | gettomo monitor notify set '<url>' --home '<GROK_HOME>' --key-stdin
    pbcopy < /dev/null
    ```
 
-3. Run `gettomo bridge start --home "<GROK_HOME>"` and keep the chat bridge running.
+3. Run `gettomo bridge start --home '<GROK_HOME>'` and keep the chat bridge running.
 
 When a monitor succeeds, fails, expires or breaks, the running chat bridge sends a POST with JSON and `Authorization: Bearer <key>`. Stopping a monitor skips the POST. The payload includes these fields and may include more monitor details.
 
@@ -92,7 +94,7 @@ When a monitor succeeds, fails, expires or breaks, the running chat bridge sends
 
 Grok Bot's webhook accepts an optional JSON body and passes it to the Bot with the routine's instruction. HTTP `200` means the request was accepted. Check the Bot's chat for the result. The limits are 200 runs per hour per routine and 300 per hour across your routines. [Grok Bot routine triggers](https://docs.grok.com/grok-bot/routine-triggers.md)
 
-Use `gettomo monitor notify show --home "<GROK_HOME>"` to check the setting or `gettomo monitor notify clear --home "<GROK_HOME>"` to remove it. [Send results to a webhook](monitors.md#send-results-to-a-webhook)
+Use `gettomo monitor notify show --home '<GROK_HOME>'` to check the setting or `gettomo monitor notify clear --home '<GROK_HOME>'` to remove it. [Send results to a webhook](monitors.md#send-results-to-a-webhook)
 
 ## Approvals and safety
 
@@ -121,7 +123,7 @@ Prompts and replies you share go to Grok Bot's cloud service, hosted by SpaceXSI
 | `gettomo` not found | Run `command -v gettomo` in Terminal on your Mac. Give the Bot the full path it prints and have it use that path in place of `gettomo`. |
 | “Local tools are turned off” | Check your Mac's execution setting. If it already allows commands, this can be a known Grok issue. [Grok Bot troubleshooting](https://docs.grok.com/grok-bot/troubleshooting.md) |
 | Exit status `6` | Open your coding app on your Mac so GetTomo can reach the runtime. |
-| No webhook message | Run `gettomo monitor notify show --home "<GROK_HOME>"` on your Mac. Check that the bridge is running and the routine is active. |
+| No webhook message | Run `gettomo monitor notify show --home '<GROK_HOME>'` on your Mac. Check that the bridge is running and the routine is active. |
 
 ## Sources
 
