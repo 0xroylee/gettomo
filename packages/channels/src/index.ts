@@ -59,3 +59,5 @@ export {
 } from "./avatars.ts";
 
 export { parseChatControl, executeChatControl, type ChatControl } from "./control.ts";
+export { configureWebhook } from "./webhook-store.ts";
+export { startWebhook } from "./webhook-return.ts";

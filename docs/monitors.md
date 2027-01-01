@@ -106,3 +106,51 @@ The checksum covers the record text as returned by SQLite. Changes to the underl
 Slack tracks each delivery by monitor ID and the identity of the monitor database. A new database can start again at `#m1` without inheriting delivery receipts from the previous database. Older databases share one legacy identity. Restore their Slack and monitor files from the same backup. Always stop the bridge before replacing either file.
 
 The store keeps the last issued ID separately. If that counter is missing or damaged, new allocations return `blocked`. When the 20-monitor limit also applies, GetTomo reports `conflict` first and issues no ID. Existing monitors can continue. To clear a damaged row, stop the bridge, back up `monitors.db`, then remove the affected row or remove the file to discard all monitors and start a separate ID sequence. For a blocked store, verify its permissions (0600) and integrity before restoring a known good backup.
+
+## Send results to a webhook
+
+The [Chat bridge](coordinator.md) can send Monitor results to one owner-configured HTTPS endpoint, including [Grok Bot routines](grok-bot.md). No Slack or Discord pairing is needed.
+
+**Privacy** — Monitor titles and stored result text leave this machine. Keep secrets out of both and use a URL you trust. The URL is visible in command history and in `notify show`. Supply the bearer key on stdin. GetTomo stores the target and delivery history in `webhook.db` (mode `0600`) in the GetTomo home.
+
+```sh
+printf '%s\n' "$ROUTINE_KEY" | gettomo monitor notify set https://example.org/hook --key-stdin
+gettomo bridge start
+gettomo monitor notify show --json
+```
+
+Every notify command accepts `--json`. Setting a URL replaces the previous target. Omit `--key-stdin` to remove authorization. With the flag, GetTomo strips one trailing newline and rejects an empty key. URLs are limited to 2048 characters and cannot contain a username or password. For local tests HTTP is allowed on `127.0.0.1`, `[::1]` and `localhost` only.
+
+Run `gettomo monitor notify show` for the URL, key status and last ten deliveries. Run `gettomo monitor notify clear` to remove the URL and key while keeping history. Clearing pauses retries. The next attempt uses the current target. Changes cannot recall an in-flight POST.
+
+The bridge sends any unsettled Monitor that ended within the last 24 hours, **including checks that ended before you configured the URL**. It sends `succeeded`, `failed`, `expired` and `broken` results. Stopped checks stay silent. The bridge sends one request at a time, with `Content-Type: application/json`, `User-Agent: gettomo/<cli version>` and, if set, `Authorization: Bearer <key>`.
+
+```json
+{
+  "event": "monitor.ended",
+  "monitor": {
+    "id": "#m1",
+    "number": 1,
+    "title": "Deploy",
+    "recipe": "script",
+    "state": "succeeded",
+    "text": "ready",
+    "endedAt": "2027-01-01T10:00:00.000Z"
+  },
+  "message": "#m1 Deploy — succeeded · ready"
+}
+```
+
+Delivery is at most once per Monitor within a monitor store generation. Replacing the monitor store starts a new generation, even if IDs repeat. The bridge records `posting` before sending and retries only when it knows the request did not leave or the receiver explicitly asks it to retry. A crash can cost a delivery. Changing the URL never replays a settled result. The bridge waits up to 7 seconds for a webhook post in progress once it begins closing its chat connections.
+
+| Outcome | Delivery state and next step |
+| --- | --- |
+| HTTP 2xx | `sent`. The endpoint accepted the request. |
+| DNS failure, connection refused or invalid target before sending | `pending`. Retry after at least 60 seconds. |
+| HTTP 429 or 503 with a valid Retry-After | `pending`. The bridge waits at least 60 seconds and at most one hour between attempts, even for a zero delay or a date in the past. |
+| Redirect or other 4xx | `refused`. No redirect or retry. |
+| Timeout after 10 seconds, connection reset, other 5xx, unknown outcome or interrupted `posting` | `unconfirmed`. Check the receiver. There is no automatic retry. |
+| First seen over 24 hours after ending | `skipped`. No request. |
+| Retry window elapsed 24 hours after ending | `expired`. No more attempts. |
+
+Grok Bot allows 200 runs per hour per routine. A 200 response confirms acceptance without a run ID. Look in the assistant's chat for the result.
