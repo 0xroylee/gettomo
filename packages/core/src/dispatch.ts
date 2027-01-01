@@ -194,7 +194,7 @@ export const requireHost = (expected: string, what: string) =>
   });
 
 // Host IDs are opaque and can coincide across runtimes. Legacy links have only a host.
-const runtimeMismatch = (agentId: string) =>
+export const runtimeMismatch = (agentId: string) =>
   Effect.gen(function* () {
     const session = yield* (yield* Ledger).session(agentId);
     const runtime = yield* AgentRuntime;

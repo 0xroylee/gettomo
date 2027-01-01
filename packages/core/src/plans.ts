@@ -46,6 +46,7 @@ import {
   promptContextChars,
   requireHost,
   requireSessionRuntime,
+  runtimeMismatch,
   textHash,
   type TurnReport as DispatchReport,
   type WaitOptions,
@@ -818,17 +819,25 @@ const monitorReport = (lead: Task, cancelled?: boolean) =>
     const plan = planMarkup(lead);
     if (lead.status !== status.completed || plan._tag === "None" || !plan.monitors?.length)
       return {};
-    // Direct synthesis collection has no assignment pass to supply the run snapshot.
-    if (cancelled === undefined) {
+    // Direct synthesis collection skips the lead’s run, runtime and host checks in settleIn.
+    const direct = cancelled === undefined;
+    if (direct) {
       const { root } = yield* (yield* Ledger).conversation(lead.id);
       cancelled = (yield* owningRun(root))?.state === runState.cancelled;
     }
-    const rejection =
+    let rejection =
       plan._tag === "Malformed"
         ? "the plan was rejected"
         : cancelled
           ? "the run was cancelled"
           : undefined;
+    if (direct && !rejection) {
+      if (yield* runtimeMismatch(lead.agentId)) rejection = "the leader belongs to another runtime";
+      else {
+        const checked = yield* Effect.result(requireHost(lead.host, `task #${lead.id}`));
+        if (checked._tag === "Failure") rejection = "could not verify the leader's host";
+      }
+    }
     return { monitors: yield* settleMonitors(lead.id, plan.monitors, rejection) };
   });
 

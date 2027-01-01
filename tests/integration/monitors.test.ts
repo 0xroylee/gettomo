@@ -11,6 +11,7 @@ import {
 import { join } from "node:path";
 import { bin, sandbox, buildCli, COORDINATOR_REPLY } from "./cli-sandbox.ts";
 
+import { runtimeName } from "../../packages/core/src/index.ts";
 import { createRpcClient } from "../../packages/sdk/src/client.ts";
 beforeAll(buildCli);
 const state = {
@@ -1134,6 +1135,43 @@ test("v-1 v-7 runtime replies remain exact through closed-session synthesis and 
     }
   }
 });
+for (const legacy of [false, true]) {
+  test(
+    "synthesis retries missing monitors only on the lead runtime and host, legacy = " + legacy,
+    () => {
+      const later = { ...probe, args: { name: "later", args: [] }, title: "Later" };
+      const s = team(block({ ...mixed, monitors: [probe, later] }));
+      const first = s.json(askTeam);
+      expect(first.monitors).toMatchObject([existing, { kind: kind.notStarted }]);
+      expect(first.synthesis.task.id).toBe(3);
+      const before = s.state().messages;
+      s.install("", join(s.folder, "later"));
+      using db = new Database(join(s.home, "friends.db"));
+      const original = db.query("SELECT runtime FROM sessions WHERE task_id=1").get() as {
+        runtime: string;
+      };
+      db.run("UPDATE sessions SET runtime=? WHERE task_id=1", [runtimeName.rex]);
+      const resume = ["resume", "3"];
+      const refused = () => {
+        const report = s.json(resume);
+        expect(report.task.result).toBe("Finished.");
+        expect(report.monitors).toMatchObject([existing, { kind: kind.notStarted }]);
+        expect(s.json(["monitor", "list"])).toHaveLength(1);
+      };
+      refused();
+      expect(s.json(["resume", "1"], 5).error.code).toBe("conflict");
+      db.run("UPDATE sessions SET runtime=? WHERE task_id=1", [legacy ? null : original.runtime]);
+      s.setScenario({ host: "other-host" });
+      refused();
+      s.setScenario({ replies: s.replies });
+      const expected = [existing, { ...existing, id: 2, title: "Later" }];
+      expect(s.json(resume).monitors).toEqual(expected);
+      expect(s.json(resume).monitors).toEqual(expected);
+      expect(s.json(["monitor", "list"])).toHaveLength(2);
+      expect(s.state().messages).toEqual(before);
+    },
+  );
+}
 test("v-2 derived outcomes survive resumed synthesis and a missing script", () => {
   const s = team(block(mixed), "Finished.", { faults: { awaitSynthesis: "timeout" } });
   const r = s.json(askTeam);
