@@ -9,14 +9,13 @@ import {
   target,
   validTarget,
   unsentCodes,
-  unsentDelay,
   validReceipt,
   saveReceipt,
   type Receipt,
   type State,
   type Target,
 } from "./webhook-store.ts";
-import { maxRetryDelay, retryAfter } from "./webhook-retry.ts";
+import { maxRetryDelay, minRetryDelay, retryAfter } from "./webhook-retry.ts";
 
 interface Outcome {
   state: State;
@@ -134,7 +133,7 @@ function settle(db: Database, id: number, generation: string, result: Outcome) {
   const time = Date.now();
   const retry_at =
     result.state === delivery.pending
-      ? Math.min(time + maxRetryDelay, Math.max(time, result.retry ?? time + unsentDelay))
+      ? Math.min(time + maxRetryDelay, Math.max(time + minRetryDelay, result.retry ?? time))
       : null;
   saveReceipt(db, { ...row, time, state: result.state, detail: result.detail, retry_at });
 }

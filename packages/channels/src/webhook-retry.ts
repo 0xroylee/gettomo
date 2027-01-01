@@ -32,6 +32,7 @@ function httpDate(value: string, now: number) {
   if (Number(year) < 1900) return;
   // Validate the leap second against its own weekday before rolling over.
   const leap = second === "60";
+  if (leap && (hour !== "23" || minute !== "59")) return;
   if (leap) value = value.replace(/:60 GMT$/, ":59 GMT");
   const date = new Date(0);
   date.setUTCFullYear(Number(year), months.indexOf(month!), Number(day));
@@ -39,7 +40,8 @@ function httpDate(value: string, now: number) {
   return date.toUTCString() === value ? date.getTime() + (leap ? 1000 : 0) : undefined;
 }
 
-export const maxRetryDelay = 3600000;
+export const minRetryDelay = 60_000;
+export const maxRetryDelay = 3_600_000;
 export function retryAfter(value: string | null, now = Date.now()) {
   if (!value) return;
   const due = /^\d+$/.test(value) ? now + Number(value) * 1000 : httpDate(value, now);

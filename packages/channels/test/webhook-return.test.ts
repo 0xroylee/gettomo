@@ -4,7 +4,13 @@ import { testDir, removeTestDir } from "gettomo-test-support";
 import type { Execute } from "../src/config.ts";
 import { startWebhook } from "../src/webhook-return.ts";
 import { retryAfter } from "../src/webhook-retry.ts";
-import { access, configureWebhook, delivery, openWebhook } from "../src/webhook-store.ts";
+import {
+  access,
+  configureWebhook,
+  delivery,
+  openWebhook,
+  validReceipt,
+} from "../src/webhook-store.ts";
 
 // The daemon merges CLI stop requests before calling the worker. Exercise its
 // returned stop directly to verify that both callers join the identical wait.
@@ -137,3 +143,54 @@ for (const source of Object.values(generation)) {
     }
   });
 }
+
+for (const [status, header] of [
+  [503, "Sat, 31 Dec 2016 23:59:59 GMT"],
+  [429, "0"],
+] as const) {
+  test("retry floor for HTTP " + status + " with Retry-After " + header, async () => {
+    const home = testDir("webhook-floor-");
+    const now = deadline - 7200000;
+    const clock = spyOn(Date, "now").mockReturnValue(now);
+    const request = spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(new Response(null, { status, headers: { "Retry-After": header } }))
+      .mockResolvedValue(new Response());
+    try {
+      configureWebhook(home, { url: "https://example.invalid", key: null });
+      await pass(home, current);
+      expect(configureWebhook(home).deliveries[0]?.state).toBe(delivery.pending);
+      clock.mockReturnValue(now + 59999);
+      await pass(home, current);
+      expect(request).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(now + 60000);
+      await pass(home, current);
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(configureWebhook(home).deliveries[0]?.state).toBe(delivery.sent);
+    } finally {
+      request.mockRestore();
+      clock.mockRestore();
+      removeTestDir(home);
+    }
+  });
+}
+
+test("stored Retry-After retry window includes both boundaries", () => {
+  const time = deadline - 7200000;
+  for (const detail of ["HTTP 429", "HTTP 503"] as const) {
+    const valid = (delay: number) =>
+      validReceipt({
+        id: monitor.id,
+        generation: generation.current,
+        state: delivery.pending,
+        detail,
+        time,
+        deadline,
+        retry_at: time + delay,
+      });
+    expect(valid(59999)).toBe(false);
+    expect(valid(60000)).toBe(true);
+    expect(valid(120000)).toBe(true);
+    expect(valid(3600000)).toBe(true);
+    expect(valid(3600001)).toBe(false);
+  }
+});

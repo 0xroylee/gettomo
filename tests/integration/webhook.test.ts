@@ -246,7 +246,8 @@ test("clear pauses retries, replacement drops the key, a new generation can reus
     s.start();
     await until(() => s.show().deliveries[0]?.state === state.pending);
     expect(s.json([...notify, "clear"]).url).toBeNull();
-    await Bun.sleep(4000);
+    // Keep the target cleared past the minimum retry delay.
+    await Bun.sleep(61000);
     expect(calls).toHaveLength(1);
     expect(s.show().deliveries[0].state).toBe(state.pending);
     s.json([...notify, "set", server.url + "new"]);
@@ -266,7 +267,7 @@ test("clear pauses retries, replacement drops the key, a new generation can reus
     s.stop();
     server.stop(true);
   }
-}, 35000);
+}, 90000);
 
 const interruption = { crash: "crash", stop: "stop", overlap: "overlap", reset: "reset" } as const;
 for (const kind of Object.values(interruption)) {
@@ -661,30 +662,34 @@ test("verbose fetch cannot print the bearer key from the foreground bridge", asy
   }
 }, 30000);
 
-test("a pre-1900 Retry-After on 503 stays unconfirmed after one POST", async () => {
-  const s = fixture();
-  let calls = 0;
-  const server = Bun.serve({
-    ...loopback,
-    fetch() {
-      calls++;
-      return new Response(null, {
-        status: 503,
-        headers: { "Retry-After": "Sun Dec 31 23:59:59 1899" },
-      });
-    },
-  });
-  try {
-    s.set(server.url.href);
-    s.add();
-    s.start();
-    await until(() => calls > 0);
-    await Bun.sleep(1600);
-    s.stop();
-    expect(calls).toBe(1);
-    expect(s.show().deliveries[0].state).toBe(state.unconfirmed);
-  } finally {
-    s.stop();
-    server.stop(true);
-  }
-}, 30000);
+for (const [kind, header] of [
+  ["pre-1900", "Sun Dec 31 23:59:59 1899"],
+  ["midday leap second", "Sat, 31 Dec 2016 12:34:60 GMT"],
+] as const)
+  test(kind + " Retry-After on 503 stays unconfirmed after one POST", async () => {
+    const s = fixture();
+    let calls = 0;
+    const server = Bun.serve({
+      ...loopback,
+      fetch() {
+        calls++;
+        return new Response(null, {
+          status: 503,
+          headers: { "Retry-After": header },
+        });
+      },
+    });
+    try {
+      s.set(server.url.href);
+      s.add();
+      s.start();
+      await until(() => calls > 0);
+      await Bun.sleep(2500);
+      s.stop();
+      expect(calls).toBe(1);
+      expect(s.show().deliveries[0].state).toBe(state.unconfirmed);
+    } finally {
+      s.stop();
+      server.stop(true);
+    }
+  }, 30000);

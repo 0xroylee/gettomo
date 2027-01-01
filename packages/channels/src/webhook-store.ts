@@ -1,4 +1,4 @@
-import { maxRetryDelay } from "./webhook-retry.ts";
+import { maxRetryDelay, minRetryDelay } from "./webhook-retry.ts";
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
@@ -59,7 +59,6 @@ export interface Receipt {
   retry_at: number | null;
   deadline: number;
 }
-export const unsentDelay = 60000;
 const timestamp = (value: number) =>
   Number.isSafeInteger(value) && value > 0 && value <= 8640000000000000;
 const ambiguous = new Set(["TIMEOUT", "ECONNRESET", "UNKNOWN", "INTERRUPTED"]);
@@ -74,8 +73,8 @@ export function validReceipt(row: Receipt) {
       return (
         retry !== null &&
         timestamp(retry) &&
-        retry >= time &&
-        (neverSent ? retry - time === unsentDelay : throttled && retry - time <= maxRetryDelay)
+        retry - time >= minRetryDelay &&
+        (neverSent ? retry - time === minRetryDelay : throttled && retry - time <= maxRetryDelay)
       );
     case delivery.expired:
       return neverSent || throttled;

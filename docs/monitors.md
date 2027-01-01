@@ -147,7 +147,7 @@ Delivery is at most once per Monitor within a monitor store generation. Replacin
 | --- | --- |
 | HTTP 2xx | `sent`. The endpoint accepted the request. |
 | DNS failure, connection refused or invalid target before sending | `pending`. Retry after at least 60 seconds. |
-| HTTP 429 or 503 with a valid Retry-After | `pending`. Wait the indicated delay, capped at one hour. |
+| HTTP 429 or 503 with a valid Retry-After | `pending`. The bridge waits at least 60 seconds and at most one hour between attempts, even for a zero delay or a date in the past. |
 | Redirect or other 4xx | `refused`. No redirect or retry. |
 | Timeout after 10 seconds, connection reset, other 5xx, unknown outcome or interrupted `posting` | `unconfirmed`. Check the receiver. There is no automatic retry. |
 | First seen over 24 hours after ending | `skipped`. No request. |
