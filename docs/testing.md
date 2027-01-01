@@ -157,6 +157,10 @@ Each scenario uses a separate Paseo client to archive its agents before its work
 
 Run the sweep with the same `GETTOMO_LIVE_PASEO_URL` and from the same machine. Use `bun --no-env-file run test:live:sweep` to take sweep settings only from the current environment. Set `GETTOMO_LIVE_SWEEP=delete` to archive the eligible leftovers in Paseo. The default mode lists candidates without archiving anything. If `updatedAt` is missing or null, the sweep uses `createdAt`. A malformed `updatedAt` skips the item. When the sweep falls back to `createdAt`, that timestamp must be present and valid.
 
+## Factory onboarding
+
+The [Paseo and Orca onboarding reports](research/factory-onboarding.md) cover clean installs, simulated restart checks and the live publication steps still pending.
+
 ## Session management
 
 The [context and handoff evidence](research/context-handoff-evidence.md) separates scripted coverage from the live checks still needed for each runtime.
