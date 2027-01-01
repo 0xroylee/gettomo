@@ -75,6 +75,8 @@ The mocked smoke tests run offline in regular checks. Live smokes are separate c
 - `bun run test:slack:e2e` runs the built CLI with loopback Slack REST and Socket Mode, including owner commands, approval buttons and group run controls.
 - `bun --no-env-file run test:slack:live` requires `GETTOMO_SLACK_LIVE_TEST=1`, `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` and `GETTOMO_SLACK_LIVE_CHANNEL_ID`. Set `GETTOMO_SLACK_LIVE_CLEANUP=1` to delete the reply and starter.
 
+The [monitor cases](research/monitor-cases.md) map each owner-visible monitor case to its loopback test and list the checks still needed in a real workspace.
+
 Enable Socket Mode and give the app-level token `connections:write`. The bot needs `chat:write` to post and edit its messages and the destination's corresponding read and history scopes (`channels:read` and `channels:history` for public channels, `groups:read` and `groups:history` for private channels). Invite it to a dedicated, active, unshared channel. Slack restricts bot-token thread history in public and private channels, so `conversations.replies` can refuse readback even when writes succeed. The smoke reports that refusal and preserves the marker for inspection.
 
 ### Discord
