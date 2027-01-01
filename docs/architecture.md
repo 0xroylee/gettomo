@@ -181,7 +181,7 @@ All workspaces extend `tsconfig.base.json`: TypeScript 7 strict mode with `noUnc
 
 The CLI checks the official package name, allowed version, command and protocol before copying the self-contained worker under the selected home. Chat plugins use exact versions. The CLI bundle contains the host. The [Team Manager package](../plugins/team-manager/README.md) builds independently, outside the workspace graph.
 
-Standalone plugins have no chat channels. Their package must declare `gettomoPlugin.standalone` with an inclusive integer `min` and `max` covering standalone API 1. The host accepts stable Factory versions in `~0.1.0`. Repeating `plugin install` stages the verified worker by digest and atomically replaces the installation record, retaining the plugin's data directory.
+Standalone plugins have no chat channels. Their package must declare `gettomoPlugin.standalone` with an inclusive integer `min` and `max` covering standalone API 1. The host accepts stable Factory versions in `~0.3.0` on local Paseo. Repeating `plugin install` stages the verified worker by digest and atomically replaces the installation record, retaining the plugin's data directory.
 
 A standalone worker can opt into `plugin setup <name>` with `gettomoPlugin.standalone.setup: true`. The CLI sends `setup: true`, the CLI entry, home and local runtime availability. The worker returns display lines, ordered text fields with optional defaults, a confirmation question and a revision. The CLI presents these on stderr and sends answers and the revision back only after confirmation. The worker owns discovery, validation and persistence.
 
@@ -190,6 +190,8 @@ For `plugin run <name>`, the CLI handles global options such as `--json` and `--
 A standalone worker can request live progress with `gettomoPlugin.standalone.progress: true`. For `plugin run`, the host sends `progress: true` and maps worker file descriptor 3 to the terminal's stderr. Write only safe progress lines to that descriptor when the host confirms support. Worker stderr stays reserved for final diagnostics.
 
 The [Vercel Factory plugin](../plugins/vercel-factory/README.md) runs as a local subprocess on explicit CLI invocation. It uses Board task claims and calls the installed CLI for isolated editing, verification, independent review, and owner-approved publication. The publisher asks the worker to renew its claim before each remote write. The SDK and MCP retain read-only access.
+
+Use `plugin list` to identify legacy installations. The CLI can still list or uninstall Factory 0.1.x and 0.2.x and Team Manager 0.1.0. It refuses to launch those workers. Upgrade Factory in place. Stop the bridge and follow the [Team Manager replacement steps](../plugins/team-manager/README.md#build-from-a-checkout) before enabling Team Manager 0.2.0.
 
 The bridge starts one Bun Worker per enabled plugin. The host checks the installed generation, package digest and paired destination. It passes a restricted environment, never the bot connection. Workers share the OS process and account. Treat plugin code as trusted. A missed heartbeat or a Worker error retires the instance until the owner enables it again.
 

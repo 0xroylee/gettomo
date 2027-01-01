@@ -3,6 +3,8 @@ import { resolveEffectiveAvatar } from "@gettomo/channels";
 import { Effect } from "effect";
 import {
   AgentRuntime,
+  orcaRemoved,
+  orcaWorkRemoved,
   FriendRegistry,
   Friends,
   FriendsError,
@@ -270,6 +272,7 @@ export const sanitizePanelError = (
   error: FriendsError,
   scope: "panel" | "rpc" | "activity" = "panel",
 ): FriendsError => {
+  if (error.message === orcaRemoved || error.message === orcaWorkRemoved) return error;
   switch (error.code) {
     case "storage":
       return new FriendsError({ code: "storage", message: "Local storage error." });

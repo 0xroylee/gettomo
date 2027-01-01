@@ -1,7 +1,10 @@
 import { spawn } from "node:child_process";
 import { Effect } from "effect";
+import { gettomoEnv } from "@gettomo/platform";
 import {
   AgentRuntime,
+  retiredRuntime,
+  orcaRemoved,
   FriendRegistry,
   FriendsError,
   HostEnv,
@@ -81,6 +84,11 @@ async function command(options: CommandOptions, execute: Execute): Promise<Bridg
   const [op, ...extra] = options.args;
   if (op !== "status" && op !== "start" && op !== "stop" && op !== "run")
     return invalid("Run gettomo bridge --help for available actions");
+  if (
+    (op === "start" || op === "run") &&
+    (options.runtime ?? gettomoEnv(options.env ?? process.env, "RUNTIME")) === retiredRuntime.orca
+  )
+    invalid(orcaRemoved);
   if (extra.length) invalid("Unexpected arguments for " + op);
   if (options.interval !== undefined && op !== "start" && op !== "run")
     invalid("Option does not apply to " + op);

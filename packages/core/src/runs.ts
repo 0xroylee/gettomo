@@ -3,7 +3,7 @@ import { planMarkup } from "./recorded-plan.ts";
 import { parseTarget } from "./target.ts";
 import { Effect } from "effect";
 import { failWith } from "./errors.ts";
-import { type GroupRun, type RunState } from "./model.ts";
+import { type GroupRun, retiredRuntime, orcaWorkRemoved, type RunState } from "./model.ts";
 import { AgentRuntime, FriendRegistry, HostEnv, Ledger, RunQueue } from "./ports.ts";
 import { DEFAULT_LIMIT } from "./prompts.ts";
 import {
@@ -74,14 +74,17 @@ export const trySubmitRun = (input: SubmitRun) =>
       runtime: runtime.name,
       host,
     };
-    if (!input.reservedPrefix || !requestId.startsWith(input.reservedPrefix))
-      return yield* queue.add(run, env.now());
-    const prior = yield* queue.replay(run);
+    const prior =
+      input.reservedPrefix && requestId.startsWith(input.reservedPrefix)
+        ? yield* queue.replay(run)
+        : yield* queue.add(run, env.now());
     if (!prior)
       return yield* failWith(
         "invalid",
         `The ${input.reservedPrefix} prefix is reserved. Choose a different request ID for new work.`,
       );
+    // SDK callers must not learn which runtime owns a key outside this checkout.
+    if (input.reservedPrefix || prior.run.cwd === env.cwd) yield* checkRunRuntime(prior.run);
     return prior;
   });
 
@@ -122,8 +125,14 @@ export const ownsRun = (run: GroupRun) =>
     return runtime.name === run.runtime && (yield* runtime.host()) === run.host;
   });
 
+export const isRetiredRun = (run: GroupRun) => run.runtime === retiredRuntime.orca;
+
+export const checkRunRuntime = (run: GroupRun) =>
+  isRetiredRun(run) ? failWith("conflict", orcaWorkRemoved) : Effect.void;
+
 const requireOwner = (run: GroupRun) =>
   Effect.gen(function* () {
+    yield* checkRunRuntime(run);
     if (yield* ownsRun(run)) return;
     const runtime = yield* AgentRuntime;
     return yield* failWith(
@@ -242,6 +251,7 @@ export const stepRun = (id: number, waitMs = 500, deadlineMs?: number) =>
     const queue = yield* RunQueue;
     const env = yield* HostEnv;
     let run = yield* queue.get(id);
+    yield* checkRunRuntime(run);
     if (run.state === "cancelled") {
       // A run cancelled while planning: cancel its plan once the lead has answered.
       if (run.leadTask !== null && run.note !== "closed") {
@@ -379,6 +389,7 @@ export const cancelRun = (id: number, key?: string) =>
     const queue = yield* RunQueue;
     const env = yield* HostEnv;
     const run = yield* queue.get(id);
+    yield* checkRunRuntime(run);
     if (run.state === "queued" && key === undefined) {
       const after = yield* queue.update(
         run.id,

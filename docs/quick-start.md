@@ -15,7 +15,7 @@ gettomo --version
 
 ## Guided setup
 
-Open the app you use for coding sessions. For [Paseo](https://paseo.sh), sign in to your AI provider. For [Alma](alma.md), open the matching local project and enable a chat model. For [Orca, Herdr or Rex](terminal-runtimes.md#choose-a-host), make sure Codex or Claude Code works in your terminal.
+Open the app you use for coding sessions. For [Paseo](https://paseo.sh), sign in to your AI provider. For [Alma](alma.md), open the matching local project and enable a chat model. For [Herdr or Rex](terminal-runtimes.md#choose-a-host), make sure Codex or Claude Code works in your terminal.
 
 In the folder that contains `package.json`, run the setup wizard. You can also [ask your coding assistant to set things up](agent-setup.md).
 

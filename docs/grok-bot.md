@@ -19,7 +19,7 @@ Use a dedicated GetTomo home for Grok, such as `~/.gettomo-grok`. Replace `<GROK
 - [ ] You installed GetTomo and ran `gettomo setup --home '<GROK_HOME>'` in a trusted project.
 - [ ] `gettomo tasks --home '<GROK_HOME>'` works in Terminal from that project.
 - [ ] The dedicated home has no `monitors/` script directory.
-- [ ] Your runtime runs teammates read-only. Orca, Herdr and Rex default to read-only. Paseo uses its own permissions. Check them before you send requests. See `gettomo ask --help` and [Models and permissions](terminal-runtimes.md#models-and-permissions).
+- [ ] Your runtime runs teammates read-only. Herdr and Rex default to read-only. Paseo uses its own permissions. Check them before you send requests. See `gettomo ask --help` and [Models and permissions](terminal-runtimes.md#models-and-permissions).
 
 ## Give your Bot the instructions
 

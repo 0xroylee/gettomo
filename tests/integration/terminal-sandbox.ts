@@ -27,7 +27,7 @@ export function setup(runtime: string) {
     chmodSync(path, 0o700);
   };
   const prelude = `import {appendFileSync} from "node:fs";const args=process.argv.slice(2);const flag=k=>args[args.indexOf(k)+1];`;
-  for (const host of ["orca", "herdr", "rex"])
+  for (const host of ["herdr", "rex"])
     executable(
       host,
       prelude +
@@ -36,12 +36,11 @@ export function setup(runtime: string) {
   appendFileSync(process.env.LOG,JSON.stringify([host,...args])+"\\n");
   if(host==="herdr"&&args.includes("workspace")){console.log(JSON.stringify({result:{root_pane:{pane_id:"w3:p7"}}}));process.exit(0)}
   if(host==="herdr" && (!args.includes("w3:p7")||flag("--session")!=="test"))process.exit(8);
-  if(host==="orca" && (!flag("--worktree").startsWith("path:")||flag("--environment")!=="local"))process.exit(9);
   if(host==="rex" && !args.includes("--shell=none"))process.exit(7);
   if(process.env.REJECT)process.exit(1);
   if(process.env.MOVE_FROM)(await import("node:fs")).renameSync(process.env.MOVE_FROM,process.env.MOVE_TO);
   if(process.env.WRONG_PROFILE){process.env.HOME="/wrong";process.env.CODEX_HOME="/wrong/.codex"}
-  const launch=host==="rex"?args.slice(args.indexOf("--")+1):["/bin/sh","-c",host==="orca"?flag("--command"):args.at(-1)];
+  const launch=host==="rex"?args.slice(args.indexOf("--")+1):["/bin/sh","-c",args.at(-1)];
   const swap=process.env.REPLACE_DURING_CLAIM;let held;
   if(swap){held=new (await import("bun:sqlite")).Database(launch[5]);held.exec("BEGIN IMMEDIATE")}
   if(!process.env.UNCLAIMED)Bun.spawn(launch,{env:{...process.env},stdout:"ignore",stderr:"ignore",stdin:"ignore"}).unref();
@@ -75,21 +74,9 @@ export function setup(runtime: string) {
     }
   }
   const write=/WRITE (\\S+)/.exec(prompt);if(write&&(args.includes("workspace-write")||args.includes("acceptEdits")))(await import("node:fs")).writeFileSync("a.txt",write[0]);
-  if(resume && process.env.FIX_ON_REPAIR && args.includes("workspace-write"))
-    (await import("node:fs")).writeFileSync("a.txt","WRITE fixed by repair");
-  if(prompt.includes("SPAWN_WRITER")){
-    Bun.spawn(["sh","-c","touch started; sleep 1; touch child-write"],{stdout:"ignore",stderr:"ignore"}).unref();
-    while(!await Bun.file("started").exists()) await Bun.sleep(10);
-  }
-  if(prompt.includes("CANCEL_BUILDER")){
-    const r=Bun.spawnSync([process.env.VB_BIN,"--url",process.env.TEST_URL,"tasks","cancel",process.env.TEST_TASK,"canceled"]);
-    if(r.exitCode!==0)process.exit(4);
-    await Bun.sleep(13500);
-  }
   if(prompt.includes("HOLD"))await Bun.sleep(1600);
-  if(prompt.includes("LATE_EDIT"))(await import("node:fs")).writeFileSync("late.txt","still running");
   const review=/Review candidate ([a-f0-9]{40,64})/.exec(prompt);
-  const text=review?(process.env.BAD_VERDICT??(process.env.REJECT_REVIEW&&!prompt.includes("+WRITE fixed by repair")?"NEEDS_CHANGES "+review[1]+" fix the regression":"\\n\\n---\\n\\nPASS "+review[1])):prompt.includes("## Group @engineering")?"Plan\\n"+String.fromCharCode(96).repeat(3)+"friends-assignments\\n"+JSON.stringify({assignments:[{member:"max",instructions:"inspect login"}]})+"\\n"+String.fromCharCode(96).repeat(3):"verified result";
+  const text=review?"\\n\\n---\\n\\nPASS "+review[1]:prompt.includes("## Group @engineering")?"Plan\\n"+String.fromCharCode(96).repeat(3)+"friends-assignments\\n"+JSON.stringify({assignments:[{member:"max",instructions:"inspect login"}]})+"\\n"+String.fromCharCode(96).repeat(3):"verified result";
   const id=prompt.includes("DRIFT")?crypto.randomUUID():sid;
   const reply=marker?(await Bun.file(marker).text()).trim()+(resume?" follow-up":" initial"):text;
   if(${JSON.stringify(provider)}==="claude")console.log(JSON.stringify({type:"result",subtype:"success",is_error:false,session_id:id,result:reply}));

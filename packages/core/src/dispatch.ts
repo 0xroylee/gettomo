@@ -1,8 +1,10 @@
-import { sessionRuntime } from "./model.ts";
 import { Duration, Effect, Option } from "effect";
 import { FriendsError, failWith, type ErrorCode } from "./errors.ts";
 import {
   EDIT_WORKERS_MESSAGE_PREFIX,
+  retiredRuntime,
+  orcaWorkRemoved,
+  sessionRuntime,
   taskKind,
   status as taskStatus,
   type DeliveryReceipt,
@@ -179,12 +181,21 @@ export const unsettledMessage = (task: Task) =>
       `task #${task.id} on session ${task.agentId} has no recorded reply yet (${task.status}); nothing was sent. Run '${command}' first so each reply stays with its own task.`,
   );
 
+// Host IDs are opaque. A supported runtime can own an ID that resembles an old Orca ID.
+export const checkTaskHost = (expected: string, current?: string) =>
+  Effect.gen(function* () {
+    if (!expected.startsWith(retiredRuntime.orca + ":")) return;
+    const actual = current ?? (yield* (yield* AgentRuntime).host());
+    if (actual !== expected) return yield* failWith("conflict", orcaWorkRemoved);
+  });
+
 /** Refuses to resolve a stored session ID on a different runtime host. */
 export const requireHost = (expected: string, what: string) =>
   Effect.gen(function* () {
     const runtime = yield* AgentRuntime;
     const current = yield* runtime.host();
     if (current !== expected) {
+      yield* checkTaskHost(expected, current);
       return yield* failWith(
         "conflict",
         `${what} belongs to host ${expected}, but the connected host is ${current}; refusing to continue it on a different host`,
@@ -197,6 +208,7 @@ export const requireHost = (expected: string, what: string) =>
 export const runtimeMismatch = (agentId: string) =>
   Effect.gen(function* () {
     const session = yield* (yield* Ledger).session(agentId);
+    if (session?.runtime === retiredRuntime.orca) return orcaWorkRemoved;
     const runtime = yield* AgentRuntime;
     return session?.runtime != null && session.runtime !== sessionRuntime(runtime.name)
       ? `session ${agentId} belongs to runtime ${session.runtime}, but the connected runtime is ${runtime.name}`
@@ -244,7 +256,13 @@ export const existingOutcome = (task: Task, receipt: DeliveryReceipt): DispatchR
 export const sameAccess = (prior: DeliveryReceipt, access: SessionAccess) =>
   Effect.gen(function* () {
     const runtime = yield* AgentRuntime;
-    if (!runtime.editing) return;
+    if (!runtime.editing) {
+      // Supported runtimes can replay recorded results without inspecting the session.
+      const session = yield* (yield* Ledger).session(prior.agentId);
+      if (session?.runtime === retiredRuntime.orca)
+        return yield* failWith("conflict", orcaWorkRemoved);
+      return;
+    }
     yield* requireSessionRuntime(prior.agentId);
     const task = yield* (yield* Ledger).getTask(prior.taskId);
     yield* requireHost(task.host, `task #${task.id}`);
@@ -279,13 +297,13 @@ export const dispatch = (
     if (input.access === "edit" && !runtime.editing)
       return yield* failWith(
         "unavailable",
-        `the ${runtime.name} runtime cannot run editable sessions; use --runtime orca, herdr or rex. Nothing was sent.`,
+        `the ${runtime.name} runtime cannot run editable sessions; use --runtime herdr or rex. Nothing was sent.`,
       );
     // Integrity guard before any runtime call: a repeated request or a task added to a
     // conversation needs that whole conversation readable. The claim checks again atomically.
     const prior = yield* ledger.receipt(input.scope, input.requestId);
-    if (prior !== null) yield* ledger.conversation(prior.taskId);
-    else if (input.parentId !== null) yield* ledger.conversation(input.parentId);
+    const existingTaskId = prior?.taskId ?? input.parentId;
+    const existing = existingTaskId === null ? null : yield* ledger.conversation(existingTaskId);
     if (input.session.mode === "existing") yield* requireSessionRuntime(input.session.agentId);
     if (prior !== null) yield* sameAccess(prior, input.access);
     const runtimeHost =
@@ -294,6 +312,7 @@ export const dispatch = (
         : input.expectedHost === undefined
           ? yield* runtime.host()
           : yield* requireHost(input.expectedHost, "Original space");
+    if (existing) yield* checkTaskHost(existing.root.host, runtimeHost);
     if (input.expectedHost !== undefined && runtimeHost !== input.expectedHost)
       return yield* failWith("conflict", "Runtime host mismatch.");
     let lastMessageId: string | undefined;

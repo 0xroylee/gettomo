@@ -37,7 +37,7 @@ bun --version
 
 - 用 [Paseo](https://paseo.sh) 的话，沿用已经登录的账号就行。
 - 用 [Alma](docs/alma.md) 的话，先启动 Alma 并添加当前项目目录。队友会话只支持只读模式。
-- 用 [Orca、Herdr 或 Rex](docs/terminal-runtimes.md#choose-a-host) 的话，先确认能在终端里使用 Codex 或 Claude Code。
+- 用 [Herdr 或 Rex](docs/terminal-runtimes.md#choose-a-host) 的话，先确认能在终端里使用 Codex 或 Claude Code。
 
 ### 1. 配置团队
 
@@ -82,7 +82,7 @@ npx gettomo@latest tasks
 | 遇到的问题 | 解决方法 |
 | --- | --- |
 | 找不到 `npx` 或 `bun` | 缺 `npx` 就安装 Node.js，缺 `bun` 就安装 Bun，然后重新打开终端。 |
-| 向导找不到运行环境，或自动选了其他环境 | 启动运行环境，运行 `npx gettomo@latest setup --runtime orca`，将 `orca` 换成实际名称。用 `npx gettomo@latest --help` 查看支持的运行环境。 |
+| 向导找不到运行环境，或自动选了其他环境 | 启动运行环境，运行 `npx gettomo@latest setup --runtime rex`，将 `rex` 换成实际名称。用 `npx gettomo@latest --help` 查看支持的运行环境。 |
 | 提示“No ready models” | 设置已经保存，但团队还没建好。登录后运行 `npx gettomo@latest models`，看到可用的模型后再跑一次 `setup`。 |
 | 找不到 `@engineering` | 用 `npx gettomo@latest group list` 查看团队，用 `npx gettomo@latest list` 查看成员。用列出的名字，或重新运行配置向导。[为什么命令里写的是 `group`？](docs/concepts.md#why-does-the-cli-say-group) |
 | 任务暂停或还没收到最终报告 | 在运行环境中查看是否有待处理的权限请求。运行 `npx gettomo@latest resume 1`，把 `1` 换成 `tasks` 里负责人的任务编号。 |
@@ -165,7 +165,7 @@ console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(B
 
 图中展示的是扩充后的团队。Alex 让 Max 追踪登录跳转逻辑，让 Luna 检查登录界面，再汇总两人的发现。初始团队 `@engineering` 只有 Alex 和 Max。[团队指南](docs/groups.md) 演示了如何另外创建包含 Luna 和 QA 的 `@delivery` 团队。
 
-<a name="share-project-notes"></a><a name="how-it-works"></a><a name="other-execution-hosts"></a>**任务在哪里运行？** 默认运行环境 [Paseo](https://paseo.sh) 使用自身的权限设置。[Orca、Herdr 和 Rex](docs/terminal-runtimes.md) 默认启动只读会话。需要修改文件时，在 CLI 中使用 `--edit` 即可在独立 Git 工作树中操作。GetTomo 不提供额外的文件系统沙箱。
+<a name="share-project-notes"></a><a name="how-it-works"></a><a name="other-execution-hosts"></a>**任务在哪里运行？** 默认运行环境 [Paseo](https://paseo.sh) 使用自身的权限设置。[Herdr 和 Rex](docs/terminal-runtimes.md) 默认启动只读会话。需要修改文件时，在 CLI 中使用 `--edit` 即可在独立 Git 工作树中操作。GetTomo 不提供额外的文件系统沙箱。
 
 **哪些数据会被共享？** 角色和记忆保存在本机，相关内容会随提示词发送给模型。成员之间可以共享[项目备注](docs/configuration.md#share-project-notes)和任务结果。模型服务商会收到提示词和上下文，聊天平台会收到通过它发送的消息，`npx gettomo@latest deliver` 会连接 GitHub。GetTomo 不设云端中继。
 

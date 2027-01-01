@@ -161,7 +161,7 @@ Run the sweep with the same `GETTOMO_LIVE_PASEO_URL` and from the same machine. 
 
 ## Factory onboarding
 
-The [Paseo and Orca onboarding reports](research/factory-onboarding.md) cover clean installs, simulated restart checks and the live publication steps still pending.
+See the [supported runtime acceptance report](research/retirement-acceptance.md) for the live Paseo and Herdr handoff, Factory onboarding and upgrade checks. The [earlier onboarding reports](research/factory-onboarding.md) cover the pre-retirement hosts.
 
 ## Session management
 

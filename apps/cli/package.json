@@ -3,7 +3,7 @@
   "version": "0.6.0",
   "private": true,
   "license": "MIT",
-  "description": "Headless CLI for coordinating local coding agents across Paseo, Orca, Herdr, and Rex from the terminal, Slack and Discord.",
+  "description": "Headless CLI for coordinating local coding agents across Paseo, Herdr, and Rex from the terminal, Slack and Discord.",
   "type": "module",
   "bin": {
     "gettomo": "./dist/gettomo.js"

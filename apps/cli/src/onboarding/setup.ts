@@ -4,6 +4,8 @@ import { readSetupTeam } from "./team-state.ts";
 import { WINKFOLD_STYLE_OPTIONS, resolveWinkfoldAvatarUrl } from "@gettomo/channels";
 import {
   AVATAR_STYLE_REQUIREMENT,
+  retiredRuntime,
+  orcaRemoved,
   Friends,
   FriendsError,
   isRuntimeName,
@@ -23,9 +25,9 @@ import {
 } from "@gettomo/core";
 import {
   DEFAULT_PASEO_URL,
-  hasTerminalHostBinary,
   isValidPaseoUrl,
   makePaseoRuntime,
+  terminalHosts,
   probeTerminalHost,
 } from "@gettomo/runtimes";
 import { findExecutable, gettomoEnv } from "@gettomo/platform";
@@ -123,12 +125,13 @@ export async function setupHome(
   settled(1, "Home · " + home);
 
   const paseoUrl = resolvePaseoUrl(parsed, io, saved);
-  let runtime = resolveRuntime(parsed, io, saved);
+  const retiredDefault = saved?.runtime === retiredRuntime.orca;
+  let runtime = resolveRuntime(parsed, io, retiredDefault ? null : saved);
   let runtimeSettled = !prompts || parsed.values.has("runtime");
   if (prompts && !parsed.values.has("runtime")) {
     const [paseoReady, ...hosts] = await Promise.all([
       isValidPaseoUrl(paseoUrl) ? reachable(paseoUrl) : Promise.resolve(false),
-      ...(["orca", "herdr", "rex"] as const).map((kind) => probeTerminalHost(kind, io.env)),
+      ...terminalHosts.map((kind) => probeTerminalHost(kind, io.env)),
     ] as const);
     if (
       runtime === "paseo" &&
@@ -182,7 +185,7 @@ export async function setupHome(
                   value: null,
                   label: "Install or start a runtime, then rerun setup",
                   description:
-                    "GetTomo needs Paseo, Orca, Herdr, Rex or Alma. Press Enter to cancel setup.",
+                    "GetTomo needs Paseo, Herdr, Rex or Alma. Press Enter to cancel setup.",
                 },
                 ...choicesFor(ordered),
               ],
@@ -193,8 +196,8 @@ export async function setupHome(
       }
     }
   }
-  if (!isRuntimeName(runtime))
-    throw new UsageError("Choose paseo, orca, herdr, rex or alma for setup.");
+  if (runtime === retiredRuntime.orca) throw new UsageError(orcaRemoved);
+  if (!isRuntimeName(runtime)) throw new UsageError("Choose paseo, herdr, rex or alma for setup.");
   if (runtime !== "paseo" && parsed.values.has("paseo-url"))
     throw new UsageError("--paseo-url only applies to Paseo.");
   if (runtime !== "herdr" && parsed.values.has("herdr-session"))
@@ -236,11 +239,8 @@ export async function setupHome(
     avatarStyle,
   };
   const warnings: string[] = [];
-  if (runtime === runtimeName.orca) {
-    if (!hasTerminalHostBinary(runtime, io.env))
-      warnings.push("Install the Orca CLI and register this project in Orca before sending work.");
-    else write(railLine(theme, "Orca needs the current project registered as a worktree.") + "\n");
-  }
+  if (retiredDefault && !prompts && !parsed.values.has("runtime") && !gettomoEnv(io.env, "RUNTIME"))
+    warnings.push("Setup replaced the retired default with Paseo.");
   const warnOverride = (setting: string, savedValue: string | undefined) => {
     const modern = "GETTOMO_" + setting;
     const legacy = "FRIENDS_" + setting;

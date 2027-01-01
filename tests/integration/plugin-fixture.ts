@@ -7,7 +7,7 @@ export function demoPlugin(parent: string) {
     join(dir, "package.json"),
     JSON.stringify({
       name: "@gettomo/plugin-team-manager",
-      version: "0.1.0",
+      version: "0.2.0",
       gettomoPlugin: { api: 1, command: "today" },
     }),
   );

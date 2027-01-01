@@ -1,6 +1,5 @@
 import { runtime, status, runStatus, type TomoRuntimeName } from "@gettomo/sdk";
 import { existsSync } from "node:fs";
-import { localOrca, orcaTasks, orcaStatus, prepareOrca } from "./orca.ts";
 import { paseo } from "./paseo.ts";
 import {
   activeRuntime,
@@ -9,6 +8,7 @@ import {
   json,
   key,
   phase,
+  retiredHost,
   rows,
   type Inventory,
   type Setup,
@@ -31,74 +31,40 @@ const states: Record<string, Work["phase"]> = {
   error: phase.failed,
   failed: phase.failed,
 };
-const terminal = [runtime.orca, runtime.herdr, runtime.rex] as const;
+const terminal = [runtime.herdr, runtime.rex] as const;
 type Terminal = (typeof terminal)[number];
 const bins: Record<Terminal, string> = {
-  orca: "/Applications/Orca.app/Contents/Resources/bin/orca",
   herdr: "herdr",
   rex: "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",
 };
-const orcaIdFields: Record<string, readonly string[]> = {
-  agent: ["orca_session_id", "orcaSessionId", "agent_id", "sessionId"],
-  terminal: ["handle", "terminal_id"],
-  run: ["run_id", "runId"],
-  orchestration: ["task_id", "taskId"],
-  automations: ["automation_id", "automationId"],
-};
 const commands: Record<Terminal, string[][]> = {
-  orca: [
-    ["agent", "list"],
-    ["automations", "list"],
-    ["automations", "runs"],
-    ["terminal", "list"],
-  ],
   herdr: [["session", "list"]],
   rex: [["ls"]],
 };
-async function native(
-  s: Setup,
-  source: Terminal,
-  out: Inventory,
-  details: boolean,
-  morning: boolean,
-) {
+async function native(s: Setup, source: Terminal, out: Inventory, details: boolean) {
   const bundled = bins[source];
   const bin =
     process.env["GETTOMO_" + source.toUpperCase() + "_BIN"] ??
     (existsSync(bundled) ? bundled : source);
-  if (source === runtime.orca && details) {
-    const readiness = await prepareOrca(s, bin, morning);
-    if (readiness !== orcaStatus.ready) {
-      out.missing.push(source + " " + readiness);
-      return;
-    }
-  }
-  const options =
-    source === runtime.rex
-      ? ["--autostart=false", "--short=false", "--json"]
-      : source === runtime.orca
-        ? localOrca
-        : [];
-  async function collect(args: string[], session?: string, run?: string) {
-    const type = args[0] === "ls" ? "session" : args[1] === "runs" ? "run" : args[0]!;
+  const options = source === runtime.rex ? ["--autostart=false", "--short=false", "--json"] : [];
+  async function collect(args: string[], session?: string) {
+    const type = args[0] === "ls" ? "session" : args[0]!;
     const cmd =
       source === runtime.herdr && type === "session" ? [...args, "--json"] : [...args, ...options];
     try {
       const data = await json(bin, session ? ["--session", session, ...cmd] : cmd, s.cwd);
-      if (source === runtime.orca) {
-        const result = (
-          data as { result?: { truncated?: boolean; hostScope?: { omittedHostIds?: unknown[] } } }
-        ).result;
-        if (result?.truncated) out.missing.push("orca " + type + " truncated");
-        if (result?.hostScope?.omittedHostIds?.length) out.missing.push("orca remote hosts");
-      }
       const items = rows(data, [type + "s", "agents", "tasks", "automations", "items", "panes"]);
       for (const row of items) {
-        // Child rows can carry both their own ID and the parent run or schedule ID.
-        const id =
-          source === runtime.orca
-            ? field(row, ...(orcaIdFields[type] ?? []), "id", "name", "label")
-            : field(row, type + "_id", "sessionId", "agent_id", "pane_id", "id", "name", "label");
+        const id = field(
+          row,
+          type + "_id",
+          "sessionId",
+          "agent_id",
+          "pane_id",
+          "id",
+          "name",
+          "label",
+        );
         if (!id) {
           out.missing.push(source + " " + type);
           continue;
@@ -131,8 +97,7 @@ async function native(
         const state =
           type === "agent" &&
           ["blocked", "waiting", "needs-attention"].includes(raw) &&
-          ((source === runtime.orca && (raw === "waiting" || raw === "blocked")) ||
-            row["requiresApproval"] === true ||
+          (row["requiresApproval"] === true ||
             row["needs_input"] === true ||
             ["permission", "question", "approval"].includes(
               field(row, "attentionReason", "reason"),
@@ -140,15 +105,12 @@ async function native(
             ? phase.blocked
             : (states[raw] ?? phase.unknown);
         const item: Work = {
-          id: [run ?? session, type, id].join("/"),
+          id: [session, type, id].join("/"),
           source,
           host: "",
           cwd: field(row, "cwd", "worktreePath", "worktree_path", "path"),
           title,
-          reply:
-            source === runtime.orca && (type === "run" || type === "orchestration")
-              ? field(row, "result", "summary").slice(-1800)
-              : "",
+          reply: "",
           phase: state,
           request: field(row, "permissionId", "request_id", "requestId"),
           updated: field(
@@ -164,45 +126,12 @@ async function native(
           ),
         };
         out.items.push(item);
-        if (
-          details &&
-          source === runtime.orca &&
-          type === "agent" &&
-          state === phase.finished &&
-          id.startsWith("orca_session_id:")
-        ) {
-          try {
-            const entries = rows(
-              await json(bin, ["agent", "read", id, "--limit", "1", ...options], s.cwd),
-              ["entries", "messages"],
-            );
-            const last = entries.at(-1);
-            if (last && field(last, "role", "type").startsWith("assistant"))
-              item.reply = field(last, "text", "content").slice(-1800);
-            if (!item.reply) out.missing.push("orca agent replies");
-          } catch {
-            out.missing.push("orca agent replies");
-          }
-        }
       }
     } catch {
       out.missing.push(source + " " + type);
     }
   }
-  await Promise.all([
-    ...(source === runtime.orca && details
-      ? [
-          orcaTasks(s, bin, (args, run) => collect(args, undefined, run)).catch(() =>
-            out.missing.push("orca orchestration"),
-          ),
-        ]
-      : []),
-    ...commands[source]
-      .filter(
-        (args) => details || source === runtime.rex || args[0] === "agent" || args[0] === "session",
-      )
-      .map((args) => collect(args)),
-  ]);
+  await Promise.all(commands[source].map((args) => collect(args)));
 }
 function cli(s: Setup, source: TomoRuntimeName, ...args: string[]) {
   return json(
@@ -218,7 +147,6 @@ export async function discover(
   now: number,
   details = true,
   retained = new Set<string>(),
-  morning = false,
 ): Promise<Inventory> {
   const out: Inventory = { items: [], missing: [] };
   const selected = activeRuntime(s);
@@ -231,6 +159,7 @@ export async function discover(
   async function managed(source: TomoRuntimeName) {
     const sessions = await cli(s, source, "sessions", "--all");
     for (const row of sessions) {
+      if (field(row, "host").startsWith(retiredHost)) continue;
       const updated = field(row, "updatedAt");
       const state = field(row, "status");
       out.items.push({
@@ -291,7 +220,7 @@ export async function discover(
       : [
           guard("Paseo", paseo(out, s.paseoUrl, now, details, retained)),
           ...terminal.map((source) => guard(source + " managed", managed(source))),
-          ...terminal.map((source) => guard(source, native(s, source, out, details, morning))),
+          ...terminal.map((source) => guard(source, native(s, source, out, details))),
         ]),
   ]);
   if (details) {
@@ -304,6 +233,7 @@ export async function discover(
       )
         continue;
       const host = field(t, "host");
+      if (host.startsWith(retiredHost)) continue;
       const updated = field(t, "updatedAt");
       if (now - Date.parse(updated) > dayMs) continue;
       const source =
@@ -335,7 +265,9 @@ export async function discover(
             out.missing.push("run records");
             continue;
           }
-          const source = Object.values(runtime).find((r) => r === run["runtime"]);
+          const source = [runtime.paseo, runtime.scripted, ...terminal].find(
+            (r) => r === run["runtime"],
+          );
           if (!source) continue;
           const host = field(run, "host");
           if (!run["leadTask"]) {

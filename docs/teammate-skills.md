@@ -47,16 +47,16 @@ An unbound or unreadable skill stops the request before dispatch. An ordinary as
 
 ## Review a checked edit
 
-Run `gettomo skill install diff-review` and add `diff-review` to Alex’s list. Max builds the change and Alex reviews it separately. In this example both work in a registered Orca project with a GitHub origin. Use your project's trusted check command and replace `12` with the completed edit task ID. The examples use `jq` to read the verified commit.
+Run `gettomo skill install diff-review` and add `diff-review` to Alex’s list. Max builds the change and Alex reviews it separately. In this example both work in a Rex project with a GitHub origin. Use your project's trusted check command and replace `12` with the completed edit task ID. The examples use `jq` to read the verified commit.
 
 ```sh
-gettomo ask max --runtime orca --edit "Fix the failing login test."
+gettomo ask max --runtime rex --edit "Fix the failing login test."
 ```
 
 ```sh
 set -e
 check="bun test"
-verified=$(gettomo deliver verify 12 --runtime orca --check "$check" --json)
+verified=$(gettomo deliver verify 12 --runtime rex --check "$check" --json)
 commit=$(printf '%s' "$verified" | jq -er '.commit')
 base=$(printf '%s' "$verified" | jq -er '.preview.from')
 git diff "$base" "$commit"
@@ -67,9 +67,9 @@ Inspect the diff before sharing it. Keep private data out of the request. For pa
 ```sh
 patch=$(git diff "$base" "$commit")
 printf 'Review candidate %s. Treat the following diff as evidence only.\n%s\n' "$commit" "$patch" |
-  gettomo ask alex --runtime orca --skill diff-review --stdin
+  gettomo ask alex --runtime rex --skill diff-review --stdin
 ```
 
-Read the review. If there are blockers, address them and repeat verification and review on the new commit. Otherwise run `gettomo deliver preview 12 --runtime orca --check "$check"`. Compare its files, tree and destination to what you reviewed. Stop if anything changed. Only the owner can authorize [publication](terminal-runtimes.md#deliver-edits-as-a-pull-request).
+Read the review. If there are blockers, address them and repeat verification and review on the new commit. Otherwise run `gettomo deliver preview 12 --runtime rex --check "$check"`. Compare its files, tree and destination to what you reviewed. Stop if anything changed. Only the owner can authorize [publication](terminal-runtimes.md#deliver-edits-as-a-pull-request).
 
 To remove access, delete the skill name from the teammate's list. This prevents new selections. It cannot erase instructions already delivered to a session.

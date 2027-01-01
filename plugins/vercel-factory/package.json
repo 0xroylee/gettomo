@@ -1,7 +1,7 @@
 {
   "name": "@gettomo/plugin-vercel-factory",
-  "version": "0.2.0",
-  "description": "Run one approved Vercel Board task on local Paseo or Orca.",
+  "version": "0.3.0",
+  "description": "Run one approved Vercel Board task on local Paseo.",
   "license": "MIT",
   "type": "module",
   "files": [

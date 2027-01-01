@@ -4,7 +4,7 @@ Team Manager sends a private report at 09:00 Hong Kong time. Your existing GetTo
 
 ## Install
 
-Use Bun 1.4.4 or later, npm and GetTomo 0.5.1 or later. Plugins run with your local account permissions. Install only code you trust.
+Team Manager 0.2.0 requires Bun 1.4.4 or later, npm and GetTomo 0.7.0 or later. Until both releases are on npm, build from the checkout as described below. Plugins run with your local account permissions. Install only code you trust.
 
 ```sh
 npm install -g gettomo@latest
@@ -12,7 +12,27 @@ gettomo plugin install team-manager
 gettomo plugin list
 ```
 
-Installation leaves Team Manager disabled. To build it from a checkout instead, run `bun install --frozen-lockfile`, `npm ci --prefix plugins/team-manager --workspaces=false --ignore-scripts` and `npm --prefix plugins/team-manager run build` at the repository root. Then use `gettomo plugin install team-manager --from "$PWD/plugins/team-manager/dist"`.
+### Build from a checkout
+
+Stop the bridge before replacing an older installation. From the repository root, build both the CLI and the plugin from the same checkout.
+
+```sh
+bun install --frozen-lockfile
+bun run --filter @gettomo/cli build
+npm ci --prefix plugins/team-manager --workspaces=false --ignore-scripts
+npm --prefix plugins/team-manager run build
+cli="$PWD/apps/cli/dist/gettomo.js"
+bun "$cli" plugin list
+```
+
+If Team Manager is already installed, run `bun "$cli" plugin uninstall team-manager` first. Your local plugin data stays in place. The new version drops retired tasks and reminders when the bridge starts. Request a fresh report if an old button expires.
+
+```sh
+bun "$cli" plugin install team-manager --from "$PWD/plugins/team-manager/dist"
+bun "$cli" plugin list
+```
+
+Installation leaves Team Manager disabled. Keep this shell open and use `bun "$cli"` in place of `gettomo` throughout the steps below, including `bun "$cli" bridge start`.
 
 ## Choose your private chats
 
@@ -92,11 +112,7 @@ A starting instruction creates a team run in the original project. It never gran
 
 The plugin reads recent results from the past 24 hours and carries unresolved decisions forward. It checks for blockers about once a minute. A repeated blocker stays quiet until the source clears it. Offline sources appear under partial coverage.
 
-For Orca, the plugin reads the local agent and terminal lists, automation schedules and runs, and tasks in each orchestration run. An empty list means the query succeeded. A source that fails or returns a truncated list appears under partial coverage. No terminal screen contents go into the report.
-
-To let a scheduled morning scan open a stopped local Orca, put `{"openForMorning":true}` in `orca.json` inside the plugin's private data directory. The plugin leaves Orca running. Manual refresh, approval checks and minute-by-minute blocker checks never launch it. Remove the setting to opt out.
-
-Paseo supplies agent state, latest replies, schedules, queues and background jobs. Orca, Herdr and Rex supply the structured metadata their local commands expose. Terminal screens stay private. A session with no verified execution host can appear for discussion. It cannot start work through the plugin.
+Paseo supplies agent state, latest replies, schedules, queues and background jobs. Herdr and Rex supply the structured metadata their local commands expose. Terminal screens stay private. A session with no verified execution host can appear for discussion. It cannot start work through the plugin.
 
 A release candidate needs a matching GitHub repository, an open approved pull request and passing required checks. The plugin uses the signed-in GitHub CLI for this check. Review the release separately and follow the project's deployment process.
 

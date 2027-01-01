@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { retiredRuntime } from "../../packages/core/src/index.ts";
 import { runtime } from "../../packages/sdk/src/index.ts";
 import { scriptedCli } from "./scripted-cli.ts";
 import { bin as cliBin, buildCli, sandbox } from "./cli-sandbox.ts";
@@ -22,11 +23,9 @@ test("plugin help distinguishes standalone Factory from paired chat plugins", ()
   expect(stdout).toMatch(/Plugins:\s+vercel-factory\s+Standalone/i);
   expect(stdout).toContain("No chat account or plugin enable required");
   expect(stdout).toContain("gettomo plugin setup vercel-factory");
-  for (const host of [runtime.paseo, runtime.orca]) {
-    expect(stdout).toContain(
-      `gettomo plugin run vercel-factory --runtime ${host} --channel engineering --once`,
-    );
-  }
+  expect(stdout).toContain(
+    `gettomo plugin run vercel-factory --runtime ${runtime.paseo} --channel engineering --once`,
+  );
   expect(stdout).toMatch(/team-manager\s+\/tomo today/);
   expect(stdout).toMatch(/github-review\s+\/tomo prs owner\/repo \(Slack only\)/);
   expect(stdout).toContain("For chat plugins, choose paired owner DMs on first enable");
@@ -39,7 +38,7 @@ test("install pins a compatible package, requires configuration, and keeps data 
   expect(s.json(["plugin", "list"])).toEqual([]);
   const folder = join(s.dir, "package");
   mkdirSync(folder);
-  const manifest = (api: number, version = "0.1.0") =>
+  const manifest = (api: number, version = "0.2.0") =>
     writeFileSync(
       join(folder, "package.json"),
       JSON.stringify({
@@ -52,20 +51,25 @@ test("install pins a compatible package, requires configuration, and keeps data 
   const install = ["plugin", "install", name, "--from", folder];
   manifest(2);
   expect(s.run(install).status).toBe(2);
-  manifest(1, "0.1.1");
+  manifest(1, "0.1.0");
+  expect(s.run(install).status).toBe(2);
+  manifest(1, "0.2.1");
   expect(s.run(install).status).toBe(2);
   manifest(1);
-  expect(s.json(install)).toMatchObject({ name, enabled: false, version: "0.1.0" });
-  expect(s.run(["plugin", "list"]).stdout.trim()).toBe("team-manager 0.1.0 disabled");
+  expect(s.json(install)).toMatchObject({ name, enabled: false, version: "0.2.0" });
+  expect(s.run(["plugin", "list"]).stdout.trim()).toBe("team-manager 0.2.0 disabled");
   expect(s.run(["plugin", "enable", name]).status).toBe(2);
   expect(s.run(["plugin", "enable", name, "--channels", "slack"]).status).not.toBe(0);
   const data = join(s.home, "plugins", name, "data", "saved");
   writeFileSync(data, "keep");
   expect(s.json(["plugin", "disable", name])).toMatchObject({ enabled: false });
+  expect(s.run(install).status).toBe(2);
   expect(s.run(["plugin", "uninstall", name]).status).toBe(0);
   expect(existsSync(data)).toBe(true);
   expect(s.json(["plugin", "list"])).toEqual([]);
   expect(s.run(["plugin", "install", "../unknown"]).status).toBe(2);
+  expect(s.json(install)).toMatchObject({ version: "0.2.0" });
+  expect(readFileSync(data, "utf8")).toBe("keep");
 });
 
 test("GitHub Review accepts both approved releases and requires uninstall before replacement", () => {
@@ -104,6 +108,56 @@ test("GitHub Review accepts both approved releases and requires uninstall before
     { name, version: "0.1.1", enabled: false, channels: [] },
   ]);
 });
+
+test("the bridge skips an outdated manager and starts other enabled plugins", async () => {
+  const s = sandbox();
+  const manager = "team-manager";
+  const review = "github-review";
+  for (const [name, command, version] of [
+    [manager, "today", "0.2.0"],
+    [review, "prs", "0.1.1"],
+  ] as const) {
+    const dir = join(s.dir, name);
+    mkdirSync(dir);
+    writeFileSync(
+      join(dir, "package.json"),
+      JSON.stringify({
+        name: "@gettomo/plugin-" + name,
+        version,
+        gettomoPlugin: { api: 1, command },
+      }),
+    );
+    writeFileSync(join(dir, "worker.js"), 'await Bun.write(import.meta.dir+"/started","yes");');
+    s.json(["plugin", "install", name, "--from", dir]);
+    const file = join(s.home, "plugins", name, "installed.json");
+    const entry = JSON.parse(readFileSync(file, "utf8"));
+    if (name === manager) entry.version = "0.1.0";
+    writeFileSync(file, JSON.stringify({ ...entry, enabled: true }));
+  }
+  const started = (name: string) => existsSync(join(s.home, "plugins", name, "started"));
+  const bridge = Bun.spawn([cliBin, "bridge", "run"], {
+    cwd: s.dir,
+    env: s.env({}),
+    stderr: "pipe",
+  });
+  try {
+    for (let i = 0; i < 100 && !started(review); i++) await Bun.sleep(50);
+    expect(started(review)).toBe(true);
+    expect(started(manager)).toBe(false);
+    expect(s.json(["bridge", "status"]).running).toBe(true);
+  } finally {
+    bridge.kill();
+    await bridge.exited;
+  }
+  expect(await new Response(bridge.stderr).text()).toContain("plugin uninstall team-manager");
+  expect(s.json(["plugin", "list"])).toHaveLength(2);
+  expect(s.json(["plugin", "disable", manager])).toMatchObject({ enabled: false });
+  expect(s.run(["plugin", "enable", manager]).stderr).toContain("plugin uninstall team-manager");
+  s.json(["plugin", "uninstall", manager]);
+  expect(s.json(["plugin", "install", manager, "--from", join(s.dir, manager)])).toMatchObject({
+    version: "0.2.0",
+  });
+}, 15000);
 
 function registryInstall(name: string) {
   const s = sandbox();
@@ -169,6 +223,27 @@ function registryInstall(name: string) {
   return { ...s, stage, install, stop: () => server.stop(true) };
 }
 
+test.each([
+  { name: "team-manager", version: "0.1.0", plugin: { api: 1, command: "today" } },
+  {
+    name: "vercel-factory",
+    version: "0.2.0",
+    plugin: { api: 1, command: "factory", standalone: { min: 1, max: 1 } },
+  },
+])(
+  "registry install refuses $name when only outdated workers exist",
+  async ({ name, version, plugin }) => {
+    const registry = registryInstall(name);
+    try {
+      registry.stage(version, plugin, 'throw Error("must not start at install")');
+      expect((await registry.install(version)).status).not.toBe(0);
+      expect(registry.json(["plugin", "list"])).toEqual([]);
+    } finally {
+      await registry.stop();
+    }
+  },
+);
+
 test.each(["0.1.0", "0.1.1"])("GitHub Review installs registry release %s", async (latest) => {
   const name = "github-review";
   const registry = registryInstall(name);
@@ -196,40 +271,40 @@ test("Factory registry install rejects a downgrade and preserves the installed w
   const saved = join(root, "data", "saved");
   const run = ["plugin", "run", name];
   try {
-    for (const version of ["0.1.1", "0.2.0"]) {
+    for (const version of ["0.3.0", "0.3.1"]) {
       registry.stage(
         version,
         { api: 1, command: "factory", standalone: { min: 1, max: 1 } },
         `console.log(JSON.stringify({ message: "${version}" }));`,
       );
     }
-    const initial = await registry.install("0.1.1");
+    const initial = await registry.install("0.3.0");
     expect({ status: initial.status, stderr: initial.stderr }).toEqual({ status: 0, stderr: "" });
-    expect(registry.json(run)).toEqual({ message: "0.1.1" });
+    expect(registry.json(run)).toEqual({ message: "0.3.0" });
     writeFileSync(saved, "preserve");
-    const upgrade = await registry.install("0.2.0", ["0.1.1", "0.2.0"]);
+    const upgrade = await registry.install("0.3.1", ["0.3.0", "0.3.1"]);
     expect({ status: upgrade.status, stderr: upgrade.stderr }).toEqual({ status: 0, stderr: "" });
-    expect(registry.json(run)).toEqual({ message: "0.2.0" });
+    expect(registry.json(run)).toEqual({ message: "0.3.1" });
     const worker = join(root, JSON.parse(readFileSync(record, "utf8")).digest + ".js");
     writeFileSync(worker, "changed");
-    const reinstall = await registry.install("0.2.0", ["0.1.1", "0.2.0"]);
+    const reinstall = await registry.install("0.3.1", ["0.3.0", "0.3.1"]);
     expect({ status: reinstall.status, stderr: reinstall.stderr }).toEqual({
       status: 0,
       stderr: "",
     });
-    expect(registry.json(run)).toEqual({ message: "0.2.0" });
+    expect(registry.json(run)).toEqual({ message: "0.3.1" });
     const currentRecord = readFileSync(record, "utf8");
     const currentWorker = readFileSync(worker, "utf8");
     const entries = readdirSync(root).toSorted();
-    const { status, stdout, stderr } = await registry.install("0.1.1");
+    const { status, stdout, stderr } = await registry.install("0.3.0");
     expect(status).toBe(2);
-    expect(JSON.parse(stdout).error.message).toContain("0.2.0 to 0.1.1");
-    expect(stderr).toContain("0.2.0 to 0.1.1");
+    expect(JSON.parse(stdout).error.message).toContain("0.3.1 to 0.3.0");
+    expect(stderr).toContain("0.3.1 to 0.3.0");
     expect(readFileSync(record, "utf8")).toBe(currentRecord);
     expect(readFileSync(worker, "utf8")).toBe(currentWorker);
     expect(readFileSync(saved, "utf8")).toBe("preserve");
     expect(readdirSync(root).toSorted()).toEqual(entries);
-    expect(registry.json(run)).toEqual({ message: "0.2.0" });
+    expect(registry.json(run)).toEqual({ message: "0.3.1" });
   } finally {
     await registry.stop();
   }
@@ -264,8 +339,8 @@ test("the installed factory runs once without chat pairing and refuses changed c
     join(dir, "package.json"),
     JSON.stringify({
       name: "@gettomo/plugin-vercel-factory",
-      version: "0.1.0",
-      gettomoPlugin: { api: 1, command: "factory", standalone: { min: 1, max: 1 } },
+      version: "0.3.0",
+      gettomoPlugin: { api: 1, command: "factory", standalone: { min: 1, max: 1, setup: true } },
     }),
   );
   const root = join(s.home, "plugins", factory);
@@ -274,23 +349,23 @@ test("the installed factory runs once without chat pairing and refuses changed c
     'const input=await Bun.stdin.json();console.log(JSON.stringify({status:"idle",runtime:input.runtime,args:input.args}))',
   );
   s.json(["plugin", "install", factory, "--from", dir]);
-  expect(s.run(["plugin", "list"]).stdout.trim()).toBe("vercel-factory 0.1.0 standalone");
+  expect(s.run(["plugin", "list"]).stdout.trim()).toBe("vercel-factory 0.3.0 standalone");
   expect(s.json(["plugin", "list"])).toEqual([
-    { name: factory, version: "0.1.0", enabled: false, channels: [] },
+    { name: factory, version: "0.3.0", enabled: false, channels: [] },
   ]);
   const args = [
     "plugin",
     "run",
     factory,
     "--runtime",
-    "orca",
+    runtime.paseo,
     "--channel",
     "engineering",
     "--once",
   ];
   expect(s.json(args)).toMatchObject({
     status: "idle",
-    runtime: "orca",
+    runtime: runtime.paseo,
     args: ["--channel", "engineering", "--once"],
   });
   expect(s.run(["plugin", "enable", factory, "--channels", "slack"]).status).not.toBe(0);
@@ -299,15 +374,32 @@ test("the installed factory runs once without chat pairing and refuses changed c
   const install = ["plugin", "install", factory, "--from", dir];
   const saved = join(root, "data", "saved");
   writeFileSync(saved, "preserve");
-  writeFileSync(manifest, JSON.stringify({ ...pkg, version: "0.2.0" }));
-  expect(s.json(install)).toMatchObject({ version: "0.2.0" });
-  expect(readFileSync(saved, "utf8")).toBe("preserve");
-  writeFileSync(manifest, JSON.stringify({ ...pkg, version: "0.3.0" }));
-  expect(s.run(install).status).toBe(2);
-  expect(s.json(args)).toMatchObject({ status: "idle", runtime: runtime.orca });
-  writeFileSync(manifest, JSON.stringify(pkg));
   const file = join(root, "installed.json");
   const record = JSON.parse(readFileSync(file, "utf8"));
+  for (const version of ["0.1.0", "0.2.0"]) {
+    writeFileSync(file, JSON.stringify({ ...record, version }));
+    for (const verb of ["run", "setup"]) {
+      expect(s.json(["plugin", verb, factory], 2).error.message).toContain(
+        "plugin install " + factory,
+      );
+    }
+    writeFileSync(manifest, JSON.stringify({ ...pkg, version }));
+    expect(s.run(install).status).toBe(2);
+    expect(s.json(["plugin", "list"])).toMatchObject([{ version }]);
+  }
+  writeFileSync(manifest, JSON.stringify(pkg));
+  expect(s.json(install)).toMatchObject({ version: pkg.version });
+  expect(readFileSync(saved, "utf8")).toBe("preserve");
+  expect(
+    s.json(
+      args.map((arg) => (arg === runtime.paseo ? retiredRuntime.orca : arg)),
+      2,
+    ).error.message,
+  ).toContain("Orca support was removed");
+  writeFileSync(manifest, JSON.stringify({ ...pkg, version: "0.4.0" }));
+  expect(s.run(install).status).toBe(2);
+  expect(s.json(args)).toMatchObject({ status: "idle", runtime: runtime.paseo });
+  writeFileSync(manifest, JSON.stringify(pkg));
   // Earlier previews used named fields on stdin and a fixed worker path.
   const legacy = join(root, "worker.js");
   renameSync(join(root, record.digest + ".js"), legacy);

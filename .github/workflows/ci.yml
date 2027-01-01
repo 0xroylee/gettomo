@@ -81,7 +81,7 @@ jobs:
         with:
           node-version: "24"
           package-manager-cache: false
-      - name: Verify Vercel Factory with local Board and simulated Orca and Paseo hosts
+      - name: Verify Vercel Factory with local Board and a simulated Paseo host
         run: |
           npm ci --prefix plugins/vercel-factory --workspaces=false --ignore-scripts --no-audit --no-fund
           bun run --cwd plugins/vercel-factory typecheck

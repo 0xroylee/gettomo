@@ -43,8 +43,8 @@ The paired Slack app or Discord bot connection and its local GetTomo listener th
 _Avoid_: Agent bot, channel bot, GetTomo coordinator, cloud relay
 
 **Runtime**:
-The local execution host that launches, coordinates, and supervises teammate sessions on your machine, such as Paseo, Orca, Herdr or Rex. See [runtime support](docs/concepts.md#where-the-work-runs).
-_Avoid_: Runtime bot, Orca bot, terminal bot, provider, GetTomo coordinator
+The local execution host that launches, coordinates, and supervises teammate sessions on your machine, such as Paseo, Herdr or Rex. See [runtime support](docs/concepts.md#where-the-work-runs).
+_Avoid_: Runtime bot, terminal bot, provider, GetTomo coordinator
 
 **Model**:
 The large language model and provider chosen to power a teammate, such as Grok, Claude, or Codex.

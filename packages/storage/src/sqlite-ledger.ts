@@ -18,7 +18,7 @@ import {
   sessionTurnReceipt,
   type SessionLink,
   type SessionWatch,
-  runtimeNames,
+  storedRuntimeNames,
   type Task,
   type TaskEntry,
   type TaskPatch,
@@ -176,7 +176,7 @@ const toReceipt = (row: Row): DeliveryReceipt => ({
 });
 
 const storedRuntime = (row: Row) =>
-  row["runtime"] == null ? null : oneOf(row, "runtime", [...runtimeNames, "scripted"]);
+  row["runtime"] == null ? null : oneOf(row, "runtime", [...storedRuntimeNames, "scripted"]);
 
 const watchFields = (watch: SessionWatch) =>
   [

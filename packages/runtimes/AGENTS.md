@@ -5,7 +5,7 @@
 | Area | Owner |
 | --- | --- |
 | Paseo WebSocket client, timeline tail verification, pending tool approvals | `src/paseo-runtime.ts`, `src/tool-permission.ts` |
-| Terminal runtimes for `orca`, `herdr`, and `rex`, host launcher, `<host>.db` store, ticket worker | `src/terminal-runtime.ts`, `src/terminal-host.ts`, `src/terminal-store.ts`, `src/terminal-worker.ts` |
+| Terminal runtimes for `herdr` and `rex`, host launcher, `<host>.db` store, ticket worker | `src/terminal-runtime.ts`, `src/terminal-host.ts`, `src/terminal-store.ts`, `src/terminal-worker.ts` |
 | Editable session Git worktrees and `gettomo deliver` branch / PR flow | `src/worktree.ts`, `src/delivery.ts` |
 | Deterministic offline runtime for tests and sandboxes | `src/scripted-runtime.ts` |
 | Unit tests and live Paseo plans | `test/runtimes.test.ts`, `test/paseo-live-plan.ts`, `test/paseo-live-support.ts` |

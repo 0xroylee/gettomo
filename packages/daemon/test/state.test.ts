@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { openState } from "../src/state.ts";
 import { Database } from "bun:sqlite";
 import { Effect } from "effect";
-import { FriendRegistry, HostEnv } from "@gettomo/core";
+import { FriendRegistry, HostEnv, retiredRuntime, orcaRemoved } from "@gettomo/core";
 import { coordinator, type Execute } from "../src/index.ts";
 
 const commandFor = (home: string) => {
@@ -25,6 +25,25 @@ const commandFor = (home: string) => {
   return (action: string) =>
     execute(coordinator({ args: [action], reset: async () => {} }, execute));
 };
+
+const unexpected: Execute = async () => {
+  throw new Error("Unexpected daemon operation");
+};
+
+test("the daemon rejects a retired runtime before opening state or spawning a child", async () => {
+  for (const selection of [
+    { runtime: retiredRuntime.orca },
+    { env: { GETTOMO_RUNTIME: retiredRuntime.orca } },
+    { env: { FRIENDS_RUNTIME: retiredRuntime.orca } },
+  ]) {
+    const result = await Effect.runPromise(
+      Effect.flip(
+        coordinator({ args: ["start"], ...selection, reset: async () => {} }, unexpected),
+      ),
+    );
+    expect(result).toMatchObject({ code: "usage", message: orcaRemoved });
+  }
+});
 
 const seedLegacy = (db: Database, version: 1 | 2) => {
   db.exec(

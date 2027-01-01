@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { preset, rpcMethod, runtime } from "./choices.js";
+import { preset, rejectOrca, rpcMethod, runtime } from "./choices.js";
 import { isTomoErrorCode, TomoError, type TomoErrorCode } from "./errors.js";
 import type {
   AgentAvatar,
@@ -84,7 +84,9 @@ export function prepareRpcConnection(options: CreateTomoClientOptions) {
   ) {
     throw new TomoError("invalid", "home must be a non-empty path without control characters.");
   }
-  if (options.runtime !== undefined && !RUNTIMES.has(options.runtime)) {
+  const requestedRuntime: unknown = options.runtime;
+  if (requestedRuntime !== undefined && !RUNTIMES.has(requestedRuntime)) {
+    if (requestedRuntime === "orca") rejectOrca();
     throw new TomoError("invalid", "Unsupported runtime selection.");
   }
   if (options.paseoUrl !== undefined) {

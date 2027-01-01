@@ -12,7 +12,7 @@ export {
   publishedDelivery,
 } from "./delivery.ts";
 export {
-  hasTerminalHostBinary,
+  terminalHosts,
   isTerminalHost,
   probeTerminalHost,
   type TerminalHostProbe,

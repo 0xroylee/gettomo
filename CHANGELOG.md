@@ -13,7 +13,10 @@
 
 ### Removed
 
+- **Breaking change in 0.7.0** — GetTomo no longer supports the Orca runtime. Vercel Factory runs on local Paseo only. Team Manager no longer scans Orca.
 - **Breaking change in 0.7.0** — Telegram is no longer supported as a chat headquarters.
+
+**Upgrade note for Orca users** — Before upgrading, collect running Orca tasks, publish pending edits, finish or cancel queued runs and Factory tasks on Orca, then run `gettomo bridge stop` in the original project directory. After upgrading, clear any Orca override in `GETTOMO_RUNTIME` or `FRIENDS_RUNTIME` and choose another runtime with `gettomo setup` (for example, `gettomo setup --runtime paseo`). A saved Orca default blocks even read-only commands such as `gettomo tasks` until setup saves a supported runtime or you override the default. Run `gettomo plugin list` to identify older installations. The new CLI blocks older Orca-capable workers. Once the matching packages are published, [upgrade Factory](plugins/vercel-factory/README.md#install-with-gettomo) to 0.3.x and [replace Team Manager](plugins/team-manager/README.md#build-from-a-checkout) with 0.2.0 before restarting the bridge. Existing tasks remain readable, but you cannot continue them on another host. GetTomo leaves `orca.db` and queued Orca runs in place.
 
 **Upgrade note for paired Telegram owners** — Before upgrading, run `gettomo bridge stop` in the original project directory. Otherwise the old bridge keeps polling Telegram. After upgrading, run `gettomo slack setup` to pair Slack, then `gettomo bridge start` in the same directory. GetTomo ignores existing Telegram settings and leaves the local `telegram.db` and its sidecars in place. You can delete those files by hand when you no longer need them.
 

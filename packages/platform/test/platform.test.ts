@@ -86,11 +86,11 @@ test("environment lookup keeps explicit values and only uses the supplied PATH a
       GIT_INDEX_FILE: "/other/index",
       GIT_CONFIG_NOSYSTEM: "1",
       GETTOMO_RUNTIME: "",
-      FRIENDS_RUNTIME: "orca",
+      FRIENDS_RUNTIME: "rex",
       UNSET: undefined,
     };
     expect(gettomoEnv(env, "RUNTIME")).toBe("");
-    expect(gettomoEnv({ FRIENDS_RUNTIME: "orca" }, "RUNTIME")).toBe("orca");
+    expect(gettomoEnv({ FRIENDS_RUNTIME: "rex" }, "RUNTIME")).toBe("rex");
     expect(gettomoEnv({}, "RUNTIME")).toBeUndefined();
     expect(findExecutable(env, "gettomo-test-tool")).toBe(bin);
     expect(findExecutable({}, "gettomo-test-tool")).toBeNull();
@@ -98,7 +98,7 @@ test("environment lookup keeps explicit values and only uses the supplied PATH a
       PATH: dir,
       GIT_CONFIG_NOSYSTEM: "1",
       GETTOMO_RUNTIME: "",
-      FRIENDS_RUNTIME: "orca",
+      FRIENDS_RUNTIME: "rex",
     });
     expect(env.GIT_DIR).toBe("/other");
     expect(gitLine(" /checkout path \n")).toBe(" /checkout path ");

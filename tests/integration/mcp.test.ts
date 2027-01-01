@@ -1,3 +1,4 @@
+import { orcaRemoved, retiredRuntime } from "../../packages/core/src/index.ts";
 import { removeTestDir } from "../support/tmp.ts";
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
@@ -179,6 +180,14 @@ test("MCP rejects edit and unknown fields and redacts configuration, validation 
   ]);
   expect(sb.state().messages).toHaveLength(0);
   const startup = sb.runMcp([call("catalog")], sb.dir, ["--runtime", secret]);
+  expect(startup[0].result.content[0].text).toBe(
+    "configuration: Check the local GetTomo runtime and home configuration.",
+  );
+  const [retired] = sb.runMcp([call("readThread", { taskId: 1 })], sb.dir, [
+    "--runtime",
+    retiredRuntime.orca,
+  ]);
+  expect(retired.result).toEqual({ isError: true, content: [{ type: "text", text: orcaRemoved }] });
   writeFileSync(join(sb.home, "friends.db"), secret);
   const damaged = sb.runMcp([call("readThread", { taskId: 1 })]);
   for (const response of [...invalid, ...startup, ...damaged]) {

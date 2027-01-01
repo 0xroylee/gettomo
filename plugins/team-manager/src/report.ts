@@ -443,6 +443,10 @@ export function render(plan: Plan, hidden: (w: Work) => boolean, page = 1) {
         (page === pages.length ? 1 : page + 1) +
         "”.\n"
       : "") +
-    "Reply to this message: Start 1 and 2 · Start all ready work · Discuss 1 · Prioritize 2 · Defer 3 until next week · Reviewed 1"
+    "Reply to this message: " +
+    (items.some((item) => item.category === category.ready)
+      ? "Start 1 and 2 · Start all ready work · "
+      : "") +
+    "Discuss 1 · Prioritize 2 · Defer 3 until next week · Reviewed 1"
   );
 }

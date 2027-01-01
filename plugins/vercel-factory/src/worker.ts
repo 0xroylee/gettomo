@@ -38,6 +38,9 @@ function binding(file: string, id: string, key: string, input: Input, epoch: num
   const record: Binding = prior
     ? JSON.parse(readFileSync(file, "utf8"))
     : { key, id, runtime: input.runtime, token: randomBytes(32).toString("base64url") };
+  const savedRuntime: unknown = record.runtime;
+  if (savedRuntime === "orca")
+    throw Error("Orca support was removed in 0.7.0. This Factory task cannot resume on Paseo.");
   if (record.key !== key || record.id !== id || (input.runtime && record.runtime !== input.runtime))
     throw Error("Task or configuration changed. Create a new approved task.");
   const save = () => {
@@ -118,7 +121,7 @@ function heartbeat(
 class OptionError extends Error {
   constructor() {
     super(
-      "Use --once with --channel <name> and --runtime paseo|orca, or --resume <task> [--approve <code>]. Edit public text separately on a held --resume with --pr-title, --summary, --observed or --limits. Omit private paths and credentials. Do not repeat or combine options from both modes.",
+      "Use --once with --channel <name> and --runtime paseo, or --resume <task> [--approve <code>]. Edit public text separately on a held --resume with --pr-title, --summary, --observed or --limits. Omit private paths and credentials. Do not repeat or combine options from both modes.",
     );
   }
 }

@@ -1,7 +1,7 @@
 import { monitorCommand } from "./commands-monitor.ts";
 import { pluginCommand } from "./plugins.ts";
 import { descriptor as channels } from "@gettomo/channels";
-import { type AdapterDescriptor, FriendsError } from "@gettomo/core";
+import { type AdapterDescriptor, FriendsError, retiredRuntime, orcaRemoved } from "@gettomo/core";
 import { descriptor as runtimes } from "@gettomo/runtimes";
 import { descriptor as storage, installSkill } from "@gettomo/storage";
 import { Effect } from "effect";
@@ -11,7 +11,7 @@ import { bundledSkills } from "./bundled-skills.ts";
 import { helpFor, mainHelp, NAME, styleHelp } from "./help.ts";
 import { networks, nonInteractiveSetup, setupChannel } from "./onboarding/channel-setup.ts";
 import { createPromptDriver, SetupCancelledError } from "./onboarding/prompts.ts";
-import { setupHome } from "./onboarding/setup.ts";
+import { resolveRuntime, setupHome } from "./onboarding/setup.ts";
 import { sanitizePanelError } from "./panel.ts";
 import { type ColorFlag, ColorFlagError, parseColorFlag, resolveTheme } from "./theme.ts";
 import {
@@ -245,6 +245,8 @@ const runCommand = async (
   }
   let context: Context | undefined;
   try {
+    // Reject explicit selection before reading stdin or prompting for setup.
+    if (resolveRuntime(parsed, io, null) === retiredRuntime.orca) throw new UsageError(orcaRemoved);
     if (first === "skill") {
       const [verb, selected] = exactly(parsed, 2, "skill install <name>");
       const skill = bundledSkills.find((entry) => entry.name === selected);

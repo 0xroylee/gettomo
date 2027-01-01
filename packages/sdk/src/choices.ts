@@ -1,11 +1,22 @@
+import { TomoError } from "./errors.js";
+
 export const runtime = {
   paseo: "paseo",
-  orca: "orca",
   herdr: "herdr",
   rex: "rex",
   alma: "alma",
   scripted: "scripted",
 } as const;
+
+export const rejectOrca = (): never => {
+  throw new TomoError(
+    "usage",
+    "Orca support was removed in 0.7.0. Choose another runtime in the SDK or with --runtime, GETTOMO_RUNTIME or FRIENDS_RUNTIME. To replace a saved default, run gettomo setup --runtime paseo.",
+  );
+};
+
+// Old JavaScript reads runtime.orca. An absent property would silently select the default.
+Object.defineProperty(runtime, "orca", { get: rejectOrca });
 
 export const preset = {
   manager: "manager",

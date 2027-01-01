@@ -2,7 +2,8 @@ import { test, expect, afterEach } from "bun:test";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runtime } from "@gettomo/sdk";
+import { runtime, runStatus, status } from "@gettomo/sdk";
+import { category } from "../src/report.ts";
 import { manager } from "../src/manager.ts";
 import { discover } from "../src/discovery.ts";
 import { service, phase, key, type Setup } from "../src/work.ts";
@@ -95,18 +96,149 @@ test("Rex sessions include child windows and blocks, with partial coverage for o
   );
   const original = { ...process.env };
   try {
-    for (const host of ["ORCA", "REX", "HERDR"])
+    for (const host of ["REX", "HERDR"])
       process.env["GETTOMO_" + host + "_BIN"] = host === "REX" ? bin : "/missing";
     const snapshot = await discover(s, Date.now());
     expect(snapshot.items.map((w) => w.title).toSorted()).toEqual(["check", "review", "work"]);
     expect(snapshot.missing).toContain("Paseo");
+    expect(JSON.stringify(snapshot)).not.toMatch(/orca/i);
   } finally {
-    for (const host of ["ORCA", "REX", "HERDR"]) {
+    for (const host of ["REX", "HERDR"]) {
       const k = "GETTOMO_" + host + "_BIN";
       if (original[k] === undefined) delete process.env[k];
       else process.env[k] = original[k];
     }
   }
+});
+
+test("discovery excludes retired sessions, tasks and queued runs from the morning report", async () => {
+  const { s } = setup();
+  const host = "orca:retired:local";
+  const updatedAt = new Date().toISOString();
+  const records = {
+    sessions: [
+      { host, agentId: "old", updatedAt },
+      { host: "current", agentId: "current", updatedAt },
+    ],
+    tasks: [{ task: { host, agentId: "other", id: 2, status: status.completed, updatedAt } }],
+    run: [
+      {
+        run: { host, id: 3, runtime: runtime.orca, state: runStatus.queued, createdAt: updatedAt },
+      },
+    ],
+  };
+  writeFileSync(
+    s.entry,
+    "const records=" +
+      JSON.stringify(records) +
+      ";console.log(JSON.stringify(records[process.argv[2]]??[]))",
+  );
+  const snapshot = await discover(s, Date.now());
+  expect(snapshot.items.map((item) => item.id)).toEqual(["current"]);
+  expect(snapshot.missing).toEqual([]);
+});
+
+test("upgrade retires cached work before replies, alert navigation and refresh", async () => {
+  const { s, sessions } = setup();
+  sessions([]);
+  const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  const work = {
+    source: runtime.scripted,
+    host: "test-host",
+    id: "current",
+    cwd: s.cwd,
+    title: "Current",
+    reply: "",
+    updated: day,
+    phase: phase.finished,
+  };
+  const current = { work, action: "Current", category: category.decision, reason: "", priority: 1 };
+  const old = {
+    ...current,
+    work: { ...work, source: runtime.orca },
+    category: category.ready,
+    action: "Retired",
+  };
+  const alert = key({ ...old.work, id: "pending" });
+  const file = join(s.dataDir, "state.json");
+  writeFileSync(
+    file,
+    JSON.stringify({
+      sent: { slack: day },
+      alerts: { slack: [alert + ":request", key(work) + ":request"] },
+      pendingSlack: [
+        { id: alert, source: runtime.orca, title: "Retired" },
+        { id: key(work), source: work.source, title: "Current" },
+      ],
+      plan: {
+        id: "before",
+        day,
+        items: [old, current],
+        missing: ["orca live status"],
+        other: "1 running · 0 queued · 0 status unknown",
+        pinned: [2],
+        focus: [{ number: 1, why: "Retired" }],
+      },
+      started: {},
+      reviewed: [],
+      deferred: {},
+      priorities: [key(work)],
+      backlog: [{ ...old, work: { ...work, host: "orca:local" } }],
+    }),
+  );
+  const messages: string[] = [];
+  const open = () =>
+    manager(s, async (_network, text, _context, buttons) => {
+      messages.push([text, ...(buttons ?? [])].join("\n"));
+    });
+  const m = open();
+  await m.reply(service.discord, "");
+  expect(messages[0]).toContain("Current");
+  expect(messages[0]).not.toContain("1 running");
+  expect(messages[0]).not.toMatch(/Retired|orca|Start all ready work/);
+  await m.interact({ replace: "1" }, "before", JSON.stringify({ command: "reviewed 1" }));
+  expect(messages.at(-1)).toContain("No action taken");
+  await m.interact({ replace: "1" }, "alert", "{}");
+  expect(messages.at(-1)).toContain("Current");
+  const saved = await Bun.file(file).json();
+  expect(saved.plan.pinned).toEqual([1]);
+  expect(saved.plan.focus).toEqual([]);
+  expect(saved.alerts.slack).toEqual([key(work) + ":request"]);
+  expect(saved.sent.slack).toBe(day);
+  await open().reply(service.discord, "refresh");
+  expect(messages.at(-1)).toContain("Current");
+  expect(messages.at(-1)).not.toMatch(/Retired|orca|Start all ready work/);
+});
+
+test("upgrade discards unattributed counts once even without any cached tasks", async () => {
+  const { s, sessions } = setup();
+  sessions([]);
+  const day = new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10);
+  const other = "1 running · 0 queued · 0 status unknown";
+  writeFileSync(
+    join(s.dataDir, "state.json"),
+    JSON.stringify({
+      plan: { day, id: "legacy", items: [], missing: [], other },
+      sent: {},
+      alerts: {},
+      started: {},
+      reviewed: [],
+      deferred: {},
+      priorities: [],
+      backlog: [],
+    }),
+  );
+  let body = "";
+  const open = () =>
+    manager(s, async (_network, text) => {
+      body = text;
+    });
+  const m = open();
+  await m.reply(service.discord, "");
+  expect(body).not.toContain("1 running");
+  await m.reply(service.discord, "refresh");
+  await open().reply(service.discord, "");
+  expect(body).toContain("0 running · 0 queued · 0 status unknown");
 });
 
 test("offline delivery retries but an uncertain delivery stays claimed", async () => {
@@ -235,66 +367,6 @@ test("delegate results stay under their lead and offline outcomes stay visible",
   expect(inventory.items.find((item) => item.id === "lead")?.phase).toBe(phase.running);
   expect(inventory.items.some((item) => item.id === "child")).toBe(false);
   expect(inventory.items.find((item) => item.id === "offline")?.reply).toBe("ready");
-});
-
-test("Orca wakes only for opted-in morning scans, reads every run and keeps other sources on failure", async () => {
-  const { s, sessions } = setup();
-  sessions([]);
-  s.runtime = runtime.orca;
-  const bin = join(s.cwd, "orca");
-  writeFileSync(
-    bin,
-    `#!/bin/sh
- case "$*" in
- "status --environment local --json") if test -e running; then echo '{"result":{"app":{"running":true},"runtime":{"state":"ready","reachable":true}}}'; else echo '{"result":{"app":{"running":false},"runtime":{"state":"not_running"}}}';fi;exit;;
- "open --environment local --json") echo yes >> running; echo '{"ok":true}';exit;;
- esac
- test -e running || exit 1
- case "$*" in
- "agent list "*) echo '{"result":{"agents":[{"orca_session_id":"orca_session_id:1","state":"waiting","title":"Pick an approach"},{"orca_session_id":"orca_session_id:2","state":"done","title":"Release notes"}]}}';;
- "agent read orca_session_id:2 "*) echo '{"result":{"entries":[{"role":"assistant","text":"Ready to test"}]}}';;
- "terminal list "*) echo '{"result":{"terminals":[{"handle":"one","title":"Editor","preview":"must not be copied"},{"handle":"two","title":"Editor"}]}}';;
- "automations list "*) echo '{"result":{"automations":[{"id":"a","name":"Schedule"}]}}';;
- "automations runs "*) echo '{"result":{"runs":[{"id":"run","automationId":"a","name":"Night build","status":"running"},{"id":"run2","automationId":"a","name":"Retry","status":"running"}]}}';;
- "orchestration run-list "*"--cursor next "*) echo '{"result":{"runs":[{"id":"second"},{"id":"unavailable"}],"nextCursor":null}}';;
- "orchestration run-list "*) echo '{"result":{"runs":[{"id":"first"}],"nextCursor":"next"}}';;
- "orchestration task-list --run first "*) echo '{"result":{"tasks":[{"id":"1","runId":"first","title":"A"},{"id":"2","runId":"first","title":"C"}]}}';;
- "orchestration task-list --run second "*) echo '{"result":{"tasks":[{"id":"1","title":"B"}]}}';;
- *) exit 1;;
- esac`,
-    { mode: 0o700 },
-  );
-  const original = { ...process.env };
-  try {
-    for (const host of ["ORCA", "HERDR", "REX"])
-      process.env["GETTOMO_" + host + "_BIN"] = host === "ORCA" ? bin : "/missing";
-    const get = async (morning = false) => discover(s, Date.now(), true, new Set(), morning);
-    expect((await get(true)).missing).toContain("orca offline");
-    writeFileSync(join(s.dataDir, "orca.json"), JSON.stringify({ openForMorning: true }));
-    expect((await get()).missing).toContain("orca offline");
-    expect((await discover(s, Date.now(), false)).items).toHaveLength(0);
-    const inventory = await get(true);
-    expect(inventory.items.filter((i) => i.title === "Editor")).toHaveLength(2);
-    expect(inventory.items.map((i) => i.title)).toContain("Night build");
-    expect(inventory.items.map((i) => i.title)).toContain("A");
-    expect(inventory.items.map((i) => i.title)).toContain("B");
-    expect(inventory.items.map((i) => i.title)).toContain("C");
-    expect(inventory.items.map((i) => i.title)).toContain("Retry");
-    expect(inventory.items.find((i) => i.title === "Pick an approach")?.phase).toBe(phase.blocked);
-    expect(inventory.items.find((i) => i.title === "Release notes")?.reply).toBe("Ready to test");
-    expect(JSON.stringify(inventory)).not.toContain("must not be copied");
-    expect(inventory.missing.filter((label) => label.startsWith("orca"))).toEqual([
-      "orca orchestration",
-    ]);
-    await get(true);
-    expect(await Bun.file(join(s.cwd, "running")).text()).toBe("yes\n");
-  } finally {
-    for (const host of ["ORCA", "REX", "HERDR"]) {
-      const k = "GETTOMO_" + host + "_BIN";
-      if (original[k] === undefined) delete process.env[k];
-      else process.env[k] = original[k];
-    }
-  }
 });
 
 test("a live scan drops a resolved blocker from today's priorities but missing data never clears it", async () => {

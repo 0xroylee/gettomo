@@ -1,6 +1,7 @@
 import { sharedTurnAnswer, turnProgress } from "@gettomo/channels";
 import {
   failWith,
+  orcaRemoved,
   isCollectableLead,
   type TurnReport,
   type SessionSummary,
@@ -462,6 +463,8 @@ export function runMcp(options: StdioOptions): Promise<void> {
     ) {
       return reject("invalid_arguments");
     }
+    if (options.startupError?.message === orcaRemoved)
+      return ok({ isError: true, content: [{ type: "text", text: orcaRemoved }] });
     if (options.startupError) return reject("configuration");
     const response = await executeRpc(id, options, () =>
       toolProgram(tool.name, args, pin, options.io),
