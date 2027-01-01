@@ -1529,7 +1529,8 @@ test("Paseo editable team workers require the original owner opt-in on collectio
 test("Paseo saved replies inspect workspaces only on their original host", async () => {
   const { f, daemon, run, close } = localPaseoFixture("Done.");
   try {
-    const first = (await run(["ask", "max", "inspect", "--edit"])).result;
+    const ask = ["ask", "max", "inspect", "--edit", "--request-id", "worktree"];
+    const first = (await run(ask)).result;
     const resume = ["resume", "1"];
     expect(first.workspace.path).toBe(daemon.calls[0]!.cwd);
     daemon.inspections.length = 0;
@@ -1543,6 +1544,8 @@ test("Paseo saved replies inspect workspaces only on their original host", async
     expect(saved.task.result).toBe("Done.");
     expect(daemon.inspections).toEqual([]);
     expect(saved.workspace).toBeUndefined();
+    await run(ask, 5);
+    expect(daemon.inspections).toEqual([]);
     await daemon.server.stop(true);
     const offline = (await run(resume)).result;
     expect(offline.task.result).toBe("Done.");
@@ -1557,11 +1560,13 @@ test("Paseo empty editable plans refuse inspection on a different runtime", asyn
   try {
     f.ok(["create", "alex", "--model", "codex/test-model", "--preset", preset.manager]);
     f.ok(["group", "create", "engineering", "--lead", "alex", "--members", "alex,max"]);
-    await run(["ask", "@engineering", "inspect", "--edit-workers"]);
+    const ask = ["ask", "@engineering", "inspect", "--edit-workers", "--request-id", "team"];
+    await run(ask);
     using db = new Database(join(f.home, "friends.db"));
     db.run("UPDATE sessions SET runtime=?", [runtimeName.rex]);
     daemon.inspections.length = 0;
     await run(["resume", "1", "--edit-workers"], 5);
+    await run(ask, 5);
     expect(daemon.inspections).toEqual([]);
   } finally {
     await close();

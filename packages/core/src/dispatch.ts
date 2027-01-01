@@ -245,6 +245,9 @@ export const sameAccess = (prior: DeliveryReceipt, access: SessionAccess) =>
   Effect.gen(function* () {
     const runtime = yield* AgentRuntime;
     if (!runtime.editing) return;
+    yield* requireSessionRuntime(prior.agentId);
+    const task = yield* (yield* Ledger).getTask(prior.taskId);
+    yield* requireHost(task.host, `task #${task.id}`);
     const state = yield* runtime.inspect(prior.agentId);
     if (state !== null && (state.access ?? "read-only") !== access)
       return yield* failWith(
