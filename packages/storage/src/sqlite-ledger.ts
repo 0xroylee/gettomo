@@ -12,6 +12,7 @@ import {
   receiptStatuses,
   EDIT_WORKERS_MESSAGE_PREFIX,
   SKILL_MESSAGE_PREFIX,
+  sdkThreadOwnershipConflict,
   sessionLinkOrigins,
   sessionOriginReceipt,
   sessionTurnReceipt,
@@ -628,9 +629,6 @@ const validateMigrationRows = (handle: Database) => {
   }
 };
 
-const ownershipConflict = () =>
-  new FriendsError({ code: "conflict", message: "Continue this thread through its owning Space." });
-
 // Claims reserve an agent before its session link exists. A historical attachment
 // or a superseded link must never make that agent available to another owner.
 const checkSessionOwner = (
@@ -649,7 +647,7 @@ const checkSessionOwner = (
         link ||
         handle.query("SELECT 1 FROM tasks WHERE agent_id=? LIMIT 1").get(agentId)
       )
-        throw ownershipConflict();
+        throw sdkThreadOwnershipConflict();
       return;
     }
     const owner = link ?? ("origin" in target ? target : null);
@@ -665,17 +663,17 @@ const checkSessionOwner = (
       owner.friend !== root.friend ||
       !sessionOriginReceipt(root, owner, readReceipt(handle, scope, root.requestId))
     )
-      throw ownershipConflict();
+      throw sdkThreadOwnershipConflict();
     return;
   }
-  if (root && isSdkSpaceScope(root.requestScope)) throw ownershipConflict();
+  if (root && isSdkSpaceScope(root.requestScope)) throw sdkThreadOwnershipConflict();
   const owners = handle
     .query<{ request_scope: string }, [string, number | null]>(
       "SELECT request_scope FROM tasks WHERE agent_id=? OR id=?",
     )
     .iterate(agentId, link?.taskId ?? null);
   for (const row of owners) {
-    if (isSdkSpaceScope(row.request_scope)) throw ownershipConflict();
+    if (isSdkSpaceScope(row.request_scope)) throw sdkThreadOwnershipConflict();
   }
 };
 
