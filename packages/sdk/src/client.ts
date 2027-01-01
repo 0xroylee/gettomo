@@ -238,6 +238,8 @@ const codeFromRpcNumber = (rpcCode: number): TomoErrorCode => {
 function recoveryHint(method: keyof RpcResults, code: TomoErrorCode, reason: unknown) {
   if (method === rpcMethod.spaceAsk && code === "conflict" && reason === "request_mismatch")
     return "This key was used for different work. Retry with the original inputs or use a new key for new work.";
+  if (method === rpcMethod.runCreate && code === "conflict" && reason === "run_mismatch")
+    return "This key was used for different work. Retry with the original team, goal, limit and key.";
   if (code === "not-found" && (method === rpcMethod.spaceThread || method === rpcMethod.thread))
     return "History unavailable. Use tomo.history(id) for CLI tasks or tomo.agents.history(id) for direct SDK turns. Check the home, checkout, runtime and host.";
   return undefined;

@@ -258,6 +258,7 @@ export const workCommands: Record<string, Command> = {
               prompt: rest.join(" "),
               limit: limitOption(parsed),
               requestId: parsed.values.get("request-id"),
+              reservedPrefix: Runs.SDK_PREFIX,
             }),
           ).pipe(
             Effect.map((added) => ({

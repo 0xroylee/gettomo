@@ -420,6 +420,73 @@ test("provisioning preflights all agents, supports concurrent retries and refuse
   expect((await tomo.agents.retrieve("max")).avatar).toBe(":rocket:");
 });
 
+test("run add reserves sdk: for exact replays without creating or changing queued work", async () => {
+  const { sb, tomo } = fixture();
+  await tomo.teams.create(team);
+  const path = join(sb.home, "runs.db");
+  const add = ["run", "add", "@" + team.name, "Review", "--request-id"];
+  const reserved = [...add, "sdk:cli-178", "--limit", "4"];
+  expect(sb.json(reserved, 2).error.message).toContain("sdk:");
+  expect(await Bun.file(path).exists()).toBe(false);
+  const { run } = sb.json([...add, "cli-178"]);
+  expect(await tomo.runs.list()).toEqual([]);
+  expect(sb.run(["run", "--help"]).stdout).toContain("sdk:");
+
+  // Older CLIs could queue this ID. Preserve both its contents and its replay semantics.
+  using queue = new Database(path);
+  queue.run("UPDATE runs SET request_id=? WHERE id=?", ["sdk:cli-178", run.id]);
+  const before = readFileSync(path);
+  expect(sb.json(reserved)).toMatchObject({ _tag: "Existing", run: { id: run.id } });
+  expect(sb.json([...add, "sdk:cli-178", "--limit", "3"], 5).error.message).toContain(
+    "different settings",
+  );
+  expect(sb.json([...add, "sdk:new"], 2).error.message).toContain("sdk:");
+  expect(await tomo.runs.list()).toMatchObject([{ id: run.id, idempotencyKey: "cli-178" }]);
+  expect(readFileSync(path)).toEqual(before);
+  expect(sb.state().messages).toHaveLength(0);
+});
+
+test("team replay hints identify changed inputs only for a visible run", async () => {
+  const { sb, tomo } = fixture();
+  const engineering = await tomo.teams.create(team);
+  const original = { idempotencyKey: "r42", limit: 2, wait: false };
+  const run = await engineering.run("Private review", original);
+  const conflict = {
+    code: "conflict",
+    rpcCode: -32005,
+    exitCode: 5,
+    idempotencyKey: original.idempotencyKey,
+  };
+  const mismatch = {
+    ...conflict,
+    message:
+      "This key was used for different work. Retry with the original team, goal, limit and key.",
+  };
+  await expect(engineering.run("Private review", { ...original, limit: 3 })).rejects.toMatchObject(
+    mismatch,
+  );
+  await expect(engineering.run("Other private goal", original)).rejects.toMatchObject(mismatch);
+  sb.setScenario({
+    ...scenario,
+    sessions: [{ id: sb.state().messages[0]!.agent_id, cwd: join(sb.dir, "away") }],
+  });
+  await expect(engineering.run("Other private goal", original)).rejects.toMatchObject({
+    ...conflict,
+    message: "Request conflicts with current state.",
+  });
+  sb.setScenario(scenario);
+  const file = join(sb.home, "groups", team.name + ".yaml");
+  const roster = readFileSync(file, "utf8");
+  writeFileSync(file, roster.replace("lead: alex", "lead: max"));
+  await expect(engineering.run("Private review", original)).rejects.toMatchObject({
+    ...conflict,
+    message: "Request conflicts with current state.",
+  });
+  writeFileSync(file, roster);
+  expect((await engineering.run("Private review", original)).id).toBe(run.id);
+  expect(sb.state().messages).toHaveLength(1);
+});
+
 test("list recovers only SDK run summaries without advancing work", async () => {
   const { sb, tomo, options } = fixture();
   const engineering = await tomo.teams.create(team);
