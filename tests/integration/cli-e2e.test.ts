@@ -2092,9 +2092,8 @@ describe("gettomo e2e (scripted runtime)", () => {
       replies: [{ match: "## Group @engineering", text: COORDINATOR_REPLY }],
     });
     s.setup();
-    expect(s.run(["ask", "@engineering", "Investigate the login issue", "--no-wait"]).status).toBe(
-      0,
-    );
+    const ask = ["ask", "@engineering", "Investigate the login issue", "--request-id", "lead"];
+    expect(s.run([...ask, "--no-wait"]).status).toBe(0);
     const group = join(s.home, "groups", "engineering.yaml");
     const original = readFileSync(group);
     writeFileSync(group, "name: [broken\n");
@@ -2116,9 +2115,25 @@ describe("gettomo e2e (scripted runtime)", () => {
     using db = new Database(join(s.home, "friends.db"));
     db.run("UPDATE sessions SET runtime=?", [runtimeName.rex]);
     expect(s.json(["resume", "1"], 5).error.code).toBe("conflict");
+    expect(s.json(ask, 5).error.code).toBe("conflict");
     expect(s.state().agents).toHaveLength(1);
     db.run("UPDATE sessions SET runtime=NULL");
     expect(s.json(["resume", "1"]).assignments[0].child.task.host).toBe("host-a");
+    expect(s.json(ask).assignments[0].child.task.id).toBe(2);
+    expect(s.state().messages).toHaveLength(2);
+  });
+
+  test("a recorded team reply without assignments stays readable across runtimes", () => {
+    const s = sandbox();
+    s.setup();
+    const ask = ["ask", "@engineering", "Report only", "--request-id", "report"];
+    const { task } = s.json(ask);
+    using db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE sessions SET runtime=?", [runtimeName.rex]);
+    expect(s.json(ask).task).toEqual(task);
+    s.setScenario({ faults: { host: "unavailable" } });
+    expect(s.json(["resume", "1"]).task).toEqual(task);
+    expect(s.state().messages).toHaveLength(1);
   });
 
   test("review: an unreadable delivery receipt blocks work and is never overwritten", () => {

@@ -45,6 +45,7 @@ import {
   notesForWork,
   promptContextChars,
   requireHost,
+  requireSessionRuntime,
   textHash,
   type TurnReport as DispatchReport,
   type WaitOptions,
@@ -576,7 +577,8 @@ const settleIn = (turn: Task, requested: WaitOptions, owner: GroupRun | null) =>
     const cancelled = owner?.state === "cancelled";
     const options: WaitOptions =
       owner === null ? requested : { ...requested, limit: owner.limit, synthesize: true };
-    // Members' sessions start on the host that owns the lead's session, never another one.
+    // Both resume and request replay can dispatch new work for a recorded plan.
+    yield* requireSessionRuntime(turn.agentId);
     yield* requireHost(turn.host, `task #${turn.id}`);
     // Neither a recorded grant nor a caller flag alone may authorize an editable dispatch.
     const leadReceipt = yield* ledger.receipt(turn.requestScope, turn.requestId);
