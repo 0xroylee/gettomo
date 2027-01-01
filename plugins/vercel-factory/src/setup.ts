@@ -57,9 +57,6 @@ export async function setup(input: Request) {
       const lines = [
         "Paseo: " +
           (input.available.paseo ? "reachable" : "start a local daemon and check its URL."),
-        "Orca: " +
-          (input.available.orca ? "installed" : "install the local CLI") +
-          " — register this checkout in Orca before running.",
         "Checkout: " + checkout,
         "GitHub: " + repo + " · base " + base,
         "Teammates: " + (names.join(", ") || "none") + " · Run gettomo setup for a starter team.",

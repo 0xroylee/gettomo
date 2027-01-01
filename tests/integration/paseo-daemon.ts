@@ -10,7 +10,16 @@ const modes = new Map([
 // Only the wire operations used by the built CLI. Sessions outlive each CLI process.
 export function paseoDaemon(
   home: string,
-  reply?: string | ((prompt: string, cwd: string, editable: boolean) => string),
+  reply?:
+    | string
+    | ((
+        prompt: string,
+        cwd: string,
+        editable: boolean,
+        agentId: string,
+        followup: boolean,
+        options: unknown,
+      ) => string),
 ) {
   const modeDirectories: string[] = [];
   const calls: {
@@ -92,7 +101,12 @@ export function paseoDaemon(
           return send("status", {
             status: "server_info",
             serverId,
-            features: { connectedHosts: true, creationLifecycle: true, wholeTurnTimeline: true },
+            features: {
+              connectedHosts: true,
+              creationLifecycle: true,
+              wholeTurnTimeline: true,
+              nonAgentMessageQueue: true,
+            },
           });
         if (m.type === "list_provider_modes_request") {
           modeDirectories.push(m.cwd);
@@ -136,7 +150,14 @@ export function paseoDaemon(
           const tree = /Review candidate ([a-f0-9]{40,64})/.exec(prompt)?.[1];
           const answer =
             typeof reply === "function"
-              ? reply(prompt, m.config.cwd, m.labels?.["gettomo.edit"] === "true")
+              ? reply(
+                  prompt,
+                  m.config.cwd,
+                  m.labels?.["gettomo.edit"] === "true",
+                  agentId,
+                  false,
+                  m.config,
+                )
               : reply;
           calls.push({
             id: agentId,
@@ -147,7 +168,7 @@ export function paseoDaemon(
             labels: m.labels ?? {},
             clientMessageId: m.clientMessageId,
             modeId: m.config.modeId,
-            ...(tree ? { reply: "PASS " + tree } : answer ? { reply: answer } : {}),
+            ...(answer ? { reply: answer } : tree ? { reply: "PASS " + tree } : {}),
           });
         }
         const call = calls.find((c) => c.id === agentId);
@@ -157,6 +178,25 @@ export function paseoDaemon(
             error: null,
           });
         if (!call) throw Error("Unexpected Paseo request " + JSON.stringify(m));
+        if (m.type === "send_agent_message_request" && typeof reply === "function") {
+          const { text, ...options } = m;
+          call.prompt = text;
+          call.clientMessageId = m.messageId;
+          call.reply = reply(
+            m.text,
+            call.cwd,
+            call.labels["gettomo.edit"] === "true",
+            agentId,
+            true,
+            options,
+          );
+          return send("send_agent_message_response", {
+            agentId,
+            accepted: true,
+            messageId: m.messageId,
+            error: null,
+          });
+        }
         if (m.type === "refresh_agent_request") {
           call.stopped = true;
           return send("status", { status: "agent_refreshed", agentId });

@@ -8,7 +8,7 @@ import { realpathSync, readFileSync, lstatSync, writeSync } from "node:fs";
 
 export const digest = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
-export const runtime = { paseo: "paseo", orca: "orca" } as const;
+export const runtime = { paseo: "paseo" } as const;
 export type Runtime = (typeof runtime)[keyof typeof runtime];
 export interface Input {
   cli: string;

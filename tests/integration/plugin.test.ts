@@ -22,11 +22,9 @@ test("plugin help distinguishes standalone Factory from paired chat plugins", ()
   expect(stdout).toMatch(/Plugins:\s+vercel-factory\s+Standalone/i);
   expect(stdout).toContain("No chat account or plugin enable required");
   expect(stdout).toContain("gettomo plugin setup vercel-factory");
-  for (const host of [runtime.paseo, runtime.orca]) {
-    expect(stdout).toContain(
-      `gettomo plugin run vercel-factory --runtime ${host} --channel engineering --once`,
-    );
-  }
+  expect(stdout).toContain(
+    `gettomo plugin run vercel-factory --runtime ${runtime.paseo} --channel engineering --once`,
+  );
   expect(stdout).toMatch(/team-manager\s+\/tomo today/);
   expect(stdout).toMatch(/github-review\s+\/tomo prs owner\/repo \(Slack only\)/);
   expect(stdout).toContain("For chat plugins, choose paired owner DMs on first enable");
@@ -287,14 +285,14 @@ test("the installed factory runs once without chat pairing and refuses changed c
     "run",
     factory,
     "--runtime",
-    "orca",
+    "paseo",
     "--channel",
     "engineering",
     "--once",
   ];
   expect(s.json(args)).toMatchObject({
     status: "idle",
-    runtime: "orca",
+    runtime: "paseo",
     args: ["--channel", "engineering", "--once"],
   });
   expect(s.run(["plugin", "enable", factory, "--channels", "slack"]).status).not.toBe(0);
@@ -307,8 +305,10 @@ test("the installed factory runs once without chat pairing and refuses changed c
   expect(s.json(install)).toMatchObject({ version: "0.2.0" });
   expect(readFileSync(saved, "utf8")).toBe("preserve");
   writeFileSync(manifest, JSON.stringify({ ...pkg, version: "0.3.0" }));
+  expect(s.json(install)).toMatchObject({ version: "0.3.0" });
+  writeFileSync(manifest, JSON.stringify({ ...pkg, version: "0.4.0" }));
   expect(s.run(install).status).toBe(2);
-  expect(s.json(args)).toMatchObject({ status: "idle", runtime: runtime.orca });
+  expect(s.json(args)).toMatchObject({ status: "idle", runtime: runtime.paseo });
   writeFileSync(manifest, JSON.stringify(pkg));
   const file = join(root, "installed.json");
   const record = JSON.parse(readFileSync(file, "utf8"));
