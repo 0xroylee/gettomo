@@ -3,7 +3,7 @@ import { FriendsError, failWith, type ErrorCode } from "./errors.ts";
 import {
   EDIT_WORKERS_MESSAGE_PREFIX,
   retiredRuntime,
-  orcaRemoved,
+  orcaWorkRemoved,
   sessionRuntime,
   taskKind,
   status as taskStatus,
@@ -181,16 +181,21 @@ export const unsettledMessage = (task: Task) =>
       `task #${task.id} on session ${task.agentId} has no recorded reply yet (${task.status}); nothing was sent. Run '${command}' first so each reply stays with its own task.`,
   );
 
-export const checkTaskHost = (host: string) =>
-  host.startsWith(retiredRuntime.orca + ":") ? failWith("conflict", orcaRemoved) : Effect.void;
+// Host IDs are opaque. A supported runtime can own an ID that resembles an old Orca ID.
+export const checkTaskHost = (expected: string, current?: string) =>
+  Effect.gen(function* () {
+    if (!expected.startsWith(retiredRuntime.orca + ":")) return;
+    const actual = current ?? (yield* (yield* AgentRuntime).host());
+    if (actual !== expected) return yield* failWith("conflict", orcaWorkRemoved);
+  });
 
 /** Refuses to resolve a stored session ID on a different runtime host. */
 export const requireHost = (expected: string, what: string) =>
   Effect.gen(function* () {
     const runtime = yield* AgentRuntime;
-    yield* checkTaskHost(expected);
     const current = yield* runtime.host();
     if (current !== expected) {
+      yield* checkTaskHost(expected, current);
       return yield* failWith(
         "conflict",
         `${what} belongs to host ${expected}, but the connected host is ${current}; refusing to continue it on a different host`,
@@ -272,10 +277,7 @@ export const dispatch = (
     // conversation needs that whole conversation readable. The claim checks again atomically.
     const prior = yield* ledger.receipt(input.scope, input.requestId);
     const existingTaskId = prior?.taskId ?? input.parentId;
-    if (existingTaskId !== null) {
-      const { root } = yield* ledger.conversation(existingTaskId);
-      yield* checkTaskHost(root.host);
-    }
+    const existing = existingTaskId === null ? null : yield* ledger.conversation(existingTaskId);
     if (prior !== null) yield* sameAccess(prior, input.access);
     const runtimeHost =
       input.session.mode === "existing"
@@ -283,6 +285,7 @@ export const dispatch = (
         : input.expectedHost === undefined
           ? yield* runtime.host()
           : yield* requireHost(input.expectedHost, "Original space");
+    if (existing) yield* checkTaskHost(existing.root.host, runtimeHost);
     if (input.expectedHost !== undefined && runtimeHost !== input.expectedHost)
       return yield* failWith("conflict", "Runtime host mismatch.");
     let lastMessageId: string | undefined;

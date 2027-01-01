@@ -462,7 +462,10 @@ export const storedRuntimeNames = [...runtimeNames, retiredRuntime.orca] as cons
 export type StoredRuntimeName = (typeof storedRuntimeNames)[number];
 export const isStoredRuntimeName = (value: string): value is StoredRuntimeName =>
   storedRuntimeNames.some((name) => name === value);
-export const orcaRemoved = "Orca support was removed in 0.7.0. Run gettomo setup --runtime paseo.";
+export const orcaRemoved =
+  "Orca support was removed in 0.7.0. Choose another runtime in the SDK or with --runtime, GETTOMO_RUNTIME or FRIENDS_RUNTIME. To replace a saved default, run gettomo setup --runtime paseo.";
+export const orcaWorkRemoved =
+  "Orca support was removed in 0.7.0. This task or run cannot continue on any runtime. Start new work.";
 
 const runtimeLabels: Record<StoredRuntimeName, string> = {
   [runtimeName.paseo]: "Paseo",

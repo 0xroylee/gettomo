@@ -1,5 +1,6 @@
 import {
   AgentRuntime,
+  orcaWorkRemoved,
   monitorRecipe,
   chatCommands,
   normalizeCommandLookup,
@@ -269,7 +270,8 @@ export async function followRun(command: string, execute: Execute) {
   const id = Number(/^run #(\d+)$/.exec(command)?.[1]);
   if (!Number.isSafeInteger(id) || id < 1) throw new Error("not a followed run");
   const view = await execute(Runs.runView(id));
-  return Runs.TERMINAL.includes(view.run.state) ? describeRun(view) : null;
+  if (Runs.TERMINAL.includes(view.run.state)) return describeRun(view);
+  return Runs.isRetiredRun(view.run) ? orcaWorkRemoved : null;
 }
 
 interface RunReply {
@@ -303,6 +305,7 @@ async function runCommand(
   if (verb === "run") {
     const view = await execute(Runs.runView(id));
     const follow = !Runs.TERMINAL.includes(view.run.state);
+    if (follow && Runs.isRetiredRun(view.run)) return { text: orcaWorkRemoved, follow: false };
     return {
       text:
         describeRun(view) + (follow ? "\nI will reply here once when it finishes or stops." : ""),

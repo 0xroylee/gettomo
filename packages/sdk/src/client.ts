@@ -89,7 +89,7 @@ export function prepareRpcConnection(options: CreateTomoClientOptions) {
     if (requestedRuntime === "orca")
       throw new TomoError(
         "usage",
-        "Orca support was removed in 0.7.0. Run gettomo setup --runtime paseo.",
+        "Orca support was removed in 0.7.0. Choose another runtime in the SDK or with --runtime, GETTOMO_RUNTIME or FRIENDS_RUNTIME. To replace a saved default, run gettomo setup --runtime paseo.",
       );
     throw new TomoError("invalid", "Unsupported runtime selection.");
   }

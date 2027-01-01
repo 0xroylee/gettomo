@@ -3,7 +3,7 @@ import { planMarkup } from "./recorded-plan.ts";
 import { parseTarget } from "./target.ts";
 import { Effect } from "effect";
 import { failWith } from "./errors.ts";
-import { type GroupRun, retiredRuntime, orcaRemoved, type RunState } from "./model.ts";
+import { type GroupRun, retiredRuntime, orcaWorkRemoved, type RunState } from "./model.ts";
 import { AgentRuntime, FriendRegistry, HostEnv, Ledger, RunQueue } from "./ports.ts";
 import { DEFAULT_LIMIT } from "./prompts.ts";
 import {
@@ -125,8 +125,10 @@ export const ownsRun = (run: GroupRun) =>
     return runtime.name === run.runtime && (yield* runtime.host()) === run.host;
   });
 
+export const isRetiredRun = (run: GroupRun) => run.runtime === retiredRuntime.orca;
+
 export const checkRunRuntime = (run: GroupRun) =>
-  run.runtime === retiredRuntime.orca ? failWith("conflict", orcaRemoved) : Effect.void;
+  isRetiredRun(run) ? failWith("conflict", orcaWorkRemoved) : Effect.void;
 
 const requireOwner = (run: GroupRun) =>
   Effect.gen(function* () {

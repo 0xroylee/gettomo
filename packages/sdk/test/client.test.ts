@@ -374,7 +374,7 @@ describe("createTomoClient", () => {
   test("rejects the retired Orca runtime before spawning a worker", () => {
     // @ts-expect-error Previous clients could select this runtime.
     expect(() => createTomoClient({ cwd: "/tmp", runtime: "orca" })).toThrow(
-      "Orca support was removed in 0.7.0. Run gettomo setup --runtime paseo.",
+      "Orca support was removed in 0.7.0. Choose another runtime in the SDK or with --runtime, GETTOMO_RUNTIME or FRIENDS_RUNTIME. To replace a saved default, run gettomo setup --runtime paseo.",
     );
   });
 

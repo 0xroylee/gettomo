@@ -125,7 +125,8 @@ export async function setupHome(
   settled(1, "Home · " + home);
 
   const paseoUrl = resolvePaseoUrl(parsed, io, saved);
-  let runtime = resolveRuntime(parsed, io, saved);
+  const retiredDefault = saved?.runtime === retiredRuntime.orca;
+  let runtime = resolveRuntime(parsed, io, retiredDefault ? null : saved);
   let runtimeSettled = !prompts || parsed.values.has("runtime");
   if (prompts && !parsed.values.has("runtime")) {
     const [paseoReady, ...hosts] = await Promise.all([
@@ -238,6 +239,8 @@ export async function setupHome(
     avatarStyle,
   };
   const warnings: string[] = [];
+  if (retiredDefault && !prompts && !parsed.values.has("runtime") && !gettomoEnv(io.env, "RUNTIME"))
+    warnings.push("Setup replaced the retired default with Paseo.");
   const warnOverride = (setting: string, savedValue: string | undefined) => {
     const modern = "GETTOMO_" + setting;
     const legacy = "FRIENDS_" + setting;
@@ -276,7 +279,6 @@ export async function setupHome(
     warnings,
     currentAvatarStyle,
     persist,
-    saved?.runtime === retiredRuntime.orca,
   );
   const team = await readSetupTeam(execute);
 
@@ -341,7 +343,6 @@ async function setupTeam(
   warnings: string[],
   currentAvatarStyle: AvatarStyle | undefined,
   persist: (nextAvatarStyle?: AvatarStyle | null) => Promise<string>,
-  repairing: boolean,
 ) {
   const { friends, groups } = existing;
   const hasTeam = friends.length > 0 || groups.length > 0;
@@ -540,7 +541,7 @@ async function setupTeam(
   }
 
   // Fresh home: 2-prompt fast path (Provider -> Model) directly creates the starter team.
-  if ((prompts || repairing) && configured === undefined && ready.length === 0) {
+  if (prompts && configured === undefined && ready.length === 0) {
     const path = await persist();
     const message =
       "No ready models found on " +

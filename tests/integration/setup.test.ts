@@ -1,3 +1,10 @@
+import {
+  retiredRuntime,
+  status as taskStatus,
+  runState,
+  runtimeName,
+  orcaWorkRemoved,
+} from "../../packages/core/src/index.ts";
 import { removeTestDir } from "../support/tmp.ts";
 import { spawnSync } from "node:child_process";
 import { Database } from "bun:sqlite";
@@ -384,7 +391,8 @@ PRAGMA user_version=6;`);
   expect(files.map((f) => readFileSync(f))).toEqual(before);
 });
 
-const removed = "Orca support was removed in 0.7.0. Run gettomo setup --runtime paseo.";
+const removed =
+  "Orca support was removed in 0.7.0. Choose another runtime in the SDK or with --runtime, GETTOMO_RUNTIME or FRIENDS_RUNTIME. To replace a saved default, run gettomo setup --runtime paseo.";
 test("Orca selection fails through flags, environment, panel and bridge, and disappears from help", () => {
   const s = sandbox();
   const env = { HOME: s.dir, GETTOMO_HOME: s.home, PATH: process.env["PATH"] };
@@ -412,9 +420,61 @@ test("Orca selection fails through flags, environment, panel and bridge, and dis
     expect(s.run(args).stdout).not.toMatch(/orca/i);
 });
 
+test("a scripted host named orca:qa still owns its tasks and queued runs", () => {
+  const host = retiredRuntime.orca + ":qa";
+  const s = sandbox({ host });
+  s.setup();
+  const ask = ["ask", "max", "hi", "--request-id", "owned"];
+  const first = s.json(ask).task;
+  expect(first).toMatchObject({ host, status: taskStatus.completed });
+  expect(s.json(ask).task.id).toBe(first.id);
+  expect(s.json(["resume", "1", "more"]).task).toMatchObject({
+    host,
+    status: taskStatus.completed,
+  });
+  expect(s.json(["resume", "2"]).task.status).toBe(taskStatus.completed);
+  expect(s.state().messages).toHaveLength(2);
+  expect(s.json(["deliver", "preview", "2", "--check", "true"], 6).error.message).toContain(
+    "the scripted runtime has no editable sessions",
+  );
+  const add = ["run", "add", "@engineering", "check", "--request-id", "queue"];
+  expect(s.json(add).run).toMatchObject({ host, state: runState.queued });
+  expect(s.json(add).run.id).toBe(1);
+  expect(s.json(["run", "cancel", "1"]).run.state).toBe(runState.cancelled);
+});
+
+test("unattended setup with no ready models fails identically on fresh and retired homes", () => {
+  for (const args of [[], ["--runtime", runtimeName.paseo]]) {
+    const outcomes = [false, true].map((retired) => {
+      const s = sandbox();
+      const config = join(s.home, "config.yaml");
+      const original = "runtime: orca\npromptContextChars: 2048\n";
+      if (retired) {
+        mkdirSync(s.home);
+        writeFileSync(config, original);
+      }
+      const result = spawnSync(bin, ["setup", "--yes", "--json", ...args], {
+        cwd: s.dir,
+        env: {
+          HOME: s.dir,
+          GETTOMO_HOME: s.home,
+          PATH: process.env["PATH"],
+          GETTOMO_PASEO_URL: "ws://127.0.0.1:9/ws",
+        },
+        encoding: "utf8",
+      });
+      if (retired) expect(readFileSync(config, "utf8")).toBe(original);
+      return { code: result.status, response: JSON.parse(result.stdout) };
+    });
+    expect(outcomes[0]?.code).toBe(6);
+    expect(outcomes[0]?.response).not.toHaveProperty("action");
+    expect(outcomes[1]).toEqual(outcomes[0]);
+  }
+});
+
 test("only setup replaces a retired Orca config and retains home settings", () => {
   const s = sandbox();
-  mkdirSync(s.home);
+  s.setup();
   const path = join(s.home, "config.yaml");
   const original = "runtime: orca\npromptContextChars: 2048\n";
   writeFileSync(path, original);
@@ -429,17 +489,25 @@ test("only setup replaces a retired Orca config and retains home settings", () =
       },
       encoding: "utf8",
     });
-  for (const args of [["sessions"], ["setup", "--yes"], ["bridge", "start"]]) {
+  for (const args of [["sessions"], ["tasks"], ["bridge", "start"]]) {
     const result = run(args);
     expect(result.status).toBe(2);
     expect(result.stderr).toContain(removed);
     expect(readFileSync(path, "utf8")).toBe(original);
   }
-  const repair = run(["setup", "--yes", "--runtime", "paseo"]);
+  const repair = run(["setup", "--yes", "--runtime", runtimeName.paseo]);
   expect(repair.status, repair.stderr).toBe(0);
   expect(Bun.YAML.parse(readFileSync(path, "utf8"))).toMatchObject({
-    runtime: "paseo",
+    runtime: runtimeName.paseo,
     promptContextChars: 2048,
+  });
+  writeFileSync(path, original);
+  const unattended = run(["setup", "--yes", "--json"]);
+  expect(unattended.status).toBe(0);
+  expect(JSON.parse(unattended.stdout)).toMatchObject({
+    action: "kept",
+    config: { runtime: runtimeName.paseo },
+    warnings: ["Setup replaced the retired default with Paseo."],
   });
 });
 
@@ -491,7 +559,7 @@ test("mixed Orca history stays readable and frozen through setup and bridge scan
     ["run", "step", "1"],
     ["run", "cancel", "1"],
   ])
-    expect(s.json(args, 5).error.message).toContain(removed);
+    expect(s.json(args, 5).error.message).toBe(orcaWorkRemoved);
   try {
     s.json(["bridge", "start", "--interval", "1"]);
     let status = s.json(["bridge", "status"]);

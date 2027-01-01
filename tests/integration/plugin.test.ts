@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { retiredRuntime } from "../../packages/core/src/index.ts";
 import { runtime } from "../../packages/sdk/src/index.ts";
 import { scriptedCli } from "./scripted-cli.ts";
 import { bin as cliBin, buildCli, sandbox } from "./cli-sandbox.ts";
@@ -285,14 +286,14 @@ test("the installed factory runs once without chat pairing and refuses changed c
     "run",
     factory,
     "--runtime",
-    "paseo",
+    runtime.paseo,
     "--channel",
     "engineering",
     "--once",
   ];
   expect(s.json(args)).toMatchObject({
     status: "idle",
-    runtime: "paseo",
+    runtime: runtime.paseo,
     args: ["--channel", "engineering", "--once"],
   });
   expect(s.run(["plugin", "enable", factory, "--channels", "slack"]).status).not.toBe(0);
@@ -306,7 +307,7 @@ test("the installed factory runs once without chat pairing and refuses changed c
   expect(readFileSync(saved, "utf8")).toBe("preserve");
   expect(
     s.json(
-      args.map((arg) => (arg === runtime.paseo ? "orca" : arg)),
+      args.map((arg) => (arg === runtime.paseo ? retiredRuntime.orca : arg)),
       2,
     ).error.message,
   ).toContain("Orca support was removed");

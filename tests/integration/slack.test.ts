@@ -14,6 +14,8 @@ import {
 import { join } from "node:path";
 
 import {
+  orcaWorkRemoved,
+  retiredRuntime,
   sessionAccess,
   monitorRecipe,
   monitorCreator,
@@ -3745,6 +3747,21 @@ describe("Slack CLI", () => {
 });
 
 describe("group run controls in Slack", () => {
+  slackTest(
+    "a queued Orca run gets a final refusal instead of a follow promise",
+    async ({ s, start, posts, emit, until }) => {
+      s.json(["run", "add", "@engineering", "legacy"]);
+      {
+        using queue = new Database(join(s.home, "runs.db"));
+        queue.run("UPDATE runs SET runtime=?, host=?", [retiredRuntime.orca, "orca:legacy"]);
+      }
+      await start();
+      emit({ channel: "D11", ts: "400.1", text: "run #1" });
+      const reply = () => posts.find((p) => p["thread_ts"] === "400.1");
+      await until(() => !!reply());
+      expect(reply()?.["text"]).toBe(orcaWorkRemoved);
+    },
+  );
   slackTest(
     "a followed run's final reply is retried only after Slack refused it, never after a cut-off post",
     async ({ s, start, stop, posts, emit, until, refuse, hold, ambiguous }) => {

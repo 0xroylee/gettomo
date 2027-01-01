@@ -66,7 +66,7 @@ Use `--runtime alma` for native Alma chats. Replace `paseo` with `rex` or `herdr
 gettomo setup --yes --runtime <paseo|alma|rex|herdr> --json
 ```
 
-Add `--herdr-session <name>` when using `herdr`, `--paseo-url <url>` when using a custom Paseo endpoint, or `--model <provider/model>` if the user requested a specific model. Fresh non-interactive setup without a ready model exits `6`, whereas `action: "skipped"` only occurs in interactive setup.
+Add `--herdr-session <name>` when using `herdr`, `--paseo-url <url>` when using a custom Paseo endpoint, or `--model <provider/model>` if the user requested a specific model. With no existing team and no ready model, unattended setup exits `6` and leaves any saved configuration unchanged. This also applies when replacing a retired runtime. Only interactive setup can return `action: "skipped"`.
 
 5. Parse the setup JSON fields `home`, `config`, `warnings`, `action`, `friends`, `groups`, `channels`, and `daemon`, then inspect the full registry state:
 

@@ -12,7 +12,11 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { type FriendConfig, orcaRemoved, retiredRuntime } from "../../packages/core/src/index.ts";
+import {
+  type FriendConfig,
+  orcaWorkRemoved,
+  retiredRuntime,
+} from "../../packages/core/src/index.ts";
 import GetTomo, {
   type AgentAvatar,
   avatar,
@@ -537,9 +541,9 @@ test("retired Orca runs refuse CLI and SDK replays without changing queued work"
     queue.run("UPDATE runs SET request_id=? WHERE id=?", ["sdk:legacy", run.id]);
   }
   const before = readFileSync(path);
-  const conflict = { code: "conflict", exitCode: 5, message: orcaRemoved };
+  const conflict = { code: "conflict", exitCode: 5, message: orcaWorkRemoved };
   for (const key of ["sdk:legacy", "ordinary"])
-    expect(sb.json([...add, key], 5).error.message).toBe(orcaRemoved);
+    expect(sb.json([...add, key], 5).error.message).toBe(orcaWorkRemoved);
   for (const prompt of ["Review", "Changed"])
     await expect(engineering.run(prompt, { idempotencyKey: "legacy" })).rejects.toMatchObject(
       conflict,
