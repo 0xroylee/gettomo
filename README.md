@@ -37,7 +37,7 @@ Open the app where you run your coding agents. GetTomo calls this your *runtime*
 
 - For [Paseo](https://paseo.sh), make sure you're signed in to your AI provider.
 - For [Alma](docs/alma.md), start Alma and open the matching local project. Teammate chats are read-only.
-- For [Orca, Herdr or Rex](docs/terminal-runtimes.md#choose-a-host), check that Codex or Claude Code works in your terminal.
+- For [Herdr or Rex](docs/terminal-runtimes.md#choose-a-host), check that Codex or Claude Code works in your terminal.
 
 ### 1. Set up your team
 
@@ -82,7 +82,7 @@ npx gettomo@latest tasks
 | What happened? | What to try |
 | --- | --- |
 | `npx` or `bun` is missing | Install Node.js for `npx` or Bun for `bun`, then reopen your terminal. |
-| Setup missed my app | Start your app and run `npx gettomo@latest setup --runtime orca`. Replace `orca` with the name listed under `--runtime` in `npx gettomo@latest --help`. |
+| Setup missed my app | Start your app and run `npx gettomo@latest setup --runtime rex`. Replace `rex` with the name listed under `--runtime` in `npx gettomo@latest --help`. |
 | `No ready models` | Setup saved your settings but skipped team creation. Sign in and run `npx gettomo@latest models`. When your model appears, run setup again. |
 | No `@engineering` | Check `npx gettomo@latest group list` for teams and `npx gettomo@latest list` for teammates. Use the names you see or run setup again. [Why `group`?](docs/concepts.md#why-does-the-cli-say-group) |
 | Still waiting for Alex | Check your app for a permission request. Run `npx gettomo@latest resume 1` with Alex's task number in place of `1`. |
@@ -118,7 +118,7 @@ Use `gettomo task 12 --handoff` to [brief a fresh session](docs/configuration.md
 
 ### Optional plugins
 
-Use the [Vercel Factory plugin](plugins/vercel-factory/README.md) from the terminal to turn an assigned Board task into a tested, independently reviewed PR on local Paseo or Orca. You approve publication locally. The plugin needs no chat bot. Once installed, configure it with `gettomo plugin setup vercel-factory`.
+Use the [Vercel Factory plugin](plugins/vercel-factory/README.md) from the terminal to turn an assigned Board task into a tested, independently reviewed PR on local Paseo. You approve publication locally. The plugin needs no chat bot. Once installed, configure it with `gettomo plugin setup vercel-factory`.
 
 For chat plugins, follow the guide to enable each one for your paired bot. Installation leaves them disabled.
 
@@ -167,7 +167,7 @@ Read https://raw.githubusercontent.com/0xroylee/gettomo/v0.6.0/docs/agent-setup.
 
 The diagram shows an expanded team. Alex asks Max to trace a login redirect and Luna to review the screen, then combines their findings. The starter `@engineering` team has only Alex and Max. The [team guide](docs/groups.md) shows how to create a separate `@delivery` team with Luna and QA.
 
-<a name="share-project-notes"></a><a name="how-it-works"></a><a name="other-execution-hosts"></a>**Where work runs.** [Paseo](https://paseo.sh) is the default runtime and uses its own permission settings. [Orca, Herdr and Rex](docs/terminal-runtimes.md) start read-only sessions by default. Use the CLI’s `--edit` option for an isolated Git worktree. GetTomo adds no filesystem sandbox.
+<a name="share-project-notes"></a><a name="how-it-works"></a><a name="other-execution-hosts"></a>**Where work runs.** [Paseo](https://paseo.sh) is the default runtime and uses its own permission settings. [Herdr and Rex](docs/terminal-runtimes.md) start read-only sessions by default. Use the CLI’s `--edit` option for an isolated Git worktree. GetTomo adds no filesystem sandbox.
 
 **What gets shared.** GetTomo stores roles and memory locally and includes relevant content in prompts. Teammates can share [project notes](docs/configuration.md#share-project-notes) and task results. Your provider receives prompts and context. Connected chat services see messages sent through them, and `npx gettomo@latest deliver` connects to GitHub. GetTomo runs no hosted relay.
 

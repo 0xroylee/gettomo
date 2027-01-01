@@ -60,7 +60,7 @@ try {
     [
       "# GetTomo",
       "",
-      `Version ${version} of the \`gettomo\` command-line tool from [GetTomo](${docs("README.md")}). It bridges a chat headquarters in Slack and Discord to teams, leaders, and teammates running local sessions across [Paseo](https://paseo.sh) and [terminal runtimes](${docs("docs/terminal-runtimes.md")}) such as Orca, Herdr, and Rex.`,
+      `Version ${version} of the \`gettomo\` command-line tool from [GetTomo](${docs("README.md")}). It bridges a chat headquarters in Slack and Discord to teams, leaders, and teammates running local sessions across [Paseo](https://paseo.sh) and [terminal runtimes](${docs("docs/terminal-runtimes.md")}) such as Herdr and Rex.`,
       "",
       "## Install",
       "",
@@ -87,7 +87,7 @@ try {
       "gettomo tasks",
       "```",
       "",
-      `The optional [Vercel Factory plugin](${docs("plugins/vercel-factory/README.md")}) runs Board tasks on local Paseo or Orca without chat pairing. See [Team Manager](${docs("plugins/team-manager/README.md")}) for daily plans and [GitHub Review](${docs("plugins/github-review/README.md")}) for read-only PR checks in Slack.`,
+      `The optional [Vercel Factory plugin](${docs("plugins/vercel-factory/README.md")}) runs Board tasks on local Paseo without chat pairing. See [Team Manager](${docs("plugins/team-manager/README.md")}) for daily plans and [GitHub Review](${docs("plugins/github-review/README.md")}) for read-only PR checks in Slack.`,
       "",
       "`gettomo --help` lists every command, and `gettomo <command> --help` explains one.",
       "",

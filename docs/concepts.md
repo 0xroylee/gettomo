@@ -37,12 +37,12 @@ If the team paused and you're still waiting for Alex's report, use Alex's first 
 
 A *runtime* is the app that starts sessions on your computer. The *model* is the AI that reads your question and writes a reply. Alex and Max can use the same model and still have separate conversations.
 
-GetTomo works with [Paseo](https://paseo.sh), [Alma](alma.md) and [Orca, Herdr and Rex](terminal-runtimes.md#choose-a-host). If you use T3 Code, this version of GetTomo can't connect to it yet.
+GetTomo works with [Paseo](https://paseo.sh), [Alma](alma.md) and [Herdr and Rex](terminal-runtimes.md#choose-a-host). If you use T3 Code, this version of GetTomo can't connect to it yet.
 
 - Run `npx gettomo@latest --help` and look under `--runtime` for the apps your version supports.
 - Run `npx gettomo@latest models` to see which models you can use with the app you picked.
 
-Paseo uses its own [permissions](configuration.md#what-is-not-protected). Orca, Herdr and Rex start read-only sessions by default. Your AI provider receives prompts and context. A team review can cost more than asking Max directly because Alex also uses the model to plan the work and write the report.
+Paseo uses its own [permissions](configuration.md#what-is-not-protected). Herdr and Rex start read-only sessions by default. Your AI provider receives prompts and context. A team review can cost more than asking Max directly because Alex also uses the model to plan the work and write the report.
 
 ## What teammates share
 

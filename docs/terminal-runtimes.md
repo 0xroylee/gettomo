@@ -1,18 +1,17 @@
-# Run GetTomo in Orca, Herdr or Rex
+# Run GetTomo in Herdr or Rex
 
 ## Save a terminal runtime
 
-Orca, Herdr, and Rex are local terminal runtimes, not models or chat bots. They host the local terminal panes and sessions where GetTomo launches a teammate's model CLI, such as Codex or Claude Code, without a Paseo daemon. Paseo remains the default runtime. See the [glossary](../GLOSSARY.md).
+Herdr and Rex are local terminal runtimes, not models or chat bots. They host the local terminal panes and sessions where GetTomo launches a teammate's model CLI, such as Codex or Claude Code, without a Paseo daemon. Paseo remains the default runtime. See the [glossary](../GLOSSARY.md).
 
 Run `gettomo setup` to see detected terminal hosts and choose your default. For scripted Herdr setup, use `gettomo setup --yes --runtime herdr --herdr-session <name>`. The wizard saves the runtime and Herdr session in `$GETTOMO_HOME/config.yaml`. Flags and environment variables override saved defaults. You need Bun, the runtime's CLI, and a signed-in model CLI.
 
 ## Choose a host
 
-Run the commands from a trusted project directory. Set `GETTOMO_RUNTIME` for your shell or put `--runtime rex`, `--runtime herdr`, or `--runtime orca` after a command to override it.
+Run the commands from a trusted project directory. Set `GETTOMO_RUNTIME` for your shell or put `--runtime rex` or `--runtime herdr` after a command to override it.
 
 | Runtime | Setup | Location of each turn |
 | --- | --- | --- |
-| `orca` | Start the local Orca runtime and add your project to it. Run from the root of the registered worktree. | A terminal in that specific local worktree. |
 | `herdr` | Start or select a local named Herdr session. Set `GETTOMO_HERDR_SESSION` to its name. | The root pane returned by a new background workspace. |
 | `rex` | Install Rex with the local server available. | A new session running the worker directly. |
 
@@ -35,7 +34,7 @@ A GetTomo daemon uses one runtime per GetTomo home. To keep a Paseo daemon runni
 
 - `codex/` uses the local catalog from `codex debug models`. To supply a list explicitly, set `GETTOMO_CODEX_MODELS` to comma-separated model IDs without the provider prefix.
 - `claude/` offers Claude Code's `sonnet`, `opus`, and `haiku` aliases. Set `GETTOMO_CLAUDE_MODELS` to replace them with explicit IDs. The provider ultimately determines availability. An existing profile with a supported provider keeps its configured model.
-- To specify an executable, set `GETTOMO_ORCA_BIN`, `GETTOMO_HERDR_BIN`, `GETTOMO_REX_BIN`, `GETTOMO_CODEX_BIN`, or `GETTOMO_CLAUDE_BIN` to a trusted absolute path. On macOS the adapter also checks the standard Orca and Rex app bundles.
+- To specify an executable, set `GETTOMO_HERDR_BIN`, `GETTOMO_REX_BIN`, `GETTOMO_CODEX_BIN`, or `GETTOMO_CLAUDE_BIN` to a trusted absolute path. On macOS the adapter also checks the standard Rex app bundle.
 
 Turns are noninteractive. By default [Codex](https://developers.openai.com/codex/noninteractive/) requests a read-only sandbox. [Claude Code](https://code.claude.com/docs/en/headless) runs with the Read, Glob, and Grep tools, user settings only, strict MCP configuration, and `dontAsk` permission mode. Use a trusted local installation and project. CLI configuration, hooks, and authentication apply in the terminal's environment. These adapters do not offer interactive permission approval.
 
@@ -48,7 +47,7 @@ gettomo ask dev "Fix the login redirect" --edit --runtime rex
 gettomo resume 1 "Also add a test" --edit --runtime rex
 ```
 
-The reply shows where the edits are, the commit they started from, and how to continue. `gettomo sessions --live` lists the same path. Each `--edit` command starts or continues one teammate's session on local Paseo, Orca, Herdr, or Rex. Several editable sessions can run at the same time, each in its own worktree. Remote Paseo, teams, `--reuse`, and routing refuse `--edit` before anything is sent.
+The reply shows where the edits are, the commit they started from, and how to continue. `gettomo sessions --live` lists the same path. Each `--edit` command starts or continues one teammate's session on local Paseo, Herdr, or Rex. Several editable sessions can run at the same time, each in its own worktree. Remote Paseo, teams, `--reuse`, and routing refuse `--edit` before anything is sent.
 
 - **Opt-in.** Use `--edit` for a direct local ask or [`--edit-workers`](groups.md#let-team-workers-edit) for the workers of a fresh local team request. Prompt text, Slack messages from headquarters and daemon follow-ups cannot grant edit access.
 - **Fixed per session.** Every follow-up must repeat the session's access: include `--edit` for an editable session and leave it out for a read-only one. GetTomo refuses a mismatch before sending. That includes repeating a request ID with different flags. Because headquarters chat and the daemon never add the flag, they cannot continue an editable session. On terminal runtimes, Codex applies `--sandbox` on each resumed run and Claude Code applies its tool list on each run, so GetTomo passes the recorded access on every turn.
@@ -116,7 +115,7 @@ Requirements: Git, the GitHub CLI `gh` signed in to an account that can push to 
 
 A turn gets a fresh terminal and resumes the provider's recorded conversation. Closing the terminal after completion is safe. GetTomo does not attach to arbitrary existing terminal panes or import their scrollback. Avoid driving the same provider conversation through a second client.
 
-The model CLI keeps its native conversation. The GetTomo home keeps private per-runtime SQLite files `orca.db`, `herdr.db`, and `rex.db` with session IDs, pending prompt text, replies, and timing data alongside the existing task ledger. Protect them and their sidecars. Local processes running as you can read them.
+The model CLI keeps its native conversation. The GetTomo home keeps private per-runtime SQLite files `herdr.db` and `rex.db` with session IDs, pending prompt text, replies, and timing data alongside the existing task ledger. Protect them and their sidecars. Local processes running as you can read them.
 
 If a terminal never claims a launch, GetTomo revokes that handoff and permits a retry with the same request ID. Once claimed, a turn is never sent again automatically. A wait timeout leaves it running. Use `gettomo resume <task-id>` without a prompt to collect it. If the worker was killed, check the provider and terminal before starting replacement work. A missing or unverifiable result blocks continuation. Preserve damaged files for recovery.
 

@@ -2,7 +2,7 @@
   "name": "@gettomo/runtimes",
   "version": "0.0.0",
   "private": true,
-  "description": "Agent runtime adapters implementing AgentRuntime from @gettomo/core: Paseo, Orca, Herdr, Rex and a scripted runtime for tests.",
+  "description": "Agent runtime adapters implementing AgentRuntime from @gettomo/core: Paseo, Herdr, Rex and a scripted runtime for tests.",
   "type": "module",
   "exports": {
     ".": "./src/index.ts"

@@ -17,7 +17,7 @@ Paseo can close a finished leader session while teammates are still working. Get
 
 ## Let team workers edit
 
-By default, the leader and workers use the project directory with read-only access requested. To let workers make independent changes, run a fresh team request from a Git checkout on local Paseo, Orca, Herdr or Rex.
+By default, the leader and workers use the project directory with read-only access requested. To let workers make independent changes, run a fresh team request from a Git checkout on local Paseo, Herdr or Rex.
 
 ```sh
 gettomo ask @delivery "Have max fix the redirect and luna update the login copy. Report the changed files." --edit-workers
