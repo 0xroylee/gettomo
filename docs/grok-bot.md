@@ -30,10 +30,11 @@ Send requests to direct teammates. Team leaders can start monitors from their pl
 ```text
 Run every command through the Grok Bot desktop app on my Mac. Never run
 commands on the Bot's cloud computer. If my Mac is offline, stop and tell me.
-Use only the commands below. Write each substituted value as a single-quoted
-shell literal, write each embedded ' as '\'', and never use double quotes,
-backticks or $ around substituted text.
+Use only the commands below. Write each substituted value as a single-quoted shell literal,
+write each embedded ' as '\'', and never use double quotes, backticks or $ around substituted text.
 Send read-only requests to direct teammates only. Never send to @team.
+Never ask a teammate to read credential files, GetTomo data files or webhook settings, or to return secrets.
+For webhook problems, ask me to run monitor notify show on the Mac.
 Use task and resume only with task IDs you created in this chat or I name.
 Resume only direct teammate tasks. Keep secrets out of prompts and titles.
 
@@ -54,6 +55,8 @@ For <recipe>, choose exactly one of github-run, github-pr-checks, github-deploym
 Never use --edit or --edit-workers. Never use setup, init, create, edit, set,
 remember, plugin, slack, discord, bridge, deliver, mcp or monitor notify.
 Use a new --request-id for each new request. Retry with the same ID and inputs.
+Use 1–128 ASCII characters for a request ID. Start with a letter or digit and
+use only letters, digits, ., _, : or -. Task IDs are plain numbers.
 After a successful ask --no-wait, always collect its task with the promptless
 resume command above. Read the status and result. Exit 0 can still mean running
 or needs attention. If it is unfinished, say so and offer to check again later.
@@ -80,7 +83,7 @@ The bridge checks monitors only while it runs on your Mac. Install GitHub CLI on
 2. Open the routine's **Webhook** section and put its URL in place of `<url>` in the command below. Copy only the key to the clipboard. Run both lines in Terminal on your Mac.
 
    ```sh
-   pbpaste | gettomo monitor notify set '<url>' --home '<GROK_HOME>' --key-stdin
+   pbpaste | gettomo monitor notify set --home '<GROK_HOME>' --key-stdin -- '<url>'
    pbcopy < /dev/null
    ```
 
@@ -97,6 +100,8 @@ Grok Bot's webhook accepts an optional JSON body and passes it to the Bot with t
 Use `gettomo monitor notify show --home '<GROK_HOME>'` to check the setting or `gettomo monitor notify clear --home '<GROK_HOME>'` to remove it. [Send results to a webhook](monitors.md#send-results-to-a-webhook)
 
 ## Approvals and safety
+
+Keep the dedicated GetTomo home outside the project directories your teammates work in.
 
 Start with **Ask every time**. The **Execution on this computer** setting applies to every Bot on that Mac. To change it from your phone, open **Settings → Bot → Manage your devices** and select your Mac. [Grok Bot approvals](https://docs.grok.com/grok-bot/approvals-security-and-privacy.md) · [Grok Bot for mobile](https://docs.grok.com/grok-bot/mobile.md)
 
