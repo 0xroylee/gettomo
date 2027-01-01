@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { isAbsolute } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { preset, rpcMethod, runtime } from "./choices.js";
+import { preset, rejectOrca, rpcMethod, runtime } from "./choices.js";
 import { isTomoErrorCode, TomoError, type TomoErrorCode } from "./errors.js";
 import type {
   AgentAvatar,
@@ -86,11 +86,7 @@ export function prepareRpcConnection(options: CreateTomoClientOptions) {
   }
   const requestedRuntime: unknown = options.runtime;
   if (requestedRuntime !== undefined && !RUNTIMES.has(requestedRuntime)) {
-    if (requestedRuntime === "orca")
-      throw new TomoError(
-        "usage",
-        "Orca support was removed in 0.7.0. Choose another runtime in the SDK or with --runtime, GETTOMO_RUNTIME or FRIENDS_RUNTIME. To replace a saved default, run gettomo setup --runtime paseo.",
-      );
+    if (requestedRuntime === "orca") rejectOrca();
     throw new TomoError("invalid", "Unsupported runtime selection.");
   }
   if (options.paseoUrl !== undefined) {

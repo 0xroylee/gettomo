@@ -11,7 +11,7 @@ import {
   recordedDecisions,
   recordedSynthesis,
 } from "./recorded-plan.ts";
-import { CANCELLED, checkTaskHost, requireHost } from "./dispatch.ts";
+import { CANCELLED, checkTaskHost, requireHost, requireSessionRuntime } from "./dispatch.ts";
 
 // ---------------------------------------------------------------------------
 // Read models
@@ -212,6 +212,7 @@ export const deliverable = (taskId: number) =>
     const runtime = yield* AgentRuntime;
     yield* ledger.conversation(taskId);
     const task = yield* ledger.getTask(taskId);
+    yield* requireSessionRuntime(task.agentId);
     yield* checkTaskHost(task.host);
     if ((task.kind !== "direct" && task.kind !== "followup") || isGroupTarget(task.target))
       return yield* failWith(

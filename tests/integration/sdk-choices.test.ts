@@ -46,6 +46,15 @@ test("SDK choices match the core runtime, roster and task contracts", () => {
   expectTypeOf<GetTomo["runs"]["list"]>().returns.toEqualTypeOf<Promise<readonly RunSummary[]>>();
 });
 
+test("legacy JavaScript runtime.orca cannot silently select an inherited runtime", () => {
+  const env = { GETTOMO_RUNTIME: runtime.scripted };
+  const legacyClient = () => {
+    // @ts-expect-error Orca is absent from active choices, but existing JavaScript still reads it.
+    return new GetTomo({ cwd: import.meta.dir, env, runtime: runtime.orca });
+  };
+  expect(legacyClient).toThrow(orcaRemoved);
+});
+
 test("SDK accepts the named runtime and rejects invalid external runtime values", async () => {
   const host = "sdk-choices-host";
   const sb = sandbox({ host });

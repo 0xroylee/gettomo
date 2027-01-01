@@ -208,6 +208,7 @@ export const requireHost = (expected: string, what: string) =>
 export const runtimeMismatch = (agentId: string) =>
   Effect.gen(function* () {
     const session = yield* (yield* Ledger).session(agentId);
+    if (session?.runtime === retiredRuntime.orca) return orcaWorkRemoved;
     const runtime = yield* AgentRuntime;
     return session?.runtime != null && session.runtime !== sessionRuntime(runtime.name)
       ? `session ${agentId} belongs to runtime ${session.runtime}, but the connected runtime is ${runtime.name}`
@@ -255,7 +256,13 @@ export const existingOutcome = (task: Task, receipt: DeliveryReceipt): DispatchR
 export const sameAccess = (prior: DeliveryReceipt, access: SessionAccess) =>
   Effect.gen(function* () {
     const runtime = yield* AgentRuntime;
-    if (!runtime.editing) return;
+    if (!runtime.editing) {
+      // Supported runtimes can replay recorded results without inspecting the session.
+      const session = yield* (yield* Ledger).session(prior.agentId);
+      if (session?.runtime === retiredRuntime.orca)
+        return yield* failWith("conflict", orcaWorkRemoved);
+      return;
+    }
     yield* requireSessionRuntime(prior.agentId);
     const task = yield* (yield* Ledger).getTask(prior.taskId);
     yield* requireHost(task.host, `task #${task.id}`);

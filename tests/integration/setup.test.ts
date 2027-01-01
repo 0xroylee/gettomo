@@ -420,6 +420,26 @@ test("Orca selection fails through flags, environment, panel and bridge, and dis
     expect(s.run(args).stdout).not.toMatch(/orca/i);
 });
 
+test("an explicit Orca session stays frozen even when a scripted host has the same ID", () => {
+  const s = sandbox({ host: retiredRuntime.orca + ":qa" });
+  s.setup();
+  const replay = ["ask", "max", "old work", "--request-id", "old-work"];
+  const { task } = s.json(replay);
+  {
+    using db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE sessions SET runtime=? WHERE agent_id=?", [retiredRuntime.orca, task.agentId]);
+  }
+  expect(s.json(["resume", "1"]).task).toEqual(task);
+  const sent = s.state().messages;
+  for (const args of [
+    ["resume", "1", "more"],
+    replay,
+    ["deliver", "preview", "1", "--check", "true"],
+  ])
+    expect(s.json(args, 5).error.message).toBe(orcaWorkRemoved);
+  expect(s.state().messages).toEqual(sent);
+});
+
 test("a scripted host named orca:qa still owns its tasks and queued runs", () => {
   const host = retiredRuntime.orca + ":qa";
   const s = sandbox({ host });
