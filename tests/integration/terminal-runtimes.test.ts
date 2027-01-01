@@ -1455,7 +1455,8 @@ test("Paseo only applies advertised provider modes to opted-in edits", async () 
     expect(daemon.calls[1]).toMatchObject({ provider: "claude", modeId: modes.claude });
     expect(daemon.modeDirectories).toEqual([daemon.calls[1]!.cwd]);
     configure("unknown-mode");
-    await run([...ask, "--edit"], 6);
+    const { error } = (await run([...ask, "--edit"], 6)).result;
+    expect(error.message).toContain("Paseo could not confirm the configured edit mode");
     expect(daemon.calls).toHaveLength(2);
     f.untouched();
   } finally {
