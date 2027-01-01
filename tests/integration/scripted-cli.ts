@@ -9,7 +9,11 @@ export interface Run {
   readonly stderr: string;
 }
 
-export const scriptedCli = (bin: string, scenario: Record<string, unknown>) => {
+export const scriptedCli = (
+  bin: string,
+  scenario: Record<string, unknown>,
+  defaults: Record<string, string> = {},
+) => {
   const dir = testDir("friends-e2e-");
   const home = join(dir, "home");
   const scenarioPath = join(dir, "scenario.json");
@@ -22,6 +26,7 @@ export const scriptedCli = (bin: string, scenario: Record<string, unknown>) => {
     GETTOMO_HOME: home,
     GETTOMO_RUNTIME: "scripted",
     GETTOMO_SCRIPTED_SCENARIO: scenarioPath,
+    ...defaults,
     ...extra,
   });
   const run = (args: ReadonlyArray<string>, extra: Record<string, string> = {}): Run => {

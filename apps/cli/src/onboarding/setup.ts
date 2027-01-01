@@ -1,3 +1,4 @@
+import { experimentalEnabled, experimental } from "../experimental.ts";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { readSetupTeam } from "./team-state.ts";
@@ -106,8 +107,11 @@ export async function setupHome(
     });
     if (entries.some((entry) => entry._tag === "UnreadableRun")) throw unreadableStore("runs.db");
   }
+  const availableNetworks = networks.filter(
+    (n) => n !== experimental.discord || experimentalEnabled(io.env, n),
+  );
   const configuredChannels = await Promise.all(
-    networks.map(async (network) => ({
+    availableNetworks.map(async (network) => ({
       network,
       status: await channelStatus(network, execute, io.env),
     })),
@@ -324,7 +328,7 @@ export async function setupHome(
       ...(exampleTarget
         ? ["gettomo ask " + exampleTarget + ' "Summarize this project. Read only."']
         : ["gettomo models"]),
-      "gettomo slack setup  |  gettomo discord setup",
+      availableNetworks.map((n) => "gettomo " + n + " setup").join("  |  "),
       "gettomo list  |  gettomo create <name> --preset engineer --model <provider/model>",
     ]),
     ...(warnings.length && !prompts ? { stderr: warnings.join("\n") + "\n" } : {}),

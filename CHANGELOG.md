@@ -11,6 +11,12 @@
 - [Find an earlier session](docs/sessions.md#recover-an-earlier-topic) by its original goal after several generic follow-ups. The live directory shows the goal and latest objective for eligible local sessions. Topic matching uses no model calls.
 - When [memory or project notes](docs/configuration.md#limit-the-context-in-a-new-session) exceed the prompt budget, GetTomo prefers relevant whole entries and skips oversized ones. The originals stay intact.
 
+### Changed
+
+- **Breaking change in 0.7.0** — The [MCP server](docs/mcp.md) and [Discord](docs/bots.md) are experimental and off by default. Existing Discord pairings and plugin bindings stay on disk.
+
+**Upgrade note for Discord owners and MCP clients** — Stop the old bridge before upgrading. Set `GETTOMO_EXPERIMENTAL=discord` for Discord commands and restart the bridge with that setting in the original project directory. Set `GETTOMO_EXPERIMENTAL=mcp` in your MCP client's server environment and restart the server. Use `GETTOMO_EXPERIMENTAL=mcp,discord` for a shared environment.
+
 ### Removed
 
 - **Breaking change in 0.7.0** — GetTomo no longer supports the Orca runtime. Vercel Factory runs on local Paseo only. Team Manager no longer scans Orca.

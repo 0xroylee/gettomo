@@ -98,4 +98,4 @@ If you lost the task ID, repeat the exact original CLI command with the same req
 
 Replaying a CLI ask through the SDK with the same key can start a duplicate turn. See [Recover a direct turn](sdk.md#recover-a-direct-turn).
 
-[Glossary](../GLOSSARY.md) · [Connect Slack](slack.md) · [Connect Discord](bots.md) · [Queue a team run](groups.md#queue-a-group-run) · [All guides](README.md)
+[Glossary](../GLOSSARY.md) · [Connect Slack](slack.md) · [Connect Discord](bots.md) (experimental) · [Queue a team run](groups.md#queue-a-group-run) · [All guides](README.md)

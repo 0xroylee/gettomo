@@ -1,3 +1,4 @@
+import { experimental } from "../../apps/cli/src/experimental.ts";
 import { removeTestDir } from "../support/tmp.ts";
 import { assignmentPlan, COORDINATOR_REPLY, sandbox } from "./cli-sandbox.ts";
 import { beforeAll, expect, test } from "bun:test";
@@ -43,7 +44,7 @@ for (const runtime of ["herdr", "rex"]) {
     s.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"]);
     const [, reply] = mcp(
       s.dir,
-      { ...s.env, GETTOMO_RUNTIME: "paseo" },
+      { ...s.env, GETTOMO_RUNTIME: "paseo", GETTOMO_EXPERIMENTAL: experimental.mcp },
       [
         initialize,
         initialized,
@@ -981,7 +982,7 @@ test("MCP previews local delivery without exposing paths, granting edit access o
   });
   const [, list, result, follow, publish] = mcp(
     nested,
-    f.env,
+    { ...f.env, GETTOMO_EXPERIMENTAL: experimental.mcp },
     [
       initialize,
       initialized,
@@ -1002,7 +1003,13 @@ test("MCP previews local delivery without exposing paths, granting edit access o
   expect(text).not.toMatch(/approval|private-prompt-text|a\.txt/);
   expect(follow.result.isError).toBe(true);
   expect(publish.error.code).toBe(-32602);
-  expect(mcp(f.repo, f.env, [initialize, initialized, preview])[1].result.isError).toBe(true);
+  expect(
+    mcp(f.repo, { ...f.env, GETTOMO_EXPERIMENTAL: experimental.mcp }, [
+      initialize,
+      initialized,
+      preview,
+    ])[1].result.isError,
+  ).toBe(true);
   expect(f.calls()).toHaveLength(1);
   expect(existsSync(marker)).toBe(false);
   expect(f.prs()).toEqual([]);

@@ -1,3 +1,4 @@
+import { experimental } from "../../apps/cli/src/experimental.ts";
 import { testDir, removeTestDir } from "../support/tmp.ts";
 import { demoPlugin } from "./plugin-fixture.ts";
 import { expect, test, beforeAll } from "bun:test";
@@ -49,6 +50,7 @@ for (const network of ["discord"] as const) {
       HOME: dir,
       GETTOMO_HOME: join(dir, "home"),
       GETTOMO_RUNTIME: "scripted",
+      GETTOMO_EXPERIMENTAL: experimental.discord,
       GETTOMO_SCRIPTED_SCENARIO: scenario,
       DISCORD_BOT_TOKEN: "fake.discord.token",
     };
