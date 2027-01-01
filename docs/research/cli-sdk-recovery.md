@@ -4,6 +4,8 @@
 
 [#181](https://github.com/0xroylee/gettomo/pull/181) used published CLI 0.6.0 with SDK 0.3.2, then the same SDK with a local CLI build of `a588292`. Node 24 ran the SDK consumer. Bun 1.4.4 ran the CLI. A scripted provider counted submissions. [#183](https://github.com/0xroylee/gettomo/pull/183) added the CLI warning and SDK error hints without changing receipt scopes.
 
+[Issue #178 closed](https://github.com/0xroylee/gettomo/issues/178) after the audit merged. At [`7bac49b`](https://github.com/0xroylee/gettomo/commit/7bac49b04eda4c4bd30ae2ff84bb58e4f737980c), all eight scripted recovery runs passed again. Of the four package combinations tested for a thread collision, only the paired development builds prevented a second send. [Recover a lost request](../case-studies.md#recover-a-lost-request) shows which client and key to reuse.
+
 ## Installed results on 2027-01-01
 
 The first eight clean consumer runs used local archives from [`0e8b7ea`](https://github.com/0xroylee/gettomo/commit/0e8b7ea171f83bd22d45fa4c671751790547e95c). A fresh eight-run matrix and four occupied-thread probes on [`0b97e1f`](https://github.com/0xroylee/gettomo/commit/0b97e1fd36f648d7848ffafb67f40a8d8ef3946f) reproduced the results below. Both rounds used Node 24.24.0, Bun 1.4.4 and a scripted provider. Each pairing ran once CLI first and once SDK first, with fresh homes, separate CLI processes and separate SDK instances. The local archives retained the published version labels and preceded [release #177](https://github.com/0xroylee/gettomo/issues/177).
