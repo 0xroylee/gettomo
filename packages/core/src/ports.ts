@@ -430,6 +430,13 @@ export class RunQueue extends Context.Service<
   RunQueue,
   {
     readonly location: string;
+    /** Match an existing request without creating a queue or inserting a run. */
+    readonly replay: (
+      run: NewRun,
+    ) => Effect.Effect<
+      { readonly _tag: "Existing" | "Mismatch"; readonly run: GroupRun } | null,
+      FriendsError
+    >;
     readonly add: (
       run: NewRun,
       now: string,

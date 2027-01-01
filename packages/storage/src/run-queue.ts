@@ -3,6 +3,7 @@ import { lstatSync } from "node:fs";
 import {
   FriendsError,
   type GroupRun,
+  type NewRun,
   type RunEntry,
   type RunQueue,
   type RunState,
@@ -102,6 +103,23 @@ const readRun = (handle: Database, id: number) => {
   }
 };
 
+const priorRun = (handle: Database, run: NewRun) => {
+  const prior = handle.query("SELECT id FROM runs WHERE request_id = ?").get(run.requestId) as {
+    id: number;
+  } | null;
+  if (!prior) return null;
+  const stored = readRun(handle, prior.id);
+  const same =
+    stored.group === run.group &&
+    stored.prompt === run.prompt &&
+    stored.cwd === run.cwd &&
+    stored.limit === run.limit &&
+    stored.lead === run.lead &&
+    stored.runtime === run.runtime &&
+    stored.host === run.host;
+  return { _tag: same ? ("Existing" as const) : ("Mismatch" as const), run: stored };
+};
+
 const verifySchema = (handle: Database, initialize = false) => {
   const { user_version: version } = handle.query("PRAGMA user_version").get() as {
     user_version: number;
@@ -157,8 +175,7 @@ export const makeRunQueue = (
     db = handle;
     return handle;
   };
-  const read = <A>(missing: () => A, body: (handle: Database) => A): A => {
-    if (!readonly) return body(open());
+  const readSnapshot = <A>(missing: () => A, body: (handle: Database) => A): A => {
     if (!databaseStat()?.size) return missing();
     const handle = checkedOpen(() => openReadonlyDatabase(path, 5000));
     try {
@@ -168,6 +185,8 @@ export const makeRunQueue = (
       handle.close();
     }
   };
+  const read = <A>(missing: () => A, body: (handle: Database) => A): A =>
+    readonly ? readSnapshot(missing, body) : body(open());
   const use = <A>(action: string, body: () => A) =>
     Effect.suspend((): Effect.Effect<A, FriendsError> => {
       try {
@@ -205,26 +224,20 @@ export const makeRunQueue = (
       db?.close();
       db = null;
     },
+    replay: (run) =>
+      use("read the run", () =>
+        readSnapshot(
+          () => null,
+          (handle) => priorRun(handle, run),
+        ),
+      ),
     add: (run, now) =>
       use("queue the run", () => {
         const handle = open();
         return handle
           .transaction(() => {
-            const prior = handle
-              .query("SELECT id FROM runs WHERE request_id = ?")
-              .get(run.requestId) as { id: number } | null;
-            if (prior) {
-              const stored = readRun(handle, prior.id);
-              const same =
-                stored.group === run.group &&
-                stored.prompt === run.prompt &&
-                stored.cwd === run.cwd &&
-                stored.limit === run.limit &&
-                stored.lead === run.lead &&
-                stored.runtime === run.runtime &&
-                stored.host === run.host;
-              return { _tag: same ? ("Existing" as const) : ("Mismatch" as const), run: stored };
-            }
+            const prior = priorRun(handle, run);
+            if (prior) return prior;
             const inserted = handle
               .query(
                 `INSERT INTO runs (request_id, grp, prompt, cwd, lim, lead, runtime, host, state,

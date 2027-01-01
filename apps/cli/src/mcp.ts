@@ -375,6 +375,7 @@ const remedies = {
   no_match: "No matching session. Use suggest or explicitly start authorized work with ask.",
   ambiguous: "No unique match. Ask the owner which task to continue.",
   route_blocked: "Inspect sessions and resolve the blocker before routing.",
+  run_mismatch: "Replay the original team, goal, limit and key.",
   request_mismatch:
     "This ID already identifies different work. Replay the original inputs unchanged.",
   invalid_request_id:

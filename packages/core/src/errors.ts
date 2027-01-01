@@ -23,7 +23,7 @@ export class FriendsError extends Schema.TaggedError<FriendsError>()("FriendsErr
   message: Schema.String,
   taskId: Schema.optional(Schema.Number),
   reason: Schema.optional(
-    Schema.Literals(["no_match", "ambiguous", "route_blocked", "request_mismatch"]),
+    Schema.Literals(["no_match", "ambiguous", "route_blocked", "request_mismatch", "run_mismatch"]),
   ),
 }) {}
 

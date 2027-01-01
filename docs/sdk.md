@@ -126,7 +126,7 @@ console.log(latest.status, latest.result, latest.error);
 
 With SDK 0.3.2 and CLI 0.5.6 or later, `tomo.runs.list()` returns an array of `RunSummary` records in ascending ID order. Each contains `id`, `team`, `idempotencyKey` and `status`. The call does not return prompts, results or task details. It never starts or resumes work. Older CLIs still support the previous SDK operations. Upgrade the CLI to use this method.
 
-The list uses the same visibility rules as `retrieve`. Reopen the same home, checkout, runtime and host. Runs outside that scope or with inaccessible sessions are omitted. An unreadable queue blocks the call. Reserve the `sdk:` request ID prefix for the SDK. A manually supplied CLI request ID with that prefix is indistinguishable from an SDK request in the shared queue.
+The list uses the same visibility rules as `retrieve`. Reopen the same home, checkout, runtime and host. Runs outside that scope or with inaccessible sessions are omitted. An unreadable queue blocks the call. `gettomo run add` reserves the `sdk:` request ID prefix for SDK team runs. Older CLI runs with this prefix can still appear in the SDK list and accept exact CLI replays.
 
 After creating the `release` team above, save this as `recover.mjs`. Run `node recover.mjs start` once. Exit the app, then run `node recover.mjs inspect` from the same directory. If the runtime requests permission, review it there. Run `node recover.mjs resume` when ready to continue.
 

@@ -21,17 +21,27 @@ import {
 /** A run's lead request. Unique per run, so a restart finds the same task instead of sending again. */
 export const leadRequestId = (run: GroupRun) => "run:" + run.requestId;
 
+export const SDK_PREFIX = "sdk:";
+
 export interface SubmitRun {
+  /** Accept only exact replays for IDs in this namespace. */
+  readonly reservedPrefix?: string;
   readonly group: string;
   readonly prompt: string;
   readonly limit?: number | undefined;
   readonly requestId?: string | undefined;
 }
 
+/** A host or roster change alone cannot be fixed by restoring the original request. */
+export const runInputsDiffer = (input: SubmitRun, run: GroupRun) =>
+  input.group !== "@" + run.group ||
+  input.prompt !== run.prompt ||
+  (input.limit ?? DEFAULT_LIMIT) !== run.limit;
+
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,120}$/;
 
 /** Queues a group request for the coordinator. Nothing is sent. */
-export const submitRun = (input: SubmitRun) =>
+export const trySubmitRun = (input: SubmitRun) =>
   Effect.gen(function* () {
     const env = yield* HostEnv;
     const registry = yield* FriendRegistry;
@@ -54,23 +64,34 @@ export const submitRun = (input: SubmitRun) =>
     // Pin the runtime now. Work queued for one host is never sent through another.
     const runtime = yield* AgentRuntime;
     const host = yield* runtime.host();
-    const added = yield* queue.add(
-      {
-        group: name,
-        prompt: input.prompt,
-        cwd: env.cwd,
-        limit: input.limit ?? DEFAULT_LIMIT,
-        requestId,
-        lead: group.lead,
-        runtime: runtime.name,
-        host,
-      },
-      env.now(),
-    );
+    const run = {
+      group: name,
+      prompt: input.prompt,
+      cwd: env.cwd,
+      limit: input.limit ?? DEFAULT_LIMIT,
+      requestId,
+      lead: group.lead,
+      runtime: runtime.name,
+      host,
+    };
+    if (!input.reservedPrefix || !requestId.startsWith(input.reservedPrefix))
+      return yield* queue.add(run, env.now());
+    const prior = yield* queue.replay(run);
+    if (!prior)
+      return yield* failWith(
+        "invalid",
+        `The ${input.reservedPrefix} prefix is reserved. Choose a different request ID for new work.`,
+      );
+    return prior;
+  });
+
+export const submitRun = (input: SubmitRun) =>
+  Effect.gen(function* () {
+    const added = yield* trySubmitRun(input);
     if (added._tag === "Mismatch")
       return yield* failWith(
         "conflict",
-        `request ID "${requestId}" already belongs to run #${added.run.id} with different settings; nothing was queued`,
+        `request ID "${added.run.requestId}" already belongs to run #${added.run.id} with different settings; nothing was queued`,
       );
     return added;
   });

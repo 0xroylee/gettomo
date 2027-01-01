@@ -933,7 +933,7 @@ const inspectRun = (
   sessionsSnapshot = inspectWorkspaceSessions,
 ) =>
   Effect.gen(function* () {
-    if (!run.requestId.startsWith("sdk:") || (yield* HostEnv).cwd !== run.cwd)
+    if (!run.requestId.startsWith(Runs.SDK_PREFIX) || (yield* HostEnv).cwd !== run.cwd)
       return yield* failWith("conflict", "Session no longer visible in this workspace.");
     const ledger = yield* Ledger;
     const conversation = run.leadTask === null ? null : yield* ledger.conversation(run.leadTask);
@@ -970,7 +970,7 @@ const runSummary = (run: GroupRun, tasks: readonly Task[]) => {
   return {
     id: run.id,
     team: run.group,
-    idempotencyKey: run.requestId.slice(4),
+    idempotencyKey: run.requestId.slice(Runs.SDK_PREFIX.length),
     status: state,
   };
 };
@@ -1017,7 +1017,7 @@ const teamRun = (
     ? {
         group: "@" + parseBotName(params["name"]),
         prompt: parsePrompt(params["prompt"]),
-        requestId: "sdk:" + key,
+        requestId: Runs.SDK_PREFIX + key,
         limit: parseLimit(params["limit"]),
       }
     : null;
@@ -1026,11 +1026,23 @@ const teamRun = (
     const deadline = Date.now() + timeoutMs;
     const queue = yield* RunQueue;
     let run: GroupRun;
-    if (request) {
-      yield* requirePinnedHost(hostPin);
-      run = (yield* Runs.submitRun(request)).run;
-    } else run = yield* queue.get(id!);
     const host = requirePinnedHost(hostPin);
+    if (request) {
+      yield* host;
+      const added = yield* Runs.trySubmitRun(request);
+      run = added.run;
+      if (added._tag === "Mismatch") {
+        // Keep the original generic conflict unless the caller can inspect the run.
+        const visible =
+          Runs.runInputsDiffer(request, run) &&
+          (yield* Effect.result(inspectRun(run, host, deadline)))._tag === "Success";
+        return yield* failWith(
+          "conflict",
+          "Run settings differ.",
+          visible ? "run_mismatch" : undefined,
+        );
+      }
+    } else run = yield* queue.get(id!);
     let tasks = yield* inspectRun(run, host, deadline);
     const reconcile = method === SDK_RPC.runResume && run.state === runState.uncertain;
     if (reconcile) yield* Runs.reconcileRun(run);

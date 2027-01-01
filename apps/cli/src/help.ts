@@ -293,6 +293,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "work, at most --limit assignments run at once (default 4), dependents wait for verified",
     "prerequisite results and the leader writes one final report. A leader may delegate by capability:",
     "a member whose preset or description names the word receives the assignment.",
+    "The SDK reserves the 'sdk:' prefix for new runs. Existing IDs still accept exact replays.",
     "show reads progress from local data only. cancel stops a queued run or unsent assignments;",
     "already sent turns keep running. retry replaces an assignment whose latest attempt definitely",
     "failed, optionally on another capable member. Unconfirmed deliveries are never replayed.",
