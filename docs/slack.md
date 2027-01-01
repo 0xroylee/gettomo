@@ -89,7 +89,7 @@ GetTomo waits up to about 10 minutes for a linked turn to publish its answer. It
 
 On success, failure, expiry or a broken check, GetTomo replies in the linked thread. Only replies in the verified owner DM request a broadcast. Channel results stay in the thread. If a DM thread disappeared, it tries the top level of the owner DM. If GetTomo loses channel access or result sharing is turned off, status updates stop and any pending return goes to the top level of your owner DM. The same happens if GetTomo cannot verify the channel (even temporarily), Slack confirms it refused a post (for example, the thread is gone or the app lacks permission), or Slack returns an error other than rate limiting on a status edit. Monitors without an eligible thread, including those linked to ephemeral answers, get only a top-level delivery attempt in that DM. Results already more than 24 hours old at first discovery stay silent.
 
-Stopping the bridge waits up to 7 seconds for a monitor post in progress, and a return still unanswered after that shows `(return unconfirmed)` in `monitors`.
+The bridge waits up to 7 seconds from the stop request for a monitor post in progress. A return still unanswered when the store closes shows `(return unconfirmed)` in `monitors`.
 
 A pending or uncertain return shows `(return unconfirmed)` in `monitors`. A definite failure to reach the owner DM shows `(return not delivered)`. If entries are omitted, the note counts them and says how many carry a marker when any do. Use `gettomo monitor list` for the full list and `gettomo monitor show 3` for full result text. Slack delivery markers appear only in Slack.
 

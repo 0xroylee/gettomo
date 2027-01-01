@@ -80,7 +80,7 @@ const slackSandbox = (refusal?: string) => {
   let beforeReplies: (() => Promise<void>) | undefined;
   // Post faults: refuse the next N posts with ok:false, or hold the response of matching posts.
   const postErrors: string[] = [];
-  const monitorFault = { edit: "", times: [] as number[] };
+  const monitorFault = { partialReturn: false, edit: "", times: [] as number[] };
   let refusePosts = 0;
   let remainingFailedUpdates = 0;
   let missingUpdate = false;
@@ -304,6 +304,22 @@ const slackSandbox = (refusal?: string) => {
             item.text?.includes(holdPost.match)
           ) {
             holdPost.reached();
+            if (monitorFault.partialReturn && item.text.startsWith("#m")) {
+              // Keep the request alive past the client's 8s inactivity timeout.
+              const { until } = holdPost;
+              return new Response(
+                new ReadableStream({
+                  async start(controller) {
+                    const encoder = new TextEncoder();
+                    controller.enqueue(encoder.encode('{"ok":'));
+                    await Bun.sleep(5000);
+                    controller.enqueue(encoder.encode("true,"));
+                    await until;
+                    controller.close();
+                  },
+                }),
+              );
+            }
             await holdPost.until;
           }
           return Response.json({
@@ -6473,3 +6489,70 @@ for (const path of Object.values(monitorClose)) {
     ).toHaveLength(1);
   });
 }
+
+// Observe the worker stop directly. The daemon handles SIGTERM only once and
+// has its own cleanup after the Slack worker resolves.
+function observeSlackStop({ s }: SlackContext, calls: 1 | 2) {
+  const executable = join(s.dir, "gettomo.js");
+  const bundle = readFileSync(executable, "utf8");
+  const start = "startSlack(home, execute, blockers, cachedBlockers, plugins)";
+  expect(bundle).toContain(start + ",");
+  const wrapper = `((stop) => async () => {
+    const started = performance.now();
+    const results = await Promise.allSettled(Array.from({length: ${calls}}, () => stop()));
+    await Bun.write("slack-stop.json", JSON.stringify({
+      elapsed: performance.now() - started, results
+    }));
+  })(${start})`;
+  writeFileSync(executable, bundle.replace(start + ",", wrapper + ","));
+  return () => JSON.parse(readFileSync(join(s.dir, "slack-stop.json"), "utf8"));
+}
+
+slackTest("Slack monitor drain with overlapping stops", async (ctx) => {
+  monitorFixture(ctx);
+  addProbe(ctx);
+  const report = observeSlackStop(ctx, 2);
+  const held = ctx.hold("#m1 probe");
+  using db = monitorDb(ctx);
+  await ctx.start();
+  await held.reached;
+  const stopping = ctx.stop();
+  try {
+    await ctx.until(ctx.disconnected);
+  } finally {
+    held.release();
+  }
+  await stopping;
+  expect(report().results).toEqual([{ status: "fulfilled" }, { status: "fulfilled" }]);
+  expect(probeRow(db)?.return_state).toBe("sent");
+  expect(ctx.initialPosts.filter((p) => p["text"]?.includes("#m1 probe"))).toHaveLength(1);
+});
+
+slackTest("Slack monitor drain during a busy tick", async (ctx) => {
+  monitorFixture(ctx);
+  addProbe(ctx);
+  const report = observeSlackStop(ctx, 1);
+  ctx.monitorFault.partialReturn = true;
+  const held = ctx.hold("#m1 probe");
+  using db = monitorDb(ctx);
+  await ctx.start();
+  await held.reached;
+  const command = ctx.hold("Cannot use this task");
+  try {
+    ctx.emit({ channel: dm, ts: "942.1", text: "status #999" });
+    await command.reached;
+    const stopping = ctx.stop();
+    await ctx.until(ctx.disconnected);
+    await Bun.sleep(3000);
+    command.release();
+    await stopping;
+    const { elapsed, results } = report();
+    expect(results).toEqual([{ status: "fulfilled" }]);
+    expect(elapsed).toBeGreaterThanOrEqual(6500);
+    expect(elapsed).toBeLessThan(9000);
+    expect(probeRow(db)?.return_state).toBe("posting");
+  } finally {
+    command.release();
+    held.release();
+  }
+});

@@ -370,12 +370,16 @@ export function startSlack(
   let current: Promise<void> | undefined;
   let instant: Promise<void> | undefined;
   let detach: (() => void) | undefined;
-  const closeStore = async () => {
+  // Overlapping stops and tick failure share the first caller's deadline.
+  let draining: Promise<void> | undefined;
+  const drainMonitors = () => {
     if (!store) return;
-    // Leave room for the rest of shutdown within bridge stop's 12-second wait.
-    await monitors.idle(7000);
-    store.close();
+    return (draining ??= monitors.idle(7000));
+  };
+  const closeStore = () => {
+    store?.close();
     store = undefined;
+    draining = undefined;
   };
   const disconnect = async () => {
     detach?.();
@@ -683,10 +687,12 @@ export function startSlack(
     }
     current = tick()
       .catch(async () => {
+        const idle = drainMonitors();
         retry = Date.now() + 10000;
         await disconnect();
         await instant;
-        await closeStore();
+        await idle;
+        closeStore();
       })
       .finally(async () => {
         await instant;
@@ -700,11 +706,13 @@ export function startSlack(
     if (!current) wake();
   }, 400);
   return async () => {
+    const idle = drainMonitors();
     stopped = true;
     clearInterval(timer);
     if (pairing) store?.db.run("UPDATE pairing SET heartbeat=0 WHERE id=?", [pairing]);
     await disconnect();
     await current;
-    await closeStore();
+    await idle;
+    closeStore();
   };
 }
