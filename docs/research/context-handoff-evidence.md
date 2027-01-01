@@ -43,7 +43,11 @@ In a disposable project and GetTomo home, create Alex with `--preset engineer --
 
 All three turns completed with distinct agents and `sessionMode` set to `new`. Each received the reviewed input unchanged and reported the login regression, task 1, pending staging access and one omitted excerpt. Exports excluded the checked agent IDs and private memory marker. The chat-originated Orca round trip remains open.
 
-**New defect at `0e8b7ea`.** The Herdr export inserted one spurious `[path]` marker at an escaped line break before the earlier JSON. The final Paseo export contained 41 markers around escaped quotes. The outer JSON still parsed, but the embedded brief was damaged. Verify the separate fix by repeating all three exports and checking that escaped JSON survives while private paths remain redacted.
+### Re-export after the fix
+
+At `0e8b7ea`, the Herdr export inserted one spurious `[path]` marker at an escaped line break before the earlier JSON. The final Paseo export contained 41 markers around escaped quotes. The outer JSON still parsed but the embedded brief was damaged.
+
+[#201](https://github.com/0xroylee/gettomo/pull/201) replayed the same three inputs and responses with the built CLI and a scripted provider after the fix. Every export preserved the exact goal and introduced zero spurious `[path]` markers. The replay consumed zero model turns. On [`0b97e1f`](https://github.com/0xroylee/gettomo/commit/0b97e1fd36f648d7848ffafb67f40a8d8ef3946f), `bun test --timeout 120000 tests/integration/context-handoff.test.ts` passed 7 tests and 96 assertions, including [three successive re-exports](https://github.com/0xroylee/gettomo/blob/0b97e1fd36f648d7848ffafb67f40a8d8ef3946f/tests/integration/context-handoff.test.ts#L84) and [redaction of private paths, credentials and approvals](https://github.com/0xroylee/gettomo/blob/0b97e1fd36f648d7848ffafb67f40a8d8ef3946f/tests/integration/context-handoff.test.ts#L106).
 
 ### Scripted provider on local Herdr
 
@@ -51,4 +55,4 @@ Start `herdr --session <unique-name> server` on a pseudo-terminal with a short t
 
 Use the [handoff guide](../configuration.md#carry-context-to-a-new-session) to pass the reviewed synthetic Slack fixture brief to `gettomo ask alex --runtime herdr --stdin --request-id synthetic-51 --timeout 24 --json`. The executable required `--sandbox read-only`, the full brief and absence of the private memory marker before emitting a completed turn. Exporting `gettomo task <id> --handoff` preserved the login goal, source task 1, staging access blocker and one omitted excerpt inside the new goal. The disposable session was stopped and deleted. Neither chat nor the model was live.
 
-Before closing #51 for [release #177](https://github.com/0xroylee/gettomo/issues/177), record the release candidate SHA and full release-check results, attach redacted results from the live round trip, and record a live Rex result or an explicit scope decision.
+Before closing #51 for [release #177](https://github.com/0xroylee/gettomo/issues/177), record the release candidate SHA and full release-check results. Attach redacted evidence from a live chat-originated Paseo → Orca → fresh Paseo round trip that preserves the reviewed brief through each export and confirms that permissions and private memory stay with their source. Record a live Rex result or an explicit scope decision.
