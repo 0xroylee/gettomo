@@ -23,7 +23,7 @@
 
 - `gettomo resume` no longer says “already delivered” for a task the runtime never received; it shows `(not delivered)`. A task that returns to running after a permission pause clears its old error in CLI and SDK reports.
 - Repeated `gettomo task <id> --handoff` exports keep a reviewed JSON brief intact instead of dropping parts of its goal.
-- CLI help warns that switching clients with the same request key can send a second request. The CLI directs users of SDK-owned threads to `tomo.agents.history(id)` and checks runtime and host ownership before session recovery. SDK 0.3.2 keeps its existing error messages.
+- CLI help warns that switching clients with the same request key can send a second request. The CLI directs users of SDK-owned threads to `tomo.agents.history(id)` and checks the host and, when recorded, the runtime before session recovery. SDK 0.3.2 keeps its existing error messages.
 
 ### Removed
 

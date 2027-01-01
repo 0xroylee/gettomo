@@ -82,7 +82,7 @@ const reply = await api.ask("List the changed endpoints.", {
 console.log(reply.status, reply.result);
 ```
 
-Use the same thread ID and a new key for a follow-up. Without a thread ID, the key also names the new thread. If that name is occupied, an exact retry reuses the recorded turn and a new request gets a `conflict` before sending. Use an unused key for independent work. This check needs CLI 0.7.0 and an SDK release later than 0.3.2. With SDK 0.3.2, an independent request can append to an occupied thread even with CLI 0.7.0, so always use an unused key for independent work. [Recover a direct turn](#recover-a-direct-turn) through the client that started it. The [Slack example](../examples/slack.ts) maps verified DM events to stable IDs. The app owns authentication and duplicate reply prevention.
+Use the same thread ID and a new key for a follow-up. Without a thread ID, the key also names the new thread. If that name is occupied, an exact retry reuses the recorded turn and a new request gets a `conflict` before sending. This check needs CLI 0.7.0 and an SDK release later than 0.3.2. With SDK 0.3.2, an independent request can append to an occupied thread even with CLI 0.7.0. For independent work without a thread ID, choose a fresh key that is also unused as a thread ID. [Recover a direct turn](#recover-a-direct-turn) through the client that started it. The [Slack example](../examples/slack.ts) maps verified DM events to stable IDs. The app owns authentication and duplicate reply prevention.
 
 ## Recover a direct turn
 
