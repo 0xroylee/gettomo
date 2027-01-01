@@ -81,6 +81,47 @@ test("task handoff survives restart and only a separate ask sends it to another 
   }
 });
 
+test("re-exporting a reviewed handoff through stdin preserves the nested packet at every hop", () => {
+  const s = sandbox({ replies: [{ match: "Review", text: "Keep option B." }] });
+  s.setup();
+  s.json(["ask", "max", "Review options"]);
+  let packet = s.json(["task", "1", "--handoff"]);
+  for (const friend of ["alex", "max", "alex"]) {
+    const input = "Review the following evidence.\n" + JSON.stringify(packet);
+    const sent = spawnSync(bin, ["ask", friend, "--stdin", "--json"], {
+      env: s.env({}),
+      cwd: s.dir,
+      encoding: "utf8",
+      input,
+    });
+    expect(sent.status).toBe(0);
+    packet = s.json(["task", String(JSON.parse(sent.stdout).task.id), "--handoff"]);
+    expect(packet.goal.text).toBe(input);
+    expect(packet.omitted.excerpts).toBe(0);
+  }
+});
+
+test("handoff still redacts paths in prose and nested JSON, credentials and approvals", () => {
+  const s = sandbox();
+  s.setup();
+  const paths = [
+    "/private/hidden",
+    "file:///tmp/hidden",
+    "~/hidden",
+    "C:\\temp\\hidden",
+    "\\\\network\\hidden",
+    "\\notes\\hidden",
+    "\\temp\\hidden",
+  ];
+  const nested = JSON.stringify({ text: "Check.\n" + JSON.stringify({ paths }) });
+  const prompt = [...paths, nested, "token=bad-key", "deliver --approve bad-key"].join("\n");
+  s.json(["ask", "max", prompt]);
+  const { goal } = s.json(["task", "1", "--handoff"]);
+  expect(goal.text).not.toContain("hidden");
+  expect(goal.text).not.toContain("bad-key");
+  expect(goal.text.match(/\[path\]/g)).toHaveLength(paths.length * 2);
+});
+
 test("task handoff preserves the latest goal, flags gaps and blocks damaged conversations", () => {
   const s = sandbox({
     replies: [{ match: "latest goal", text: "Decision " + '😀"'.repeat(4000) + " blocker" }],

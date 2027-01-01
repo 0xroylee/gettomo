@@ -17,7 +17,12 @@ type Worker = Omit<Report, "taskId"> & { taskId: number | null; turnId: number; 
 // Only recorded user prompts and replies qualify. No wire prompts, error details or approvals.
 const clean = (raw: string) =>
   stripAssignmentBlocks(raw)
-    .replace(/(?<!\w)(?:file:\/\/|~|[A-Za-z]:)?[\\/][^\s"`<>]+/gu, "[path]")
+    // Each re-export adds backslashes to quoted keys and to the newline before a packet.
+    // Consume just that syntax so paths inside the quoted values still get checked.
+    .replace(
+      /(\\+(?:n\{\\+)?")|(?<!\w)(?:file:\/\/|~|[A-Za-z]:)?[\\/][^\s"`<>]+/gu,
+      (_, escape: string | undefined) => escape ?? "[path]",
+    )
     .replace(
       /^.*(?:--approve\b|authorization:|(?:api[_-]?key|token|password|agent[_-]?id|host[_-]?id|request[_-]?id)\s*[:=]).*$/gimu,
       "[withheld]",
