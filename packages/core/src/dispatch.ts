@@ -4,6 +4,7 @@ import { FriendsError, failWith, type ErrorCode } from "./errors.ts";
 import {
   EDIT_WORKERS_MESSAGE_PREFIX,
   taskKind,
+  status as taskStatus,
   type DeliveryReceipt,
   isGroupTarget,
   isSdkSpaceScope,
@@ -557,9 +558,14 @@ export const awaitTask = (
           task,
         );
       case "running":
-        return task.status === "running"
+        return task.status === taskStatus.running && task.error === null
           ? task
-          : yield* ledger.updateTask(task.id, { status: "running" }, host.now(), task);
+          : yield* ledger.updateTask(
+              task.id,
+              { status: taskStatus.running, error: null },
+              host.now(),
+              task,
+            );
     }
   });
 

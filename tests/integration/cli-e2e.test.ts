@@ -1,3 +1,4 @@
+import { status as turnStatus } from "../../packages/core/src/index.ts";
 import { testDir } from "../support/tmp.ts";
 import { Database } from "bun:sqlite";
 import { beforeAll, describe, expect, test } from "bun:test";
@@ -1720,12 +1721,42 @@ describe("gettomo e2e (scripted runtime)", () => {
     expect(s.state().agents).toHaveLength(1);
   });
 
-  test("an unreachable runtime fails with exit 6 and nothing is sent", () => {
-    const s = sandbox({ faults: { start: "unavailable" } });
+  test("resume distinguishes a failed delivery from a failure after delivery", () => {
+    const faults = { unavailable: "unavailable", error: "error" } as const;
+    const delivery = { failed: "failed", sent: "sent", alreadySent: "already-sent" } as const;
+    const s = sandbox({ faults: { start: faults.unavailable } });
     s.setup();
-    const result = s.run(["ask", "max", "Investigate"]);
-    expect(result.status).toBe(6);
+    const ask = ["ask", "max", "Investigate", "--request-id", "r1"];
+    const failed = s.json(ask, 6).task;
+    const id = String(failed.id);
+    expect(s.json(["task", id]).receipt.status).toBe(delivery.failed);
+    expect(s.json(["resume", id], 1)).toMatchObject({
+      delivery: delivery.failed,
+      error: null,
+      task: { id: failed.id, status: turnStatus.failed },
+    });
+    const plain = s.run(["resume", id]);
+    expect(plain.status).toBe(1);
+    expect(plain.stdout).not.toContain("already delivered");
+    expect(plain.stdout).toContain("(not delivered)");
     expect(s.state().agents).toHaveLength(0);
+    expect(s.state().messages).toHaveLength(0);
+
+    s.setScenario({});
+    expect(s.json(ask)).toMatchObject({
+      delivery: delivery.sent,
+      task: { id: failed.id, status: turnStatus.completed },
+    });
+    expect(s.state().messages).toHaveLength(1);
+
+    s.setScenario({ faults: { await: faults.error } });
+    const sent = s.json(["ask", "max", "Investigate", "--request-id", "r2"], 1);
+    expect(sent.delivery).toBe(delivery.sent);
+    expect(s.json(["resume", String(sent.task.id)], 1)).toMatchObject({
+      delivery: delivery.alreadySent,
+      task: { id: sent.task.id, status: turnStatus.failed },
+    });
+    expect(s.state().messages).toHaveLength(2);
   });
 
   test("an unreadable friend file is flagged, preserved and blocks only affected work", () => {

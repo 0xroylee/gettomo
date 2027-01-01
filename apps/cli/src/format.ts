@@ -372,6 +372,13 @@ const richWorkspaceRow = (w: Workspace, taskId: number, theme: Theme): string =>
 export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): string => {
   const monitors = (report.monitors ?? []).map((entry) => sanitizeTerminalText(monitorLine(entry)));
   const suffix = report.editWorkers ? " --edit-workers" : "";
+  const deliveryNote =
+    report.delivery === "already-sent"
+      ? "(already delivered)"
+      : report.delivery === "failed"
+        ? "(not delivered)"
+        : "";
+  const deliveryLabel = deliveryNote ? ` ${theme.paint("dim", deliveryNote)}` : "";
   if (!theme.rich) {
     if (report.synthesisRequested) {
       const final = report.synthesis?.task;
@@ -395,7 +402,7 @@ export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): strin
       );
     }
     const lines = [
-      `${statusLine(report.task)}${report.delivery === "already-sent" ? " (already delivered)" : ""}`,
+      `${statusLine(report.task)}${deliveryLabel}`,
       ...(report.task.kind === "followup" && report.task.requestScope.startsWith("ask:")
         ? [`  Reused the session from task #${report.task.parentId}.`]
         : []),
@@ -413,13 +420,11 @@ export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): strin
     return lines.join("\n") + "\n";
   }
 
-  const already =
-    report.delivery === "already-sent" ? ` ${theme.paint("dim", "(already delivered)")}` : "";
   if (report.synthesisRequested) {
     const final = report.synthesis?.task;
     return (
       [
-        richTaskHeader(report.task, theme, already),
+        richTaskHeader(report.task, theme, deliveryLabel),
         ...report.assignments.flatMap((a) => richAssignmentLines(a, theme, false)),
         ...(final
           ? [
@@ -442,7 +447,7 @@ export const formatTurn = (report: TurnReport, theme: Theme = plainTheme): strin
   }
 
   const lines = [
-    richTaskHeader(report.task, theme, already),
+    richTaskHeader(report.task, theme, deliveryLabel),
     ...(report.task.kind === "followup" && report.task.requestScope.startsWith("ask:")
       ? [
           subRow(
