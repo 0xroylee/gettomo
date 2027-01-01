@@ -25,10 +25,15 @@ const action = {
 export const protocol = 1;
 const standaloneApi = 1;
 const standalone = (name: Name) => official[name].channels.length === 0;
-const compatible = (name: Name, version: unknown) =>
-  typeof version === "string" &&
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) &&
-  Bun.semver.satisfies(version, official[name].version);
+const compatible = (name: Name, version: unknown, includeLegacy = false) => {
+  const spec = official[name];
+  return (
+    typeof version === "string" &&
+    /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) &&
+    (Bun.semver.satisfies(version, spec.version) ||
+      (includeLegacy && "legacy" in spec && Bun.semver.satisfies(version, spec.legacy)))
+  );
+};
 
 export type Installation = {
   standaloneApi?: number;
@@ -53,7 +58,7 @@ export function installed(home: string, name: Name): Installation | undefined {
   const entry: Installation = JSON.parse(readFileSync(file, "utf8"));
   if (
     entry?.name !== name ||
-    !compatible(name, entry.version) ||
+    !compatible(name, entry.version, true) ||
     (entry.standaloneApi !== undefined &&
       (!standalone(name) || entry.standaloneApi !== standaloneApi)) ||
     entry.command !== official[name].command ||
@@ -85,6 +90,11 @@ const workerFile = (dir: string, entry: Installation) =>
   join(dir, entry.standaloneApi ? entry.digest + ".js" : "worker.js");
 
 export function workerPath(dir: string, entry: Installation) {
+  const { name, version } = entry;
+  if (!compatible(name, version)) {
+    const remove = standalone(name) ? "" : `gettomo plugin uninstall ${name}, then `;
+    invalid(`${name} ${version} is outdated. Run ${remove}gettomo plugin install ${name}.`);
+  }
   const path = workerFile(dir, entry);
   if (!lstatSync(path).isFile() || hash(readFileSync(path, "utf8")) !== entry.digest)
     invalid("Plugin file changed. Reinstall the plugin.");

@@ -44,7 +44,7 @@ export GETTOMO_HOME="$HOME/.gettomo-factory"
 "$GETTOMO_CLI" plugin install vercel-factory
 ```
 
-To update a previous source installation, rebuild the CLI and plugin, then repeat `plugin install vercel-factory` with the same home. This keeps your configuration and task bindings. The CLI accepts stable 0.1.x, 0.2.x and 0.3.x packages declaring support for standalone API 1. If you installed an earlier preview, reinstall before running a task.
+To update a previous source installation, rebuild the CLI and plugin, then repeat `plugin install vercel-factory` with the same home. This keeps your configuration and task bindings. GetTomo 0.7.0 accepts stable Factory 0.3.x packages declaring support for standalone API 1. It lists older installations but blocks setup and task execution until you upgrade.
 
 ## Assign work
 

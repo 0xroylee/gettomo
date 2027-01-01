@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { FriendsError } from "@gettomo/core";
 import { readHomeConfigSync } from "@gettomo/storage";
 import { resolveRuntime, resolvePaseoUrl } from "./onboarding/setup.ts";
 import type { Parsed } from "./args.ts";
@@ -326,17 +327,19 @@ export function pluginHost(
         previous?.stop();
         active.delete(name);
         if (!entry?.enabled || entry.generation === failures.get(name)) continue;
-        const fail = () => {
+        const fail = (error?: unknown) => {
           active.delete(name);
           failures.set(name, entry.generation);
           io.writeError?.(
-            "Plugin " + name + " stopped. Check the installation and enable it again.\n",
+            error instanceof FriendsError
+              ? error.message + "\n"
+              : "Plugin " + name + " stopped. Check the installation and enable it again.\n",
           );
         };
         try {
           active.set(name, start(entry, home, io, parsed, ports, fail));
-        } catch {
-          fail();
+        } catch (error) {
+          fail(error);
         }
       } catch {
         previous?.stop();
