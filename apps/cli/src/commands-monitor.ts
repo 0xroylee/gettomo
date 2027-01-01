@@ -1,5 +1,7 @@
+import { configureWebhook } from "@gettomo/channels";
 import { Effect } from "effect";
 import {
+  FriendsError,
   createMonitor,
   monitorCreator,
   parseMonitorCheck,
@@ -9,7 +11,7 @@ import {
 } from "@gettomo/core";
 import { coordinator } from "@gettomo/daemon";
 import { UsageError } from "./args.ts";
-import { executor, type Command } from "./cli-context.ts";
+import { dataHome, executor, type Command } from "./cli-context.ts";
 import { sanitizeTerminalText } from "./theme.ts";
 
 function format(m: MonitorEntry) {
@@ -21,15 +23,56 @@ function integer(value: string | undefined, label: string) {
     throw new UsageError(label + " must be a positive integer");
   return Number(value);
 }
+const notify = { set: "set", show: "show", clear: "clear" } as const;
 const flags = ["title", "interval", "lifetime", "task", "request-id"];
 export const monitorCommand: Command = {
   help: "monitor",
-  flags: { values: flags },
-  run: (parsed, _io, exec, reset) => {
+  flags: { values: flags, booleans: ["key-stdin"] },
+  run: (parsed, io, exec, reset) => {
     const [action, name, ...args] = parsed.positionals;
     const values = parsed.values;
     if (action !== "add" && flags.some((f) => values.has(f)))
       throw new UsageError("Monitor options apply to add only");
+    const stdin = parsed.booleans.has("key-stdin");
+    if (stdin && (action !== "notify" || name !== notify.set))
+      throw new UsageError("--key-stdin requires monitor notify set");
+    if (action === "notify") {
+      if (
+        !(
+          (name === notify.set && args.length === 1) ||
+          ((name === notify.clear || name === notify.show) && !args.length)
+        )
+      )
+        throw new UsageError("Run gettomo monitor --help for notify actions");
+      const home = dataHome(parsed, io);
+      return Effect.tryPromise({
+        try: async () => {
+          let key = null;
+          if (stdin) {
+            const chunks: Buffer[] = [];
+            for await (const chunk of io.stdin ?? []) chunks.push(Buffer.from(chunk));
+            key = Buffer.concat(chunks)
+              .toString()
+              .replace(/\r?\n$/, "");
+          }
+          const data = configureWebhook(
+            home,
+            name === notify.set ? { url: args[0]!, key } : name === notify.clear ? null : undefined,
+          );
+          const text =
+            [
+              `url: ${data.url ?? "none"}`,
+              `key: ${data.key}`,
+              ...data.deliveries.map((d) => `${d.id} ${d.state} ${d.time} ${d.detail}`),
+            ].join("\n") + "\n";
+          return { data, text };
+        },
+        catch: (e) =>
+          e instanceof FriendsError
+            ? e
+            : new FriendsError({ code: "blocked", message: "Could not read webhook key." }),
+      });
+    }
     if (action === "list" && !name)
       return exec(MonitorStore.use((s) => s.list())).pipe(
         Effect.map((data) => ({ data, text: data.map(format).join("") || "No monitors.\n" })),

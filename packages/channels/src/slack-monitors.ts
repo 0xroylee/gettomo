@@ -1,3 +1,4 @@
+import { list, plain, recent, summary } from "./monitor-return.ts";
 import {
   createMonitor,
   FriendsError,
@@ -8,7 +9,6 @@ import {
   MonitorStore,
   type Monitor,
 } from "@gettomo/core";
-import { Effect } from "effect";
 import { socket, type Execute } from "./config.ts";
 import type { Store, Pairing, Message } from "./state.ts";
 import type { Transport } from "./socket.ts";
@@ -38,22 +38,9 @@ interface Row {
   return_state: State;
   retry_at: number | null;
 }
-const day = 86400000;
-const recent = (m: Monitor) => !m.endedAt || Date.parse(m.endedAt) >= Date.now() - day;
-const plain = (value: string) => value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, " ");
-const summary = (m: Monitor, result = m.lastText) =>
-  `#m${m.id} ${plain(m.title)} · ${m.state} · ${plain(result ?? "No result yet")}`;
 const status = (m: Monitor) =>
   summary(m) +
   `\nEvery ${m.interval}s · deadline ${m.deadline}\nLast check ${m.lastCheckedAt ?? "pending"} · errors ${m.consecutiveErrors}`;
-const list = (execute: Execute) =>
-  execute(
-    MonitorStore.use((store) =>
-      store.snapshot
-        ? store.snapshot()
-        : Effect.map(store.list(), (entries) => ({ generation: "", entries })),
-    ),
-  );
 const watchKey = (p: Pairing, channel: string, stamp: string) =>
   ["slack", p.id, channel, stamp].join(":");
 
