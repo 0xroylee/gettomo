@@ -179,6 +179,22 @@ export const unsettledMessage = (task: Task) =>
       `task #${task.id} on session ${task.agentId} has no recorded reply yet (${task.status}); nothing was sent. Run '${command}' first so each reply stays with its own task.`,
   );
 
+// Host IDs are opaque and can coincide across runtimes. Legacy links have only a host.
+const runtimeMismatch = (agentId: string) =>
+  Effect.gen(function* () {
+    const session = yield* (yield* Ledger).session(agentId);
+    const runtime = yield* AgentRuntime;
+    return session?.runtime != null && session.runtime !== sessionRuntime(runtime.name)
+      ? `session ${agentId} belongs to runtime ${session.runtime}, but the connected runtime is ${runtime.name}`
+      : null;
+  });
+
+export const requireSessionRuntime = (agentId: string) =>
+  Effect.gen(function* () {
+    const mismatch = yield* runtimeMismatch(agentId);
+    if (mismatch) return yield* failWith("conflict", mismatch);
+  });
+
 /** Refuses to resolve a stored session ID on a different runtime host. */
 export const requireHost = (expected: string, what: string) =>
   Effect.gen(function* () {
@@ -267,6 +283,7 @@ export const dispatch = (
     const prior = yield* ledger.receipt(input.scope, input.requestId);
     if (prior !== null) yield* ledger.conversation(prior.taskId);
     else if (input.parentId !== null) yield* ledger.conversation(input.parentId);
+    if (input.session.mode === "existing") yield* requireSessionRuntime(input.session.agentId);
     if (prior !== null) yield* sameAccess(prior, input.access);
     const runtimeHost =
       input.session.mode === "existing"
@@ -507,6 +524,7 @@ export const awaitTask = (
         return yield* failWith("blocked", "The receipt does not identify this session.");
       messageId = null;
     }
+    yield* requireSessionRuntime(task.agentId);
     if (deadlineMs === undefined) {
       yield* requireHost(task.host, `task #${task.id}`);
     } else {
@@ -602,6 +620,7 @@ export const withWorkspace = (report: TurnReport) =>
   Effect.gen(function* () {
     const runtime = yield* AgentRuntime;
     if (!runtime.editing || report.task.kind === "attached") return report;
+    if (yield* runtimeMismatch(report.task.agentId)) return report;
     const state = yield* runtime
       .inspect(report.task.agentId)
       .pipe(Effect.orElseSucceed(() => null));
@@ -700,6 +719,7 @@ export const reconcile = (
     const runtime = yield* AgentRuntime;
     const registry = yield* FriendRegistry;
     const host = yield* HostEnv;
+    yield* requireSessionRuntime(task.agentId);
     if (task.sessionMode === "existing") {
       let receipt = yield* ledger.receipt(task.requestScope, task.requestId);
       const collect = options?.spaceCollect;

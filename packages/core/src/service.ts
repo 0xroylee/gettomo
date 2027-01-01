@@ -36,6 +36,7 @@ import {
   promptContextChars,
   reconcile,
   requireHost,
+  requireSessionRuntime,
   sameAccess,
   type SpaceCollect,
   resumeInstruction,
@@ -43,6 +44,7 @@ import {
   type WaitOptions,
   withWorkspace,
 } from "./dispatch.ts";
+import { isCollectableLead } from "./recorded-plan.ts";
 import { finishTurn, runScope, type TurnReport } from "./plans.ts";
 import { checkName } from "./roster.ts";
 
@@ -391,6 +393,8 @@ const resumeTurn = (input: ResumeInput, spaceCollect?: SpaceCollect): TurnEffect
       }
       if (receipt?.taskId !== task.id)
         return yield* failWith("blocked", `Task #${task.id} has no matching delivery receipt.`);
+      // Collecting a recorded plan can dispatch new work on the leader’s runtime.
+      if (isCollectableLead(task)) yield* requireSessionRuntime(task.agentId);
       // The receipt records delivery, not the original failure code. Collection did not send.
       const { delivery } = existingOutcome(task, receipt);
       return yield* withWorkspace(yield* finishTurn({ task, delivery, error: null }, timed));
