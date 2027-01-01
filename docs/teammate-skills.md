@@ -15,7 +15,7 @@ The [GetTomo controller skill](../skills/gettomo/SKILL.md) is for a personal age
 Use Bun 1.4.4 or later and CLI 0.6.0 or later. The CLI includes the three procedures above. Once you have the CLI, you can install a procedure offline without cloning GetTomo.
 
 ```sh
-npm install -g gettomo@0.6.0
+npm install -g gettomo@0.7.0
 gettomo skill install investigation
 ```
 
