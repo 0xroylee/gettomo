@@ -130,7 +130,7 @@ export function manager(s: Setup, deliver: Deliver, coverage?: (work: Work) => P
     "Discuss",
     "Change priorities",
   ];
-  async function prepare(now: number, force = false, scheduled = false) {
+  async function prepare(now: number, force = false) {
     if (!force && state.plan?.day === today(now)) return state.plan;
     const previous = state.plan?.items ?? [];
     const retained = new Set(
@@ -138,7 +138,7 @@ export function manager(s: Setup, deliver: Deliver, coverage?: (work: Work) => P
         .filter((i) => held(i) && !hidden(i.work))
         .map((i) => key(i.work)),
     );
-    const inventory = await discover(s, now, true, retained, scheduled);
+    const inventory = await discover(s, now, true, retained);
     const result = await report(
       s,
       inventory,
@@ -263,7 +263,6 @@ export function manager(s: Setup, deliver: Deliver, coverage?: (work: Work) => P
       const plan = await prepare(
         now,
         state.plan?.day === today(now) && !Object.values(state.sent).includes(today(now)),
-        true,
       );
       for (const n of due) {
         state.sent[n] = plan.day;

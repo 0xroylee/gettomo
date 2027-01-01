@@ -62,10 +62,14 @@ test("install pins a compatible package, requires configuration, and keeps data 
   const data = join(s.home, "plugins", name, "data", "saved");
   writeFileSync(data, "keep");
   expect(s.json(["plugin", "disable", name])).toMatchObject({ enabled: false });
+  manifest(1, "0.2.0");
+  expect(s.run(install).status).toBe(2);
   expect(s.run(["plugin", "uninstall", name]).status).toBe(0);
   expect(existsSync(data)).toBe(true);
   expect(s.json(["plugin", "list"])).toEqual([]);
   expect(s.run(["plugin", "install", "../unknown"]).status).toBe(2);
+  expect(s.json(install)).toMatchObject({ version: "0.2.0" });
+  expect(readFileSync(data, "utf8")).toBe("keep");
 });
 
 test("GitHub Review accepts both approved releases and requires uninstall before replacement", () => {

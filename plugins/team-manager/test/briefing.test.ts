@@ -10,7 +10,7 @@ function sample() {
     id: "plan",
     day: "2026-12-27",
     other: "2 running",
-    missing: ["orca agent", "orca terminal"],
+    missing: ["rex agent", "rex terminal"],
     items: [],
   };
   function add(kind: Item["category"], count: number) {
@@ -56,7 +56,7 @@ test("a long plan puts the top three decisions and their reasons above the full 
   expect(card.text).toContain("Action 14\nReason 14");
   expect(card.text).not.toContain("Action 15\nReason 15");
   expect(card.text).toContain("Action 19");
-  expect(card.text.match(/orca/g)).toHaveLength(1);
+  expect(card.text.match(/rex/g)).toHaveLength(1);
   expect(card.text).not.toContain("Action 53");
   expect(card.text).not.toContain("Page ");
   expect(press(card, "Needs you (7)").group).toBe("needs");
