@@ -1,5 +1,5 @@
 import { removeTestDir } from "../support/tmp.ts";
-import { COORDINATOR_REPLY, sandbox } from "./cli-sandbox.ts";
+import { assignmentPlan, COORDINATOR_REPLY, sandbox } from "./cli-sandbox.ts";
 import { beforeAll, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
@@ -1481,6 +1481,53 @@ test("Paseo editable team workers require the original owner opt-in on collectio
     expect(daemon.calls[5]!.cwd).not.toBe(worker.cwd);
     expect(daemon.modeDirectories).toEqual([worker.cwd, daemon.calls[5]!.cwd]);
     f.untouched();
+  } finally {
+    await close();
+  }
+}, 30000);
+
+test("Paseo saved replies inspect workspaces only on their original host", async () => {
+  const { f, daemon, run, close } = localPaseoFixture("Done.");
+  try {
+    const ask = ["ask", "max", "inspect", "--edit", "--request-id", "worktree"];
+    const first = (await run(ask)).result;
+    const resume = ["resume", "1"];
+    expect(first.workspace.path).toBe(daemon.calls[0]!.cwd);
+    daemon.inspections.length = 0;
+    expect((await run(resume)).result.workspace).toEqual(first.workspace);
+    expect(daemon.inspections).toContain(first.task.agentId);
+    daemon.inspections.length = 0;
+    using db = new Database(join(f.home, "friends.db"));
+    db.run("UPDATE tasks SET host='another-host'");
+    db.run("UPDATE sessions SET host='another-host'");
+    const saved = (await run(resume)).result;
+    expect(saved.task.result).toBe("Done.");
+    expect(daemon.inspections).toEqual([]);
+    expect(saved.workspace).toBeUndefined();
+    await run(ask, 5);
+    expect(daemon.inspections).toEqual([]);
+    await daemon.server.stop(true);
+    const offline = (await run(resume)).result;
+    expect(offline.task.result).toBe("Done.");
+    expect(offline.workspace).toBeUndefined();
+  } finally {
+    await close();
+  }
+}, 30000);
+
+test("Paseo empty editable plans refuse inspection on a different runtime", async () => {
+  const { f, daemon, run, close } = localPaseoFixture(assignmentPlan([]));
+  try {
+    f.ok(["create", "alex", "--model", "codex/test-model", "--preset", preset.manager]);
+    f.ok(["group", "create", "engineering", "--lead", "alex", "--members", "alex,max"]);
+    const ask = ["ask", "@engineering", "inspect", "--edit-workers", "--request-id", "team"];
+    await run(ask);
+    using db = new Database(join(f.home, "friends.db"));
+    db.run("UPDATE sessions SET runtime=?", [runtimeName.rex]);
+    daemon.inspections.length = 0;
+    await run(["resume", "1", "--edit-workers"], 5);
+    await run(ask, 5);
+    expect(daemon.inspections).toEqual([]);
   } finally {
     await close();
   }

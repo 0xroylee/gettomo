@@ -21,6 +21,7 @@ export function paseoDaemon(
         options: unknown,
       ) => string),
 ) {
+  const inspections: string[] = [];
   const modeDirectories: string[] = [];
   const calls: {
     id: string;
@@ -172,11 +173,13 @@ export function paseoDaemon(
           });
         }
         const call = calls.find((c) => c.id === agentId);
-        if (m.type === "fetch_agent_request")
+        if (m.type === "fetch_agent_request") {
+          inspections.push(agentId);
           return send("fetch_agent_response", {
             agent: call ? snapshot(call).agent : null,
             error: null,
           });
+        }
         if (!call) throw Error("Unexpected Paseo request " + JSON.stringify(m));
         if (m.type === "send_agent_message_request" && typeof reply === "function") {
           const { text, ...options } = m;
@@ -261,6 +264,7 @@ export function paseoDaemon(
   return {
     server,
     calls,
+    inspections,
     modeDirectories,
     GETTOMO_PASEO_URL: "ws://127.0.0.1:" + server.port + "/ws",
     releaseLateWrite() {
