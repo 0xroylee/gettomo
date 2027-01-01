@@ -821,7 +821,7 @@ const readSpaceTask = (taskId: number) =>
 
 const appendSpace = (
   input: {
-    threadId: string;
+    threadId: string | undefined;
     groupId: string | undefined;
     target: string;
     requestId: string;
@@ -835,7 +835,8 @@ const appendSpace = (
     const { target, prompt, wait, timeoutMs } = input;
     const deadlineMs = Date.now() + timeoutMs;
     const space = yield* pinSpace(hostPin, deadlineMs);
-    const scope = space.prefix + spaceHash([input.groupId ?? null, input.threadId]);
+    const scope =
+      space.prefix + spaceHash([input.groupId ?? null, input.threadId ?? input.requestId]);
     const requestId = `${scope}:${spaceHash(input.requestId)}`;
     const ledger = yield* Ledger;
     const replay = (taskId: number) =>
@@ -865,6 +866,8 @@ const appendSpace = (
     const head = rows.at(-1);
     let parentId: number | null = null;
     if (head?._tag === "Task") {
+      if (input.threadId === undefined)
+        return yield* failWith("conflict", "Implicit thread is already occupied.", "ambiguous");
       const { task, conversation } = yield* readSpaceTask(head.task.id);
       yield* checkSpaceConversation(conversation, space);
       if (task.target !== target)
@@ -1139,6 +1142,7 @@ export const dispatchRpcMethod = (
       assertAllowedKeys(params, EMPTY_KEYS);
       return Effect.map(requirePinnedHost(hostPin), ({ runtimeHost }) => ({
         version: packageJson.version,
+        supportsImplicitThreads: true,
         host: runtimeHost,
       }));
     case SDK_RPC.ensureBot: {
@@ -1182,7 +1186,10 @@ export const dispatchRpcMethod = (
       assertAllowedKeys(params, SPACE_ASK_KEYS);
       return appendSpace(
         {
-          threadId: parseSpaceId(params["threadId"], "threadId"),
+          threadId:
+            params["threadId"] === undefined
+              ? undefined
+              : parseSpaceId(params["threadId"], "threadId"),
           groupId:
             params["groupId"] === undefined
               ? undefined

@@ -76,6 +76,54 @@ test("direct retries keep their client scope and reject changed inputs without a
   expect(sb.state().messages).toHaveLength(2);
 });
 
+test("an implicit direct turn cannot inherit an occupied thread but exact retries still replay", async () => {
+  const { sb, tomo, options } = fixture({});
+  sb.setup();
+  const max = await tomo.agents.retrieve("max");
+  const threadId = "ticket-42";
+  const first = await max.ask("first", { threadId, idempotencyKey: "event-1" });
+  const again = await new GetTomo(options).agents.retrieve("max");
+  await expect(again.ask("independent", { idempotencyKey: threadId })).rejects.toMatchObject({
+    code: "conflict",
+    idempotencyKey: threadId,
+    message: expect.stringContaining("unused key"),
+  });
+  expect(sb.state().messages).toHaveLength(1);
+
+  // An older SDK could have recorded this exact turn as a follow-up.
+  const follow = await max.ask("independent", { threadId, idempotencyKey: threadId });
+  expect(follow.report.task.parentId).toBe(first.id);
+  expect((await again.ask("independent", { idempotencyKey: threadId })).id).toBe(follow.id);
+
+  const root = await max.ask("new", { idempotencyKey: "another" });
+  const next = await again.ask("continue", { threadId: "another", idempotencyKey: "next" });
+  expect(next.report.task.parentId).toBe(root.id);
+  expect((await again.ask("new", { idempotencyKey: "another" })).id).toBe(root.id);
+  expect(sb.state().messages).toHaveLength(4);
+});
+
+test("a lost direct acknowledgement explains possible delivery and recovers with one send", async () => {
+  const { sb, tomo, options } = fixture({});
+  sb.setup();
+  const max = await tomo.agents.retrieve("max");
+  sb.setScenario({ faults: { start: "uncertain-after", inspect: "unavailable" } });
+  const idempotencyKey = "lost-sdk";
+  await expect(max.ask("private prompt", { idempotencyKey })).rejects.toMatchObject({
+    code: "unavailable",
+    rpcCode: -32007,
+    idempotencyKey,
+    message:
+      "Delivery may have occurred. Retry with the same agent, prompt, thread and idempotency key.",
+  });
+  expect(sb.state().messages).toHaveLength(1);
+  sb.setScenario({});
+  const again = await new GetTomo(options).agents.retrieve("max");
+  const recovered = await again.ask("private prompt", { idempotencyKey });
+  expect(recovered.status).toBe(status.completed);
+  expect((await again.ask("private prompt", { idempotencyKey })).id).toBe(recovered.id);
+  expect(sb.state().messages).toHaveLength(1);
+});
+
 test("history hints keep out-of-scope and missing turns indistinguishable", async () => {
   const { sb, tomo } = fixture({});
   sb.setup();

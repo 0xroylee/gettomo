@@ -161,7 +161,7 @@ type RpcResults = {
   [rpcMethod.runResume]: RunData;
   [rpcMethod.runCancel]: RunData;
   [rpcMethod.ensureTeam]: CatalogGroup;
-  [rpcMethod.sdkInfo]: { version: string; host: string };
+  [rpcMethod.sdkInfo]: { version: string; host: string; supportsImplicitThreads?: boolean };
   [rpcMethod.catalog]: TomoCatalog;
   [rpcMethod.ask]: TomoTurnReport;
   [rpcMethod.resume]: TomoTurnReport;
@@ -236,6 +236,10 @@ const codeFromRpcNumber = (rpcCode: number): TomoErrorCode => {
 // Use only the method and structured failure fields. A missing history entry
 // must give the same guidance whether it is absent or outside the current scope.
 function recoveryHint(method: keyof RpcResults, code: TomoErrorCode, reason: unknown) {
+  if (method === rpcMethod.spaceAsk && code === "unavailable")
+    return "Delivery may have occurred. Retry with the same agent, prompt, thread and idempotency key.";
+  if (method === rpcMethod.spaceAsk && code === "conflict" && reason === "ambiguous")
+    return "This key matches an existing thread. Nothing was sent. Use an unused key for independent work or specify threadId to continue.";
   if (method === rpcMethod.spaceAsk && code === "conflict" && reason === "request_mismatch")
     return "This key was used for different work. Retry with the original inputs or use a new key for new work.";
   if (code === "not-found" && (method === rpcMethod.spaceThread || method === rpcMethod.thread))
@@ -297,6 +301,7 @@ export function spawnRpcClient(connection: ReturnType<typeof prepareRpcConnectio
   let active: PendingCall | null = null;
   let activeTimer: ReturnType<typeof setTimeout> | null = null;
   let nextId = 1;
+  let supportsImplicitThreads = false;
   let spawned = false;
   let closing = false;
   let deadReason: TomoError | null = null;
@@ -673,7 +678,11 @@ export function spawnRpcClient(connection: ReturnType<typeof prepareRpcConnectio
       return enqueue(rpcMethod.runCancel, { id }, true, READ_RPC_TIMEOUT_MS);
     },
     ensureTeam: (params) => enqueue(rpcMethod.ensureTeam, params, true, READ_RPC_TIMEOUT_MS),
-    sdkInfo: () => enqueue(rpcMethod.sdkInfo, {}, false, READ_RPC_TIMEOUT_MS),
+    async sdkInfo() {
+      const info = await enqueue(rpcMethod.sdkInfo, {}, false, READ_RPC_TIMEOUT_MS);
+      supportsImplicitThreads = info.supportsImplicitThreads === true;
+      return info;
+    },
     catalog(): Promise<TomoCatalog> {
       const closed = checkOpen();
       if (closed !== null) return Promise.reject(closed);
@@ -865,7 +874,11 @@ export function spawnRpcClient(connection: ReturnType<typeof prepareRpcConnectio
       ]);
       if (invalid) throw invalid;
       const timeoutMs = turnTimeout(params);
-      return enqueue(rpcMethod.spaceAsk, { ...params, timeoutMs }, true, timeoutMs);
+      // Older workers require the key as threadId even for independent turns.
+      const threadId = supportsImplicitThreads
+        ? params.threadId
+        : (params.threadId ?? params.requestId);
+      return enqueue(rpcMethod.spaceAsk, { ...params, threadId, timeoutMs }, true, timeoutMs);
     },
 
     async spaceResume(params) {

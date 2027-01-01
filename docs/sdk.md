@@ -82,7 +82,7 @@ const reply = await api.ask("List the changed endpoints.", {
 console.log(reply.status, reply.result);
 ```
 
-Use the same thread ID and a new key for a follow-up. Without a thread ID, each new request starts independently. [Recover a direct turn](#recover-a-direct-turn) through the client that started it. The [Slack example](../examples/slack.ts) maps verified DM events to stable IDs. The app owns authentication and duplicate reply prevention.
+Use the same thread ID and a new key for a follow-up. Without a thread ID, the key also names the new thread. If that name is occupied, an exact retry reuses the recorded turn and a new request gets a `conflict` before sending. Use an unused key for independent work. Upgrade both the SDK and CLI for this check. Older pairs can append to a matching thread. [Recover a direct turn](#recover-a-direct-turn) through the client that started it. The [Slack example](../examples/slack.ts) maps verified DM events to stable IDs. The app owns authentication and duplicate reply prevention.
 
 ## Recover a direct turn
 
@@ -95,7 +95,7 @@ Save the client, teammate, prompt, thread ID if supplied, and key before sending
 | `gettomo ask max … --no-wait --json` | `gettomo task <id> --json` or `tomo.history(taskId)` | `gettomo resume <id> --json` |
 | `max.ask(prompt, { wait: false, idempotencyKey })` | `tomo.agents.history(reply.id)` | `tomo.agents.resume(reply.id)` |
 
-If the response was lost before you could save the ID, repeat the original call with the exact inputs and key. A `conflict` can mean that the original prompt differs. Check the saved request before choosing a new key for new work. For `not-found`, check the client, history method and connection settings before resubmitting. Resolve pending permissions in the runtime.
+An `unavailable` error from a direct send can mean the runtime received the message but lost the acknowledgement. If you have no task ID, repeat the original call with the exact inputs and key. A `conflict` can mean that the original prompt differs. Check the saved request before choosing a new key for new work. For `not-found`, check the client, history method and connection settings before resubmitting. Resolve pending permissions in the runtime.
 
 ## Resume a team run
 

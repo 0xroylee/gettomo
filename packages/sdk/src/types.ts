@@ -100,7 +100,7 @@ export type EnsureBotParams = {
 
 export interface SpaceAskParams
   extends Pick<AskParams, "target" | "prompt" | "requestId" | "wait" | "timeoutMs"> {
-  readonly threadId: string;
+  readonly threadId?: string | undefined;
   readonly groupId?: string | undefined;
 }
 
