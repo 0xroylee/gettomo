@@ -74,14 +74,17 @@ export const trySubmitRun = (input: SubmitRun) =>
       runtime: runtime.name,
       host,
     };
-    if (!input.reservedPrefix || !requestId.startsWith(input.reservedPrefix))
-      return yield* queue.add(run, env.now());
-    const prior = yield* queue.replay(run);
+    const prior =
+      input.reservedPrefix && requestId.startsWith(input.reservedPrefix)
+        ? yield* queue.replay(run)
+        : yield* queue.add(run, env.now());
     if (!prior)
       return yield* failWith(
         "invalid",
         `The ${input.reservedPrefix} prefix is reserved. Choose a different request ID for new work.`,
       );
+    // SDK callers must not learn which runtime owns a key outside this checkout.
+    if (input.reservedPrefix || prior.run.cwd === env.cwd) yield* checkRunRuntime(prior.run);
     return prior;
   });
 
@@ -122,7 +125,7 @@ export const ownsRun = (run: GroupRun) =>
     return runtime.name === run.runtime && (yield* runtime.host()) === run.host;
   });
 
-const checkRunRuntime = (run: GroupRun) =>
+export const checkRunRuntime = (run: GroupRun) =>
   run.runtime === retiredRuntime.orca ? failWith("conflict", orcaRemoved) : Effect.void;
 
 const requireOwner = (run: GroupRun) =>

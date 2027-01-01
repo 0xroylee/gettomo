@@ -12,7 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import type { FriendConfig } from "../../packages/core/src/index.ts";
+import { type FriendConfig, orcaRemoved, retiredRuntime } from "../../packages/core/src/index.ts";
 import GetTomo, {
   type AgentAvatar,
   avatar,
@@ -520,6 +520,44 @@ test("run add reserves sdk: for exact replays without creating or changing queue
   );
   expect(sb.json([...add, "sdk:new"], 2).error.message).toContain("sdk:");
   expect(await tomo.runs.list()).toMatchObject([{ id: run.id, idempotencyKey: "cli-178" }]);
+  expect(readFileSync(path)).toEqual(before);
+  expect(sb.state().messages).toHaveLength(0);
+});
+
+test("retired Orca runs refuse CLI and SDK replays without changing queued work", async () => {
+  const { sb, tomo, options } = fixture();
+  const engineering = await tomo.teams.create(team);
+  const add = ["run", "add", "@" + team.name, "Review", "--request-id"];
+  const { run } = sb.json([...add, "legacy"]);
+  sb.json([...add, "ordinary"]);
+  const path = join(sb.home, "runs.db");
+  {
+    using queue = new Database(path);
+    queue.run("UPDATE runs SET runtime=?, host=?", [retiredRuntime.orca, "orca:legacy"]);
+    queue.run("UPDATE runs SET request_id=? WHERE id=?", ["sdk:legacy", run.id]);
+  }
+  const before = readFileSync(path);
+  const conflict = { code: "conflict", exitCode: 5, message: orcaRemoved };
+  for (const key of ["sdk:legacy", "ordinary"])
+    expect(sb.json([...add, key], 5).error.message).toBe(orcaRemoved);
+  for (const prompt of ["Review", "Changed"])
+    await expect(engineering.run(prompt, { idempotencyKey: "legacy" })).rejects.toMatchObject(
+      conflict,
+    );
+  for (const call of [tomo.runs.retrieve, tomo.runs.resume, tomo.runs.cancel])
+    await expect(call(run.id)).rejects.toMatchObject(conflict);
+  const other = join(sb.dir, "away");
+  mkdirSync(other);
+  const away = new GetTomo({ ...options, cwd: other });
+  const awayTeam = await away.teams.retrieve(team.name);
+  await expect(awayTeam.run("Changed", { idempotencyKey: "legacy" })).rejects.toMatchObject({
+    message: "Request conflicts with current state.",
+  });
+  await expect(away.runs.resume(run.id)).rejects.toMatchObject({
+    message: "Session no longer visible in this workspace.",
+  });
+  expect(await tomo.runs.list()).toEqual([]);
+  expect(sb.json(["run", "list"])).toHaveLength(2);
   expect(readFileSync(path)).toEqual(before);
   expect(sb.state().messages).toHaveLength(0);
 });

@@ -936,6 +936,7 @@ const inspectRun = (
     if (!run.requestId.startsWith(Runs.SDK_PREFIX) || (yield* HostEnv).cwd !== run.cwd)
       return yield* failWith("conflict", "Session no longer visible in this workspace.");
     const ledger = yield* Ledger;
+    yield* Runs.checkRunRuntime(run);
     const conversation = run.leadTask === null ? null : yield* ledger.conversation(run.leadTask);
     if (
       conversation &&
