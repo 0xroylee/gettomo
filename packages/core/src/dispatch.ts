@@ -179,6 +179,20 @@ export const unsettledMessage = (task: Task) =>
       `task #${task.id} on session ${task.agentId} has no recorded reply yet (${task.status}); nothing was sent. Run '${command}' first so each reply stays with its own task.`,
   );
 
+/** Refuses to resolve a stored session ID on a different runtime host. */
+export const requireHost = (expected: string, what: string) =>
+  Effect.gen(function* () {
+    const runtime = yield* AgentRuntime;
+    const current = yield* runtime.host();
+    if (current !== expected) {
+      return yield* failWith(
+        "conflict",
+        `${what} belongs to host ${expected}, but the connected host is ${current}; refusing to continue it on a different host`,
+      );
+    }
+    return current;
+  });
+
 // Host IDs are opaque and can coincide across runtimes. Legacy links have only a host.
 const runtimeMismatch = (agentId: string) =>
   Effect.gen(function* () {
@@ -193,20 +207,6 @@ export const requireSessionRuntime = (agentId: string) =>
   Effect.gen(function* () {
     const mismatch = yield* runtimeMismatch(agentId);
     if (mismatch) return yield* failWith("conflict", mismatch);
-  });
-
-/** Refuses to resolve a stored session ID on a different runtime host. */
-export const requireHost = (expected: string, what: string) =>
-  Effect.gen(function* () {
-    const runtime = yield* AgentRuntime;
-    const current = yield* runtime.host();
-    if (current !== expected) {
-      return yield* failWith(
-        "conflict",
-        `${what} belongs to host ${expected}, but the connected host is ${current}; refusing to continue it on a different host`,
-      );
-    }
-    return current;
   });
 
 export const existingOutcome = (task: Task, receipt: DeliveryReceipt): DispatchResult => {

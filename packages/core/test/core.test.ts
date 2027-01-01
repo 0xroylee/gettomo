@@ -1022,6 +1022,7 @@ test("resume only enforces caller cwd when explicitly requested", async () => {
       conversation: () => Effect.succeed({ root: task, tasks: [task] }),
       getTask: () => Effect.succeed(task),
       receipt: () => Effect.succeed(receipt),
+      session: () => Effect.succeed(null),
       settleReceipt: (input) =>
         Effect.sync(() => {
           writes.push("receipt");
