@@ -36,7 +36,31 @@ echo '{"state":"succeeded","text":"ready"}'
     if (r.status) throw Error(r.stdout + r.stderr);
     return JSON.parse(r.stdout);
   };
+  function finish(id: number, status: string, endedAt = new Date().toISOString()) {
+    const db = new Database(s.home + "/monitors.db");
+    try {
+      const row = db
+        .query<{ body: string }, [number]>("SELECT body FROM monitors WHERE id=?")
+        .get(id)!;
+      const body = JSON.stringify({
+        ...JSON.parse(row.body),
+        state: status,
+        endedAt,
+        updatedAt: endedAt,
+        consecutiveErrors: status === "broken" ? 5 : 0,
+      });
+      db.run("UPDATE monitors SET body=?,state=?,digest=? WHERE id=?", [
+        body,
+        status,
+        new Bun.CryptoHasher("sha256").update(body).digest("hex"),
+        id,
+      ]);
+    } finally {
+      db.close();
+    }
+  }
   return {
+    finish,
     ...s,
     set,
     db: s.home + "/webhook.db",
@@ -315,7 +339,10 @@ test("validation, key redaction, permissions and damaged store isolation", async
   expect(r.stdout + r.stderr).not.toContain(key);
   expect(r.stdout).toContain("key: set");
   chmodSync(s.db, 0o644);
-  expect(s.json([...notify, "show"], 4).error.code).toBe("blocked");
+  const error = s.json([...notify, "show"], 4).error;
+  expect(error.code).toBe("blocked");
+  expect(error.message).toContain("chmod 600 " + s.db);
+  expect(error.message).not.toContain(key);
   chmodSync(s.db, 0o600);
   writeFileSync(s.db, key);
   for (const action of [["set", url], ["clear"], ["show"]]) {
@@ -346,31 +373,7 @@ test("terminal backlog skips stopped and stale entries, expires pending retries"
         : new Response();
     },
   });
-  const path = s.home + "/monitors.db";
   const old = new Date(Date.now() - 86401000).toISOString();
-  function finish(id: number, status: string, endedAt = new Date().toISOString()) {
-    const db = new Database(path);
-    try {
-      const row = db
-        .query<{ body: string }, [number]>("SELECT body FROM monitors WHERE id=?")
-        .get(id)!;
-      const body = JSON.stringify({
-        ...JSON.parse(row.body),
-        state: status,
-        endedAt,
-        updatedAt: endedAt,
-        consecutiveErrors: status === "broken" ? 5 : 0,
-      });
-      db.run("UPDATE monitors SET body=?,state=?,digest=? WHERE id=?", [
-        body,
-        status,
-        new Bun.CryptoHasher("sha256").update(body).digest("hex"),
-        id,
-      ]);
-    } finally {
-      db.close();
-    }
-  }
   try {
     for (const status of [
       state.succeeded,
@@ -381,7 +384,7 @@ test("terminal backlog skips stopped and stale entries, expires pending retries"
       state.succeeded,
     ]) {
       const { id } = s.add();
-      finish(id, status, id === 6 ? old : undefined);
+      s.finish(id, status, id === 6 ? old : undefined);
     }
     s.start();
     await Bun.sleep(1100);
@@ -392,7 +395,7 @@ test("terminal backlog skips stopped and stale entries, expires pending retries"
     expect(s.show().deliveries).toContainEqual(
       expect.objectContaining({ id: "#m6", state: state.skipped }),
     );
-    finish(1, state.succeeded, old);
+    s.finish(1, state.succeeded, old);
     s.start();
     await until(() => s.show().deliveries[0].state === state.expired);
     expect(calls).toHaveLength(4);
@@ -442,3 +445,177 @@ test("one POST at a time, then show the latest ten across clear", async () => {
     server.stop(true);
   }
 }, 45000);
+
+test("damaged pending and posting receipts stay untouched while a healthy neighbor sends", async () => {
+  const s = fixture();
+  const calls: number[] = [];
+  const server = Bun.serve({
+    ...loopback,
+    async fetch(req) {
+      const { monitor } = (await req.json()) as { monitor: { number: number } };
+      calls.push(monitor.number);
+      return new Response();
+    },
+  });
+  try {
+    s.set(server.url.href);
+    for (let id = 1; id <= 4; id++) s.finish(s.add().id, state.succeeded);
+    s.start();
+    await until(() => calls.length === 4);
+    s.stop();
+    const db = new Database(s.db);
+    try {
+      db.run("UPDATE deliveries SET state='pending' WHERE id=1");
+      expect(s.json([...notify, "show"], 4).error.code).toBe("blocked");
+      db.run("UPDATE deliveries SET state='posting' WHERE id=2");
+      db.run("UPDATE deliveries SET state='pending',detail='HTTP 503' WHERE id=3");
+      db.run("UPDATE deliveries SET state='pending',detail='ECONNREFUSED',retry_at=-1 WHERE id=4");
+    } finally {
+      db.close();
+    }
+    const healthy = s.add().id;
+    s.finish(healthy, state.succeeded);
+    s.start();
+    await until(() => calls.includes(healthy));
+    s.stop();
+    expect(calls).toEqual([1, 2, 3, 4, 5]);
+    for (const action of ["show", "clear"])
+      expect(s.json([...notify, action], 4).error.code).toBe("blocked");
+    const read = new Database(s.db, { readonly: true });
+    try {
+      expect(read.query("SELECT state,detail FROM deliveries WHERE id=2").get()).toEqual({
+        state: state.posting,
+        detail: "HTTP 200",
+      });
+    } finally {
+      read.close();
+    }
+  } finally {
+    s.stop();
+    server.stop(true);
+  }
+}, 30000);
+
+test("Retry-After honors all HTTP dates in UTC and rejects malformed dates", async () => {
+  const s = fixture();
+  const date = new Date(Date.now() + 300000);
+  const imf = date.toUTCString();
+  const [, day, month, year, time] = imf.split(" ");
+  const weekday = date.toLocaleString("en-US", { weekday: "long", timeZone: "UTC" });
+  const values = [
+    imf,
+    `${weekday}, ${day}-${month}-${year!.slice(-2)} ${time} GMT`,
+    `${imf.slice(0, 3)} ${month} ${String(Number(day)).padStart(2, " ")} ${time} ${year}`,
+    "bogus 2026 GMT",
+    "bogus 2026 GMT",
+    "Fri, 31 Feb 2026 00:00:00 GMT",
+  ];
+  let calls = 0;
+  const server = Bun.serve({
+    ...loopback,
+    async fetch(req) {
+      const id = ((await req.json()) as { monitor: { number: number } }).monitor.number;
+      calls++;
+      return new Response(null, {
+        status: id % 2 ? 503 : 429,
+        headers: { "Retry-After": values[id - 1]! },
+      });
+    },
+  });
+  try {
+    s.set(server.url.href);
+    for (const _ of values) s.finish(s.add().id, state.succeeded);
+    s.start();
+    await until(() => calls >= values.length);
+    await Bun.sleep(1200);
+    s.stop();
+    const due = Math.floor(date.getTime() / 1000) * 1000;
+    const db = new Database(s.db, { readonly: true });
+    try {
+      expect(db.query("SELECT state,retry_at FROM deliveries ORDER BY id").all()).toEqual([
+        ...Array.from({ length: 3 }, () => ({ state: state.pending, retry_at: due })),
+        ...[state.refused, state.unconfirmed, state.refused].map((outcome) => ({
+          state: outcome,
+          retry_at: null,
+        })),
+      ]);
+    } finally {
+      db.close();
+    }
+    expect(calls).toBe(values.length);
+  } finally {
+    s.stop();
+    server.stop(true);
+  }
+}, 30000);
+
+test("HTTP 600 leaves an unconfirmed receipt that show and clear can read", async () => {
+  const s = fixture();
+  let calls = 0;
+  const server = Bun.listen({
+    ...loopback,
+    socket: {
+      data(socket) {
+        calls++;
+        socket.end("HTTP/1.1 600 Custom\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+      },
+    },
+  });
+  try {
+    s.set("http://127.0.0.1:" + server.port + "/hook");
+    s.add();
+    s.start();
+    await until(() => calls > 0);
+    s.stop();
+    expect(s.show().deliveries[0]).toMatchObject({ state: state.unconfirmed, detail: "UNKNOWN" });
+    expect(s.json([...notify, "clear"]).url).toBeNull();
+  } finally {
+    s.stop();
+    server.stop(true);
+  }
+}, 30000);
+
+test("pending receipts expire after monitor store replacement even without a target", async () => {
+  const s = fixture();
+  let calls = 0;
+  const server = Bun.serve({
+    ...loopback,
+    fetch() {
+      calls++;
+      return calls === 1
+        ? new Response(null, { status: 503, headers: { "Retry-After": "3600" } })
+        : new Response();
+    },
+  });
+  try {
+    s.set(server.url.href);
+    const id = s.add().id;
+    const deadline = Date.now() + 7000;
+    s.finish(id, state.succeeded, new Date(deadline - 86400000).toISOString());
+    s.start();
+    await until(() => s.show().deliveries[0]?.state === state.pending);
+    s.stop();
+    const db = new Database(s.db, { readonly: true });
+    try {
+      expect(db.query("SELECT deadline FROM deliveries").get()).toEqual({ deadline });
+    } finally {
+      db.close();
+    }
+    renameSync(s.home + "/monitors.db", s.home + "/previous.db");
+    s.add();
+    s.start();
+    await until(() => calls === 2);
+    s.json([...notify, "clear"]);
+    await Bun.sleep(Math.max(0, deadline - Date.now()) + 2100);
+    expect(
+      s
+        .show()
+        .deliveries.map((r: { state: string }) => r.state)
+        .toSorted(),
+    ).toEqual([state.expired, sent]);
+    expect(calls).toBe(2);
+  } finally {
+    s.stop();
+    server.stop(true);
+  }
+}, 30000);

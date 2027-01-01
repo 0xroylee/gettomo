@@ -1,3 +1,4 @@
+import { maxRetryDelay } from "./webhook-retry.ts";
 import type { Database } from "bun:sqlite";
 import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
@@ -27,15 +28,6 @@ export const unsentCodes = [
   "ENETUNREACH",
   "EHOSTUNREACH",
 ] as const;
-const detailCodes = new Set<string>([
-  "",
-  ...unsentCodes,
-  "INVALID_TARGET",
-  "TIMEOUT",
-  "ECONNRESET",
-  "UNKNOWN",
-  "INTERRUPTED",
-]);
 export type State = (typeof delivery)[keyof typeof delivery];
 export interface Target {
   url: string;
@@ -49,7 +41,7 @@ const tables = [
   `CREATE TABLE deliveries (
  id INTEGER NOT NULL, generation TEXT NOT NULL,
  state TEXT NOT NULL CHECK(state IN ('${Object.values(delivery).join("','")}')),
- time INTEGER NOT NULL, detail TEXT NOT NULL, retry_at INTEGER,
+ time INTEGER NOT NULL, detail TEXT NOT NULL, retry_at INTEGER, deadline INTEGER NOT NULL,
  PRIMARY KEY(id,generation)
 ) STRICT`,
 ];
@@ -58,6 +50,58 @@ const blocked = () =>
     code: "blocked",
     message: "Unreadable webhook.db. Check the store and its permissions.",
   });
+export interface Receipt {
+  id: number;
+  generation: string;
+  state: State;
+  time: number;
+  detail: string;
+  retry_at: number | null;
+  deadline: number;
+}
+export const unsentDelay = 60000;
+const timestamp = (value: number) =>
+  Number.isSafeInteger(value) && value > 0 && value <= 8640000000000000;
+const ambiguous = new Set(["TIMEOUT", "ECONNRESET", "UNKNOWN", "INTERRUPTED"]);
+export function validReceipt(row: Receipt) {
+  const { id, time, detail, retry_at: retry, deadline, state } = row;
+  if (!Number.isSafeInteger(id) || id < 1 || !timestamp(time) || !timestamp(deadline)) return false;
+  if (state !== delivery.pending && retry !== null) return false;
+  const neverSent = detail === "INVALID_TARGET" || unsentCodes.some((code) => code === detail);
+  const throttled = detail === "HTTP 429" || detail === "HTTP 503";
+  switch (state) {
+    case delivery.pending:
+      return (
+        retry !== null &&
+        timestamp(retry) &&
+        retry >= time &&
+        (neverSent ? retry - time === unsentDelay : throttled && retry - time <= maxRetryDelay)
+      );
+    case delivery.expired:
+      return neverSent || throttled;
+    case delivery.posting:
+    case delivery.skipped:
+      return detail === "";
+    case delivery.sent:
+      return /^HTTP 2\d\d$/.test(detail);
+    case delivery.refused:
+      return /^HTTP [34]\d\d$/.test(detail);
+    case delivery.unconfirmed:
+      return ambiguous.has(detail) || /^HTTP [15]\d\d$/.test(detail);
+    default:
+      return false;
+  }
+}
+
+// Call inside the same immediate transaction that checked the prior state.
+export function saveReceipt(db: Database, row: Receipt) {
+  if (!validReceipt(row)) throw blocked();
+  db.run(
+    "INSERT OR REPLACE INTO deliveries(id,generation,state,time,detail,retry_at,deadline) VALUES(?,?,?,?,?,?,?)",
+    [row.id, row.generation, row.state, row.time, row.detail, row.retry_at, row.deadline],
+  );
+}
+
 const digest = ({ url, key }: Target) =>
   createHash("sha256")
     .update(JSON.stringify([url, key]))
@@ -101,6 +145,15 @@ export function openWebhook(home: string, mode: (typeof access)[keyof typeof acc
     createPrivateDatabaseFile(path);
   }
   const file = stat ?? lstatSync(path);
+  if (file.isFile() && (file.mode & 0o177) !== 0) {
+    const quoted = /^[a-zA-Z0-9_./-]+$/.test(path)
+      ? path
+      : "'" + path.replaceAll("'", "'\\''") + "'";
+    throw new FriendsError({
+      code: "blocked",
+      message: "Webhook database permissions are too broad. Run chmod 600 " + quoted,
+    });
+  }
   if (!file.isFile() || (file.mode & 0o777) !== 0o600 || stat?.size === 0) throw blocked();
   const db = mode === access.read ? readStore(path) : openExistingDatabase(path);
   try {
@@ -145,21 +198,16 @@ export function configureWebhook(home: string, change?: Target | null) {
       const run = () => {
         const saved = target(db);
         if (saved && !validTarget(saved)) throw blocked();
-        const deliveries = db
-          .query<{ id: number; state: State; time: number; detail: string }, []>(
-            "SELECT id,state,time,detail FROM deliveries ORDER BY time DESC,rowid DESC LIMIT 10",
-          )
-          .all()
-          .map((row) => {
-            if (
-              !Object.values(delivery).includes(row.state) ||
-              !Number.isSafeInteger(row.id) ||
-              row.id < 1 ||
-              !(detailCodes.has(row.detail) || /^HTTP [1-5]\d\d$/.test(row.detail))
-            )
-              throw blocked();
-            return { ...row, id: "#m" + row.id, time: new Date(row.time).toISOString() };
-          });
+        const rows = db
+          .query<Receipt, []>("SELECT * FROM deliveries ORDER BY time DESC,rowid DESC")
+          .all();
+        if (!rows.every(validReceipt)) throw blocked();
+        const deliveries = rows.slice(0, 10).map(({ id, state, time, detail }) => ({
+          id: "#m" + id,
+          state,
+          time: new Date(time).toISOString(),
+          detail,
+        }));
         if (change)
           db.run("INSERT OR REPLACE INTO target VALUES(1,?,?,?)", [
             change.url,
@@ -174,7 +222,8 @@ export function configureWebhook(home: string, change?: Target | null) {
     } finally {
       db.close();
     }
-  } catch {
+  } catch (error) {
+    if (error instanceof FriendsError) throw error;
     throw blocked();
   }
 }

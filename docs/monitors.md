@@ -141,7 +141,7 @@ The bridge sends any unsettled Monitor that ended within the last 24 hours, **in
 }
 ```
 
-Delivery is at most once per Monitor within a monitor store generation. Replacing the monitor store starts a new generation, even if IDs repeat. The bridge records `posting` before sending and retries only when it knows the request did not leave or the receiver explicitly asks it to retry. A crash can cost a delivery. Changing the URL never replays a settled result.
+Delivery is at most once per Monitor within a monitor store generation. Replacing the monitor store starts a new generation, even if IDs repeat. The bridge records `posting` before sending and retries only when it knows the request did not leave or the receiver explicitly asks it to retry. A crash can cost a delivery. Changing the URL never replays a settled result. The bridge waits up to 7 seconds for a webhook post in progress once it begins closing its chat connections.
 
 | Outcome | Delivery state and next step |
 | --- | --- |

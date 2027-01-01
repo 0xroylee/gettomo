@@ -9,28 +9,23 @@ import {
   target,
   validTarget,
   unsentCodes,
+  unsentDelay,
+  validReceipt,
+  saveReceipt,
+  type Receipt,
   type State,
   type Target,
 } from "./webhook-store.ts";
+import { retryAfter } from "./webhook-retry.ts";
 
-function retryAfter(value: string | null) {
-  if (!value) return;
-  const delay = /^\d+$/.test(value)
-    ? Number(value) * 1000
-    : /GMT$/i.test(value)
-      ? Date.parse(value) - Date.now()
-      : NaN;
-  return Number.isNaN(delay) ? undefined : Date.now() + Math.min(3600000, Math.max(0, delay));
-}
 interface Outcome {
   state: State;
   detail: string;
   retry?: number;
 }
-const pending = (detail: string, retry = Date.now() + 60000): Outcome => ({
+const pending = (detail: string): Outcome => ({
   state: delivery.pending,
   detail,
-  retry,
 });
 async function post(m: Monitor, t: Target, version: string, stop: AbortSignal): Promise<Outcome> {
   if (!validTarget(t)) return pending("INVALID_TARGET");
@@ -61,10 +56,12 @@ async function post(m: Monitor, t: Target, version: string, stop: AbortSignal): 
     });
     void response.body?.cancel().catch(() => undefined);
     const status = response.status;
+    if (!Number.isInteger(status) || status < 100 || status > 599)
+      return { state: delivery.unconfirmed, detail: "UNKNOWN" };
     const detail = "HTTP " + status;
     if (status === 429 || status === 503) {
       const retry = retryAfter(response.headers.get("retry-after"));
-      if (retry !== undefined) return pending(detail, retry);
+      if (retry !== undefined) return { state: delivery.pending, detail, retry };
     }
     return {
       detail,
@@ -87,28 +84,56 @@ async function post(m: Monitor, t: Target, version: string, stop: AbortSignal): 
   }
 }
 
-function claim(db: Database, m: Monitor, generation: string) {
-  const ids = [m.id, generation];
-  const row = db
-    .query<{ state: State; retry_at: number | null }, [number, string]>(
-      "SELECT state,retry_at FROM deliveries WHERE id=? AND generation=?",
+function lookup(db: Database, id: number, generation: string) {
+  return db
+    .query<Receipt, [number, string]>("SELECT * FROM deliveries WHERE id=? AND generation=?")
+    .get(id, generation);
+}
+
+// The elected bridge runs passes serially. Recover lost answers and expire
+// retries even when the target or the original monitor store is gone.
+function recover(db: Database) {
+  const time = Date.now();
+  const rows = db
+    .query<Receipt, [number]>(
+      "SELECT * FROM deliveries WHERE state='posting' OR (state='pending' AND deadline<?)",
     )
-    .get(m.id, generation);
-  if (row && row.state !== delivery.pending) return;
-  const now = Date.now();
-  if (row && !recent(m)) {
-    db.run(
-      "UPDATE deliveries SET state='expired',time=?,retry_at=NULL WHERE id=? AND generation=?",
-      [now, ...ids],
-    );
-    return;
+    .all(time);
+  for (const row of rows) {
+    if (!validReceipt(row)) continue;
+    if (row.state === delivery.posting)
+      saveReceipt(db, { ...row, time, state: delivery.unconfirmed, detail: "INTERRUPTED" });
+    else saveReceipt(db, { ...row, time, state: delivery.expired, retry_at: null });
   }
-  if (row?.retry_at && row.retry_at > now) return;
+}
+
+function claim(db: Database, m: Monitor, generation: string) {
+  if (!m.endedAt) return;
+  const row = lookup(db, m.id, generation);
+  const time = Date.now();
+  const deadline = Date.parse(m.endedAt) + 86400000;
+  if (row) {
+    if (!validReceipt(row) || row.state !== delivery.pending) return;
+    if (row.deadline < time || !recent(m)) {
+      saveReceipt(db, { ...row, time, state: delivery.expired, retry_at: null });
+      return;
+    }
+    if (row.deadline !== deadline || row.retry_at === null || row.retry_at > time) return;
+  }
   const current = target(db);
   if (!current) return;
   const state = recent(m) ? delivery.posting : delivery.skipped;
-  db.run("INSERT OR REPLACE INTO deliveries VALUES(?,?,?,?,'',NULL)", [...ids, state, now]);
+  saveReceipt(db, { id: m.id, generation, state, time, deadline, detail: "", retry_at: null });
   return state === delivery.posting ? current : undefined;
+}
+
+function settle(db: Database, id: number, generation: string, result: Outcome) {
+  const row = lookup(db, id, generation);
+  if (!row || !validReceipt(row) || row.state !== delivery.posting) return;
+  const time = Date.now();
+  const retry_at =
+    result.state === delivery.pending ? Math.max(time, result.retry ?? time + unsentDelay) : null;
+  saveReceipt(db, { ...row, time, state: result.state, detail: result.detail, retry_at });
 }
 
 export function startWebhook(home: string, execute: Execute, version: string) {
@@ -124,13 +149,8 @@ export function startWebhook(home: string, execute: Execute, version: string) {
     const db = openWebhook(home, access.bridge);
     if (!db) return;
     store = db;
-    // Only the elected bridge runs passes, serially. An outstanding claim lost its answer.
-    db.run(
-      "UPDATE deliveries SET state='unconfirmed',time=?,detail='INTERRUPTED' WHERE state='posting'",
-      [Date.now()],
-    );
-    if (!target(db) && !db.query("SELECT 1 FROM deliveries WHERE state='pending' LIMIT 1").get())
-      return;
+    db.transaction(() => recover(db)).immediate();
+    if (!target(db)) return;
     const { generation, entries } = await list(execute);
     if (draining) return;
     const take = db.transaction((m: Monitor) => claim(db, m, generation));
@@ -142,10 +162,7 @@ export function startWebhook(home: string, execute: Execute, version: string) {
       if (!current) continue;
       const result = await post(m, current, version, abort.signal);
       if (abort.signal.aborted) return;
-      db.run(
-        "UPDATE deliveries SET state=?,time=?,detail=?,retry_at=? WHERE id=? AND generation=? AND state='posting'",
-        [result.state, Date.now(), result.detail, result.retry ?? null, m.id, generation],
-      );
+      db.transaction(() => settle(db, m.id, generation, result)).immediate();
     }
   }
   const tick = () => {
