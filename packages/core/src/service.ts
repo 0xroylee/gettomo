@@ -2,7 +2,7 @@ import { monitorContext } from "./leader-monitors.ts";
 import { sessionRuntime } from "./model.ts";
 import { Effect } from "effect";
 import { planRoute, routingMembers } from "./directory.ts";
-import { type FriendsError, failWith } from "./errors.ts";
+import { type FriendsError, failWith, sdkThreadOwnershipConflict } from "./errors.ts";
 import {
   type FriendConfig,
   type FriendPaths,
@@ -530,7 +530,7 @@ const manualLinkTarget = (agentId: string) =>
     if (existing?.taskId != null) {
       const { root } = yield* ledger.conversation(existing.taskId);
       if (isSdkSpaceScope(root.requestScope))
-        return yield* failWith("conflict", "Continue this thread through its owning Space.");
+        return yield* Effect.fail(sdkThreadOwnershipConflict());
     }
     return existing;
   });
@@ -545,8 +545,7 @@ export const link = (taskId: number, agentId: string) =>
     if (!AGENT_ID.test(agentId)) return yield* failWith("invalid", `invalid agent ID "${agentId}"`);
     // Integrity guard: the whole conversation must be readable before any runtime call.
     const { root } = yield* ledger.conversation(taskId);
-    if (isSdkSpaceScope(root.requestScope))
-      return yield* failWith("conflict", "Continue this thread through its owning Space.");
+    if (isSdkSpaceScope(root.requestScope)) return yield* Effect.fail(sdkThreadOwnershipConflict());
     const task = yield* ledger.getTask(taskId);
     const receipt = yield* ledger.receipt(task.requestScope, task.requestId);
     const unsettled =

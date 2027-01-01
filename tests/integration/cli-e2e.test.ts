@@ -1807,6 +1807,24 @@ describe("gettomo e2e (scripted runtime)", () => {
     expect(s.run(["list"]).status).toBe(0);
   });
 
+  test("link <friend> tells the operator to collect before sending a follow-up", () => {
+    const s = sandbox({ sessions: [{ id: "existing-1", lastMessage: "Earlier work done" }] });
+    s.setup();
+    const linked = s.run(["link", "max", "--agent", "existing-1"]);
+    expect(linked.status).toBe(0);
+    expect(linked.stdout).toContain(
+      "Run 'gettomo resume 1' without a prompt to collect its current reply.\nAfter collection, run 'gettomo resume 1 \"<prompt>\"' to follow up.",
+    );
+    expect(s.run(["resume", "1", "Continue"]).status).toBe(5);
+    expect(s.json(["resume", "1"]).task).toMatchObject({
+      status: turnStatus.completed,
+      result: "Earlier work done",
+    });
+    expect(s.state().messages).toHaveLength(0);
+    expect(s.run(["resume", "1", "Continue"]).status).toBe(0);
+    expect(s.state().messages).toEqual([{ agent_id: "existing-1", prompt: "Continue" }]);
+  });
+
   test("link <friend> tracks an existing session and resume refuses another host", () => {
     const s = sandbox({
       host: "host-a",

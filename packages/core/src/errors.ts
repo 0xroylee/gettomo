@@ -27,6 +27,13 @@ export class FriendsError extends Schema.TaggedError<FriendsError>()("FriendsErr
   ),
 }) {}
 
+export const sdkThreadOwnershipConflict = () =>
+  new FriendsError({
+    code: "conflict",
+    message:
+      "Reopen the SDK client that started this thread and inspect it with tomo.agents.history(id) using the original SDK task ID.",
+  });
+
 export const failWith = (
   code: ErrorCode,
   message: string,

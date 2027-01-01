@@ -522,7 +522,7 @@ export const workCommands: Record<string, Command> = {
           text:
             delivery === "already-sent"
               ? `Session ${agent} is already tracked as task #${task.id}.\n`
-              : `Task #${task.id} now tracks session ${agent} for ${task.friend} (${session?.model ?? "unknown model"}, host ${task.host}). Nothing was sent.\nRun '${NAME} resume ${task.id}' to wait for its reply, or '${NAME} resume ${task.id} "<prompt>"' to follow up.\n`,
+              : `Task #${task.id} now tracks session ${agent} for ${task.friend} (${session?.model ?? "unknown model"}, host ${task.host}). Nothing was sent.\nRun '${NAME} resume ${task.id}' without a prompt to collect its current reply.\nAfter collection, run '${NAME} resume ${task.id} "<prompt>"' to follow up.\n`,
         })),
       );
     },

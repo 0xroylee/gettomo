@@ -1,5 +1,11 @@
 export { type AdapterDescriptor, type AdapterKind, defineAdapterPackage } from "./adapter.ts";
-export { ErrorCode, exitCodeFor, FriendsError, failWith } from "./errors.ts";
+export {
+  ErrorCode,
+  exitCodeFor,
+  FriendsError,
+  failWith,
+  sdkThreadOwnershipConflict,
+} from "./errors.ts";
 export * from "./model.ts";
 export { dailyBriefing, spaceBriefing, briefingText, type Briefing } from "./briefing.ts";
 export {

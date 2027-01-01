@@ -76,6 +76,36 @@ test("direct retries keep their client scope and reject changed inputs without a
   expect(sb.state().messages).toHaveLength(2);
 });
 
+test("CLI ownership guidance sends users back to public SDK history", async () => {
+  const { sb, tomo, options } = fixture({});
+  sb.setup();
+  const max = await tomo.agents.retrieve("max");
+  const turn = await max.ask("SDK-only prompt", { idempotencyKey: "sdk-only-key" });
+  expect(turn.status).toBe(status.completed);
+
+  const conflict = {
+    code: "conflict",
+    message:
+      "Reopen the SDK client that started this thread and inspect it with tomo.agents.history(id) using the original SDK task ID.",
+  } as const;
+  for (const args of [
+    ["resume", String(turn.id), "Continue"],
+    ["link", "max", "--agent", turn.report.task.agentId],
+    ["link", String(turn.id), "--agent", turn.report.task.agentId],
+  ]) {
+    expect(sb.run(args)).toEqual({
+      status: 5,
+      stdout: "",
+      stderr: `gettomo: ${conflict.message}\n`,
+    });
+    expect(sb.json(args, 5)).toEqual({ error: conflict });
+  }
+  const reopened = new GetTomo(options);
+  const history = await reopened.agents.history(turn.id);
+  expect(history.turns.map((entry) => entry.taskId)).toEqual([turn.id]);
+  expect(sb.state().messages).toHaveLength(1);
+});
+
 test("an implicit direct turn cannot inherit an occupied thread but exact retries still replay", async () => {
   const { sb, tomo, options } = fixture({});
   sb.setup();
