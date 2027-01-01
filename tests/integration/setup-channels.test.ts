@@ -1,4 +1,4 @@
-import { experimental } from "../../apps/cli/src/experimental.ts";
+import { discordOptIn, experimental } from "../../apps/cli/src/experimental.ts";
 import { removeTestDir } from "../support/tmp.ts";
 import { Database } from "bun:sqlite";
 import { beforeAll, expect, test } from "bun:test";
@@ -728,6 +728,8 @@ for (const [network, manual] of [
       expect(await child.exited).toBe(0);
       await waitFor(() => closed === (network === "slack" && !manual ? 2 : 1));
       expect(s.json([network, "status"])).toMatchObject({ owner, dm: null });
+      const restart = `If the bridge started without ${discordOptIn}, stop it and start it again with that setting.`;
+      expect(screen.includes(restart)).toBe(network === experimental.discord && !manual);
       expect(screen).toContain(
         "Step 2/4 · Verify owner · " + (network === "discord" ? "Owner (234)" : owner),
       );

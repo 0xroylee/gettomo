@@ -4309,9 +4309,15 @@ slackTest(
     const saved = bindings();
     expect(saved.discord).toBeTruthy();
     expect(saved.slack).toBeTruthy();
-    for (const args of [[...channels, "slack"], enable]) {
+    await command("slack", "disconnect");
+    await command("slack", "connect", "--owner", "U1", "--dm", "alex");
+    const slack = openStore(s.home, "slack", true);
+    const newPairing = slack.current()!.id;
+    slack.close();
+    expect(newPairing).not.toBe(saved.slack);
+    for (const args of [enable, [...channels, "slack"]]) {
       await command(...args);
-      expect(bindings()).toEqual(saved);
+      expect(bindings()).toEqual({ slack: newPairing, discord: saved.discord });
       expect(snapshot()).toEqual(before);
       expect(discordRequests).toEqual([]);
     }
@@ -4347,12 +4353,22 @@ slackTest(
     }
 
     await command(...channels, "slack");
-    expect(bindings()).toEqual({ slack: saved.slack });
+    expect(bindings()).toEqual({ slack: newPairing });
     await command(...channels, discord);
     expect(bindings()).toEqual({ discord: saved.discord });
     delete monitorEnv["GETTOMO_EXPERIMENTAL"];
     discordRequests.length = 0;
-    await refuse(enable, snapshot());
+    const discordOnly = snapshot();
+    await refuse(enable, discordOnly);
+    const custom = join(s.home, "commands.yaml");
+    writeFileSync(custom, "today: {description: Review, target: max, prompt: Check}\n", {
+      mode: 0o600,
+    });
+    await refuse([...channels, discord], discordOnly);
+    await refuse(enable, discordOnly);
+    unlinkSync(custom);
+    writeFileSync(join(s.home, "plugins/team-manager/worker.js"), "changed worker");
+    await refuse(enable, discordOnly);
     expect(discordRequests).toEqual([]);
   },
 );

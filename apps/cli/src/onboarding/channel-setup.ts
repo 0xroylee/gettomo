@@ -593,6 +593,11 @@ export async function setupChannel(
             ...(network === experimental.discord
               ? [`Keep ${discordOptIn} set for Discord commands and the bridge.`]
               : []),
+            ...(network === experimental.discord && daemonStatus?.running
+              ? [
+                  `If the bridge started without ${discordOptIn}, stop it and start it again with that setting.`,
+                ]
+              : []),
             "gettomo " + network + " status",
             ...(daemonStatus?.running ? [] : ["gettomo bridge start"]),
           ],

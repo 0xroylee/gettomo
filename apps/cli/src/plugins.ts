@@ -187,16 +187,13 @@ function install(
     rmSync(temp, { recursive: true, force: true });
   }
 }
-function bind(home: string, selected: string[]) {
+function bind(home: string, selected: string[], discordEnabled: boolean) {
+  const hint = discordEnabled ? "" : ` Discord requires ${discordOptIn}.`;
   const bindings: Installation["bindings"] = {};
-  if (!selected.length)
-    invalid(
-      `Choose paired owner DMs with --channels slack,discord. Discord requires ${discordOptIn}.`,
-    );
+  if (!selected.length) invalid(`Choose paired owner DMs with --channels slack,discord.${hint}`);
   for (const id of selected) {
     const network =
-      networks.find((n) => n === id) ??
-      invalid(`Unknown channel. Choose slack or discord. Discord requires ${discordOptIn}.`);
+      networks.find((n) => n === id) ?? invalid(`Unknown channel. Choose slack or discord.${hint}`);
     const store = openStore(home, network, true);
     try {
       const current = store.current();
@@ -337,16 +334,8 @@ export const pluginCommand: Command = {
                 invalid("Check gettomo plugin --help.");
               entry = { ...current, generation: randomUUID(), enabled: verb === action.enable };
               if (entry.enabled) {
-                if (commands.some((c) => c.name === entry.command))
-                  invalid(
-                    "A chat command already uses /tomo " +
-                      entry.command +
-                      ". Rename it before enabling this plugin.",
-                  );
-                workerPath(dir, entry);
-                const keepDiscord =
-                  !experimentalEnabled(io.env, experimental.discord) &&
-                  experimental.discord in current.bindings;
+                const discordEnabled = experimentalEnabled(io.env, experimental.discord);
+                const keepDiscord = !discordEnabled && experimental.discord in current.bindings;
                 const selected =
                   channels?.split(",") ??
                   summary(current).channels.filter(
@@ -354,7 +343,14 @@ export const pluginCommand: Command = {
                   );
                 if (keepDiscord && !selected.length)
                   throw new FriendsError({ code: "usage", message: experimentalMessage.discord });
-                entry.bindings = bind(home, selected);
+                if (commands.some((c) => c.name === entry.command))
+                  invalid(
+                    "A chat command already uses /tomo " +
+                      entry.command +
+                      ". Rename it before enabling this plugin.",
+                  );
+                workerPath(dir, entry);
+                entry.bindings = bind(home, selected, discordEnabled);
                 const supported: readonly string[] = official[name].channels;
                 if (Object.keys(entry.bindings).some((n) => !supported.includes(n)))
                   invalid(name + " supports " + supported.join(", ") + ".");
