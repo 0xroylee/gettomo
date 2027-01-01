@@ -18,6 +18,7 @@ import {
   AgentRuntime,
   paseoCodexEditMode,
   runtimeName,
+  retiredRuntime,
   findActivityCandidates,
   HostEnv,
   readActivity,
@@ -642,8 +643,8 @@ test("home defaults round-trip with private mode and only the active runtime's s
       runtime: "herdr",
       herdrSession: "dev.session-2",
     });
-    await run(writeHomeConfig(home, { runtime: "orca" }));
-    expect(await run(readHomeConfig(home))).toEqual({ runtime: "orca" });
+    await run(writeHomeConfig(home, { runtime: "rex" }));
+    expect(await run(readHomeConfig(home))).toEqual({ runtime: "rex" });
     await run(writeHomeConfig(home, { runtime: "rex", avatarStyle: "winkfold:doodles" }));
     expect(await run(readHomeConfig(home))).toEqual({
       runtime: "rex",
@@ -677,15 +678,15 @@ test("provider edit modes round-trip only on Paseo and require private settings"
     const legacy = { ...config, paseoCodexEditMode: paseoCodexEditMode.review };
     await run(writeHomeConfig(home, legacy));
     expect(await run(readHomeConfig(home))).toEqual(legacy);
-    await run(writeHomeConfig(home, { ...legacy, runtime: runtimeName.orca }));
-    expect(await run(readHomeConfig(home))).toEqual({ runtime: runtimeName.orca });
+    await run(writeHomeConfig(home, { ...legacy, runtime: runtimeName.rex }));
+    expect(await run(readHomeConfig(home))).toEqual({ runtime: runtimeName.rex });
   } finally {
     removeTestDir(home);
   }
 });
 
 test.each([
-  "runtime: orca\npaseoEditModes: {claude: bypassPermissions}",
+  "runtime: rex\npaseoEditModes: {claude: bypassPermissions}",
   "runtime: paseo\npaseoEditModes: {}",
   "runtime: paseo\npaseoEditModes: [full]",
   "runtime: paseo\npaseoEditModes: {claude: false}",
@@ -740,7 +741,7 @@ test.each([
   "runtime: paseo\npaseoCodexEditMode: true",
   "runtime: paseo\npaseoCodexEditMode: null",
   "runtime: paseo\npaseoCodexEditMode: auto\npaseoCodexEditMode: full-access",
-  "runtime: orca\npaseoCodexEditMode: full-access",
+  "runtime: rex\npaseoCodexEditMode: full-access",
   "runtime: rex\navatarStyle: invalid",
   "runtime: rex\navatarStyle: winkfold:all",
   "runtime: rex\navatarStyle: 42",
@@ -864,6 +865,34 @@ const claimDelivered = async (ledger: ReturnType<typeof makeSqliteLedger>, input
   );
   await run(ledger.updateTask(claim.task.id, { status: "completed" }, input.now));
 };
+
+test("unfiltered watch reads retain the retired runtime", async () => {
+  const path = join(temp(), "friends.db");
+  const ledger = makeSqliteLedger(path);
+  const { now } = claimInput("watch");
+  try {
+    await claimDelivered(ledger, claimInput("watch"));
+    const session = { agentId: "agent-watch", host: "h1", runtime: retiredRuntime.orca };
+    await run(
+      ledger.linkSession({
+        ...session,
+        friend: "max",
+        model: "model",
+        taskId: 1,
+        origin: "created",
+        createdAt: now,
+      }),
+    );
+    await run(
+      ledger.setSessionWatch({ ...session, followed: true, expectedRevision: 0, updatedAt: now }),
+    );
+    expect(await run(ledger.listSessionWatches(undefined))).toEqual([
+      { ...session, followed: true, revision: 1, updatedAt: now },
+    ]);
+  } finally {
+    ledger.close();
+  }
+});
 
 test("Activity watches use revision parity, transactional CAS and authorization", async () => {
   const path = join(temp(), "friends.db");

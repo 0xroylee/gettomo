@@ -8,7 +8,7 @@ import { setup } from "./terminal-sandbox.ts";
 
 beforeAll(buildCli);
 
-for (const host of [runtime.orca, runtime.paseo]) {
+for (const host of [runtime.rex, runtime.paseo]) {
   test(`SDK recovers a background team run on ${host} without dispatching twice`, async () => {
     const fixture = setup(host);
     const daemon = host === runtime.paseo ? paseoDaemon(fixture.home) : undefined;

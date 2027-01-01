@@ -1,21 +1,5 @@
 /** Domain records shared by core, adapters and the CLI. All plain data. */
 
-export const runtimeLabel = (name: string): string => {
-  switch (name) {
-    case "paseo":
-    case "scripted":
-      return "Paseo";
-    case "orca":
-      return "Orca";
-    case "herdr":
-      return "Herdr";
-    case "rex":
-      return "Rex";
-    default:
-      return name ? name[0]!.toUpperCase() + name.slice(1) : "the runtime";
-  }
-};
-
 export const presetIds = ["manager", "engineer"] as const;
 export type PresetId = (typeof presetIds)[number];
 export type FriendPreset = PresetId | "custom";
@@ -279,7 +263,7 @@ export type SessionLinkOrigin = (typeof sessionLinkOrigin)[keyof typeof sessionL
 export const sessionLinkOrigins = Object.values(sessionLinkOrigin);
 
 export interface SessionLink {
-  readonly runtime?: RuntimeName | "scripted" | null | undefined;
+  readonly runtime?: StoredRuntimeName | "scripted" | null | undefined;
   readonly agentId: string;
   readonly host: string;
   readonly friend: string;
@@ -294,7 +278,7 @@ export interface SessionWatch {
   readonly agentId: string;
   readonly followed: boolean;
   readonly revision: number;
-  readonly runtime: RuntimeName | "scripted" | null;
+  readonly runtime: StoredRuntimeName | "scripted" | null;
   readonly updatedAt: string;
 }
 
@@ -459,14 +443,12 @@ export const isAdapterRequestId = (requestId: string): boolean => taskOrigin(req
 
 export const runtimeName = {
   paseo: "paseo",
-  orca: "orca",
   herdr: "herdr",
   rex: "rex",
   alma: "alma",
 } as const;
 export const runtimeNames = [
   runtimeName.paseo,
-  runtimeName.orca,
   runtimeName.herdr,
   runtimeName.rex,
   runtimeName.alma,
@@ -474,6 +456,27 @@ export const runtimeNames = [
 export type RuntimeName = (typeof runtimeNames)[number];
 export const isRuntimeName = (value: string): value is RuntimeName =>
   (runtimeNames as ReadonlyArray<string>).includes(value);
+
+export const retiredRuntime = { orca: "orca" } as const;
+export const storedRuntimeNames = [...runtimeNames, retiredRuntime.orca] as const;
+export type StoredRuntimeName = (typeof storedRuntimeNames)[number];
+export const isStoredRuntimeName = (value: string): value is StoredRuntimeName =>
+  storedRuntimeNames.some((name) => name === value);
+export const orcaRemoved = "Orca support was removed in 0.7.0. Run gettomo setup --runtime paseo.";
+
+const runtimeLabels: Record<StoredRuntimeName, string> = {
+  [runtimeName.paseo]: "Paseo",
+  [runtimeName.herdr]: "Herdr",
+  [runtimeName.rex]: "Rex",
+  [runtimeName.alma]: "Alma",
+  [retiredRuntime.orca]: "Orca",
+};
+
+export const runtimeLabel = (name: string): string => {
+  if (name === "scripted") return runtimeLabels[runtimeName.paseo];
+  if (isStoredRuntimeName(name)) return runtimeLabels[name];
+  return name ? name[0]!.toUpperCase() + name.slice(1) : "the runtime";
+};
 
 export const sessionRuntime = (name: string) =>
   name === "scripted" || isRuntimeName(name) ? name : null;
@@ -492,7 +495,7 @@ export interface HomeConfig {
   readonly paseoEditModes?: PaseoEditModes | undefined;
   readonly promptContextChars?: number | undefined;
   readonly paseoCodexEditMode?: PaseoCodexEditMode | undefined;
-  readonly runtime: RuntimeName;
+  readonly runtime: StoredRuntimeName;
   readonly paseoUrl?: string | undefined;
   readonly herdrSession?: string | undefined;
   readonly avatarStyle?: AvatarStyle | undefined;

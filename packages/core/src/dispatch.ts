@@ -1,8 +1,10 @@
-import { sessionRuntime } from "./model.ts";
 import { Duration, Effect, Option } from "effect";
 import { FriendsError, failWith, type ErrorCode } from "./errors.ts";
 import {
   EDIT_WORKERS_MESSAGE_PREFIX,
+  retiredRuntime,
+  orcaRemoved,
+  sessionRuntime,
   taskKind,
   status as taskStatus,
   type DeliveryReceipt,
@@ -179,10 +181,14 @@ export const unsettledMessage = (task: Task) =>
       `task #${task.id} on session ${task.agentId} has no recorded reply yet (${task.status}); nothing was sent. Run '${command}' first so each reply stays with its own task.`,
   );
 
+export const checkTaskHost = (host: string) =>
+  host.startsWith(retiredRuntime.orca + ":") ? failWith("conflict", orcaRemoved) : Effect.void;
+
 /** Refuses to resolve a stored session ID on a different runtime host. */
 export const requireHost = (expected: string, what: string) =>
   Effect.gen(function* () {
     const runtime = yield* AgentRuntime;
+    yield* checkTaskHost(expected);
     const current = yield* runtime.host();
     if (current !== expected) {
       return yield* failWith(
@@ -260,13 +266,16 @@ export const dispatch = (
     if (input.access === "edit" && !runtime.editing)
       return yield* failWith(
         "unavailable",
-        `the ${runtime.name} runtime cannot run editable sessions; use --runtime orca, herdr or rex. Nothing was sent.`,
+        `the ${runtime.name} runtime cannot run editable sessions; use --runtime herdr or rex. Nothing was sent.`,
       );
     // Integrity guard before any runtime call: a repeated request or a task added to a
     // conversation needs that whole conversation readable. The claim checks again atomically.
     const prior = yield* ledger.receipt(input.scope, input.requestId);
-    if (prior !== null) yield* ledger.conversation(prior.taskId);
-    else if (input.parentId !== null) yield* ledger.conversation(input.parentId);
+    const existingTaskId = prior?.taskId ?? input.parentId;
+    if (existingTaskId !== null) {
+      const { root } = yield* ledger.conversation(existingTaskId);
+      yield* checkTaskHost(root.host);
+    }
     if (prior !== null) yield* sameAccess(prior, input.access);
     const runtimeHost =
       input.session.mode === "existing"

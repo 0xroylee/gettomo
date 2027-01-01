@@ -3,7 +3,7 @@ import { planMarkup } from "./recorded-plan.ts";
 import { parseTarget } from "./target.ts";
 import { Effect } from "effect";
 import { failWith } from "./errors.ts";
-import { type GroupRun, type RunState } from "./model.ts";
+import { type GroupRun, retiredRuntime, orcaRemoved, type RunState } from "./model.ts";
 import { AgentRuntime, FriendRegistry, HostEnv, Ledger, RunQueue } from "./ports.ts";
 import { DEFAULT_LIMIT } from "./prompts.ts";
 import {
@@ -122,8 +122,12 @@ export const ownsRun = (run: GroupRun) =>
     return runtime.name === run.runtime && (yield* runtime.host()) === run.host;
   });
 
+const checkRunRuntime = (run: GroupRun) =>
+  run.runtime === retiredRuntime.orca ? failWith("conflict", orcaRemoved) : Effect.void;
+
 const requireOwner = (run: GroupRun) =>
   Effect.gen(function* () {
+    yield* checkRunRuntime(run);
     if (yield* ownsRun(run)) return;
     const runtime = yield* AgentRuntime;
     return yield* failWith(
@@ -242,6 +246,7 @@ export const stepRun = (id: number, waitMs = 500, deadlineMs?: number) =>
     const queue = yield* RunQueue;
     const env = yield* HostEnv;
     let run = yield* queue.get(id);
+    yield* checkRunRuntime(run);
     if (run.state === "cancelled") {
       // A run cancelled while planning: cancel its plan once the lead has answered.
       if (run.leadTask !== null && run.note !== "closed") {
@@ -379,6 +384,7 @@ export const cancelRun = (id: number, key?: string) =>
     const queue = yield* RunQueue;
     const env = yield* HostEnv;
     const run = yield* queue.get(id);
+    yield* checkRunRuntime(run);
     if (run.state === "queued" && key === undefined) {
       const after = yield* queue.update(
         run.id,

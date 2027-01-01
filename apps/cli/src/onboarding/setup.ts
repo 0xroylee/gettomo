@@ -4,6 +4,8 @@ import { readSetupTeam } from "./team-state.ts";
 import { WINKFOLD_STYLE_OPTIONS, resolveWinkfoldAvatarUrl } from "@gettomo/channels";
 import {
   AVATAR_STYLE_REQUIREMENT,
+  retiredRuntime,
+  orcaRemoved,
   Friends,
   FriendsError,
   isRuntimeName,
@@ -23,9 +25,9 @@ import {
 } from "@gettomo/core";
 import {
   DEFAULT_PASEO_URL,
-  hasTerminalHostBinary,
   isValidPaseoUrl,
   makePaseoRuntime,
+  terminalHosts,
   probeTerminalHost,
 } from "@gettomo/runtimes";
 import { findExecutable, gettomoEnv } from "@gettomo/platform";
@@ -128,7 +130,7 @@ export async function setupHome(
   if (prompts && !parsed.values.has("runtime")) {
     const [paseoReady, ...hosts] = await Promise.all([
       isValidPaseoUrl(paseoUrl) ? reachable(paseoUrl) : Promise.resolve(false),
-      ...(["orca", "herdr", "rex"] as const).map((kind) => probeTerminalHost(kind, io.env)),
+      ...terminalHosts.map((kind) => probeTerminalHost(kind, io.env)),
     ] as const);
     if (
       runtime === "paseo" &&
@@ -182,7 +184,7 @@ export async function setupHome(
                   value: null,
                   label: "Install or start a runtime, then rerun setup",
                   description:
-                    "GetTomo needs Paseo, Orca, Herdr, Rex or Alma. Press Enter to cancel setup.",
+                    "GetTomo needs Paseo, Herdr, Rex or Alma. Press Enter to cancel setup.",
                 },
                 ...choicesFor(ordered),
               ],
@@ -193,8 +195,8 @@ export async function setupHome(
       }
     }
   }
-  if (!isRuntimeName(runtime))
-    throw new UsageError("Choose paseo, orca, herdr, rex or alma for setup.");
+  if (runtime === retiredRuntime.orca) throw new UsageError(orcaRemoved);
+  if (!isRuntimeName(runtime)) throw new UsageError("Choose paseo, herdr, rex or alma for setup.");
   if (runtime !== "paseo" && parsed.values.has("paseo-url"))
     throw new UsageError("--paseo-url only applies to Paseo.");
   if (runtime !== "herdr" && parsed.values.has("herdr-session"))
@@ -236,11 +238,6 @@ export async function setupHome(
     avatarStyle,
   };
   const warnings: string[] = [];
-  if (runtime === runtimeName.orca) {
-    if (!hasTerminalHostBinary(runtime, io.env))
-      warnings.push("Install the Orca CLI and register this project in Orca before sending work.");
-    else write(railLine(theme, "Orca needs the current project registered as a worktree.") + "\n");
-  }
   const warnOverride = (setting: string, savedValue: string | undefined) => {
     const modern = "GETTOMO_" + setting;
     const legacy = "FRIENDS_" + setting;
@@ -279,6 +276,7 @@ export async function setupHome(
     warnings,
     currentAvatarStyle,
     persist,
+    saved?.runtime === retiredRuntime.orca,
   );
   const team = await readSetupTeam(execute);
 
@@ -343,6 +341,7 @@ async function setupTeam(
   warnings: string[],
   currentAvatarStyle: AvatarStyle | undefined,
   persist: (nextAvatarStyle?: AvatarStyle | null) => Promise<string>,
+  repairing: boolean,
 ) {
   const { friends, groups } = existing;
   const hasTeam = friends.length > 0 || groups.length > 0;
@@ -541,7 +540,7 @@ async function setupTeam(
   }
 
   // Fresh home: 2-prompt fast path (Provider -> Model) directly creates the starter team.
-  if (prompts && configured === undefined && ready.length === 0) {
+  if ((prompts || repairing) && configured === undefined && ready.length === 0) {
     const path = await persist();
     const message =
       "No ready models found on " +

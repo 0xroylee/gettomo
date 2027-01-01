@@ -1,4 +1,5 @@
 import { removeTestDir } from "../support/tmp.ts";
+import { spawnSync } from "node:child_process";
 import { Database } from "bun:sqlite";
 import { beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -23,39 +24,13 @@ test("setup guards non-TTY, JSON, and damaged config before changing it", () => 
   }
 });
 
-const runtime = { orca: "orca", rex: "rex" } as const;
+const runtime = { rex: "rex" } as const;
 const taskKind = { group: "group" } as const;
 const rexEnv = {
   GETTOMO_REX_BIN: "/bin/sh",
   GETTOMO_CODEX_BIN: "/bin/sh",
   GETTOMO_CODEX_MODELS: "fixture-model",
 };
-
-test("Orca setup warns about a missing launcher while saving the offline roster", () => {
-  const s = sandbox();
-  try {
-    const args = ["setup", "--yes", "--runtime", runtime.orca];
-    const env = {
-      GETTOMO_RUNTIME: runtime.orca,
-      GETTOMO_ORCA_BIN: join(s.dir, "missing-orca"),
-      GETTOMO_CODEX_BIN: "/bin/sh",
-      GETTOMO_CODEX_MODELS: "fixture-model",
-    };
-    const first = s.run(args, env);
-    expect(first.status, first.stderr).toBe(0);
-    expect(first.stdout).toContain("Teammates: alex, max");
-    expect(first.stderr).toContain("Install the Orca CLI");
-    expect(first.stderr).toContain("register");
-    const json = s.run([...args, "--json"], env);
-    expect(json.status).toBe(0);
-    expect(JSON.parse(json.stdout).warnings).toContain(first.stderr.trim());
-    const installed = s.run([...args, "--json"], { ...env, GETTOMO_ORCA_BIN: "/bin/sh" });
-    expect(installed.status).toBe(0);
-    expect(JSON.parse(installed.stdout).warnings).toEqual([]);
-  } finally {
-    removeTestDir(s.dir);
-  }
-});
 
 test("README quick start shows the starter team, delegated task and final report", () => {
   const testScript = "bun test";
@@ -105,7 +80,7 @@ test("setup bootstraps Rex, keeps existing memory and starts the daemon only on 
   mkdirSync(project);
   const bundled = readFileSync(bin, "utf8");
   const contextMarker =
-    "const runtimeKind = selected?.runtime ?? resolveRuntime(parsed, io, homeConfig);";
+    "const runtimeKind = selected?.runtime ?? resolveRuntime(parsed, io, defaults);";
   expect(bundled).toContain(contextMarker);
   writeFileSync(
     executable,
@@ -223,7 +198,7 @@ test("an invalid model leaves the saved config and its selected runtime untouche
   try {
     mkdirSync(s.home);
     const config = join(s.home, "config.yaml");
-    writeFileSync(config, "# keep the original text\nruntime: orca\n");
+    writeFileSync(config, "# keep the original text\nruntime: herdr\n");
     const original = readFileSync(config);
     const result = s.run(
       ["setup", "--yes", "--runtime", "rex", "--model", "codex/missing", "--json"],
@@ -272,7 +247,7 @@ test("a damaged coordinator database blocks setup before rewriting saved default
     writeFileSync(coordinator, "damaged coordinator", { mode: 0o600 });
     const originalConfig = readFileSync(config);
     const originalDb = readFileSync(coordinator);
-    const result = s.json(["setup", "--yes", "--runtime", "orca"], 4);
+    const result = s.json(["setup", "--yes", "--runtime", "rex"], 4);
     expect(result.error.message).toContain("coordinator.db");
     expect(readFileSync(config)).toEqual(originalConfig);
     expect(readFileSync(coordinator)).toEqual(originalDb);
@@ -407,4 +382,127 @@ PRAGMA user_version=6;`);
     s.json(["bridge", "stop"]);
   }
   expect(files.map((f) => readFileSync(f))).toEqual(before);
+});
+
+const removed = "Orca support was removed in 0.7.0. Run gettomo setup --runtime paseo.";
+test("Orca selection fails through flags, environment, panel and bridge, and disappears from help", () => {
+  const s = sandbox();
+  const env = { HOME: s.dir, GETTOMO_HOME: s.home, PATH: process.env["PATH"] };
+  for (const args of [
+    ["sessions", "--all"],
+    ["panel", "--json"],
+    ["bridge", "start"],
+    ["activity", "--json"],
+    ["setup"],
+    ["daemon", "run"],
+    ["setup", "--yes"],
+  ]) {
+    for (const variable of ["GETTOMO_RUNTIME", "FRIENDS_RUNTIME", null]) {
+      const result = spawnSync(bin, variable ? args : [...args, "--runtime", "orca"], {
+        cwd: s.dir,
+        env: variable ? { ...env, [variable]: "orca" } : env,
+        encoding: "utf8",
+        timeout: 5000,
+      });
+      expect(result.status, result.stderr).toBe(2);
+      expect(result.stdout + result.stderr).toContain(removed);
+    }
+  }
+  for (const args of [["--help"], ["setup", "--help"], ["plugin", "--help"], ["mcp", "--help"]])
+    expect(s.run(args).stdout).not.toMatch(/orca/i);
+});
+
+test("only setup replaces a retired Orca config and retains home settings", () => {
+  const s = sandbox();
+  mkdirSync(s.home);
+  const path = join(s.home, "config.yaml");
+  const original = "runtime: orca\npromptContextChars: 2048\n";
+  writeFileSync(path, original);
+  const run = (args: string[]) =>
+    spawnSync(bin, args, {
+      cwd: s.dir,
+      env: {
+        HOME: s.dir,
+        GETTOMO_HOME: s.home,
+        PATH: process.env["PATH"],
+        GETTOMO_PASEO_URL: "ws://127.0.0.1:9/ws",
+      },
+      encoding: "utf8",
+    });
+  for (const args of [["sessions"], ["setup", "--yes"], ["bridge", "start"]]) {
+    const result = run(args);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain(removed);
+    expect(readFileSync(path, "utf8")).toBe(original);
+  }
+  const repair = run(["setup", "--yes", "--runtime", "paseo"]);
+  expect(repair.status, repair.stderr).toBe(0);
+  expect(Bun.YAML.parse(readFileSync(path, "utf8"))).toMatchObject({
+    runtime: "paseo",
+    promptContextChars: 2048,
+  });
+});
+
+test("mixed Orca history stays readable and frozen through setup and bridge scans", async () => {
+  const s = sandbox();
+  s.setup();
+  const host = "orca:" + crypto.randomUUID() + ":local";
+  const replay = ["ask", "max", "legacy work", "--request-id", "old-request"];
+  const old = s.json(replay).task;
+  const legacy = s.json(["ask", "max", "legacy null"]).task;
+  s.json(["ask", "max", "login redirect"]);
+  s.json(["run", "add", "@engineering", "old queue"]);
+  const runs = join(s.home, "runs.db");
+  const terminal = join(s.home, "orca.db");
+  writeFileSync(terminal, "old terminal data");
+  {
+    using db = new Database(join(s.home, "friends.db"));
+    db.run("UPDATE tasks SET host=? WHERE id=?", [host, old.id]);
+    db.run("UPDATE sessions SET host=?,runtime='orca' WHERE agent_id=?", [host, old.agentId]);
+    db.run("UPDATE sessions SET runtime=NULL WHERE agent_id=?", [legacy.agentId]);
+    const values = [host, old.agentId, 1, 1, "orca", new Date().toISOString()];
+    db.run("INSERT INTO session_watches VALUES(?,?,?,?,?,?,?)", [
+      ...values,
+      new Bun.CryptoHasher("sha256").update(JSON.stringify(values)).digest("hex"),
+    ]);
+    using queue = new Database(runs);
+    queue.run("UPDATE runs SET runtime='orca',host=?", [host]);
+  }
+  const files = () => [terminal, runs].map((file) => readFileSync(file));
+  const before = files();
+  expect(s.run(["setup", "--yes", "--runtime", runtime.rex], rexEnv).status).toBe(0);
+  expect(s.json(["sessions"]).length).toBe(3);
+  expect(s.json(["tasks"])).toHaveLength(3);
+  expect(s.json(["task", "1"]).task.host).toBe(host);
+  for (const args of [
+    ["sessions", "--all"],
+    ["sessions", "--live"],
+    ["panel"],
+    ["activity"],
+    ["optimize"],
+    ["route", "max", "login redirect"],
+  ])
+    s.json(args);
+  for (const args of [
+    replay,
+    ["resume", "1"],
+    ["resume", "1", "more"],
+    ["deliver", "preview", "1", "--check", "true"],
+    ["run", "step", "1"],
+    ["run", "cancel", "1"],
+  ])
+    expect(s.json(args, 5).error.message).toContain(removed);
+  try {
+    s.json(["bridge", "start", "--interval", "1"]);
+    let status = s.json(["bridge", "status"]);
+    for (let i = 0; i < 40 && !status.lastScan; i++) {
+      await Bun.sleep(150);
+      status = s.json(["bridge", "status"]);
+    }
+    expect(status).toMatchObject({ running: true, problem: null, lastScan: expect.any(Number) });
+  } finally {
+    s.json(["bridge", "stop"]);
+  }
+  expect(s.json(["run", "list"])[0].run).toMatchObject({ runtime: "orca", state: "queued" });
+  expect(files()).toEqual(before);
 });

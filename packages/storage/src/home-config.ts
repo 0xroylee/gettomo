@@ -4,7 +4,9 @@ import {
   FriendsError,
   isAvatarStyle,
   isPaseoEndpoint,
-  isRuntimeName,
+  isStoredRuntimeName,
+  retiredRuntime,
+  orcaRemoved,
   isValidHerdrSession,
   paseoCodexEditMode,
   runtimeName,
@@ -81,7 +83,8 @@ function validate(data: unknown): HomeConfig {
   const editMode = Object.values(paseoCodexEditMode).find((value) => value === mode);
   if (mode !== undefined && (runtime !== runtimeName.paseo || !editMode))
     throw new Error("Invalid Paseo Codex edit mode");
-  if (typeof runtime !== "string" || !isRuntimeName(runtime)) throw new Error("Invalid runtime");
+  if (typeof runtime !== "string" || !isStoredRuntimeName(runtime))
+    throw new Error("Invalid runtime");
   if (
     paseoUrl !== undefined &&
     (runtime !== runtimeName.paseo ||
@@ -145,6 +148,8 @@ export const writeHomeConfig = (
     try: () => {
       readHomeConfigSync(home);
       const { runtime, paseoUrl, herdrSession, avatarStyle } = config;
+      if (runtime === retiredRuntime.orca)
+        throw new FriendsError({ code: "usage", message: orcaRemoved });
       const path = homeConfigPath(home);
       const data = {
         runtime,

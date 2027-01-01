@@ -310,10 +310,10 @@ test("setup resolves runtime and Herdr session with flags, environment aliases, 
     return JSON.parse(result.stdout);
   };
   try {
-    const modern = { GETTOMO_RUNTIME: "orca", FRIENDS_RUNTIME: "herdr" };
+    const modern = { GETTOMO_RUNTIME: "paseo", FRIENDS_RUNTIME: "rex" };
     writeFileSync(path, "runtime: paseo\npaseoUrl: ws://127.0.0.1:9/ws\n");
     expect((await setup(["--runtime", "rex"], modern)).config.runtime).toBe("rex");
-    expect((await setup([], modern)).config.runtime).toBe("orca");
+    expect((await setup([], modern)).config.runtime).toBe("paseo");
     expect((await setup([], { FRIENDS_RUNTIME: "rex" })).config.runtime).toBe("rex");
     expect((await setup([])).config.runtime).toBe("rex");
     writeFileSync(path, "runtime: herdr\nherdrSession: saved\n");

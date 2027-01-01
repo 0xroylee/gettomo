@@ -304,6 +304,12 @@ test("the installed factory runs once without chat pairing and refuses changed c
   writeFileSync(manifest, JSON.stringify({ ...pkg, version: "0.2.0" }));
   expect(s.json(install)).toMatchObject({ version: "0.2.0" });
   expect(readFileSync(saved, "utf8")).toBe("preserve");
+  expect(
+    s.json(
+      args.map((arg) => (arg === runtime.paseo ? "orca" : arg)),
+      2,
+    ).error.message,
+  ).toContain("Orca support was removed");
   writeFileSync(manifest, JSON.stringify({ ...pkg, version: "0.3.0" }));
   expect(s.json(install)).toMatchObject({ version: "0.3.0" });
   writeFileSync(manifest, JSON.stringify({ ...pkg, version: "0.4.0" }));

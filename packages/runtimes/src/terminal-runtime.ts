@@ -33,7 +33,6 @@ import {
 import { fingerprint, profileScope } from "./terminal-worker.ts";
 import {
   changedFiles,
-  editLeaseActive,
   createWorktree,
   sourceCheckout,
   verifyWorktree,
@@ -70,12 +69,7 @@ export function makeTerminalRuntime({
   readonly = false,
 }: Options): Runtime & { close: () => Promise<void> } {
   const path = join(home, kind + ".db");
-  const profile =
-    kind === "herdr"
-      ? herdrSession(env)
-      : kind === "orca"
-        ? env["ORCA_USER_DATA_PATH"]
-        : env["REX_SERVER"];
+  const profile = kind === "herdr" ? herdrSession(env) : env["REX_SERVER"];
   const settings = Buffer.from(
     JSON.stringify({
       home: env["HOME"],
@@ -139,9 +133,6 @@ export function makeTerminalRuntime({
   async function dispatch(s: TerminalStore, input: StartSession | SendMessage) {
     const { db, host } = s;
     const first = "idempotencyKey" in input;
-    const lease =
-      input.access === "edit" && kind === "orca" ? env["GETTOMO_EDIT_LEASE"] : undefined;
-    if (lease && !editLeaseActive(lease)) throw problem("rejected", "Edit lease expired.");
     if (first) s.clearUnclaimedStart(input.agentId, input.idempotencyKey);
     let tree: WorktreeRecord | null;
     try {
@@ -235,8 +226,7 @@ export function makeTerminalRuntime({
       settings,
       turn.ticket,
       bin,
-      fingerprint(turn, bin, tree?.path ?? null, lease),
-      ...(lease ? [lease] : []),
+      fingerprint(turn, bin, tree?.path ?? null),
     ];
     const result = await launch(
       kind,

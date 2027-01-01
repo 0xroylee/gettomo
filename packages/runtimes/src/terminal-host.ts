@@ -1,11 +1,11 @@
-import { existsSync, readlinkSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { isAbsolute } from "node:path";
-import { FriendsError, isValidHerdrSession, type ProviderInfo } from "@gettomo/core";
+import { runtimeName, FriendsError, isValidHerdrSession, type ProviderInfo } from "@gettomo/core";
 import { findExecutable, gettomoEnv, type Environment } from "@gettomo/platform";
 
 export type { Environment } from "@gettomo/platform";
 
-export const terminalHosts = ["orca", "herdr", "rex"] as const;
+export const terminalHosts = [runtimeName.herdr, runtimeName.rex] as const;
 export type TerminalHost = (typeof terminalHosts)[number];
 export const isTerminalHost = (kind: string): kind is TerminalHost =>
   terminalHosts.some((name) => name === kind);
@@ -13,30 +13,18 @@ export const herdrSession = (env: Environment) => gettomoEnv(env, "HERDR_SESSION
 export const problem = (code: FriendsError["code"], message: string) =>
   new FriendsError({ code, message });
 const bundles = {
-  orca: "/Applications/Orca.app/Contents/Resources/bin/orca",
   rex: "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex",
 };
 function executable(name: TerminalHost | "codex" | "claude", env: Environment) {
   const override = gettomoEnv(env, name.toUpperCase() + "_BIN");
   if (override) return isAbsolute(override) && existsSync(override) ? override : null;
   const path = findExecutable(env, name);
-  if (name === "orca" || name === "rex") {
-    // The macOS launcher can be missing or unable to resolve its own symlink.
+  if (name === "rex") {
+    // The macOS launcher can be missing from PATH.
     if (!path && existsSync(bundles[name])) return bundles[name];
-    if (name === "orca" && path === "/usr/local/bin/orca" && existsSync(bundles.orca)) {
-      try {
-        readlinkSync(path);
-      } catch {
-        return bundles.orca;
-      }
-    }
   }
   return path;
 }
-
-// Check the same override, PATH and app bundle as the launcher without starting providers.
-export const hasTerminalHostBinary = (kind: TerminalHost, env: Environment) =>
-  executable(kind, env) !== null;
 
 const validModel = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
 export function provider(model: string, env: Environment) {
@@ -115,21 +103,6 @@ export async function launch(
   const line = worker.map(quote).join(" ");
   if (host === "rex")
     return command([bin, "new", label, "--cwd", cwd, "--json", "--shell=none", "--", ...worker]);
-  if (host === "orca")
-    return command([
-      bin,
-      "terminal",
-      "create",
-      "--environment",
-      "local",
-      "--worktree",
-      "path:" + cwd,
-      "--title",
-      label,
-      "--command",
-      line,
-      "--json",
-    ]);
   const session = herdrSession(env);
   if (!session || !isValidHerdrSession(session))
     throw problem(

@@ -337,7 +337,7 @@ test("C1 foreground bridge follows the explicit runtime for timing overrides", a
   const s = fixture();
   s.install('report("pending")');
   const m = s.add(...script);
-  const child = Bun.spawn([bin, "bridge", "run", "--runtime", "orca"], {
+  const child = Bun.spawn([bin, "bridge", "run", "--runtime", "rex"], {
     cwd: s.dir,
     env: s.env({ PATH: s.dir, GETTOMO_TEST_MONITOR_LIFETIME_MS: "1" }),
     stdout: "ignore",

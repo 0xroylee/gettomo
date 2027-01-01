@@ -8,6 +8,9 @@ import {
   isPresetId,
   presetIds,
   runtimeNames,
+  retiredRuntime,
+  orcaRemoved,
+  isStoredRuntimeName,
   sessionRuntime,
   status as coreStatus,
   type TaskStatus,
@@ -30,6 +33,9 @@ test("SDK choices match the core runtime, roster and task contracts", () => {
   const runtimes = Object.values(runtime);
   expect(new Set(runtimes)).toEqual(new Set([...runtimeNames, runtime.scripted]));
   for (const value of runtimes) expect(sessionRuntime(value)).toBe(value);
+  expect(isStoredRuntimeName(retiredRuntime.orca)).toBe(true);
+  expect(sessionRuntime(retiredRuntime.orca)).toBeNull();
+  expect(runtimes).not.toContain(retiredRuntime.orca);
   expect(Object.values(preset).filter(isPresetId)).toEqual([...presetIds]);
   expect(isPresetId(preset.custom)).toBe(false);
   expect(avatar).toEqual(avatarChoice);
@@ -53,6 +59,9 @@ test("SDK accepts the named runtime and rejects invalid external runtime values"
   try {
     const client = new GetTomo({ ...options, hostId: host });
     expect((await client.models.list()).length).toBeGreaterThan(0);
+    expect(
+      () => new GetTomo({ ...options, runtime: retiredRuntime.orca } as unknown as GetTomoOptions),
+    ).toThrow(orcaRemoved);
     for (const value of ["unknown-runtime", runtime.paseo.toUpperCase(), null]) {
       expect(() => new GetTomo({ ...options, runtime: value } as GetTomoOptions)).toThrow(
         "Unsupported runtime selection.",

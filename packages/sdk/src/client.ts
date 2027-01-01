@@ -84,7 +84,13 @@ export function prepareRpcConnection(options: CreateTomoClientOptions) {
   ) {
     throw new TomoError("invalid", "home must be a non-empty path without control characters.");
   }
-  if (options.runtime !== undefined && !RUNTIMES.has(options.runtime)) {
+  const requestedRuntime: unknown = options.runtime;
+  if (requestedRuntime !== undefined && !RUNTIMES.has(requestedRuntime)) {
+    if (requestedRuntime === "orca")
+      throw new TomoError(
+        "usage",
+        "Orca support was removed in 0.7.0. Run gettomo setup --runtime paseo.",
+      );
     throw new TomoError("invalid", "Unsupported runtime selection.");
   }
   if (options.paseoUrl !== undefined) {

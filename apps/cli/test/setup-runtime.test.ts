@@ -94,7 +94,6 @@ function interactiveSetup(
     GETTOMO_CODEX_BIN: "/bin/sh",
     GETTOMO_CODEX_MODELS: "fixture-model",
     GETTOMO_CLAUDE_BIN: "/nonexistent/claude",
-    GETTOMO_ORCA_BIN: "/nonexistent/orca",
     GETTOMO_HERDR_BIN: "/nonexistent/herdr",
     GETTOMO_REX_BIN: "/nonexistent/rex",
     ...overrides,
@@ -140,11 +139,11 @@ function interactiveSetup(
   };
 }
 
-test("fresh setup with only Orca installed focuses Orca and one Enter creates the starter team", async () => {
-  const s = interactiveSetup({ GETTOMO_ORCA_BIN: "/bin/sh" });
+test("fresh setup with only Rex installed focuses Rex and one Enter creates the starter team", async () => {
+  const s = interactiveSetup({ GETTOMO_REX_BIN: "/bin/sh" });
   try {
     await s.waitFor("Enter selects");
-    expect(s.screen()).toContain("› Orca");
+    expect(s.screen()).toContain("› Rex");
     expect(s.screen()).toContain("Paseo [not found]");
     expect(s.offlineAttempts()).toContain("ws://127.0.0.1:6767/ws");
     s.send("\r");
@@ -152,7 +151,7 @@ test("fresh setup with only Orca installed focuses Orca and one Enter creates th
     s.send("\r");
     const result = await s.result;
     expect(result.exitCode).toBe(0);
-    expect(s.config()).toContain("runtime: orca");
+    expect(s.config()).toContain("runtime: rex");
     expect(result.stdout).toContain("Teammates: alex, max");
     expect(result.stdout).toContain("Teams: @engineering");
   } finally {
@@ -162,16 +161,17 @@ test("fresh setup with only Orca installed focuses Orca and one Enter creates th
 
 test("runtime menu lists detected runtimes first in runtimeNames order", async () => {
   const s = interactiveSetup({
-    GETTOMO_ORCA_BIN: "/bin/sh",
+    GETTOMO_HERDR_BIN: "/bin/sh",
     GETTOMO_REX_BIN: "/bin/sh",
   });
   try {
     await s.waitFor("Enter selects");
     const order = [
-      ...s.screen().matchAll(/(Paseo|Orca|Herdr|Rex|Alma) \[(?:reachable|installed|not found)\]/g),
+      ...s.screen().matchAll(/(Paseo|Herdr|Rex|Alma) \[(?:reachable|installed|not found)\]/g),
     ].map((match) => match[1]);
-    expect(order).toEqual(["Orca", "Rex", "Paseo", "Herdr", "Alma"]);
-    expect(s.screen()).toContain("› Orca");
+    expect(order).toEqual(["Herdr", "Rex", "Paseo", "Alma"]);
+    expect(s.screen()).not.toMatch(/orca/i);
+    expect(s.screen()).toContain("› Herdr");
     s.send("\x03");
     expect((await s.result).exitCode).toBe(1);
   } finally {
@@ -206,7 +206,7 @@ test("setup with no detected runtime still lets the owner pick one manually", as
   const s = interactiveSetup();
   try {
     await s.waitFor("Enter selects");
-    s.send("\x1b[B".repeat(4) + "\r");
+    s.send("\x1b[B".repeat(3) + "\r");
     await s.waitFor("Starter team model");
     expect(s.screen()).toContain("Step 2/3 · Runtime · Rex");
     s.send("\r");
@@ -224,7 +224,7 @@ test("setup with no detected runtime keeps Herdr session validation when picked 
   const s = interactiveSetup();
   try {
     await s.waitFor("Enter selects");
-    s.send("\x1b[B".repeat(3) + "\r");
+    s.send("\x1b[B".repeat(2) + "\r");
     await s.waitFor("Herdr session");
     s.send("\r");
     await s.waitFor("Enter a valid named Herdr session.");
@@ -313,7 +313,7 @@ function paseoFixture() {
 
 test("reachable Paseo still skips the interactive Runtime menu", async () => {
   const paseo = paseoFixture();
-  const s = interactiveSetup({ GETTOMO_PASEO_URL: paseo.url, GETTOMO_ORCA_BIN: "/bin/sh" });
+  const s = interactiveSetup({ GETTOMO_PASEO_URL: paseo.url, GETTOMO_REX_BIN: "/bin/sh" });
   try {
     await s.waitFor("Starter team model");
     expect(s.screen()).not.toContain("Where GetTomo launches");
@@ -332,7 +332,7 @@ test("reachable Paseo still skips the interactive Runtime menu", async () => {
 
 test("saved installed runtime remains focused in the Runtime menu", async () => {
   const s = interactiveSetup(
-    { GETTOMO_ORCA_BIN: "/bin/sh", GETTOMO_REX_BIN: "/bin/sh" },
+    { GETTOMO_HERDR_BIN: "/bin/sh", GETTOMO_REX_BIN: "/bin/sh" },
     ["setup"],
     `runtime: ${runtimeName.rex}\n`,
   );
@@ -340,9 +340,9 @@ test("saved installed runtime remains focused in the Runtime menu", async () => 
     await s.waitFor("Enter selects");
     expect(s.screen()).toContain("› Rex");
     const order = [
-      ...s.screen().matchAll(/(Paseo|Orca|Herdr|Rex|Alma) \[(?:reachable|installed|not found)\]/g),
+      ...s.screen().matchAll(/(Paseo|Herdr|Rex|Alma) \[(?:reachable|installed|not found)\]/g),
     ].map((match) => match[1]);
-    expect(order).toEqual(["Rex", "Paseo", "Orca", "Herdr", "Alma"]);
+    expect(order).toEqual(["Rex", "Paseo", "Herdr", "Alma"]);
     s.send("\x03");
     expect((await s.result).exitCode).toBe(1);
   } finally {
@@ -353,16 +353,16 @@ test("saved installed runtime remains focused in the Runtime menu", async () => 
 test("environment runtime remains focused when installed", async () => {
   const s = interactiveSetup({
     GETTOMO_RUNTIME: runtimeName.herdr,
-    GETTOMO_ORCA_BIN: "/bin/sh",
+    GETTOMO_REX_BIN: "/bin/sh",
     GETTOMO_HERDR_BIN: "/bin/sh",
   });
   try {
     await s.waitFor("Enter selects");
     expect(s.screen()).toContain("› Herdr");
     const order = [
-      ...s.screen().matchAll(/(Paseo|Orca|Herdr|Rex|Alma) \[(?:reachable|installed|not found)\]/g),
+      ...s.screen().matchAll(/(Paseo|Herdr|Rex|Alma) \[(?:reachable|installed|not found)\]/g),
     ].map((match) => match[1]);
-    expect(order).toEqual(["Herdr", "Paseo", "Orca", "Rex", "Alma"]);
+    expect(order).toEqual(["Herdr", "Paseo", "Rex", "Alma"]);
     s.send("\x03");
     expect((await s.result).exitCode).toBe(1);
   } finally {
@@ -370,9 +370,9 @@ test("environment runtime remains focused when installed", async () => {
   }
 });
 
-test("saved missing runtime keeps base focus and config even when Orca is available", async () => {
+test("saved missing runtime keeps base focus and config even when Herdr is available", async () => {
   const s = interactiveSetup(
-    { GETTOMO_ORCA_BIN: "/bin/sh" },
+    { GETTOMO_HERDR_BIN: "/bin/sh" },
     ["setup"],
     `runtime: ${runtimeName.rex}\n`,
   );
@@ -392,9 +392,9 @@ test("saved missing runtime keeps base focus and config even when Orca is availa
   }
 });
 
-test("saved offline Paseo keeps base focus, paseoUrl, and no-team flow when Orca is available", async () => {
+test("saved offline Paseo keeps base focus, paseoUrl, and no-team flow when Rex is available", async () => {
   const s = interactiveSetup(
-    { GETTOMO_ORCA_BIN: "/bin/sh" },
+    { GETTOMO_REX_BIN: "/bin/sh" },
     ["setup"],
     `runtime: ${runtimeName.paseo}\npaseoUrl: ws://offline.invalid/ws\n`,
   );
@@ -415,9 +415,9 @@ test("saved offline Paseo keeps base focus, paseoUrl, and no-team flow when Orca
   }
 });
 
-test("saved offline Herdr keeps base focus and herdrSession when Orca is available", async () => {
+test("saved offline Herdr keeps base focus and herdrSession when Rex is available", async () => {
   const s = interactiveSetup(
-    { GETTOMO_ORCA_BIN: "/bin/sh", GETTOMO_HERDR_SESSION: undefined },
+    { GETTOMO_REX_BIN: "/bin/sh", GETTOMO_HERDR_SESSION: undefined },
     ["setup"],
     `runtime: ${runtimeName.herdr}\nherdrSession: fixture\n`,
   );
@@ -440,10 +440,10 @@ test("saved offline Herdr keeps base focus and herdrSession when Orca is availab
   }
 });
 
-test("GETTOMO_RUNTIME keeps base focus and Herdr flow when missing and Orca is available", async () => {
+test("GETTOMO_RUNTIME keeps base focus and Herdr flow when missing and Rex is available", async () => {
   const s = interactiveSetup({
     GETTOMO_RUNTIME: runtimeName.herdr,
-    GETTOMO_ORCA_BIN: "/bin/sh",
+    GETTOMO_REX_BIN: "/bin/sh",
     GETTOMO_HERDR_SESSION: undefined,
   });
   try {
@@ -465,8 +465,8 @@ test("GETTOMO_RUNTIME keeps base focus and Herdr flow when missing and Orca is a
   }
 });
 
-test("FRIENDS_RUNTIME keeps base focus and config when missing and Orca is available", async () => {
-  const s = interactiveSetup({ FRIENDS_RUNTIME: runtimeName.rex, GETTOMO_ORCA_BIN: "/bin/sh" });
+test("FRIENDS_RUNTIME keeps base focus and config when missing and Herdr is available", async () => {
+  const s = interactiveSetup({ FRIENDS_RUNTIME: runtimeName.rex, GETTOMO_HERDR_BIN: "/bin/sh" });
   try {
     await s.waitFor("Enter selects");
     expect(s.screen()).toContain("› Rex");
@@ -483,8 +483,8 @@ test("FRIENDS_RUNTIME keeps base focus and config when missing and Orca is avail
   }
 });
 
-test("--paseo-url flag keeps base focus for an offline URL when Orca is available", async () => {
-  const s = interactiveSetup({ GETTOMO_ORCA_BIN: "/bin/sh" }, [
+test("--paseo-url flag keeps base focus for an offline URL when Rex is available", async () => {
+  const s = interactiveSetup({ GETTOMO_REX_BIN: "/bin/sh" }, [
     "setup",
     "--paseo-url",
     "ws://offline.invalid/ws",
@@ -563,8 +563,8 @@ test("--paseo-url flag keeps base flow when no runtime is detected", async () =>
   }
 });
 
-test("--herdr-session flag keeps base focus and validation error when Orca is available", async () => {
-  const s = interactiveSetup({ GETTOMO_ORCA_BIN: "/bin/sh" }, [
+test("--herdr-session flag keeps base focus and validation error when Rex is available", async () => {
+  const s = interactiveSetup({ GETTOMO_REX_BIN: "/bin/sh" }, [
     "setup",
     "--herdr-session",
     "fixture",
@@ -603,22 +603,22 @@ test("saved missing runtime keeps base flow even when no runtime is detected", a
   }
 });
 
-test("saved missing Orca keeps base focus even when Paseo is reachable", async () => {
+test("saved missing Rex keeps base focus even when Paseo is reachable", async () => {
   const paseo = paseoFixture();
   const s = interactiveSetup(
     { GETTOMO_PASEO_URL: paseo.url },
     ["setup"],
-    `runtime: ${runtimeName.orca}\n`,
+    `runtime: ${runtimeName.rex}\n`,
   );
   try {
     await s.waitFor("Enter selects");
-    expect(s.screen()).toContain("› Orca");
+    expect(s.screen()).toContain("› Rex");
     s.send("\r");
     await s.waitFor("Starter team model");
     s.send("\r");
     const result = await s.result;
     expect(result.exitCode).toBe(0);
-    expect(s.config()).toContain("runtime: orca");
+    expect(s.config()).toContain("runtime: rex");
     expect(result.stdout).toContain("Teammates: alex, max");
     expect(result.stdout).toContain("Teams: @engineering");
   } finally {
@@ -631,9 +631,9 @@ test.each([
   ["GETTOMO_PASEO_URL", "ws://offline.invalid/modern"],
   ["FRIENDS_PASEO_URL", "ws://offline.invalid/legacy"],
 ] as const)(
-  "%s keeps base Paseo focus, URL, exit code, and no team when only Orca is available",
+  "%s keeps base Paseo focus, URL, exit code, and no team when only Rex is available",
   async (variable, url) => {
-    const s = interactiveSetup({ GETTOMO_ORCA_BIN: "/bin/sh", [variable]: url });
+    const s = interactiveSetup({ GETTOMO_REX_BIN: "/bin/sh", [variable]: url });
     try {
       await s.waitFor("Enter selects");
       expect(s.screen()).toContain("› Paseo");
@@ -683,7 +683,7 @@ test("modern and legacy PASEO_URL values coexist with modern precedence", async 
   const modern = "ws://offline.invalid/modern";
   const legacy = "ws://offline.invalid/legacy";
   const s = interactiveSetup({
-    GETTOMO_ORCA_BIN: "/bin/sh",
+    GETTOMO_REX_BIN: "/bin/sh",
     GETTOMO_PASEO_URL: modern,
     FRIENDS_PASEO_URL: legacy,
   });
@@ -705,20 +705,20 @@ test("modern and legacy PASEO_URL values coexist with modern precedence", async 
 
 test("PASEO_URL env does not override a higher-priority runtime preference", async () => {
   const s = interactiveSetup({
-    GETTOMO_ORCA_BIN: "/bin/sh",
-    GETTOMO_RUNTIME: runtimeName.orca,
+    GETTOMO_REX_BIN: "/bin/sh",
+    GETTOMO_RUNTIME: runtimeName.rex,
     GETTOMO_PASEO_URL: "ws://offline.invalid/custom",
   });
   try {
     await s.waitFor("Enter selects");
-    expect(s.screen()).toContain("› Orca");
+    expect(s.screen()).toContain("› Rex");
     expect(s.screen()).not.toContain("› Paseo");
     s.send("\r");
     await s.waitFor("Starter team model");
     s.send("\r");
     const result = await s.result;
     expect(result.exitCode).toBe(0);
-    expect(s.config()).toContain("runtime: orca");
+    expect(s.config()).toContain("runtime: rex");
     expect(s.config()).not.toContain("paseoUrl");
     expect(result.stdout).toContain("Teammates: alex, max");
     expect(result.stdout).toContain("Teams: @engineering");
@@ -731,9 +731,9 @@ test.each([
   ["GETTOMO_HERDR_SESSION", "fixture"],
   ["FRIENDS_HERDR_SESSION", "fixture"],
 ] as const)(
-  "%s environment alone keeps base Paseo focus when Orca is available",
+  "%s environment alone keeps base Paseo focus when Rex is available",
   async (variable, session) => {
-    const s = interactiveSetup({ GETTOMO_ORCA_BIN: "/bin/sh", [variable]: session });
+    const s = interactiveSetup({ GETTOMO_REX_BIN: "/bin/sh", [variable]: session });
     try {
       await s.waitFor("Enter selects");
       expect(s.screen()).toContain("› Paseo");
@@ -752,7 +752,7 @@ test.each([
 test("--paseo-url flag outranks PASEO_URL env for saved URL and warning", async () => {
   const envUrl = "ws://offline.invalid/env";
   const flagUrl = "ws://offline.invalid/flag";
-  const s = interactiveSetup({ GETTOMO_ORCA_BIN: "/bin/sh", GETTOMO_PASEO_URL: envUrl }, [
+  const s = interactiveSetup({ GETTOMO_REX_BIN: "/bin/sh", GETTOMO_PASEO_URL: envUrl }, [
     "setup",
     "--paseo-url",
     flagUrl,
@@ -778,7 +778,7 @@ test("PASEO_URL env overrides saved paseoUrl and is saved", async () => {
   const envUrl = "ws://offline.invalid/env";
   const savedUrl = "ws://offline.invalid/saved";
   const s = interactiveSetup(
-    { GETTOMO_ORCA_BIN: "/bin/sh", GETTOMO_PASEO_URL: envUrl },
+    { GETTOMO_REX_BIN: "/bin/sh", GETTOMO_PASEO_URL: envUrl },
     ["setup"],
     `runtime: ${runtimeName.paseo}\npaseoUrl: ${savedUrl}\n`,
   );
@@ -801,7 +801,7 @@ test("PASEO_URL env overrides saved paseoUrl and is saved", async () => {
 test("saved runtime preference outranks PASEO_URL env", async () => {
   const s = interactiveSetup(
     {
-      GETTOMO_ORCA_BIN: "/bin/sh",
+      GETTOMO_REX_BIN: "/bin/sh",
       GETTOMO_PASEO_URL: "ws://offline.invalid/custom",
     },
     ["setup"],
@@ -825,7 +825,7 @@ test("saved runtime preference outranks PASEO_URL env", async () => {
 });
 
 test("empty saved config stays blocked before the Runtime menu", async () => {
-  const s = interactiveSetup({ GETTOMO_ORCA_BIN: "/bin/sh" }, ["setup"], "");
+  const s = interactiveSetup({ GETTOMO_REX_BIN: "/bin/sh" }, ["setup"], "");
   try {
     const result = await s.result;
     expect(result.exitCode).toBe(4);
@@ -850,6 +850,26 @@ test("--runtime skips the interactive Runtime menu", async () => {
     expect(s.config()).toContain("runtime: rex");
     expect(result.stdout).toContain("Teammates: alex, max");
     expect(result.stdout).toContain("Teams: @engineering");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("interactive setup can replace a retired Orca configuration", async () => {
+  const s = interactiveSetup(
+    { GETTOMO_REX_BIN: "/bin/sh" },
+    ["setup"],
+    "runtime: orca\npromptContextChars: 2048\n",
+  );
+  try {
+    await s.waitFor("Enter selects");
+    expect(s.screen()).not.toMatch(/orca/i);
+    s.send("\x1b[B".repeat(2) + "\r");
+    await s.waitFor("Starter team model");
+    s.send("\r");
+    expect((await s.result).exitCode).toBe(0);
+    expect(s.config()).toContain("runtime: rex");
+    expect(s.config()).toContain("promptContextChars: 2048");
   } finally {
     s.cleanup();
   }

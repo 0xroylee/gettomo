@@ -1,6 +1,5 @@
 export const runtime = {
   paseo: "paseo",
-  orca: "orca",
   herdr: "herdr",
   rex: "rex",
   alma: "alma",

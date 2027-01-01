@@ -78,14 +78,12 @@ const environment = (io: CliIo) => {
     "CODEX_HOME",
     "CLAUDE_CONFIG_DIR",
     "REX_SERVER",
-    "ORCA_USER_DATA_PATH",
     "GETTOMO_RUNTIME",
     "GETTOMO_SCRIPTED_SCENARIO",
     "GETTOMO_PASEO_URL",
     "GETTOMO_HERDR_SESSION",
     "GETTOMO_REX_BIN",
     "GETTOMO_HERDR_BIN",
-    "GETTOMO_ORCA_BIN",
   ]) {
     const value = io.env[key];
     if (value) env[key] = value;

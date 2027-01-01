@@ -35,6 +35,7 @@ import {
   notesForWork,
   promptContextChars,
   reconcile,
+  checkTaskHost,
   requireHost,
   sameAccess,
   type SpaceCollect,
@@ -360,6 +361,7 @@ const resumeTurn = (input: ResumeInput, spaceCollect?: SpaceCollect): TurnEffect
     // Integrity guard: the whole conversation must be readable before any runtime call.
     yield* ledger.conversation(input.taskId);
     const base = yield* ledger.getTask(input.taskId);
+    yield* checkTaskHost(base.host);
     if (
       input.editWorkers &&
       (input.prompt !== undefined ||

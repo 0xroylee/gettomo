@@ -37,7 +37,7 @@ beforeAll(() => {
   expect(Bun.spawnSync(["bun", "run", "build"], { cwd: join(root, "apps/cli") }).exitCode).toBe(0);
 });
 
-for (const runtime of ["orca", "herdr", "rex"]) {
+for (const runtime of ["herdr", "rex"]) {
   test(runtime + " MCP dispatch stays read-only even when the prompt requests edits", () => {
     const s = setup(runtime);
     s.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"]);
@@ -75,7 +75,7 @@ for (const runtime of ["orca", "herdr", "rex"]) {
       status: "idle",
     });
     expect(
-      s.run(["resume", "1", "other", "--runtime", runtime === "rex" ? "orca" : "rex"]).exitCode,
+      s.run(["resume", "1", "other", "--runtime", runtime === "rex" ? "herdr" : "rex"]).exitCode,
     ).not.toBe(0);
     if (runtime === "herdr") {
       expect(
@@ -128,8 +128,8 @@ test("terminal failure before launch is retryable and unreadable state is preser
   unlinkSync(join(s.dir, "rex"));
 }, 40000);
 
-test("orca panel shows an unclaimed handoff in its workspace until the same request succeeds", () => {
-  const s = setup("orca");
+test("rex panel shows an unclaimed handoff in its workspace until the same request succeeds", () => {
+  const s = setup("rex");
   const panel = ["panel"];
   const ask = ["ask", "max", "private handoff prompt", "--request-id", "unclaimed"];
   try {
@@ -163,7 +163,7 @@ test("orca panel shows an unclaimed handoff in its workspace until the same requ
     const otherWorkspace = join(s.dir, "other-workspace");
     mkdirSync(otherWorkspace);
     expect(s.ok(panel, {}, otherWorkspace)).toEqual(empty);
-    expect(s.ok(panel, { ORCA_USER_DATA_PATH: otherWorkspace })).toEqual(empty);
+    expect(s.ok(panel, { REX_SERVER: otherWorkspace })).toEqual(empty);
     expect(readFileSync(s.log, "utf8")).toBe(launches);
 
     expect(s.ok(ask).task).toMatchObject({ id: 1, status: "completed" });
@@ -176,10 +176,10 @@ test("orca panel shows an unclaimed handoff in its workspace until the same requ
 }, 45000);
 
 test("detached coordinator keeps an explicit runtime override without sending prompts", async () => {
-  const s = setup("orca");
+  const s = setup("herdr");
   s.ok(["create", "max", "--model", "codex/test-model", "--preset", "engineer"]);
   s.ok(["ask", "max", "hello", "--runtime", "rex"]);
-  writeFileSync(join(s.home, "orca.db"), "damaged", { mode: 0o600 });
+  writeFileSync(join(s.home, "herdr.db"), "damaged", { mode: 0o600 });
   try {
     s.ok(["daemon", "start", "--runtime", "rex", "--interval", "1"]);
     let status = s.ok(["daemon", "status"]);
@@ -336,10 +336,10 @@ async function drainCliGroup(pid: number, env: Record<string, string>) {
   if (!(await waitForExit(5000))) throw new Error("Test CLI process group did not exit");
 }
 
-test("Orca keeps overlapping cross-project asks, resumes and replays separate", async () => {
+test("Rex keeps overlapping cross-project asks, resumes and replays separate", async () => {
   const gitBin = Bun.which("git");
   if (!gitBin) throw new Error("Git is required for the terminal integration suite");
-  const s = setup(runtimeName.orca);
+  const s = setup(runtimeName.rex);
   const delivery = { sent: "sent", alreadySent: "already-sent", delivered: "delivered" } as const;
   const markerFile = "marker.txt";
   const gate = join(s.dir, "project-a-gate");
@@ -347,7 +347,7 @@ test("Orca keeps overlapping cross-project asks, resumes and replays separate", 
   const env = {
     ...s.env,
     PATH: [s.dir, dirname(process.execPath), dirname(gitBin), "/usr/bin", "/bin"].join(delimiter),
-    GETTOMO_ORCA_BIN: join(s.dir, "orca"),
+    GETTOMO_REX_BIN: join(s.dir, "rex"),
     GETTOMO_CODEX_BIN: join(s.dir, "codex"),
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_CONFIG_GLOBAL: "/dev/null",
@@ -507,12 +507,12 @@ test("Orca keeps overlapping cross-project asks, resumes and replays separate", 
 
     const finished = requests();
     expect(finished.turns).toHaveLength(4);
-    // Orca routes read-only workers to the existing checkout via --worktree.
+    // Rex routes read-only workers to the existing checkout via --cwd.
     const launchRoots = finished.launches.map((line) => {
       const args: string[] = JSON.parse(line);
-      return args[args.indexOf("--worktree") + 1];
+      return args[args.indexOf("--cwd") + 1];
     });
-    expect(launchRoots).toEqual([...projects, ...projects].map(({ cwd }) => "path:" + cwd));
+    expect(launchRoots).toEqual([...projects, ...projects].map(({ cwd }) => cwd));
     for (const { ask, cwd, original, args, report } of followups) {
       for (const [command, expected] of [
         [ask, original],
@@ -573,7 +573,7 @@ function project(runtime: string, model = "codex/test-model") {
 }
 
 test("bench checks distinct worktrees from one commit and leaves the source untouched", () => {
-  const p = project(runtimeName.orca);
+  const p = project(runtimeName.rex);
   try {
     p.ok(["create", "alex", "--model", "codex/test-model", "--preset", preset.engineer]);
     const report = p.ok([
@@ -616,48 +616,7 @@ test("a local skill leaves edit access and worktree isolation to the ask flags",
   p.untouched();
 });
 
-test("Orca finishes guarded edits without leaving background writers", async () => {
-  const p = project("orca");
-  const lease = join(p.dir, "lease");
-  writeFileSync(lease, new Date(Date.now() + 30000).toISOString());
-  const result = p.ok(["ask", "max", "WRITE early SPAWN_WRITER", "--edit"], {
-    GETTOMO_EDIT_LEASE: lease,
-  });
-  unlinkSync(lease);
-  expect(result.task.status).toBe("completed");
-  expect(existsSync(join(result.workspace.path, "started"))).toBe(true);
-  await Bun.sleep(1150);
-  expect(existsSync(join(result.workspace.path, "child-write"))).toBe(false);
-  p.untouched();
-}, 15000);
-
-test("Orca stops a guarded edit when the lease is withdrawn", async () => {
-  const p = project("orca");
-  const lease = join(p.dir, "lease");
-  writeFileSync(lease, new Date(Date.now() + 30000).toISOString());
-  const child = Bun.spawn(
-    [cli, "ask", "max", "WRITE early HOLD LATE_EDIT SPAWN_WRITER", "--edit", "--json"],
-    {
-      cwd: p.repo,
-      env: { ...p.env, GETTOMO_EDIT_LEASE: lease },
-      stdout: "ignore",
-      stderr: "ignore",
-    },
-  );
-  for (let i = 0; i < 200 && !existsSync(join(p.dir, "turns")); i++) await Bun.sleep(25);
-  const tree = p.calls()[0].cwd;
-  for (let i = 0; i < 100 && !existsSync(join(tree, "started")); i++) await Bun.sleep(10);
-  expect(existsSync(join(tree, "started"))).toBe(true);
-  unlinkSync(lease);
-  expect(await child.exited).not.toBe(0);
-  await Bun.sleep(1100);
-  expect(existsSync(join(tree, "child-write"))).toBe(false);
-  expect(existsSync(join(tree, "late.txt"))).toBe(false);
-  expect(p.ok(["task", "1"]).task.status).toBe("failed");
-  p.untouched();
-}, 15000);
-
-for (const runtime of ["orca", "herdr", "rex"])
+for (const runtime of ["herdr", "rex"])
   for (const model of ["codex/test-model", "claude/sonnet"])
     test(`${runtime} ${model} edits only in its own worktree and keeps its access`, () => {
       const p = project(runtime, model);
@@ -1052,7 +1011,7 @@ test("MCP previews local delivery without exposing paths, granting edit access o
 });
 
 test("a bound reviewer receives the verified diff before the owner previews delivery", () => {
-  const f = forge(runtimeName.orca);
+  const f = forge(runtimeName.rex);
   try {
     f.ok(["create", "reviewer", "--model", "codex/test-model", "--preset", preset.engineer]);
     const config = join(f.home, "friends", "reviewer", "friend.yaml");

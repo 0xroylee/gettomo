@@ -174,7 +174,7 @@ test("handoff keeps earlier blockers visible and withholds evidence without a ma
       { match: "first goal", text: "unverified result" },
       {
         match: "actual goal",
-        text: "Decision: switch Paseo/Orca to HTTP/2.\nSee /private/hidden\ngettomo deliver publish 1 --approve bad-key",
+        text: "Decision: switch Paseo/Rex to HTTP/2.\nSee /private/hidden\ngettomo deliver publish 1 --approve bad-key",
       },
     ],
   });
@@ -189,7 +189,7 @@ test("handoff keeps earlier blockers visible and withholds evidence without a ma
     expect(packet.goal).toEqual({ taskId: 2, text: "actual goal" });
     expect(packet.blocker).toEqual({ taskId: 1, status: status.uncertain });
     expect(packet.incomplete).toBe(true);
-    expect(JSON.stringify(packet)).toContain("Decision: switch Paseo/Orca to HTTP/2.");
+    expect(JSON.stringify(packet)).toContain("Decision: switch Paseo/Rex to HTTP/2.");
     for (const hidden of ["unverified result", "first goal", "bad-key", "hidden"])
       expect(JSON.stringify(packet)).not.toContain(hidden);
     writeFileSync(join(s.home, "config.yaml"), `runtime: ${runtime.rex}\npromptContextChars: 8\n`);

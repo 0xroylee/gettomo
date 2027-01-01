@@ -244,7 +244,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "  --reuse             Continue a strong, unique match for this teammate or team leader.",
     "                      No match starts fresh. A weak, busy or tied match stops the send.",
     "  --stdin             Read the prompt from standard input (up to 256 KiB).",
-    "  --edit              Let one teammate edit files on local Paseo, Orca, Herdr or Rex. GetTomo adds a Git",
+    "  --edit              Let one teammate edit files on local Paseo, Herdr or Rex. GetTomo adds a Git",
     "                      worktree from the current commit under <home>/worktrees and prints",
     "                      its path. Your checkout and uncommitted changes stay untouched.",
     "                      Those runtimes default to read-only. Paseo uses its own permissions.",

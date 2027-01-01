@@ -4,6 +4,8 @@ import { join, resolve } from "node:path";
 import { gettomoEnv, type Environment } from "@gettomo/platform";
 import {
   AgentRuntime,
+  retiredRuntime,
+  orcaRemoved,
   runtimeName,
   exitCodeFor,
   FriendRegistry,
@@ -127,7 +129,10 @@ export const makeContext = (
 ): Context => {
   const home = dataHome(parsed, io);
   const homeConfig = readHomeConfigSync(home);
-  const runtimeKind = selected?.runtime ?? resolveRuntime(parsed, io, homeConfig);
+  // Setup preflight only reads local stores. The wizard chooses the runtime before any dispatch.
+  const defaults = initialSetup && homeConfig?.runtime === retiredRuntime.orca ? null : homeConfig;
+  const runtimeKind = selected?.runtime ?? resolveRuntime(parsed, io, defaults);
+  if (runtimeKind === retiredRuntime.orca) throw new UsageError(orcaRemoved);
   const herdrSession =
     selected?.herdrSession ??
     (gettomoEnv(io.env, "HERDR_SESSION") === undefined ? homeConfig?.herdrSession : undefined);
@@ -178,7 +183,7 @@ export const makeContext = (
     });
   } else {
     throw new UsageError(
-      `unknown GETTOMO_RUNTIME "${runtimeKind}" (use paseo, orca, herdr, rex, alma or scripted)`,
+      `unknown GETTOMO_RUNTIME "${runtimeKind}" (use paseo, herdr, rex, alma or scripted)`,
     );
   }
   const layer = Layer.mergeAll(
