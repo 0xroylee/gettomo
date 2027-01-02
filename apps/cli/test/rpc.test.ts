@@ -1299,6 +1299,70 @@ describe("gettomo rpc", () => {
     }
   });
 
+  test("a dispatching team session appearing after discovery must be local on refresh", async () => {
+    const sb = makeSandbox();
+    const io = { env: sb.env, cwd: sb.workspaceA };
+    await run(["init"], io);
+    const { responses } = await sendRpc(sb.env, sb.workspaceA, [
+      rpcFrame("ensureTeam", {
+        name: "eng",
+        lead: "alex",
+        agents: ["alex", "max"].map((name) => ({
+          name,
+          role: "Review",
+          model: "codex/gpt-6.2-sol",
+        })),
+      }),
+      rpcFrame("runCreate", { name: "eng", prompt: "Review", requestId: "race", wait: false }),
+    ]);
+    expect(responses[1]?.result).toMatchObject({ id: 1 });
+    // A peer has claimed this session but its runtime start commits between discover and inspect.
+    using db = new Database(join(sb.home, "friends.db"));
+    db.run("UPDATE tasks SET status='dispatching' WHERE id=1");
+    const context = makeContext(parseArgs([], {}), io);
+    try {
+      const runtime = await Effect.runPromise(Effect.provide(AgentRuntime, context.layer));
+      for (const { cwd, edit } of [
+        { cwd: sb.workspaceA, edit: false },
+        { cwd: sb.workspaceB, edit: false },
+        { cwd: null, edit: false },
+        { cwd: sb.workspaceA, edit: true },
+      ]) {
+        let discoveries = 0;
+        const guarded = {
+          ...runtime,
+          editing: edit,
+          inspect: (id: string) =>
+            runtime
+              .inspect(id)
+              .pipe(
+                Effect.map((live) => (live && edit ? { ...live, access: "edit" as const } : live)),
+              ),
+          discover: () =>
+            ++discoveries === 1 || cwd === null
+              ? Effect.succeed([])
+              : runtime.discover().pipe(Effect.map((rows) => rows.map((row) => ({ ...row, cwd })))),
+        };
+        const exec = <A>(program: Effect.Effect<A, FriendsError, Services>) =>
+          Effect.provide(Effect.provideService(program, AgentRuntime, guarded), context.layer);
+        const response = await handleRpcLine(JSON.stringify(rpcFrame("runRetrieve", { id: 1 })), {
+          hostId: undefined,
+          exec,
+          reset: context.reset,
+        });
+        if (edit)
+          expect(response).toMatchObject({
+            error: { code: -32005, message: expect.stringContaining("access mismatch") },
+          });
+        else if (cwd === sb.workspaceA) expect(response).toMatchObject({ result: { id: 1 } });
+        else expect(response).toMatchObject({ error: { code: -32005 } });
+        expect(discoveries).toBe(2);
+      }
+    } finally {
+      await context.close();
+    }
+  });
+
   test("thread uses one directory snapshot and rejects mixed hosts before runtime lookup", async () => {
     const sb = makeSandbox();
     await run(["init"], { env: sb.env, cwd: sb.workspaceA });
