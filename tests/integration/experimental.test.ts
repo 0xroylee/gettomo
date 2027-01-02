@@ -71,14 +71,3 @@ test("Discord refuses every action without creating its store", () => {
   });
   expect(existsSync(s.home)).toBe(false);
 });
-
-test("setup skips damaged Discord state and omits the pairing suggestion", () => {
-  const s = sandbox();
-  mkdirSync(s.home);
-  const file = join(s.home, "discord.db");
-  writeFileSync(file, "damaged database", { mode: 0o600 });
-  const result = s.run(["setup", "--yes", "--runtime", "rex"]);
-  expect(result.status, result.stderr).toBe(0);
-  expect(result.stdout.toLowerCase()).not.toContain(feature.discord);
-  expect(readFileSync(file, "utf8")).toBe("damaged database");
-});

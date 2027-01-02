@@ -1,9 +1,9 @@
 {
   "name": "@gettomo/cli",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "private": true,
   "license": "MIT",
-  "description": "Headless CLI for coordinating local coding agents across Paseo, Herdr, and Rex from the terminal, Slack and Discord.",
+  "description": "Coordinate coding agents on Paseo, Alma, Herdr and Rex from the terminal or Slack. Discord is experimental.",
   "type": "module",
   "bin": {
     "gettomo": "./dist/gettomo.js"

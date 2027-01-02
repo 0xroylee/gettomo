@@ -118,13 +118,14 @@ SDK 调用本地 CLI，可以直接使用已保存的团队和成员。
 
 ### 可选插件
 
+CLI 0.7.0 需要 [Team Manager 0.2.0](plugins/team-manager/README.md#build-from-a-checkout) 或 [Vercel Factory 0.3.x](plugins/vercel-factory/README.md#install-with-gettomo) 才能使用相应插件。若 npm 上还没有兼容版本，请按指南从源码构建。
+
 安装后，按对应指南为已配对的机器人启用插件。插件默认关闭。
 
 - [Team Manager](plugins/team-manager/README.md) 每天香港时间 09:00 私信发送工作计划。用 `/tomo today` 查看优先事项并启动选定的工作。
 - [GitHub Review](plugins/github-review/README.md) 经你同意后在 Slack 显示公开 PR 和 GitHub Actions 各步骤的结果。向机器人私信发送 `/tomo prs owner/repo`。
 
 ```sh
-npx gettomo@latest plugin install team-manager
 npx gettomo@latest plugin install github-review
 ```
 
@@ -133,7 +134,7 @@ npx gettomo@latest plugin install github-review
 在刚才的项目中安装 SDK 和 CLI，即可用代码让同一个团队审查发版风险。即使用 Node.js 20 或更高版本运行应用，也要确保 `PATH` 中有 Bun 1.4.4 或更高版本。
 
 ```sh
-bun add @gettomo/sdk@0.3.2 gettomo@0.6.0
+bun add @gettomo/sdk@0.3.2 gettomo@0.7.0
 ```
 
 将以下代码保存为 `review.mjs`，运行 `bun review.mjs` 或 `node review.mjs`。
@@ -156,7 +157,7 @@ console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(B
 也可以让编程助手引导你完成配置。在项目中打开 Claude Code、Codex、Cursor、Windsurf 或 Paseo，粘贴以下提示词。
 
 ```text
-请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.6.0/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。所有 CLI 命令都用 npx gettomo@latest 运行，跳过全局安装。
+请阅读 https://raw.githubusercontent.com/0xroylee/gettomo/v0.7.0/docs/agent-setup.md 并按步骤为当前项目配置 GetTomo。所有 CLI 命令都用 npx gettomo@latest 运行，跳过全局安装。
 ```
 
 ## <a name="how-it-works-and-data-boundaries"></a>工作方式与数据边界
@@ -181,13 +182,14 @@ console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(B
 
 在 [GitHub 里程碑](https://github.com/0xroylee/gettomo/milestones)跟踪开发进度，在 [CHANGELOG.md](CHANGELOG.md) 查看各版本完整变更记录。
 
+- [x] [**v0.7.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.7.0)。用[监控](docs/monitors.md)盯 GitHub 运行、PR 检查、部署和自定义脚本，结果发到 Slack 或 [webhook](docs/monitors.md#send-results-to-a-webhook)；支持[清理记忆](docs/configuration.md#clean-up-teammate-memory)和[找回之前的话题](docs/sessions.md#recover-an-earlier-topic)。Orca 和 Telegram 已移除，MCP 和 Discord 默认关闭。
+  - 用 `gettomo memory compact max` 预览待删除的条目。只有加上 `--approve <预览码>` 才会修改记忆。
+  - GetTomo [按各部分的字符上限选取相关内容](docs/configuration.md#limit-the-context-in-a-new-session)，并根据本地任务记录重建会话摘要。[#51](https://github.com/0xroylee/gettomo/issues/51)
 - [x] [**v0.6.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.6.0)。限制团队报告长度、导出任务摘要，并按需安装和使用[成员技能](docs/teammate-skills.md)。
 - [x] [**v0.5.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.5.0) — [SDK 0.3.0](docs/sdk.md) 与 CLI 共用本地团队。通过 `team.run(goal)` 交给团队一个目标，随后可以查看、继续或取消任务。[SDK 不兼容变更与迁移指南](docs/sdk.md#migrate-from-sdk-02)
 - [x] [**v0.4.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.4.0) — [SDK 0.2 的 Space 和工作流](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md)、[MCP 工具](docs/mcp.md)（实验性功能）和 Slack 每日简报。
 - [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0) — 本地运行环境、独立工作树编辑、团队队列和聊天桥接。
 - [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5)。稳定 SDK、无界面入口与运行环境契约，并提供带版本号的 SQLite 迁移保障。[#54](https://github.com/0xroylee/gettomo/issues/54)
-- [x] **清理本地记忆**（尚未发布）。[预览重复或过期的条目](docs/configuration.md#clean-up-teammate-memory)，确认后再删除。
-- [x] **上下文与会话恢复**（尚未发布）。GetTomo [按各部分的字符上限选取相关内容](docs/configuration.md#limit-the-context-in-a-new-session)，并根据本地任务记录按需重建会话摘要。[#51](https://github.com/0xroylee/gettomo/issues/51)
 
 ## <a name="thanks"></a>致谢
 

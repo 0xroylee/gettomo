@@ -7,7 +7,7 @@ Give a leader one goal. The leader can answer directly, delegate independent wor
 Use Node.js 20+ or Bun 1.4.4+. The local CLI needs Bun 1.4.4+ on PATH, including for Node apps. Start Paseo and sign in to a provider or [choose a terminal runtime](terminal-runtimes.md#choose-a-host). Open a trusted checkout with a `package.json`. No chat connection or prior teammate setup is required.
 
 ```sh
-npm install @gettomo/sdk@0.3.2 gettomo@0.6.0
+npm install @gettomo/sdk@0.3.2 gettomo@0.7.0
 ```
 
 Save this as `review.mjs` and run `node review.mjs` or `bun review.mjs`. Each turn uses provider quota. [Review runtime permissions](configuration.md#what-is-not-protected) before using a sensitive checkout.
@@ -82,7 +82,7 @@ const reply = await api.ask("List the changed endpoints.", {
 console.log(reply.status, reply.result);
 ```
 
-Use the same thread ID and a new key for a follow-up. Without a thread ID, the key also names the new thread. If that name is occupied, an exact retry reuses the recorded turn and a new request gets a `conflict` before sending. Use an unused key for independent work. Upgrade both the SDK and CLI for this check. Older pairs can append to a matching thread. [Recover a direct turn](#recover-a-direct-turn) through the client that started it. The [Slack example](../examples/slack.ts) maps verified DM events to stable IDs. The app owns authentication and duplicate reply prevention.
+Use the same thread ID and a new key for a follow-up. Without a thread ID, the key also names the new thread. If that name is occupied, an exact retry reuses the recorded turn and a new request gets a `conflict` before sending. This check needs CLI 0.7.0 and an SDK release later than 0.3.2. With SDK 0.3.2, an independent request can append to an occupied thread even with CLI 0.7.0. For independent work without a thread ID, choose a fresh key that is also unused as a thread ID. [Recover a direct turn](#recover-a-direct-turn) through the client that started it. The [Slack example](../examples/slack.ts) maps verified DM events to stable IDs. The app owns authentication and duplicate reply prevention.
 
 ## Recover a direct turn
 
@@ -183,7 +183,7 @@ For older team tasks use `gettomo resume <task-id>`. A task ID from the old clie
 From the GetTomo repository, run `bun run package:cli` and `bun run package:sdk`. In the consumer project, install both paths together.
 
 ```sh
-npm install /path/to/gettomo/dist/release/gettomo-0.6.0.tgz /path/to/gettomo/dist/release/gettomo-sdk-0.3.2.tgz
+npm install /path/to/gettomo/dist/release/gettomo-0.7.0.tgz /path/to/gettomo/dist/release/gettomo-sdk-0.3.2.tgz
 ```
 
 See [release verification](release.md#verify-and-install) for offline checks.

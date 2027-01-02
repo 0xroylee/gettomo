@@ -485,17 +485,33 @@ const checkRpcVisibility = (
   agentIds: readonly string[],
   allowUnlinkedLocal: boolean,
   allowMissing: boolean | "space",
-  snapshot?: WorkspaceSessionsSnapshot,
+  runSnapshot?: WorkspaceSessionsSnapshot,
 ) =>
   Effect.gen(function* () {
-    const directory = snapshot ?? (yield* inspectWorkspaceSessions);
+    const directory = runSnapshot ?? (yield* inspectWorkspaceSessions);
     const { localIds, visibleIds, offWorkspaceIds } = directory;
     if (agentIds.some((id) => offWorkspaceIds.has(id)))
       return yield* failWith("conflict", "Session no longer visible in this workspace.");
     const runtime = yield* AgentRuntime;
-    for (const id of agentIds.filter((candidate) => !localIds.has(candidate)))
-      if ((yield* runtime.inspect(id)) !== null)
-        return yield* failWith("conflict", "Session no longer visible in this workspace.");
+    for (const id of agentIds.filter((candidate) => !localIds.has(candidate))) {
+      const live = yield* runtime.inspect(id);
+      if (live === null) continue;
+      // A concurrent run step can start a claimed session between discovery and inspection.
+      // Inspection alone cannot prove visibility (for example, an archived session).
+      if (
+        runSnapshot &&
+        agentIds.length === 1 &&
+        allowUnlinkedLocal &&
+        root.sessionMode === "new" &&
+        root.status === status.dispatching &&
+        live.agentId === id &&
+        (live.cwd === undefined || live.cwd === (yield* HostEnv).cwd)
+      ) {
+        const refreshed = yield* inspectWorkspaceSessions;
+        if (refreshed.localIds.has(id) && !refreshed.offWorkspaceIds.has(id)) return refreshed;
+      }
+      return yield* failWith("conflict", "Session no longer visible in this workspace.");
+    }
     const allowed = allowUnlinkedLocal ? localIds : visibleIds;
     if (
       !agentIds.some((id) => allowed.has(id)) &&

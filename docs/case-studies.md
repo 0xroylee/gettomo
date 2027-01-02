@@ -11,7 +11,7 @@ What happens when you lose a task ID, change coding tools or miss the confirmati
 | [Watch PR checks from Slack](#watch-pull-request-checks-in-slack) | Simulated Slack and GitHub checks |
 | [Check tasks from a phone](#check-tasks-from-a-phone) | Grok Bot on a phone and Mac with GetTomo 0.6.0 |
 
-Start with the [quick start](quick-start.md). For Alma, monitors and Factory 0.3.0, use [the development build](../README.md#development). The published 0.6.0 CLI predates those changes. To run the examples from a checkout, substitute the absolute path to `apps/cli/dist/gettomo.js` for `gettomo`.
+Start with the [quick start](quick-start.md). Alma, monitors and Factory 0.3.0 require CLI 0.7.0 or later. If the matching packages are unavailable, use [the development build](../README.md#development) and [build Factory from source](../plugins/vercel-factory/README.md#install-from-source). To run the examples from a checkout, substitute the absolute path to `apps/cli/dist/gettomo.js` for `gettomo`.
 
 Use your own task numbers, project paths and repository names. Sending a prompt can use provider quota.
 
