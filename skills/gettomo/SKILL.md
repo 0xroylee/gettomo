@@ -5,6 +5,8 @@ description: Use GetTomo MCP to find prior teammate investigations, delegate rea
 
 # Work with GetTomo teammates
 
+GetTomo MCP is experimental and off by default since 0.7.0. The client must set `GETTOMO_EXPERIMENTAL=mcp` in the server environment before starting `gettomo mcp`.
+
 Keep the owner’s question and the final response with the personal agent. Use the configured GetTomo MCP server in the intended workspace. If it is unavailable, report that before trying a different workspace or runtime.
 
 ## Choose the least work that answers the question

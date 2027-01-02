@@ -1,3 +1,4 @@
+import { discordOptIn, experimental } from "../../apps/cli/src/experimental.ts";
 import { removeTestDir } from "../support/tmp.ts";
 import { Database } from "bun:sqlite";
 import { beforeAll, expect, test } from "bun:test";
@@ -11,7 +12,10 @@ for (const network of ["slack", "discord"] as const) {
   test(
     network + " setup verifies credentials before replacement and sends a welcome DM",
     async () => {
-      const s = sandbox();
+      const s = sandbox(
+        {},
+        network === experimental.discord ? { GETTOMO_EXPERIMENTAL: network } : {},
+      );
       s.setup();
       let reject = false;
       let socketUrl = "wss://wss-primary.slack.com/link/?ticket=1";
@@ -224,7 +228,7 @@ for (const network of ["slack", "discord"] as const) {
 }
 
 test("interactive 2-prompt setup creates the starter team, and Slack setup preserves Discord bindings", async () => {
-  const s = sandbox();
+  const s = sandbox({}, { GETTOMO_EXPERIMENTAL: experimental.discord });
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -451,7 +455,10 @@ for (const [network, manual] of [
     (manual
       ? " carries manual ID input across the live pairing prompt"
       : " replaces a running pairing without acknowledging or queuing the code in its worker"), async () => {
-    const s = sandbox();
+    const s = sandbox(
+      {},
+      network === experimental.discord ? { GETTOMO_EXPERIMENTAL: network } : {},
+    );
     const owner = manual ? "UMANUAL" : network === "slack" ? "UOWNER" : "234";
     const wideBotName = "界".repeat(32);
     const outbound: unknown[] = [];
@@ -721,6 +728,8 @@ for (const [network, manual] of [
       expect(await child.exited).toBe(0);
       await waitFor(() => closed === (network === "slack" && !manual ? 2 : 1));
       expect(s.json([network, "status"])).toMatchObject({ owner, dm: null });
+      const restart = `If the bridge started without ${discordOptIn}, stop it and start it again with that setting.`;
+      expect(screen.includes(restart)).toBe(network === experimental.discord && !manual);
       expect(screen).toContain(
         "Step 2/4 · Verify owner · " + (network === "discord" ? "Owner (234)" : owner),
       );

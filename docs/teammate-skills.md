@@ -8,7 +8,7 @@ Use a skill when a teammate needs a repeatable procedure for one request. Leave 
 | Review a particular diff and its effect on callers | [diff-review](../skills/diff-review/SKILL.md) |
 | Check whether the evidence covers a delivery candidate | [verification](../skills/verification/SKILL.md) |
 
-The [GetTomo controller skill](../skills/gettomo/SKILL.md) is for a personal agent using MCP. The three procedures above run locally and include pinned references to the pstack methods they use. GetTomo never downloads those references.
+The [GetTomo controller skill](../skills/gettomo/SKILL.md) is for a personal agent using [MCP](mcp.md). Starting with CLI 0.7.0, set `GETTOMO_EXPERIMENTAL=mcp` in the client's server environment to enable it. The three procedures above run locally and include pinned references to the pstack methods they use. GetTomo never downloads those references.
 
 ## Install a bundled skill
 

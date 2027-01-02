@@ -20,9 +20,9 @@
 
 问问 GetTomo：“明明登录成功了，怎么又跳回登录页了？” 负责人可以让一个 AI 编程助手查跳转逻辑，另一个看测试有没有覆盖这种情况。你只要看一条回复，不用在几个窗口之间来回复制。
 
-这些助手在你的电脑上运行。你可以在终端、Slack 或 Discord 里提问。
+这些助手在你的电脑上运行。你可以在终端、Slack 或 Discord（实验性功能）里提问。
 
-[观看 44 秒演示](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [团队如何协作（英文）](docs/concepts.md)
+[观看 44 秒演示](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [团队如何协作（英文）](docs/concepts.md) · [使用案例（英文）](docs/case-studies.md)
 
 ## <a name="quick-start"></a><a name="install"></a><a name="安装"></a><a name="terminal"></a><a name="终端命令行"></a><a name="或在终端手动安装"></a>快速开始
 
@@ -102,9 +102,9 @@ SDK 调用本地 CLI，可以直接使用已保存的团队和成员。
 
 [![GetTomo：在同一个会话串里和编程成员协作。点击观看 44 秒演示。](brand/applications/gettomo-readme.png)](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4)
 
-[44 秒演示 · 100 多个会话，一个指挥部](brand/demo/README.md) · [Slack](docs/slack.md) · [Discord](docs/bots.md#discord)
+[44 秒演示 · 100 多个会话，一个指挥部](brand/demo/README.md) · [Slack](docs/slack.md) · [Discord](docs/bots.md#discord)（实验性功能）
 
-<a name="slack"></a><a name="discord"></a>运行 `npx gettomo@latest slack setup` 或 `npx gettomo@latest discord setup`，按向导提示配对。在项目目录运行 `npx gettomo@latest bridge start` 启动[本地聊天桥接](docs/coordinator.md)。
+<a name="slack"></a><a name="discord"></a>如果使用 Discord，请在配对前运行 `export GETTOMO_EXPERIMENTAL=discord`，并在启动桥接服务时保留此环境变量。运行 `npx gettomo@latest slack setup` 或 `npx gettomo@latest discord setup`，按向导提示配对。在项目目录运行 `npx gettomo@latest bridge start` 启动[本地聊天桥接](docs/coordinator.md)。
 
 **选择谁能看见回复。** 从终端连接频道后，频道里的人默认只能看到进度。在 Slack 和 Discord 频道里发送 `@GetTomo bind` 会向该频道所有人分享回复。希望只显示进度时，请发送 `@GetTomo bind status`。
 
@@ -118,13 +118,14 @@ SDK 调用本地 CLI，可以直接使用已保存的团队和成员。
 
 ### 可选插件
 
+CLI 0.7.0 需要 [Team Manager 0.2.0](plugins/team-manager/README.md#build-from-a-checkout) 或 [Vercel Factory 0.3.x](plugins/vercel-factory/README.md#install-with-gettomo) 才能使用相应插件。若 npm 上还没有兼容版本，请按指南从源码构建。
+
 安装后，按对应指南为已配对的机器人启用插件。插件默认关闭。
 
 - [Team Manager](plugins/team-manager/README.md) 每天香港时间 09:00 私信发送工作计划。用 `/tomo today` 查看优先事项并启动选定的工作。
 - [GitHub Review](plugins/github-review/README.md) 经你同意后在 Slack 显示公开 PR 和 GitHub Actions 各步骤的结果。向机器人私信发送 `/tomo prs owner/repo`。
 
 ```sh
-npx gettomo@latest plugin install team-manager
 npx gettomo@latest plugin install github-review
 ```
 
@@ -175,19 +176,20 @@ console.log(run.result ?? [`Run #${run.id} (${run.status})`, run.error].filter(B
 
 [TypeScript SDK 指南](docs/sdk.md) · [SDK 快速上手与方法说明](packages/sdk/README.md) · [从 SDK 0.2 迁移](docs/sdk.md#migrate-from-sdk-02)
 
-[全部指南](docs/README.md) · [术语表](GLOSSARY.md) · [快速开始](docs/quick-start.md) · [AI 自动配置](docs/agent-setup.md) · <a name="find-the-right-friend" href="docs/sessions.md#find-the-right-friend">成员与会话推荐</a> · [会话复用](docs/sessions.md) · [团队协作](docs/groups.md) · [本地聊天桥接](docs/coordinator.md) · [运行环境定时任务](docs/coordinator.md#queue-work-explicitly) · [MCP 工具](docs/mcp.md) · [配置与本地数据](docs/configuration.md) · <a name="what-is-not-protected" href="docs/configuration.md#what-is-not-protected">权限与隐私</a> · [Slack](docs/slack.md) · [Discord](docs/bots.md#discord) · [GitHub 交付](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [更新日志](CHANGELOG.md)
+[全部指南](docs/README.md) · [术语表](GLOSSARY.md) · [快速开始](docs/quick-start.md) · [AI 自动配置](docs/agent-setup.md) · <a name="find-the-right-friend" href="docs/sessions.md#find-the-right-friend">成员与会话推荐</a> · [会话复用](docs/sessions.md) · [团队协作](docs/groups.md) · [本地聊天桥接](docs/coordinator.md) · [运行环境定时任务](docs/coordinator.md#queue-work-explicitly) · [MCP 工具](docs/mcp.md)（实验性功能） · [配置与本地数据](docs/configuration.md) · <a name="what-is-not-protected" href="docs/configuration.md#what-is-not-protected">权限与隐私</a> · [Slack](docs/slack.md) · [Discord](docs/bots.md#discord)（实验性功能） · [GitHub 交付](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [更新日志](CHANGELOG.md)
 
 ## <a name="milestones"></a>里程碑
 
 在 [GitHub 里程碑](https://github.com/0xroylee/gettomo/milestones)跟踪开发进度，在 [CHANGELOG.md](CHANGELOG.md) 查看各版本完整变更记录。
 
-- [x] [**v0.7.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.7.0)。用[监控](docs/monitors.md)盯 GitHub 运行、PR 检查、部署和自定义脚本，结果发到 Slack 或 [webhook](docs/monitors.md#send-results-to-a-webhook)；支持[清理记忆](docs/configuration.md#clean-up-teammate-memory)和[找回之前的话题](docs/sessions.md#recover-an-earlier-topic)。移除 Orca 和 Telegram 支持。
+- [x] [**v0.7.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.7.0)。用[监控](docs/monitors.md)盯 GitHub 运行、PR 检查、部署和自定义脚本，结果发到 Slack 或 [webhook](docs/monitors.md#send-results-to-a-webhook)；支持[清理记忆](docs/configuration.md#clean-up-teammate-memory)和[找回之前的话题](docs/sessions.md#recover-an-earlier-topic)。Orca 和 Telegram 已移除，MCP 和 Discord 默认关闭。
+  - 用 `gettomo memory compact max` 预览待删除的条目。只有加上 `--approve <预览码>` 才会修改记忆。
+  - GetTomo [按各部分的字符上限选取相关内容](docs/configuration.md#limit-the-context-in-a-new-session)，并根据本地任务记录重建会话摘要。[#51](https://github.com/0xroylee/gettomo/issues/51)
 - [x] [**v0.6.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.6.0)。限制团队报告长度、导出任务摘要，并按需安装和使用[成员技能](docs/teammate-skills.md)。
 - [x] [**v0.5.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.5.0) — [SDK 0.3.0](docs/sdk.md) 与 CLI 共用本地团队。通过 `team.run(goal)` 交给团队一个目标，随后可以查看、继续或取消任务。[SDK 不兼容变更与迁移指南](docs/sdk.md#migrate-from-sdk-02)
-- [x] [**v0.4.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.4.0) — [SDK 0.2 的 Space 和工作流](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md)、[MCP 工具](docs/mcp.md)和 Slack 每日简报。
+- [x] [**v0.4.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.4.0) — [SDK 0.2 的 Space 和工作流](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md)、[MCP 工具](docs/mcp.md)（实验性功能）和 Slack 每日简报。
 - [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0) — 本地运行环境、独立工作树编辑、团队队列和聊天桥接。
 - [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5)。稳定 SDK、无界面入口与运行环境契约，并提供带版本号的 SQLite 迁移保障。[#54](https://github.com/0xroylee/gettomo/issues/54)
-- [ ] **后续计划。** 按 token 预算组装上下文、自动会话摘要和 `MEMORY.md` 压缩。[#51](https://github.com/0xroylee/gettomo/issues/51)
 
 ## <a name="thanks"></a>致谢
 

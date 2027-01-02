@@ -1,3 +1,4 @@
+import { discordOptIn, experimental, experimentalMessage } from "./experimental.ts";
 import { runtimeNames } from "@gettomo/core";
 import { bundledSkills } from "./bundled-skills.ts";
 import type { Theme } from "./theme.ts";
@@ -46,7 +47,8 @@ export const mainHelp = (version: string): string =>
     "Chat bridge:",
     "  monitor add | list | show | stop | notify  Track a bounded deployment or script check",
     "  plugin install|setup|run|list|enable|disable|uninstall   Manage optional plugins",
-    "  <slack|discord> setup                   Pair a bot and bind channels",
+    "  slack setup                             Pair a bot and bind channels",
+    `  discord setup                           Pair a bot (experimental, ${discordOptIn})`,
     "  slack connect | status | bind           Set up Slack DMs and channel threads",
     "  bridge start | status | stop | run      Run the local chat bridge (alias: daemon)",
     '  run add @team "<prompt>" [--limit N]   Queue a team run for the local bridge',
@@ -68,7 +70,7 @@ export const mainHelp = (version: string): string =>
     "  link <task-id> --agent <id>            Attach a session to a task whose delivery failed",
     "  deliver preview|verify|publish <task> --check <cmd> Open a GitHub pull request for --edit work",
     "  panel --json                           Headless workspace, thread and agent projection",
-    "  mcp [--host-id <id>]                   Serve read-only MCP tools over stdio",
+    `  mcp [--host-id <id>]                   Serve MCP over stdio (experimental, GETTOMO_EXPERIMENTAL=${experimental.mcp})`,
     "  rpc [--host-id <id>]                   Serve read-only JSON-RPC 2.0 over stdio",
     "",
     ...GLOBAL,
@@ -103,6 +105,7 @@ const bridgeHelp = (cmd: "bridge" | "daemon", summary: string): ReadonlyArray<st
   "and switches folders if already running elsewhere.",
   "Holds paired Slack and Discord connections open, refreshes live permission",
   "blockers every 15s by default, and advances queued @team runs. Stop leaves agents running.",
+  experimentalMessage.discord,
 ];
 
 const commandHelp: Record<string, ReadonlyArray<string>> = {
@@ -124,6 +127,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "                                     [--observed <text>] [--limits <text>]",
     "       gettomo plugin enable <name> [--channels slack,discord]",
     "       gettomo plugin disable|uninstall <name>",
+    experimentalMessage.discord,
     "",
     "Plugins:",
     "  vercel-factory  Standalone Board worker. No chat account or plugin enable required.",
@@ -147,6 +151,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
     "Use --avatar-style builtin|winkfold|winkfold:<doodles|blocks|profiles|bloom|stamps|pixels|blots|bauhaus> to choose a team avatar style.",
     "Use -y or --yes to skip prompts, and --start-daemon to launch the local chat bridge.",
     "Pair chat apps anytime with gettomo <slack|discord> setup.",
+    experimentalMessage.discord,
   ],
   init: [
     `Usage: ${NAME} init`,
@@ -361,6 +366,7 @@ const commandHelp: Record<string, ReadonlyArray<string>> = {
   ],
   mcp: [
     `Usage: gettomo mcp [--runtime ${runtimeNames.join("|")}] [--host-id <id>]`,
+    experimentalMessage.mcp,
     "",
     "Serve MCP tools over stdio for this workspace. Sessions are read-only.",
     "Inspect catalog, sessions, runs and threads, suggest or route work, ask a teammate",
@@ -479,6 +485,7 @@ commandHelp["discord"] = [
   "       gettomo discord briefing HH:MM [--space] | briefing off",
   "       gettomo discord bind <channel-id> <teammate|@team> [--share-results] [--activity summary|detailed]",
   "       gettomo discord unbind <channel-id>",
+  experimentalMessage.discord,
   "Set DISCORD_BOT_TOKEN and use numeric IDs. Run gettomo bridge start.",
   "Only the owner can send work. DM max: <prompt>, tasks, sessions, briefing, link #12 or resume #12 <prompt>.",
   "Use --space to schedule a briefing for the current checkout and runtime host.",

@@ -170,7 +170,7 @@ Never ask the user to paste tokens into agent chat. Interactive setup masks toke
 Give the user the exact steps for the network they choose to run in their own terminal:
 
 - **Slack.** Run `gettomo slack setup`. Selecting **Auto-create GetTomo app from CLI** attempts to open `https://api.slack.com/apps` for generating a `SLACK_CONFIG_TOKEN`, creates the GetTomo app from the built-in manifest, provides or opens the workspace OAuth install URL for `SLACK_BOT_TOKEN`, and attempts automatic `xapp-...` Socket Mode token generation and `U...` owner detection. If Slack does not return an app-level token or cannot resolve a human `U...` owner ID, the wizard prompts manually for `SLACK_APP_TOKEN` or the user's `U...` member ID. Selecting **Create manually in browser** copies the manifest YAML to the clipboard, or prints it in the terminal when clipboard tools are unavailable, and opens `https://api.slack.com/apps?new_app=1`.
-- **Discord.** Create an application and bot at `https://discord.com/developers/applications`, then run `gettomo discord setup`. Paste the bot token, open the printed invite URL if adding the bot to a server, and enter your numeric Discord User ID. GetTomo's Discord Gateway uses standard guild and direct-message intents without the privileged Message Content Intent; users trigger the bot in bound server channels by `@mentioning` it. To copy your numeric User ID in Discord, enable **User Settings -> Advanced -> Developer Mode**, right-click your profile, and select **Copy User ID**.
+- **Discord (experimental).** Have the user run `export GETTOMO_EXPERIMENTAL=discord` before setup and keep it set for status checks and bridge startup. Create an application and bot at `https://discord.com/developers/applications`, then run `gettomo discord setup`. Paste the bot token, open the printed invite URL if adding the bot to a server, and enter your numeric Discord User ID. GetTomo's Discord Gateway uses standard guild and direct-message intents without the privileged Message Content Intent; users trigger the bot in bound server channels by `@mentioning` it. To copy your numeric User ID in Discord, enable **User Settings -> Advanced -> Developer Mode**, right-click your profile, and select **Copy User ID**.
 
 On a new pairing, the wizard attempts a best-effort welcome DM that can fail without blocking setup when DMs are restricted; preference updates on an existing pairing do not resend the welcome DM. When the background daemon is not already running, the wizard ends by asking `Start background daemon? [Y/n]`.
 
@@ -178,14 +178,14 @@ After the user finishes in their terminal, check status in JSON mode without rea
 
 ```bash
 gettomo slack status --json
-gettomo discord status --json
+GETTOMO_EXPERIMENTAL=discord gettomo discord status --json
 gettomo daemon status --json
 ```
 
 Verify the returned fields carefully:
 
 - In the chosen network's `status --json`, check `configured`, `active`, and `problem`, and confirm healthy storage indicators: `damagedPairing` is `false`, `damaged` is `0`, `damagedBindings` is `[]`, and `damagedPreferences` is `[]`. On Discord, also check that `damagedItems` and `damagedReplies` are `[]` and `damagedThreads` is `0`.
-- In `daemon status --json`, check `running`, `pid`, and `problem`.
+- In `daemon status --json`, check `running`, `pid`, and `problem`. If the bridge started without `GETTOMO_EXPERIMENTAL=discord`, explain that the user must stop it and start it again with the setting to connect Discord.
 - **Respect the user's daemon choice.** When the daemon was stopped, the setup wizard already asked whether to start it, and any running daemon is shared across the entire GetTomo home. Do not run `gettomo daemon start` automatically when `running` is `false`. Report **paired, background daemon stopped** as a valid outcome, or ask explicit permission before running `gettomo daemon start`.
 - `configured: true` and `running: true` alone do not prove healthy chat delivery. Check that `problem` is `null` on both commands and `active` becomes `true` once the worker writes its heartbeat, then invite the user to send a harmless DM such as `tasks` or `briefing` to confirm round-trip delivery.
 

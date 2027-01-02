@@ -1,5 +1,6 @@
+import { experimentalEnabled, experimental, experimentalMessage } from "./experimental.ts";
 import { monitorCommand } from "./commands-monitor.ts";
-import { pluginCommand } from "./plugins.ts";
+import { pluginCommand, action as pluginAction } from "./plugins.ts";
 import { descriptor as channels } from "@gettomo/channels";
 import { type AdapterDescriptor, FriendsError, retiredRuntime, orcaRemoved } from "@gettomo/core";
 import { descriptor as runtimes } from "@gettomo/runtimes";
@@ -190,13 +191,26 @@ const runCommand = async (
       defaultStderrTheme,
     );
   }
-  const serve = first === "mcp" ? runMcp : first === "rpc" ? runRpc : undefined;
+  const blocked =
+    (first === experimental.mcp || first === experimental.discord) &&
+    !experimentalEnabled(io.env, first)
+      ? first
+      : undefined;
+  const serve = first === experimental.mcp ? runMcp : first === "rpc" ? runRpc : undefined;
   let parsed: Parsed;
   let colorFlag: ColorFlag | undefined;
   try {
     parsed = parseArgs(rest, command?.flags ?? (first === "setup" ? setupFlags : {}));
+    if (blocked && !parsed.booleans.has("help")) throw new UsageError(experimentalMessage[blocked]);
     colorFlag = parseColorFlag(parsed.values.get("color"));
   } catch (error) {
+    // MCP stdout belongs to the protocol, even if a client passes --json.
+    if (blocked)
+      return usageError(
+        experimentalMessage[blocked],
+        blocked !== experimental.mcp && hasJsonBeforeDoubleDash(rest),
+        defaultStderrTheme,
+      );
     if (
       serve &&
       (error instanceof UsageError ||
@@ -245,6 +259,16 @@ const runCommand = async (
   }
   let context: Context | undefined;
   try {
+    if (
+      first === "plugin" &&
+      parsed.positionals[0] === pluginAction.enable &&
+      parsed.values
+        .get("channels")
+        ?.split(",")
+        .some((channel) => channel.trim() === experimental.discord) &&
+      !experimentalEnabled(io.env, experimental.discord)
+    )
+      throw new UsageError(experimentalMessage.discord);
     // Reject explicit selection before reading stdin or prompting for setup.
     if (resolveRuntime(parsed, io, null) === retiredRuntime.orca) throw new UsageError(orcaRemoved);
     if (first === "skill") {

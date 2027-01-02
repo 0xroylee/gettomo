@@ -20,9 +20,9 @@
 
 Ask GetTomo, "Why does signing in take me back to the login page?" The team leader can send one AI coding agent to trace the redirect and another to check the tests. You get one reply, without copying answers between windows.
 
-The agents run on your computer. Ask them in the terminal, Slack or Discord.
+The agents run on your computer. Ask them in the terminal, Slack or Discord (experimental).
 
-[Watch the 44-second demo](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [How the team works](docs/concepts.md)
+[Watch the 44-second demo](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4) · [How the team works](docs/concepts.md) · [Case studies](docs/case-studies.md)
 
 ## <a name="install"></a><a name="terminal"></a><a name="or-set-up-from-your-terminal"></a>Quick start
 
@@ -102,9 +102,9 @@ The SDK calls the local CLI and can reuse your saved teams and teammates.
 
 [![GetTomo: your coding teammates in one thread. Watch the 44-second demo.](brand/applications/gettomo-readme.png)](https://raw.githubusercontent.com/0xroylee/gettomo/v0.5.0/brand/demo/GetTomo.mp4)
 
-[44-second demo · 100+ sessions. One Headquarters.](brand/demo/README.md) · [Slack](docs/slack.md) · [Discord](docs/bots.md#discord)
+[44-second demo · 100+ sessions. One Headquarters.](brand/demo/README.md) · [Slack](docs/slack.md) · [Discord](docs/bots.md#discord) (experimental)
 
-<a name="slack"></a><a name="discord"></a>Run `npx gettomo@latest slack setup` or `npx gettomo@latest discord setup` and follow the pairing prompts. Start the [local chat bridge](docs/coordinator.md) with `npx gettomo@latest bridge start` in your project.
+<a name="slack"></a><a name="discord"></a>For Discord, run `export GETTOMO_EXPERIMENTAL=discord` before pairing and keep it set when starting the bridge. Run `npx gettomo@latest slack setup` or `npx gettomo@latest discord setup` and follow the pairing prompts. Start the [local chat bridge](docs/coordinator.md) with `npx gettomo@latest bridge start` in your project.
 
 **Choose who sees answers.** When you connect a channel from the terminal, everyone in it sees progress updates by default. In Slack and Discord, sending `@GetTomo bind` in chat shares answers with everyone in that channel. Use `@GetTomo bind status` for progress only.
 
@@ -118,6 +118,8 @@ Use `gettomo task 12 --handoff` to [brief a fresh session](docs/configuration.md
 
 ### Optional plugins
 
+CLI 0.7.0 blocks older versions of [Team Manager](plugins/team-manager/README.md#build-from-a-checkout) and [Vercel Factory](plugins/vercel-factory/README.md#install-with-gettomo). Use Team Manager 0.2.0 and Factory 0.3.x. Build from source if compatible packages are unavailable on npm.
+
 Use the [Vercel Factory plugin](plugins/vercel-factory/README.md) from the terminal to turn an assigned Board task into a tested, independently reviewed PR on local Paseo. You approve publication locally. The plugin needs no chat bot. Once installed, configure it with `gettomo plugin setup vercel-factory`.
 
 For chat plugins, follow the guide to enable each one for your paired bot. Installation leaves them disabled.
@@ -126,7 +128,6 @@ For chat plugins, follow the guide to enable each one for your paired bot. Insta
 - [GitHub Review](plugins/github-review/README.md) shows public PRs and individual GitHub Actions steps in Slack after you give consent. Send `/tomo prs owner/repo` in the owner DM.
 
 ```sh
-npx gettomo@latest plugin install team-manager
 npx gettomo@latest plugin install github-review
 ```
 
@@ -177,19 +178,20 @@ The diagram shows an expanded team. Alex asks Max to trace a login redirect and 
 
 [TypeScript SDK guide](docs/sdk.md) · [SDK quickstart and methods](packages/sdk/README.md) · [Migrate from SDK 0.2](docs/sdk.md#migrate-from-sdk-02)
 
-[All guides](docs/README.md) · [Glossary](GLOSSARY.md) · [Quick start](docs/quick-start.md) · [AI agent setup](docs/agent-setup.md) · <a name="find-the-right-friend" href="docs/sessions.md#find-the-right-friend">Suggestions</a> · [Session reuse](docs/sessions.md) · [Teams](docs/groups.md) · [Local chat bridge](docs/coordinator.md) · [Runtime scheduling](docs/coordinator.md#queue-work-explicitly) · [MCP tools](docs/mcp.md) · [Configuration](docs/configuration.md) · <a name="what-is-not-protected" href="docs/configuration.md#what-is-not-protected">Permissions and privacy</a> · [Slack](docs/slack.md) · [Discord](docs/bots.md#discord) · [GitHub delivery](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [Changelog](CHANGELOG.md)
+[All guides](docs/README.md) · [Glossary](GLOSSARY.md) · [Quick start](docs/quick-start.md) · [AI agent setup](docs/agent-setup.md) · <a name="find-the-right-friend" href="docs/sessions.md#find-the-right-friend">Suggestions</a> · [Session reuse](docs/sessions.md) · [Teams](docs/groups.md) · [Local chat bridge](docs/coordinator.md) · [Runtime scheduling](docs/coordinator.md#queue-work-explicitly) · [MCP tools](docs/mcp.md) (experimental) · [Configuration](docs/configuration.md) · <a name="what-is-not-protected" href="docs/configuration.md#what-is-not-protected">Permissions and privacy</a> · [Slack](docs/slack.md) · [Discord](docs/bots.md#discord) (experimental) · [GitHub delivery](docs/terminal-runtimes.md#deliver-edits-as-a-pull-request) · [Changelog](CHANGELOG.md)
 
 ## Milestones
 
 Track progress on [GitHub milestones](https://github.com/0xroylee/gettomo/milestones) and read full release notes in [CHANGELOG.md](CHANGELOG.md).
 
-- [x] [**v0.7.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.7.0) — [Monitors](docs/monitors.md) for GitHub runs, PR checks, deployments and owner scripts, with results in Slack or a [webhook](docs/monitors.md#send-results-to-a-webhook). [Memory cleanup](docs/configuration.md#clean-up-teammate-memory) and [topic recovery](docs/sessions.md#recover-an-earlier-topic). Orca and Telegram support removed.
+- [x] [**v0.7.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.7.0) — [Monitors](docs/monitors.md) for GitHub runs, PR checks, deployments and owner scripts, with results in Slack or a [webhook](docs/monitors.md#send-results-to-a-webhook). [Memory cleanup](docs/configuration.md#clean-up-teammate-memory) and [topic recovery](docs/sessions.md#recover-an-earlier-topic). Orca and Telegram support ended. MCP and Discord are off by default.
+  - Preview memory cleanup with `gettomo memory compact max`. Only a second run with the printed `--approve <code>` changes memory.
+  - GetTomo [selects relevant context within each section’s character limit](docs/configuration.md#limit-the-context-in-a-new-session) and rebuilds session summaries from local task history. [#51](https://github.com/0xroylee/gettomo/issues/51)
 - [x] [**v0.6.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.6.0) — Bounded team reports, task handoffs and [on-demand teammate skills](docs/teammate-skills.md).
 - [x] [**v0.5.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.5.0) — [SDK 0.3.0](docs/sdk.md) shares saved teams with the CLI. Use `team.run(goal)` to delegate a goal, then inspect, resume or cancel the run. [Breaking SDK changes and migration](docs/sdk.md#migrate-from-sdk-02)
-- [x] [**v0.4.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.4.0) — [SDK 0.2 Spaces and workflows](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md), [MCP tools](docs/mcp.md) and Slack briefings.
+- [x] [**v0.4.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.4.0) — [SDK 0.2 Spaces and workflows](https://github.com/0xroylee/gettomo/blob/v0.4.0/docs/sdk.md), [MCP tools](docs/mcp.md) (experimental) and Slack briefings.
 - [x] [**v0.3.0**](https://github.com/0xroylee/gettomo/releases/tag/v0.3.0) — Local runtimes, worktree edits, team queues and chat bridges.
 - [ ] [**v1.0.0**](https://github.com/0xroylee/gettomo/milestone/5). Stable SDK, headless entry points, and runtime contracts, plus versioned SQLite migrations. [#54](https://github.com/0xroylee/gettomo/issues/54)
-- [ ] **Context and session recovery.** Track prompt budgets, context selection and session summaries in [#51](https://github.com/0xroylee/gettomo/issues/51).
 
 ## Thanks
 

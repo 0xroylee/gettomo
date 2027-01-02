@@ -31,8 +31,11 @@ export const COORDINATOR_REPLY = [
   "```",
 ].join("\n");
 
-export const sandbox = (scenario: Record<string, unknown> = {}) => {
-  const cli = scriptedCli(bin, scenario);
+export const sandbox = (
+  scenario: Record<string, unknown> = {},
+  defaults: Record<string, string> = {},
+) => {
+  const cli = scriptedCli(bin, scenario, defaults);
   const { dir, scenarioPath, run, env } = cli;
   const runAsync = async (args: ReadonlyArray<string>): Promise<Run> => {
     const child = Bun.spawn([bin, ...args], {

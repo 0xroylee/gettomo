@@ -1,3 +1,5 @@
+import { experimental, experimentalMessage } from "../../apps/cli/src/experimental.ts";
+import { CHANNEL_COMMANDS } from "../../packages/channels/src/config.ts";
 import { removeTestDir } from "../support/tmp.ts";
 import { demoPlugin } from "./plugin-fixture.ts";
 import { Database } from "bun:sqlite";
@@ -6,6 +8,7 @@ import {
   existsSync,
   chmodSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   renameSync,
   unlinkSync,
@@ -112,6 +115,7 @@ const slackSandbox = (refusal?: string) => {
   };
   const discordPosts: DiscordPost[] = [];
   let dispatch: ((event: string, data: object) => void) | undefined;
+  const discordRequests: string[] = [];
   let discordSeq = 0;
   let clicked: DiscordPost | undefined;
   const server = Bun.serve<{ discord: boolean }>({
@@ -120,6 +124,7 @@ const slackSandbox = (refusal?: string) => {
     async fetch(req, listener) {
       const path = new URL(req.url).pathname;
       const discord = path.startsWith("/discord/");
+      if (discord) discordRequests.push(path);
       if (listener.upgrade(req, { data: { discord } })) return;
       if (discord) {
         if (path.endsWith("/callback")) {
@@ -516,6 +521,7 @@ const slackSandbox = (refusal?: string) => {
     monitorFault,
     openGate,
     monitorEnv,
+    discordRequests,
     slackMessage,
     discordPosts,
     discordDm: async (content: string, reply?: string) => {
@@ -4240,6 +4246,134 @@ slackTest(
 );
 
 slackTest(
+  "Disabled Discord leaves paired files and plugin intact while Slack answers",
+  async ({
+    s,
+    monitorEnv,
+    command,
+    spawn,
+    discordDm,
+    discordPosts,
+    discordRequests,
+    start,
+    stop,
+    slash,
+    until,
+    posts,
+  }) => {
+    const { discord } = experimental;
+    monitorEnv["GETTOMO_EXPERIMENTAL"] = discord;
+    await command(discord, "connect", "--owner", "777", "--dm", "max");
+    s.json(["plugin", "install", "team-manager", "--from", demoPlugin(s.dir)]);
+    const enable = ["plugin", "enable", "team-manager"];
+    const channels = [...enable, "--channels"];
+    await command(...channels, "slack," + discord);
+    delete monitorEnv["GETTOMO_EXPERIMENTAL"];
+    discordRequests.length = 0;
+    // Keep real WAL sidecars present throughout the disabled commands and bridge runs.
+    using paired = new Database(join(s.home, "discord.db"), { readwrite: true });
+    paired.run("PRAGMA journal_mode=WAL");
+    paired.query("SELECT count(*) FROM sqlite_master").get();
+    const record = () => readFileSync(join(s.home, "plugins/team-manager/installed.json"));
+    const bindings = () => JSON.parse(record().toString()).bindings;
+    const snapshot = () =>
+      Object.fromEntries(
+        readdirSync(s.home)
+          .filter((f) => f.startsWith("discord.db"))
+          .map((f) => [f, readFileSync(join(s.home, f))]),
+      );
+    const before = snapshot();
+    for (const file of ["discord.db", "discord.db-wal", "discord.db-shm"])
+      expect(before[file]).toBeDefined();
+    const refuse = async (args: string[], files = before) => {
+      const originalRecord = record();
+      const child = spawn(...args, "--json");
+      const [status, out, err] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      expect(status, err).toBe(2);
+      expect(JSON.parse(out).error).toEqual({
+        code: "usage",
+        message: experimentalMessage.discord,
+      });
+      expect(record()).toEqual(originalRecord);
+      expect(snapshot()).toEqual(files);
+    };
+    for (const action of [...Object.keys(CHANNEL_COMMANDS.discord), "setup"])
+      await refuse([discord, action]);
+    await refuse([...channels, discord]);
+    await refuse([...channels, "slack," + discord]);
+
+    const saved = bindings();
+    expect(saved.discord).toBeTruthy();
+    expect(saved.slack).toBeTruthy();
+    await command("slack", "disconnect");
+    await command("slack", "connect", "--owner", "U1", "--dm", "alex");
+    const slack = openStore(s.home, "slack", true);
+    const newPairing = slack.current()!.id;
+    slack.close();
+    expect(newPairing).not.toBe(saved.slack);
+    for (const args of [enable, [...channels, "slack"]]) {
+      await command(...args);
+      expect(bindings()).toEqual({ slack: newPairing, discord: saved.discord });
+      expect(snapshot()).toEqual(before);
+      expect(discordRequests).toEqual([]);
+    }
+    const rebound = record();
+    await start();
+    slash("/tomo", "today", { channel_id: "D11" });
+    await until(() => posts.some((p) => p["text"] === "Demo "));
+    await Bun.sleep(3200);
+    await stop();
+    expect(discordRequests).toEqual([]);
+    expect(snapshot()).toEqual(before);
+    expect(record()).toEqual(rebound);
+    try {
+      const running = await command("bridge", "start", "--interval", "1");
+      // Starting again in the same directory keeps the original environment.
+      monitorEnv["GETTOMO_EXPERIMENTAL"] = discord;
+      expect((await command("bridge", "start")).pid).toBe(running.pid);
+      await Bun.sleep(3200);
+    } finally {
+      await command("bridge", "stop");
+    }
+    expect(discordRequests).toEqual([]);
+    expect(snapshot()).toEqual(before);
+    expect(record()).toEqual(rebound);
+
+    // The carried pairing still routes plugin replies after a restart.
+    try {
+      await command("bridge", "start", "--interval", "1");
+      await discordDm("/tomo today carried");
+      await until(() => discordPosts.some((post) => post.content.includes("Demo carried")));
+    } finally {
+      await command("bridge", "stop");
+    }
+
+    await command(...channels, "slack");
+    expect(bindings()).toEqual({ slack: newPairing });
+    await command(...channels, discord);
+    expect(bindings()).toEqual({ discord: saved.discord });
+    delete monitorEnv["GETTOMO_EXPERIMENTAL"];
+    discordRequests.length = 0;
+    const discordOnly = snapshot();
+    await refuse(enable, discordOnly);
+    const custom = join(s.home, "commands.yaml");
+    writeFileSync(custom, "today: {description: Review, target: max, prompt: Check}\n", {
+      mode: 0o600,
+    });
+    await refuse([...channels, discord], discordOnly);
+    await refuse(enable, discordOnly);
+    unlinkSync(custom);
+    writeFileSync(join(s.home, "plugins/team-manager/worker.js"), "changed worker");
+    await refuse(enable, discordOnly);
+    expect(discordRequests).toEqual([]);
+  },
+);
+
+slackTest(
   "Slack Activity observes a Discord unfollow in the same home",
   async ({
     s,
@@ -4253,7 +4387,9 @@ slackTest(
     discordDm,
     discordPosts,
     discordClick,
+    monitorEnv,
   }) => {
+    monitorEnv["GETTOMO_EXPERIMENTAL"] = experimental.discord;
     await command("discord", "connect", "--owner", "777", "--dm", "max");
     const { task } = s.json(["ask", "max", "Inspect the shared Activity queue"]);
     await start();
@@ -4666,7 +4802,9 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
       command,
       discordPosts,
       discordDm,
+      monitorEnv,
     }) => {
+      monitorEnv["GETTOMO_EXPERIMENTAL"] = experimental.discord;
       await command("discord", "connect", "--owner", "777", "--dm", "max");
       const pkg = join(import.meta.dir, "../../plugins/team-manager/dist");
       const dir = join(s.dir, "manager");
@@ -4725,7 +4863,7 @@ if (process.env["GETTOMO_TEST_TEAM_MANAGER"] === "1")
         ],
       });
       s.json(["plugin", "install", "team-manager", "--from", dir]);
-      s.json(["plugin", "enable", "team-manager", "--channels", "slack,discord"]);
+      await command("plugin", "enable", "team-manager", "--channels", "slack,discord");
       const baseline = join(s.home, "plugins", "team-manager", "data", "baseline.json");
       writeFileSync(baseline, JSON.stringify({ start: "2026-12-28" }), { mode: 0o600 });
       await start();

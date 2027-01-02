@@ -12,6 +12,8 @@ import {
 import { join } from "node:path";
 import { retiredRuntime } from "../../packages/core/src/index.ts";
 import { runtime } from "../../packages/sdk/src/index.ts";
+import { discordOptIn, experimental } from "../../apps/cli/src/experimental.ts";
+import { demoPlugin } from "./plugin-fixture.ts";
 import { scriptedCli } from "./scripted-cli.ts";
 import { bin as cliBin, buildCli, sandbox } from "./cli-sandbox.ts";
 
@@ -30,6 +32,28 @@ test("plugin help distinguishes standalone Factory from paired chat plugins", ()
   expect(stdout).toMatch(/github-review\s+\/tomo prs owner\/repo \(Slack only\)/);
   expect(stdout).toContain("For chat plugins, choose paired owner DMs on first enable");
   expect(stdout).toContain("Only install trusted code. Plugins run as you.");
+});
+
+test("plugin channel errors add the Discord opt-in only when disabled", () => {
+  const s = sandbox();
+  const name = "team-manager";
+  s.json(["plugin", "install", name, "--from", demoPlugin(s.dir)]);
+  const record = join(s.home, "plugins", name, "installed.json");
+  const before = readFileSync(record);
+  for (const [args, message] of [
+    [[], "Choose paired owner DMs with --channels slack,discord."],
+    [["--channels", "typo"], "Unknown channel. Choose slack or discord."],
+  ] as const) {
+    const enable = ["plugin", "enable", name, ...args];
+    const off = s.json(enable, 2).error;
+    expect(off.code).toBe("invalid");
+    expect(off.message).toContain(discordOptIn);
+    expect(readFileSync(record)).toEqual(before);
+    const on = s.run([...enable, "--json"], { GETTOMO_EXPERIMENTAL: experimental.discord });
+    expect(on.status).toBe(2);
+    expect(JSON.parse(on.stdout).error).toEqual({ code: "invalid", message });
+    expect(readFileSync(record)).toEqual(before);
+  }
 });
 
 test("install pins a compatible package, requires configuration, and keeps data on uninstall", () => {

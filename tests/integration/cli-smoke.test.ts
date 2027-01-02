@@ -101,6 +101,11 @@ test("release verification installs its audited copy even if another build repla
     expect(packedReadme.status, packedReadme.stderr).toBe(0);
     expect(packedReadme.stdout).toContain("[Discord]");
     expect(packedReadme.stdout).toContain("docs/bots.md");
+    expect(packedReadme.stdout).toContain("GETTOMO_EXPERIMENTAL=discord");
+    expect(packedReadme.stdout).toContain("GETTOMO_EXPERIMENTAL=mcp");
+    expect(packedReadme.stdout).toContain("gettomo memory compact max");
+    expect(packedReadme.stdout).toContain("--approve");
+    expect(packedReadme.stdout).toContain(`/blob/v${version}/docs/alma.md`);
     const verify = () =>
       spawnSync(process.execPath, ["scripts/verify-release.ts", archive], {
         cwd: repo,

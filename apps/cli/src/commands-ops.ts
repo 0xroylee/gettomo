@@ -1,3 +1,4 @@
+import { experimentalEnabled, experimental } from "./experimental.ts";
 import packageJson from "../package.json" with { type: "json" };
 import { pluginHost } from "./plugin-host.ts";
 import { configureChannel, startBot, startSlack, startWebhook } from "@gettomo/channels";
@@ -68,7 +69,9 @@ export const bridgeCommand = (first: "bridge" | "daemon"): Command => ({
           const stops = [
             startWebhook(home, execute, packageJson.version),
             startSlack(home, execute, blockers, cachedBlockers, plugins),
-            startBot("discord", home, execute, blockers, cachedBlockers, plugins),
+            ...(experimentalEnabled(io.env, experimental.discord)
+              ? [startBot(experimental.discord, home, execute, blockers, cachedBlockers, plugins)]
+              : []),
           ];
           return async () => {
             plugins.stop();

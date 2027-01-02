@@ -1,5 +1,7 @@
 # Run the local chat bridge
 
+Discord is experimental. Set `GETTOMO_EXPERIMENTAL=discord` when starting the bridge to connect a paired Discord bot. Restart the bridge after changing the setting.
+
 The local chat bridge listener keeps paired Slack and Discord connections open for headquarters, refreshes live runtime permission blockers, and advances queued `@team` runs. Run `gettomo init` and [create the `@engineering` team](quick-start.md#create-a-team) first, then start the listener from your project directory:
 
 ```sh

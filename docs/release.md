@@ -81,9 +81,13 @@ For a prerelease, add `--tag next`.
 
 ## Upgrade and roll back
 
+For 0.7.0, [review the migration steps](../CHANGELOG.md#070---2027-01-02) first. Finish Orca work on the old CLI before stopping the bridge. Orca and Telegram support ends in 0.7.0.
+
 1. Before upgrading, run `gettomo bridge stop` in the original project directory. A running bridge keeps using the old code. On older versions use `gettomo daemon stop` or, for 0.1.0, `friends daemon stop`.
 2. Close other GetTomo processes and back up the whole data directory, including any SQLite journal, WAL and SHM files. GetTomo uses `--home`, then `GETTOMO_HOME`, then `FRIENDS_HOME`. With no override it reuses an existing `~/.agent-friends` or starts in `~/.gettomo`.
-3. Install the verified archive or run `npm install -g gettomo@latest`. Check `gettomo --version` and `gettomo tasks` before restarting the bridge with `gettomo bridge start` in the same directory.
+3. Install the verified archive or run `npm install -g gettomo@latest`. If Orca was your default, clear runtime overrides and run `gettomo setup --runtime paseo` or choose another supported runtime. Check `gettomo --version` and `gettomo tasks`.
+4. Check `gettomo plugin list` before restarting. Replace incompatible versions of [Team Manager](../plugins/team-manager/README.md#build-from-a-checkout) and [Factory](../plugins/vercel-factory/README.md#install-with-gettomo). Former Telegram owners can pair Slack with `gettomo slack setup`.
+5. [Discord](bots.md#discord) and [MCP](mcp.md) are experimental and off by default in 0.7.0. For Discord, export `GETTOMO_EXPERIMENTAL=discord` before pairing or restarting the bridge. Run `gettomo bridge start` in the original directory. For MCP, set `GETTOMO_EXPERIMENTAL=mcp` in the client’s server environment and restart the server. Set `GETTOMO_EXPERIMENTAL=mcp,discord` if both share an environment.
 
 Before upgrading to 0.7.0, back up the whole home. CLI 0.6.0 cannot read a `slack.db` that 0.7.0 has opened (schema 9), a `config.yaml` with `paseoEditModes` or a saved `runtime: alma`. To roll back from 0.7.0, keep the upgraded home, restore the complete pre-upgrade backup into a separate directory and point 0.6.0 at that copy.
 

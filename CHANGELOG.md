@@ -2,10 +2,11 @@
 
 ## [Unreleased]
 
-## [0.7.0] - 2027-01-01
+## [0.7.0] - 2027-01-02
 
 ### Added
 
+- [Six case studies](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/case-studies.md) show how to recover a lost request, hand off work between runtimes, find a published PR, continue an Alma chat, watch checks in Slack and check tasks from a phone.
 - [Send Monitor results to a webhook](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/monitors.md#send-results-to-a-webhook) with the local Chat bridge, even without Slack or Discord pairing.
 - Official TypeScript MCP SDK 1.x clients previously could not read GetTomo tool errors. [Read the code and remedy](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/mcp.md#read-a-result) in the first text block. **Tool errors no longer include `structuredContent.error`.** Check `isError` and read the first text block. Most errors use `<code>: <message>`. A removed Orca configuration returns migration instructions without a code. Successful calls keep their structured results. An `uncertain` error includes the task ID for `collect` when the MCP server recorded its own unconfirmed dispatch in this working directory and omits it otherwise.
 - MCP dispatch and collection now wait 45 seconds by default so the server can reply before common 60-second client timeouts. The RPC and GetTomo SDK defaults remain 60 seconds.
@@ -24,6 +25,12 @@
 - `gettomo resume` no longer says “already delivered” for a task the runtime never received; it shows `(not delivered)`. A task that returns to running after a permission pause clears its old error in CLI and SDK reports.
 - Repeated `gettomo task <id> --handoff` exports keep a reviewed JSON brief intact instead of dropping parts of its goal.
 - CLI help warns that switching clients with the same request key can send a second request. The CLI directs users of SDK-owned threads to `tomo.agents.history(id)` and checks the host and, when recorded, the runtime before session recovery. SDK 0.3.2 keeps its existing error messages.
+
+### Changed
+
+- **Breaking change in 0.7.0** — The [MCP server](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/mcp.md) and [Discord](https://github.com/0xroylee/gettomo/blob/v0.7.0/docs/bots.md#discord) are experimental and off by default. Existing Discord pairings and plugin bindings stay on disk.
+
+**Upgrade note for Discord owners and MCP clients** — Stop the old bridge before upgrading. Set `GETTOMO_EXPERIMENTAL=discord` for Discord commands and restart the bridge with that setting in the original project directory. Set `GETTOMO_EXPERIMENTAL=mcp` in your MCP client's server environment and restart the server. Use `GETTOMO_EXPERIMENTAL=mcp,discord` for a shared environment.
 
 ### Removed
 

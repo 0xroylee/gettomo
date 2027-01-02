@@ -1,3 +1,4 @@
+import { experimental } from "../../apps/cli/src/experimental.ts";
 import {
   retiredRuntime,
   status as taskStatus,
@@ -14,6 +15,19 @@ import { join } from "node:path";
 import { assignmentPlan, bin, buildCli, sandbox } from "./cli-sandbox.ts";
 
 beforeAll(buildCli);
+
+test("setup, plugin and bridge help explain the Discord opt-in", () => {
+  const s = sandbox();
+  try {
+    for (const command of ["setup", "plugin", "bridge", "daemon"]) {
+      const help = s.run([command, "--help"]);
+      expect(help.status).toBe(0);
+      expect(help.stdout).toContain("GETTOMO_EXPERIMENTAL=" + experimental.discord);
+    }
+  } finally {
+    removeTestDir(s.dir);
+  }
+});
 
 test("setup guards non-TTY, JSON, and damaged config before changing it", () => {
   const s = sandbox();
@@ -146,7 +160,10 @@ test("setup bootstraps Rex, keeps existing memory and starts the daemon only on 
 test.each(["runs.db", "projects.db", "slack.db", "discord.db"])(
   "setup refuses unreadable %s before writing defaults or profiles",
   (file) => {
-    const s = sandbox();
+    const s = sandbox(
+      {},
+      file === "discord.db" ? { GETTOMO_EXPERIMENTAL: experimental.discord } : {},
+    );
     try {
       mkdirSync(s.home);
       const path = join(s.home, file);
@@ -225,7 +242,7 @@ test("an invalid model leaves the saved config and its selected runtime untouche
 test.each(["friends/alex/friend.yaml", "groups/engineering.yaml"])(
   "home and channel setup refuse a damaged team record at %s",
   (file) => {
-    const s = sandbox();
+    const s = sandbox({}, { GETTOMO_EXPERIMENTAL: experimental.discord });
     try {
       s.setup();
       const path = join(s.home, file);
@@ -264,7 +281,7 @@ test("a damaged coordinator database blocks setup before rewriting saved default
 });
 
 test("damaged command settings block setup and stay intact", () => {
-  const s = sandbox();
+  const s = sandbox({}, { GETTOMO_EXPERIMENTAL: experimental.discord });
   try {
     mkdirSync(s.home);
     const path = join(s.home, "commands.yaml");
@@ -384,7 +401,12 @@ PRAGMA user_version=6;`);
   try {
     s.json(["bridge", "start"]);
     expect(s.json(["bridge", "status"]).running).toBe(true);
-    for (const name of ["slack", "discord"]) s.json([name, "status"]);
+    s.json(["slack", "status"]);
+    const discordStatus = s.run([experimental.discord, "status", "--json"], {
+      GETTOMO_EXPERIMENTAL: experimental.discord,
+    });
+    expect(discordStatus.status, discordStatus.stderr).toBe(0);
+    expect(JSON.parse(discordStatus.stdout)).toMatchObject({ configured: false });
   } finally {
     s.json(["bridge", "stop"]);
   }
