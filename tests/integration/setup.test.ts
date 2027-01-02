@@ -157,6 +157,21 @@ test("setup bootstraps Rex, keeps existing memory and starts the daemon only on 
   }
 });
 
+test("setup skips damaged Discord state and omits the pairing suggestion", () => {
+  const s = sandbox();
+  try {
+    mkdirSync(s.home);
+    const file = join(s.home, "discord.db");
+    writeFileSync(file, "damaged database", { mode: 0o600 });
+    const result = s.run(["setup", "--yes", "--runtime", runtime.rex], rexEnv);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.toLowerCase()).not.toContain(experimental.discord);
+    expect(readFileSync(file, "utf8")).toBe("damaged database");
+  } finally {
+    removeTestDir(s.dir);
+  }
+});
+
 test.each(["runs.db", "projects.db", "slack.db", "discord.db"])(
   "setup refuses unreadable %s before writing defaults or profiles",
   (file) => {
